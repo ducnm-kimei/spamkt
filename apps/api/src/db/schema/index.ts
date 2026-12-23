@@ -4875,6 +4875,7 @@ export const CAMPAIGN_TRIGGER_TYPES = [
   'new_customer',
   'segment_entry',
   'reactivation',
+  'package_expiring',
 ] as const;
 export const CAMPAIGN_STATUSES = [
   'draft',
@@ -4986,6 +4987,7 @@ export const campaigns = pgTable(
         AND octet_length(${t.trigger}::text) <= 4096 AND jsonb_typeof(${t.trigger}->'type') = 'string'
         AND CASE ${t.kind}
           WHEN 'event' THEN ${t.trigger}->>'type' IN ('appointment_completed', 'birthday', 'new_customer')
+            OR (${t.trigger}->>'type' = 'package_expiring' AND coalesce(${t.trigger}->>'daysBefore', '') IN ('7', '1'))
           WHEN 'drip' THEN ${t.trigger}->>'type' IN ('appointment_completed', 'birthday', 'new_customer', 'segment_entry')
           WHEN 'reactivation' THEN ${t.trigger}->>'type' = 'reactivation'
           ELSE false END, false)`,
@@ -5165,6 +5167,7 @@ export const CAMPAIGN_ENROLLMENT_STOP_REASONS = [
   'campaign_ended',
   'campaign_cancelled',
   'steps_changed',
+  'package_changed',
   'baseline',
 ] as const;
 
@@ -5210,10 +5213,14 @@ export const campaignEnrollments = pgTable(
       columns: [t.tenantId, t.appointmentId],
       foreignColumns: [appointments.tenantId, appointments.id],
     }),
-    check('campaign_enrollments_source', sql`${t.sourceKey} ~ '^(customer|birthday:[0-9]{4})$'`),
+    check(
+      'campaign_enrollments_source',
+      sql`${t.sourceKey} ~ '^(customer|birthday:[0-9]{4}|package:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(7|1))$'`,
+    ),
     check(
       'campaign_enrollments_source_trigger',
-      sql`(${t.triggerType} = 'birthday') = (${t.sourceKey} LIKE 'birthday:%')`,
+      sql`(${t.triggerType} = 'birthday') = (${t.sourceKey} LIKE 'birthday:%')
+        AND ((${t.triggerType} = 'package_expiring') = (${t.sourceKey} LIKE 'package:%'))`,
     ),
     check(
       'campaign_enrollments_trigger_type',

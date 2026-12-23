@@ -22,6 +22,7 @@ import {
 import { customerLineage } from '../customer-merge.repository.js';
 import type { CustomerAccess } from '../customer-scope.js';
 import {
+  expiredSessionsSql,
   lockItems,
   reverseUsage,
   type ReverseRefusal,
@@ -291,6 +292,9 @@ export async function updatePackage(
   if (current.version !== input.version) return refuse(CODES.VERSION_CONFLICT);
   if (current.catalogPackageId !== null && (input.items?.length ?? 0) > shared.PACKAGE_ITEMS_MAX)
     return refuse('INVALID_INPUT');
+  // S31-04: an expired package is never reopened: no new expiry and no new lines.
+  if (current.status === 'expired' && next.expiresOn !== current.expiresOn)
+    return refuse(CODES.PACKAGE_NOT_ACTIVE);
   // S31-03: the expiry of a time package is fixed by the sale; lines follow the kind.
   if (current.kind === 'time' && next.expiresOn !== current.expiresOn)
     return refuse('INVALID_INPUT');
@@ -306,6 +310,7 @@ export async function updatePackage(
   const newItems =
     input.items !== undefined &&
     itemKeys(input.items) !== itemKeys(await lockItems(tx, current.id));
+  if (current.status === 'expired' && newItems) return refuse(CODES.PACKAGE_NOT_ACTIVE);
 
   const changed: Record<UpdatedField, boolean> = {
     title: next.title !== current.title,
@@ -357,7 +362,8 @@ export async function cancelPackage(
   const kept = await resolveBillingCustomer(tx, access.customer, customerId);
   const current = await lockOwnPackage(tx, kept, packageId);
   await requireWritable(tx, access, kept, current.branchId);
-  if (current.status === 'cancelled') return refuse(CODES.PACKAGE_NOT_ACTIVE);
+  if (current.status === 'cancelled' || current.status === 'expired')
+    return refuse(CODES.PACKAGE_NOT_ACTIVE);
   if (current.version !== input.version) return refuse(CODES.VERSION_CONFLICT);
   await tx.execute(sql`UPDATE customer_packages SET status = 'cancelled',
       cancel_reason = ${input.reason}, version = version + 1, updated_at = now()
@@ -374,7 +380,7 @@ type ReadRow = Omit<LockedRow, 'referencePriceVnd' | 'catalogPackageId'> & {
   createdByName: string | null;
   createdAt: string;
   vnToday: string;
-  items: Omit<shared.CustomerPackageItem, 'remaining'>[];
+  items: (Omit<shared.CustomerPackageItem, 'remaining'> & { expired: number })[];
 };
 
 export type ManualUsageResult =
@@ -402,7 +408,8 @@ async function selectPackages(
         (clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS "vnToday",
         (SELECT coalesce(json_agg(json_build_object('id', i.id, 'serviceId', i.service_id,
             'serviceName', s.name, 'sessionsIncluded', i.sessions_included,
-            'used', ${usedSessionsSql(sql`i.id`)}, 'priceVnd', i.price_vnd) ORDER BY i.created_at, i.id), '[]'::json)
+            'used', ${usedSessionsSql(sql`i.id`)}, 'expired', ${expiredSessionsSql(sql`i.id`)},
+            'priceVnd', i.price_vnd) ORDER BY i.created_at, i.id), '[]'::json)
           FROM customer_package_items i
           JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
           WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id) AS items
@@ -426,9 +433,10 @@ async function selectPackages(
         vnToday,
         items,
       }),
-      items: items.map((item) => ({
+      items: items.map(({ expired, ...item }) => ({
         ...item,
-        remaining: item.sessionsIncluded === null ? null : item.sessionsIncluded - item.used,
+        remaining:
+          item.sessionsIncluded === null ? null : item.sessionsIncluded - item.used - expired,
       })),
     };
   });
@@ -481,7 +489,7 @@ export async function listPackages(
 
 type UsageRow = Omit<shared.CustomerPackageUsage, 'reversed'> & { reversed: boolean };
 
-/** Usages of one package of the customer, newest first (uses and reversals). */
+/** Usages of one package of the customer, newest first (uses, reversals and expiry rows). */
 export async function listUsages(
   tx: Tx,
   access: CustomerAccess,
@@ -501,7 +509,8 @@ export async function listUsages(
   const rows = await list<UsageRow>(
     tx,
     sql`SELECT u.id, u.package_item_id AS "itemId", s.name AS "serviceName", u.kind,
-        u.appointment_id AS "appointmentId", u.reverses_usage_id AS "reversesUsageId",
+        u.sessions, u.appointment_id AS "appointmentId",
+        u.reverses_usage_id AS "reversesUsageId",
         EXISTS (SELECT 1 FROM customer_package_usages r
           WHERE r.tenant_id = u.tenant_id AND r.reverses_usage_id = u.id) AS "reversed",
         u.reason, u.actor_user_id AS "actorUserId", actor.full_name AS "actorName",

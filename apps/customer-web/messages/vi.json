@@ -337,6 +337,8 @@
     "item": "{name} {used}/{total}",
     "itemUnlimited": "{name}: {used} buổi",
     "expires": "Hạn {date}",
+    "expiryToday": "Hết hạn hôm nay",
+    "expiryDays": "Còn {days} ngày",
     "next": "Buổi tới {date}",
     "more": "Xem thêm",
     "back": "Quay lại danh sách liệu trình",

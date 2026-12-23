@@ -911,6 +911,11 @@ textarea.khach-field {
   gap: 8px;
 }
 
+.khach-package-head .khach-badges {
+  justify-content: flex-end;
+  margin-top: 0;
+}
+
 .khach-progress {
   appearance: none;
   width: 100%;

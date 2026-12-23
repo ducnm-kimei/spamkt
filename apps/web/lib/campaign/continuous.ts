@@ -15,7 +15,7 @@ export const CONTINUOUS_KINDS = ['event', 'drip', 'reactivation'] as const;
 export type ContinuousKind = (typeof CONTINUOUS_KINDS)[number];
 export type CampaignKind = 'broadcast' | ContinuousKind;
 export const TRIGGERS_BY_KIND: Readonly<Record<ContinuousKind, readonly CampaignTriggerType[]>> = {
-  event: ['appointment_completed', 'birthday', 'new_customer'],
+  event: ['appointment_completed', 'birthday', 'new_customer', 'package_expiring'],
   drip: ['appointment_completed', 'birthday', 'new_customer', 'segment_entry'],
   reactivation: ['reactivation'],
 };
@@ -37,6 +37,8 @@ export interface ContinuousDraft {
   delayValue: string;
   delayUnit: DelayUnit;
   inactiveDays: string;
+  /** package_expiring only; 7 when unset. */
+  daysBefore?: 7 | 1;
   steps: StepDraft[];
   endDate: string;
 }
@@ -154,12 +156,20 @@ export function triggerBody(c: ContinuousDraft): CampaignTrigger | null {
       return { type: 'segment_entry' };
     case 'reactivation':
       return { type: 'reactivation', inactiveDays: Number(c.inactiveDays.trim()) };
+    case 'package_expiring':
+      return { type: 'package_expiring', daysBefore: c.daysBefore ?? 7 };
   }
 }
 
 type SavedTriggerDraft = Pick<
   ContinuousDraft,
-  'triggerType' | 'serviceMode' | 'serviceIds' | 'delayValue' | 'delayUnit' | 'inactiveDays'
+  | 'triggerType'
+  | 'serviceMode'
+  | 'serviceIds'
+  | 'delayValue'
+  | 'delayUnit'
+  | 'inactiveDays'
+  | 'daysBefore'
 >;
 export function triggerFromSaved(raw: unknown): SavedTriggerDraft | null {
   const parsed = campaignTriggerSchema.safeParse(raw);
@@ -183,6 +193,7 @@ export function triggerFromSaved(raw: unknown): SavedTriggerDraft | null {
     draft.delayUnit = days ? 'day' : 'hour';
   }
   if (trigger.type === 'reactivation') draft.inactiveDays = String(trigger.inactiveDays);
+  if (trigger.type === 'package_expiring') draft.daysBefore = trigger.daysBefore;
   return draft;
 }
 

@@ -4,6 +4,8 @@ import {
   appointmentSourceMatches,
   decideEnrollmentStop,
   enrollmentSourceKey,
+  packageStillDue,
+  parsePackageSourceKey,
   planEnrollment,
   wasRunningAt,
 } from './campaign-enrollment.ts';
@@ -41,7 +43,97 @@ describe('enrollmentSourceKey', () => {
       'campaign_ended',
       'campaign_cancelled',
       'steps_changed',
+      'package_changed',
     ]);
+  });
+});
+
+describe('package_expiring source key', () => {
+  const packageId = '0190A000-0000-7000-8000-0000000000AB';
+
+  it.each([7, 1] as const)('keys one reminder per package and mark %i', (daysBefore) => {
+    const key = enrollmentSourceKey({ trigger: 'package_expiring', packageId, daysBefore });
+    expect(key).toBe(`package:${packageId.toLowerCase()}:${daysBefore}`);
+    expect(parsePackageSourceKey(key)).toEqual({
+      packageId: packageId.toLowerCase(),
+      daysBefore,
+    });
+  });
+
+  it.each([
+    'customer',
+    'birthday:2026',
+    'package:',
+    'package:abc:7',
+    `package:${packageId}:7`,
+    `package:${packageId.toLowerCase()}:2`,
+    `package:${packageId.toLowerCase()}:7:x`,
+    ` package:${packageId.toLowerCase()}:1`,
+  ])('rejects %j', (key) => {
+    expect(parsePackageSourceKey(key)).toBeNull();
+  });
+});
+
+describe('packageStillDue', () => {
+  const vnToday = '2026-12-23';
+  const on = (days: number) => new Date(Date.UTC(2026, 11, 23 + days)).toISOString().slice(0, 10);
+
+  it.each([
+    [7, -1, false],
+    [7, 0, true],
+    [7, 7, true],
+    [7, 8, false],
+    [1, -1, false],
+    [1, 0, true],
+    [1, 1, true],
+    [1, 2, false],
+  ] as const)('mark %i with %i days left is due: %s', (daysBefore, days, due) => {
+    expect(
+      packageStillDue({
+        status: 'active',
+        expiresOn: on(days),
+        vnToday,
+        daysBefore,
+        currentMark: daysBefore,
+      }),
+    ).toBe(due);
+  });
+
+  it.each([
+    ['the campaign now reminds at 1 day', 7, 1],
+    ['the campaign now reminds at 7 days', 1, 7],
+    ['the campaign has no package trigger any more', 7, null],
+  ] as const)('is not due when %s', (_name, daysBefore, currentMark) => {
+    const source = parsePackageSourceKey(
+      `package:0190f3b2-1111-7abc-8def-000000000001:${daysBefore}`,
+    )!;
+    expect(
+      packageStillDue({
+        status: 'active',
+        expiresOn: on(1),
+        vnToday,
+        daysBefore: source.daysBefore,
+        currentMark,
+      }),
+    ).toBe(false);
+  });
+
+  it('is not due without a last day', () => {
+    expect(
+      packageStillDue({
+        status: 'active',
+        expiresOn: null,
+        vnToday,
+        daysBefore: 7,
+        currentMark: 7,
+      }),
+    ).toBe(false);
+  });
+
+  it.each(['completed', 'cancelled', 'expired'])('is not due for a %s package', (status) => {
+    expect(
+      packageStillDue({ status, expiresOn: on(1), vnToday, daysBefore: 7, currentMark: 7 }),
+    ).toBe(false);
   });
 });
 
@@ -236,6 +328,28 @@ describe('decideEnrollmentStop', () => {
 
   it('keeps a pending enrollment running', () => {
     expect(decideEnrollmentStop(base)).toBeNull();
+  });
+
+  const packageReminder = {
+    ...base,
+    enrollment: { ...base.enrollment, triggerType: 'package_expiring' as const },
+  };
+
+  it.each([false, null, undefined])(
+    'stops a package reminder when the package is not due (%s)',
+    (packageDue) => {
+      expect(decideEnrollmentStop({ ...packageReminder, packageDue })).toBe('package_changed');
+    },
+  );
+
+  it('keeps a package reminder while the package is due', () => {
+    expect(decideEnrollmentStop({ ...packageReminder, packageDue: true })).toBeNull();
+  });
+
+  it('prioritizes opt-out over a changed package', () => {
+    expect(decideEnrollmentStop({ ...packageReminder, packageDue: false, optedOut: true })).toBe(
+      'opted_out',
+    );
   });
 
   it('stops for opt-out even when the pending step is in the future', () => {

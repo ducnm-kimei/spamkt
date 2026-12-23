@@ -118,14 +118,14 @@ class CodePolicy(unittest.TestCase):
         rc, o = resolve("--role", "code", "--complexity", "high", "--area", "ui")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["model"]), ("opencode-go", "deepseek-v4.1-flash"))
-        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6-luna"), ("claude", "sonnet"), ("xingchi", "gpt-6.1-sol")])
 
-    def test_low_and_medium_logic_are_deepseek_with_sonnet_fallback(self):
+    def test_low_and_medium_logic_are_deepseek_with_luna_then_sonnet_fallback(self):
         for cx in ("low", "medium"):
             rc, o = resolve("--role", "code", "--complexity", cx, "--area", "logic")
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("opencode-go", "deepseek-v4.1-flash"))
-            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")])
+            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6-luna"), ("claude", "sonnet"), ("xingchi", "gpt-6.1-sol")])
 
     def test_high_logic_is_sonnet_with_sol_fallback(self):
         rc, o = resolve("--role", "code", "--complexity", "high", "--area", "logic")
@@ -215,8 +215,8 @@ class Output(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         lines = [ln.split() for ln in r.stdout.splitlines() if ln.strip()]
         self.assertEqual(lines, [["opencode-go", "opencode", "deepseek-v4.1-flash"],
+                                 ["openai", "opencode", "gpt-6-luna"],
                                  ["claude", "claude", "sonnet"],
-                                 ["openai", "opencode", "gpt-6.1-sol"],
                                  ["xingchi", "opencode", "gpt-6.1-sol"]])
 
     def test_overrides_win(self):

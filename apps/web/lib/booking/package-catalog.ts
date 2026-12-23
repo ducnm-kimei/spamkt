@@ -99,6 +99,8 @@ export interface PackageDraft {
   description: string;
   price: string;
   items: { serviceId: string; sessions: string }[];
+  kind?: 'sessions' | 'time';
+  validDays?: string;
 }
 
 export function packageDraft(pkg?: ServicePackageDto): PackageDraft {
@@ -112,18 +114,24 @@ export function packageDraft(pkg?: ServicePackageDto): PackageDraft {
           sessions: item.sessionsIncluded === null ? '' : String(item.sessionsIncluded),
         }))
       : [{ serviceId: '', sessions: '1' }],
+    kind: pkg?.kind ?? 'sessions',
+    validDays: pkg?.validDays == null ? '' : String(pkg.validDays),
   };
 }
 
 export function createBody(draft: PackageDraft) {
+  const time = draft.kind === 'time';
+  const validDays = draft.validDays?.trim() ? Number(draft.validDays) : null;
   return {
     name: draft.name.trim(),
     description: draft.description.trim() || null,
     referencePriceVnd: draft.price.trim() === '' ? null : Number(draft.price),
     items: draft.items.map((item) => ({
       serviceId: item.serviceId,
-      sessionsIncluded: Number(item.sessions),
+      sessionsIncluded: time ? null : Number(item.sessions),
     })),
+    ...(time ? { kind: 'time' as const } : {}),
+    ...(time || validDays !== null ? { validDays } : {}),
   };
 }
 
@@ -146,6 +154,7 @@ export function updateBody(
   if (body.referencePriceVnd !== pkg.referencePriceVnd)
     changes.referencePriceVnd = body.referencePriceVnd;
   if (itemsChanged(body, pkg)) changes.items = body.items;
+  if ((body.validDays ?? null) !== pkg.validDays) changes.validDays = body.validDays ?? null;
   return Object.keys(changes).length ? { version: pkg.version, ...changes } : null;
 }
 

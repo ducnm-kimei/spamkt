@@ -8,6 +8,7 @@ import {
   type CustomerDebtReportQuery,
   customerDebtReportSchema,
   debtReportBranchFilter,
+  localDayUtcRange,
   REVENUE_REPORT_DEFAULT_DAYS,
   REVENUE_REPORT_MAX_DAYS,
   REVENUE_REPORT_TIME_ZONE as TZ,
@@ -110,7 +111,14 @@ export class BillingReportService {
       if (query.cursor !== undefined && after === undefined) {
         throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
       }
-      const page = await debtorsPage(tx, customerAccess, { after, limit: query.limit });
+      let asOfEndMs: number | undefined; // undefined: now (no asOf, today or a later day)
+      if (query.asOf !== undefined) {
+        const { rows } = await tx.execute<{ today: string }>(
+          sql`SELECT ((clock_timestamp() AT TIME ZONE ${TZ})::date)::text AS "today"`,
+        );
+        if (query.asOf < rows[0]!.today) asOfEndMs = localDayUtcRange(query.asOf)[1];
+      }
+      const page = await debtorsPage(tx, customerAccess, { after, limit: query.limit, asOfEndMs });
       const names = await debtorNames(
         tx,
         page.items.map((item) => item.customerId),

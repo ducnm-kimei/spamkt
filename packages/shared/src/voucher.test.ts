@@ -7,6 +7,8 @@ import {
   VOUCHER_VALID_DAYS_MAX,
   voucherCreateSchema,
   voucherListSchema,
+  voucherOptionListSchema,
+  voucherOptionSchema,
   voucherSchema,
   voucherUpdateSchema,
   voucherWarnings,
@@ -147,5 +149,34 @@ describe('voucherSchema and voucherListSchema', () => {
     expect(voucherSchema.safeParse(row({ extra: 1 })).success).toBe(false);
     expect(voucherSchema.safeParse(row({ warnings: ['OTHER'] })).success).toBe(false);
     expect(voucherListSchema.parse({ items: [row()] }).items).toHaveLength(1);
+  });
+});
+
+describe('voucherOptionSchema (S32-06, the seller read)', () => {
+  const option = (over: Record<string, unknown> = {}) => ({
+    id,
+    name: 'Voucher 1 trieu',
+    faceValueVnd: 1_000_000,
+    salePriceVnd: 900_000,
+    validDays: null,
+    ...over,
+  });
+
+  it('parses the five fields, with or without a validity', () => {
+    expect(voucherOptionSchema.parse(option())).toEqual(option());
+    expect(voucherOptionSchema.parse(option({ validDays: 30 })).validDays).toBe(30);
+    expect(voucherOptionListSchema.parse({ items: [option()] }).items).toHaveLength(1);
+  });
+
+  it.each([
+    { version: 1 },
+    { status: 'active' },
+    { sortOrder: 0 },
+    { faceValueVnd: 0 },
+    { salePriceVnd: 0 },
+    { validDays: 0 },
+    { id: 'nope' },
+  ])('rejects %o', (over) => {
+    expect(voucherOptionSchema.safeParse(option(over)).success).toBe(false);
   });
 });

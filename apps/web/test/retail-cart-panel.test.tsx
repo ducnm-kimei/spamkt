@@ -11,6 +11,7 @@ import type { Warehouse } from '../lib/inventory/warehouses';
 import {
   EMPTY_CART,
   addProduct,
+  addVoucher,
   addService,
   setPriceText,
   setQuantity,
@@ -414,5 +415,25 @@ describe('CheckoutBar', () => {
       fireEvent.click(button);
     }
     expect(props.onSubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe('CartPanel voucher line', () => {
+  it('shows the terms and the price read-only, without quantity, and can be removed', () => {
+    const cart = addVoucher(EMPTY_CART, {
+      id: S1,
+      name: 'Voucher 1 triệu',
+      faceValueVnd: 1_000_000,
+      salePriceVnd: 800_000,
+      validDays: 90,
+    }).cart;
+    const { onChange, onAnnounce } = renderCartPanel(cart);
+    expect(screen.getByText('Mệnh giá 1.000.000đ · Hạn 90 ngày kể từ lúc mua')).toBeTruthy();
+    expect(screen.getAllByText('800.000đ').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa Voucher 1 triệu' }));
+    expect(onChange).toHaveBeenCalledWith([]);
+    expect(onAnnounce).toHaveBeenCalledWith('Đã xóa Voucher 1 triệu');
   });
 });

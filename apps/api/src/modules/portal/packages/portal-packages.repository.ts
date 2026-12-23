@@ -5,6 +5,8 @@
 import {
   maskPhonesInText,
   type CustomerPackageStatus,
+  daysUntilExpiry,
+  isExpiringSoon,
   type PackageKind,
   type PortalPackage,
   type PortalPackageSession,
@@ -16,7 +18,10 @@ import type { Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { isUuid } from '../../booking/booking-access.js';
 import { customerLineage } from '../../customer/customer-merge.repository.js';
-import { usedSessionsSql } from '../../customer/packages/customer-package-ledger.repository.js';
+import {
+  expiredSessionsSql,
+  usedSessionsSql,
+} from '../../customer/packages/customer-package-ledger.repository.js';
 
 const CURSOR_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 const tenant = sql`current_setting('app.tenant_id')::uuid`;
@@ -70,7 +75,13 @@ type PackageRow = {
   vnToday: string;
   cursorAt: string;
   nextSessionAt: string | Date | null;
-  items: { id: string; serviceName: string; sessionsIncluded: number | null; used: number }[];
+  items: {
+    id: string;
+    serviceName: string;
+    sessionsIncluded: number | null;
+    used: number;
+    expired: number;
+  }[];
 };
 
 async function selectPackages(
@@ -85,7 +96,8 @@ async function selectPackages(
         ${vnToday}::text AS "vnToday", ${isoMicros(sql`p.created_at`)} AS "cursorAt",
         (SELECT coalesce(json_agg(json_build_object('id', i.id, 'serviceName', s.name,
             'sessionsIncluded', i.sessions_included,
-            'used', ${usedSessionsSql(sql`i.id`)}) ORDER BY i.created_at, i.id), '[]'::json)
+            'used', ${usedSessionsSql(sql`i.id`)},
+            'expired', ${expiredSessionsSql(sql`i.id`)}) ORDER BY i.created_at, i.id), '[]'::json)
           FROM customer_package_items i
           JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
           WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id) AS items,
@@ -111,6 +123,14 @@ async function selectPackages(
       title: maskPhonesInText(row.title),
       displayStatus: summary.displayStatus as PortalPackage['displayStatus'],
       expiresOn: row.expiresOn,
+      daysLeft:
+        row.expiresOn !== null &&
+        isExpiringSoon(
+          { expiresOn: row.expiresOn, displayStatus: summary.displayStatus },
+          row.vnToday,
+        )
+          ? daysUntilExpiry(row.expiresOn, row.vnToday)
+          : null,
       branchName: row.branchName === null ? null : maskPhonesInText(row.branchName),
       totalSessions: summary.totalSessions,
       usedSessions: summary.usedSessions,
@@ -121,7 +141,8 @@ async function selectPackages(
         serviceName: maskPhonesInText(item.serviceName),
         sessionsIncluded: item.sessionsIncluded,
         used: item.used,
-        remaining: item.sessionsIncluded === null ? null : item.sessionsIncluded - item.used,
+        remaining:
+          item.sessionsIncluded === null ? null : item.sessionsIncluded - item.used - item.expired,
       })),
       cursorAt: row.cursorAt,
     };
@@ -211,8 +232,8 @@ export async function upcomingFor(
   }));
 }
 
-/** Done sessions of one (already scope-checked) package, newest first; reversed uses and the
- * reversals themselves are left out. */
+/** Done sessions of one (already scope-checked) package, newest first; reversed uses, the
+ * reversals themselves and expiry rows are left out. */
 export async function listSessions(
   tx: Tx,
   packageId: string,
@@ -235,7 +256,7 @@ export async function listSessions(
       JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
       LEFT JOIN appointments a ON a.tenant_id = u.tenant_id AND a.id = u.appointment_id
       WHERE u.tenant_id = ${tenant} AND u.package_id = ${packageId}::uuid
-        AND u.kind <> 'manual_reversal'
+        AND u.kind IN ('auto', 'manual_use')
         AND NOT EXISTS (SELECT 1 FROM customer_package_usages r
           WHERE r.tenant_id = u.tenant_id AND r.reverses_usage_id = u.id)
         ${after ? sql`AND (${at}, u.id) < (${after.at}::timestamptz, ${after.id}::uuid)` : sql``}

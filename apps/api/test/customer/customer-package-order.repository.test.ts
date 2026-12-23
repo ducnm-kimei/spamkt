@@ -99,6 +99,12 @@ async function seedPackage(
     if (opts.status === 'cancelled')
       await tx.execute(sql`UPDATE customer_packages SET status = 'cancelled', cancel_reason = 'x'
         WHERE id = ${id}`);
+    if (opts.status === 'expired') {
+      await tx.execute(
+        sql`UPDATE customer_packages SET expires_on = '2020-01-01' WHERE id = ${id}`,
+      );
+      await tx.execute(sql`UPDATE customer_packages SET status = 'expired' WHERE id = ${id}`);
+    }
   });
   return id;
 }
@@ -157,15 +163,18 @@ describe('insertOrder package lines (S20-03a)', () => {
     expect(await sell(w, w.kept, [pkgItem(id)])).toMatchObject({ ok: true, customerId: w.kept });
   });
 
-  it('refuses a cancelled package as PACKAGE_UNAVAILABLE', async () => {
-    const w = await world();
-    const id = await seedPackage(w.tenantId, w.customer, w.userId, { status: 'cancelled' });
-    expect(await sell(w, w.customer, [pkgItem(id)])).toEqual({
-      ok: false,
-      code: 'PACKAGE_UNAVAILABLE',
-    });
-    expect(await counts(w)).toEqual({ orders: 0, items: 0 });
-  });
+  it.each(['cancelled', 'expired'])(
+    'refuses a %s package as PACKAGE_UNAVAILABLE',
+    async (status) => {
+      const w = await world();
+      const id = await seedPackage(w.tenantId, w.customer, w.userId, { status });
+      expect(await sell(w, w.customer, [pkgItem(id)])).toEqual({
+        ok: false,
+        code: 'PACKAGE_UNAVAILABLE',
+      });
+      expect(await counts(w)).toEqual({ orders: 0, items: 0 });
+    },
+  );
 
   it('refuses a repeated id and a package already on an active order', async () => {
     const w = await world();

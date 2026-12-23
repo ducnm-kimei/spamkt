@@ -1467,7 +1467,16 @@ describe('balance and payments over grants (S32-02c)', () => {
       cashCreditVnd: 0,
       grantCreditVnd: 0,
       grantAppliedVnd: 5_000_000,
-      grants: [{ id: grantId, amountVnd: 5_000_000, remainingVnd: 0, expiresOn: null, open: true }],
+      grants: [
+        {
+          id: grantId,
+          amountVnd: 5_000_000,
+          remainingVnd: 0,
+          expiresOn: null,
+          open: true,
+          voucherName: null,
+        },
+      ],
     });
     const cancelled = await bal.inTenant(bw, (tx) =>
       cancelOrder(tx, bw.access, { customerId: bw.kept, orderId, reason: 'Khach doi y' }),

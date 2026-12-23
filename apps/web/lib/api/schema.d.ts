@@ -2287,7 +2287,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description Gives back the session of one use with a reversal row and a reason; a reversal itself cannot be reversed; allowed on an expired or completed package. */
+    /** @description Gives back the session of one use with a reversal row and a reason; a reversal itself cannot be reversed; allowed on a completed package and on an overdue one not yet closed, 409 PACKAGE_NOT_ACTIVE once the status is expired or cancelled. */
     post: operations['reverseCustomerPackageUsage'];
     delete?: never;
     options?: never;
@@ -4618,7 +4618,7 @@ export interface paths {
     };
     /**
      * Customers with a positive current balance, largest debt first.
-     * @description Current debt: active orders minus net payments, no date range. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.
+     * @description Active orders minus net payments minus grant balance spent on them. asOf: end of that Vietnam day; default, today or later means now. Branch membership is always current. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.
      */
     get: operations['getCustomerDebtReport'];
     put?: never;
@@ -5285,6 +5285,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/voucher-options': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Active vouchers to sell, in catalogue order. */
+    get: operations['listVoucherOptions'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/vouchers': {
     parameters: {
       query?: never;
@@ -5696,6 +5713,8 @@ export interface components {
       open: boolean;
       /** @description Still spendable; 0 once the grant is closed or past its last day. */
       remainingVnd: number;
+      /** @description Name of the voucher as sold (phone numbers masked); null for a grant from another source. */
+      voucherName: string | null;
     };
     BookingLinkBranchDto: {
       /** Format: uuid */
@@ -6088,10 +6107,16 @@ export interface components {
         | 'campaign_ended'
         | 'campaign_cancelled'
         | 'steps_changed'
+        | 'package_changed'
         | null;
       /** @enum {string} */
       triggerType:
-        'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
+        | 'appointment_completed'
+        | 'birthday'
+        | 'new_customer'
+        | 'segment_entry'
+        | 'reactivation'
+        | 'package_expiring';
     };
     CampaignHistoryDto: {
       /** Format: uuid */
@@ -6272,6 +6297,11 @@ export interface components {
       to: string;
     };
     CampaignTriggerInputDto: {
+      /**
+       * @description package_expiring only.
+       * @enum {integer}
+       */
+      daysBefore?: 7 | 1;
       /** @description appointment_completed 60-43200, new_customer 60-10080. */
       delayMinutes?: number;
       /** @description reactivation only; 60 when omitted. */
@@ -6280,7 +6310,12 @@ export interface components {
       serviceIds?: string[] | null;
       /** @enum {string} */
       type:
-        'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
+        | 'appointment_completed'
+        | 'birthday'
+        | 'new_customer'
+        | 'segment_entry'
+        | 'reactivation'
+        | 'package_expiring';
     };
     CancelAppointmentDto: {
       note?: string;
@@ -7651,7 +7686,7 @@ export interface components {
       referencePriceVnd: number | null;
       remainingSessions: number | null;
       /** @enum {string} */
-      status: 'active' | 'completed' | 'cancelled';
+      status: 'active' | 'completed' | 'cancelled' | 'expired';
       /** @description Raw title stored; phones masked in the answer. */
       title: string;
       totalSessions: number | null;
@@ -7722,7 +7757,7 @@ export interface components {
       /** Format: uuid */
       itemId: string;
       /** @enum {string} */
-      kind: 'auto' | 'manual_use' | 'manual_reversal';
+      kind: 'auto' | 'manual_use' | 'manual_reversal' | 'expiry';
       /** @description Raw reason stored; phones masked in the answer. */
       reason: string | null;
       /** @description A reversal row gives this session back. */
@@ -7730,6 +7765,8 @@ export interface components {
       /** Format: uuid */
       reversesUsageId: string | null;
       serviceName: string;
+      /** @description Sessions forfeited by an 'expiry' row; null on every other kind. */
+      sessions: number | null;
     };
     CustomerPackageUsageListDto: {
       items: components['schemas']['CustomerPackageUsageDto'][];
@@ -8454,6 +8491,7 @@ export interface components {
         | 'customer.package'
         | 'customer.order'
         | 'customer.payment'
+        | 'customer.refund'
         | 'conversation.delete'
         | 'appointment.approve'
         | 'appointment.create'
@@ -9239,6 +9277,7 @@ export interface components {
         | 'customer.package'
         | 'customer.order'
         | 'customer.payment'
+        | 'customer.refund'
         | 'conversation.delete'
         | 'appointment.approve'
         | 'appointment.create'
@@ -16053,7 +16092,8 @@ export interface operations {
           | 'rebooked'
           | 'campaign_ended'
           | 'campaign_cancelled'
-          | 'steps_changed';
+          | 'steps_changed'
+          | 'package_changed';
         status?: 'active' | 'completed' | 'stopped';
         currentStep?: number;
       };
@@ -22702,7 +22742,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED); voiding a voucher grant also needs customer.refund (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -22720,7 +22760,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_NOT_EDITABLE: the order is already cancelled. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. */
+      /** @description ORDER_NOT_EDITABLE: the order is already cancelled. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -23762,7 +23802,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing customer.payment or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.payment at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing customer.payment or customer.view (PERMISSION_DENIED); voiding a voucher grant also needs customer.refund (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.payment at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -23780,7 +23820,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent) */
+      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent). VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -35721,6 +35761,7 @@ export interface operations {
           'application/json': {
             items: {
               branchName: string | null;
+              daysLeft: number | null;
               /** @enum {string} */
               displayStatus: 'active' | 'near_empty' | 'expired' | 'completed';
               /** Format: date */
@@ -35809,6 +35850,7 @@ export interface operations {
         content: {
           'application/json': {
             branchName: string | null;
+            daysLeft: number | null;
             /** @enum {string} */
             displayStatus: 'active' | 'near_empty' | 'expired' | 'completed';
             /** Format: date */
@@ -36377,7 +36419,7 @@ export interface operations {
               packageId: string | null;
               priceVnd: number | null;
               /** @enum {string} */
-              status: 'active' | 'cancelled' | 'completed';
+              status: 'active' | 'cancelled' | 'completed' | 'expired';
             }[];
             nextCursor: string | null;
             totalSpentVnd: number;
@@ -38680,6 +38722,7 @@ export interface operations {
       query?: {
         /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
         branchIds?: string;
+        asOf?: string;
         /** @description Page size (default 30). */
         limit?: number;
         cursor?: string;
@@ -38698,7 +38741,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerDebtReportDto'];
         };
       };
-      /** @description Unknown key, malformed cursor or limit (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      /** @description Unknown key, malformed cursor, limit or asOf (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
       400: {
         headers: {
           [name: string]: unknown;
@@ -43377,6 +43420,74 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listVoucherOptions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              faceValueVnd: number;
+              /** Format: uuid */
+              id: string;
+              name: string;
+              salePriceVnd: number;
+              validDays: number | null;
+            }[];
+          };
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.order (PERMISSION_DENIED). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

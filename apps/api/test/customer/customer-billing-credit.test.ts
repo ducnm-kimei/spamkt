@@ -351,6 +351,7 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
           remainingVnd: 7_000_000,
           expiresOn: null,
           open: true,
+          voucherName: null,
         },
       ],
     });
@@ -475,6 +476,7 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
           remainingVnd: 6_000_000,
           expiresOn: openExpiry,
           open: true,
+          voucherName: null,
         },
       ],
     });
@@ -616,6 +618,7 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
       'id',
       'open',
       'remainingVnd',
+      'voucherName',
     ]);
     expect(body.grants[0]).toEqual({
       id: grantId,
@@ -623,6 +626,7 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
       remainingVnd: 7_000_000,
       expiresOn: null,
       open: true,
+      voucherName: null,
     });
     for (const leaked of ['raw test grant', 'reason', 'actor', 'orderItem', w.actors.owner.userId])
       expect(reply.text, leaked).not.toContain(leaked);

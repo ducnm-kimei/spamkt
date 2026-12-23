@@ -93,6 +93,7 @@ import {
 import {
   appointmentCompletedSubscription,
   customerCreatedSubscription,
+  packageExpiringSubscription,
 } from '../../modules/campaign/campaign-trigger.consumer.js';
 import { messageReceivedReplySubscription } from '../../modules/campaign/campaign-reply.consumer.js';
 import { campaignBookingProgressSubscriptions } from '../../modules/campaign/campaign-report-progress.consumer.js';
@@ -104,9 +105,11 @@ import {
   CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
   customerPackageAutoUseSubscription,
 } from '../../modules/customer/packages/customer-package-auto-use.js';
+import { CUSTOMER_PACKAGE_EXPIRY_HANDLERS } from '../../modules/customer/packages/customer-package-expiry.job.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
 import { APPOINTMENT_PAST_DUE_HANDLERS } from '../../modules/booking/appointment-past-due.job.js';
+import { CUSTOMER_BALANCE_EXPIRY_HANDLERS } from '../../modules/customer/billing/customer-balance-expiry.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
 import { LOGGER, loggerModule, NestLogger } from '../logger/http-logging.js';
 import { type EventSubscription, EventSubscriber } from '../outbox/subscriber.js';
@@ -147,8 +150,10 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
       ...APPOINTMENT_PAST_DUE_HANDLERS,
       ...INVENTORY_RECONCILE_HANDLERS,
       ...CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
+      ...CUSTOMER_PACKAGE_EXPIRY_HANDLERS,
       ...INVENTORY_ALERT_HANDLERS,
       ...CODE_SCRUB_HANDLERS,
+      ...CUSTOMER_BALANCE_EXPIRY_HANDLERS,
     },
     concurrency: 1,
   },
@@ -210,6 +215,7 @@ export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
   withCampaignTenantStop(tenantSuspendedSubscription) as EventSubscription,
   channelDownSubscription as EventSubscription,
   customerCreatedSubscription as EventSubscription,
+  packageExpiringSubscription as EventSubscription,
   messageReceivedReplySubscription as EventSubscription,
   ...campaignBookingProgressSubscriptions.map((s) => {
     if (s.type !== appointmentCompletedSubscription.type) return s as EventSubscription;

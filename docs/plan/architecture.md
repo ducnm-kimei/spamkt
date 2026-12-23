@@ -83,6 +83,8 @@ Nhân viên tạo `booking_links` (token ngẫu nhiên, gắn khách + cơ sở,
 
 Tự đóng lịch quá ngày (S28-06, Q-97): tiến trình `api` có bộ lập lịch, mỗi 60 giây đưa job `booking.appointment_past_due` của từng tenant vào hàng đợi `maintenance` (mã job theo tenant + khung 15 phút nên không trùng; `spa_platform` chỉ đọc id tenant). Worker đóng theo lô các lịch đã qua ngày hẹn (giờ Việt Nam) với actor `system`, không gửi tin cho khách.
 
+Đóng số dư cấp quá hạn (S32-07): tiến trình `api` có bộ lập lịch, mỗi 60 giây và từ 00:05 giờ Việt Nam đưa job `customer_balance.expire` của từng tenant vào hàng đợi `maintenance` (mã job theo tenant + ngày nên không trùng; `spa_platform` chỉ đọc id tenant). Worker ghi `grant_close`/`expired` cho phần còn lại của từng khoản cấp quá hạn, mỗi khoản một transaction kèm audit, actor `system`; tenant tạm ngưng và cơ sở lưu trữ vẫn đóng vì đây chỉ là ghi sổ. Số dư đã đúng khi job chưa chạy.
+
 ## 3. Cấu trúc thư mục
 
 ```
@@ -178,4 +180,5 @@ Quyết định phạm vi: [`decisions/2026-12-05-customer-app.md`](decisions/20
 - **Luồng đăng nhập:** khách nhập SĐT → (nếu khớp khách có hội thoại Zalo) tin hệ thống chứa link một lần vào hàng đợi `send-<tài khoản Zalo>` ưu tiên thấp hơn chat tay → khách bấm link → phiên 90 ngày (cookie `spa_portal`, `Path=/api/portal`). Phản hồi không lộ SĐT có trong CRM.
 - **Tin app:** khách gửi → ghi `messages` + outbox `message.received` cùng transaction → hộp chat nhân viên như Zalo; nhân viên trả lời → hàng đợi `send-<tài khoản app>` → `AppChannel` → push khách.
 - **Sự kiện:** `appointment.completed` thêm handler trừ buổi gói liệu trình (ghép cùng handler campaign và kho); thông báo lịch cho khách qua Web Push khách (bảng đăng ký riêng).
+- **Hết hạn gói (S31-04):** từ 00:05 giờ Việt Nam, `api` enqueue mỗi tenant một job `customer_package.expire` mỗi ngày (hàng đợi `maintenance`, idempotent; trễ thì tự bù). Job trừ bù các lịch đã hoàn thành trong hạn rồi mới đóng gói quá hạn; cùng transaction với sổ ghi audit `customer.package_expired` và outbox `package.expired` v1 `{packageId, customerId}`. Cùng job này, **trước** phần đóng gói, ghi outbox `package.expiring` v1 `{packageId, customerId, daysBefore: 7|1, expiresOn}` cho gói `active` (S31-06): cửa sổ còn 6–7 ngày và 0–1 ngày trước ngày cuối dùng được (ngày giờ Việt Nam), mỗi gói mỗi mốc đúng một lần nhờ cột đánh dấu `expiring_7_at`/`expiring_1_at`, đặt cột và ghi sự kiện trong cùng transaction; payload chỉ có id, số và ngày. Consumer của `package.expiring` ghi danh chủ gói vào campaign `event` trigger `package_expiring` đang chạy; `campaign.tick` quét mốc trong 24 giờ qua để bù sự kiện bị lỡ; gửi qua đúng đường recipient → vòng nạp → hàng đợi theo tài khoản, không có đường gửi mới (`erd.md` quyết định 100).
 - **Hai service worker cùng nguồn gốc:** nhân viên phạm vi `/` bỏ qua `/khach*`; khách phạm vi `/khach/`, không cache API/dữ liệu da.

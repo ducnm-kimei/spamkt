@@ -792,6 +792,7 @@ describe('enrollment query and public DTO', () => {
     'campaign_ended',
     'campaign_cancelled',
     'steps_changed',
+    'package_changed',
   ];
 
   it('defaults to 30 and accepts only public statuses, steps and closed stop reasons', () => {
@@ -905,5 +906,43 @@ describe('continuous create account set', () => {
       contract('campaignContinuousPatchSchema').safeParse({ version: 1, channelAccountIds: [ID] })
         .success,
     ).toBe(false);
+  });
+});
+
+describe('package_expiring trigger (S31-06)', () => {
+  const reminder = (patch: Record<string, unknown> = {}) => ({
+    kind: 'event',
+    trigger: { type: 'package_expiring', daysBefore: 7 },
+    steps: [{ delayDays: 0, template: 'Chào {ten_khach}' }],
+    endsAt: '2026-12-31T16:59:59.000Z',
+    ...patch,
+  });
+  const parse = (value: unknown) => shared.campaignContinuousConfigSchema.safeParse(value).success;
+
+  it.each([7, 1])('accepts an event campaign %i days before', (daysBefore) => {
+    expect(parse(reminder({ trigger: { type: 'package_expiring', daysBefore } }))).toBe(true);
+  });
+
+  it.each([
+    ['another mark', { trigger: { type: 'package_expiring', daysBefore: 3 } }],
+    ['no mark', { trigger: { type: 'package_expiring' } }],
+    ['an extra key', { trigger: { type: 'package_expiring', daysBefore: 7, delayMinutes: 60 } }],
+    [
+      'drip',
+      {
+        kind: 'drip',
+        steps: [
+          { delayDays: 0, template: 'Chào {ten_khach}' },
+          { delayDays: 1, template: 'Chào {ten_khach}' },
+        ],
+      },
+    ],
+    ['a delayed step', { steps: [{ delayDays: 1, template: 'Chào {ten_khach}' }] }],
+  ])('rejects %s', (_name, patch) => {
+    expect(parse(reminder(patch))).toBe(false);
+  });
+
+  it('is an available producer', () => {
+    expect(shared.isCampaignTriggerAvailable('package_expiring')).toBe(true);
   });
 });

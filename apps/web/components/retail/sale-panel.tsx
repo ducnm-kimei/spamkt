@@ -19,8 +19,11 @@ import {
   addPackage,
   addProduct,
   addService,
+  addVoucher,
   cartTotal,
   hasPackage,
+  hasVoucher,
+  refreshVouchers,
   toOrderItems,
   toPackageSaleBody,
   type Cart,
@@ -31,6 +34,7 @@ import { useRetailCatalog } from '@/lib/retail/queries';
 import { saleBlockReason } from '@/lib/retail/sale-view';
 import type { ShortageHint } from '@/lib/retail/stock';
 import { cn } from '@/lib/utils';
+import { useVoucherOptions } from '@/lib/vouchers/queries';
 import { CartPanel, lockedKeysOf } from './cart-panel';
 import { CheckoutBar, type PaymentMethod } from './checkout-bar';
 import { CustomPackageForm, EMPTY_CUSTOM_DRAFT } from './custom-package-form';
@@ -39,7 +43,9 @@ import { PackageBrowser } from './package-list';
 import { ProductBrowser } from './product-grid';
 import { Receipt } from './receipt';
 import { ServiceBrowser } from './service-list';
+import { VoucherBrowser } from './voucher-list';
 
+type CatalogTab = 'products' | 'services' | 'packages' | 'vouchers';
 type SellableOf = (productId: string) => number | null;
 const NO_STOCK: SellableOf = () => null;
 const NO_SHORTAGES: readonly ShortageHint[] = [];
@@ -123,14 +129,13 @@ function SaleBody({
   const productPanelId = useId();
   const servicePanelId = useId();
   const packagePanelId = useId();
+  const voucherPanelId = useId();
   const customerRef = useRef<HTMLInputElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const cartToggleRef = useRef<HTMLButtonElement | null>(null);
   const [customer, setCustomer] = useState<PickedCustomer | null>(null);
   const [cart, setCart] = useState<Cart>(EMPTY_CART);
-  const [tab, setTab] = useState<'products' | 'services' | 'packages'>(
-    productsEnabled ? 'products' : 'services',
-  );
+  const [tab, setTab] = useState<CatalogTab>(productsEnabled ? 'products' : 'services');
   // Kept here: the package tab unmounts when the cashier switches tabs.
   const [customDraft, setCustomDraft] = useState(EMPTY_CUSTOM_DRAFT);
   const [method, setMethod] = useState<PaymentMethod>('cash');
@@ -148,9 +153,27 @@ function SaleBody({
   const canPay = can(me, 'customer.payment');
   const canPackage = can(me, 'customer.package') && can(me, 'customer.order');
   const canManageTransfer = manageCoversBranch(me, branchId);
-  let activeTab: 'products' | 'services' | 'packages' = 'services';
+  const canVoucher = can(me, 'customer.order');
+  let activeTab: CatalogTab = 'services';
   if (tab === 'packages' && canPackage) activeTab = 'packages';
+  else if (tab === 'vouchers' && canVoucher) activeTab = 'vouchers';
   else if (tab === 'products' && productsEnabled) activeTab = 'products';
+
+  const { refetch: refetchVouchers } = useVoucherOptions(
+    canVoucher && (activeTab === 'vouchers' || hasVoucher(cart)),
+  );
+  // The catalogue moved under the cart: take its current values and keep the error on screen
+  // (setCart, not changeCart). A failed refetch keeps the cart as it is.
+  const vouchersStale =
+    state.phase === 'orderFailed' &&
+    (state.errorKey === 'voucherPriceChanged' || state.errorKey === 'voucherUnavailable');
+  useEffect(() => {
+    if (!vouchersStale) return;
+    void refetchVouchers().then(({ data, isError }) => {
+      if (isError || !data) return;
+      setCart((current) => refreshVouchers(current, data));
+    });
+  }, [vouchersStale, refetchVouchers]);
 
   const clearError = useCallback(() => {
     clearOrderError();
@@ -265,6 +288,9 @@ function SaleBody({
     ...(canPackage
       ? [{ value: 'packages', label: t('catalog.packages'), panelId: packagePanelId }]
       : []),
+    ...(canVoucher
+      ? [{ value: 'vouchers', label: t('catalog.vouchers'), panelId: voucherPanelId }]
+      : []),
   ];
 
   return (
@@ -295,8 +321,9 @@ function SaleBody({
             items={tabItems}
             value={activeTab}
             onChange={(value) => {
-              if (value === 'products' || value === 'packages') setTab(value);
-              else setTab('services');
+              if (value === 'products' || value === 'packages' || value === 'vouchers') {
+                setTab(value);
+              } else setTab('services');
             }}
           />
           {activeTab === 'products' ? (
@@ -307,6 +334,10 @@ function SaleBody({
                 onAdd={(product) => {
                   if (hasPackage(cart)) {
                     setAnnounce(t('announce.packageOnly'));
+                    return;
+                  }
+                  if (hasVoucher(cart)) {
+                    setAnnounce(t('announce.voucherOnly'));
                     return;
                   }
                   changeCart(addProduct(cart, product));
@@ -322,6 +353,10 @@ function SaleBody({
                 onAdd={(service) => {
                   if (hasPackage(cart)) {
                     setAnnounce(t('announce.packageOnly'));
+                    return;
+                  }
+                  if (hasVoucher(cart)) {
+                    setAnnounce(t('announce.voucherOnly'));
                     return;
                   }
                   const result = addService(cart, service);
@@ -345,6 +380,10 @@ function SaleBody({
                     onDraft={setCustomDraft}
                     inCart={customLine}
                     onSubmit={(payload) => {
+                      if (hasVoucher(cart)) {
+                        setAnnounce(t('announce.voucherOnly'));
+                        return;
+                      }
                       const result = addCustomPackage(cart, payload);
                       if (result.blocked) {
                         setAnnounce(t('announce.itemsBlockPackage'));
@@ -356,6 +395,10 @@ function SaleBody({
                   />
                 }
                 onAdd={(template) => {
+                  if (hasVoucher(cart)) {
+                    setAnnounce(t('announce.voucherOnly'));
+                    return;
+                  }
                   const result = addPackage(cart, template);
                   if (result.blocked) {
                     setAnnounce(t('announce.itemsBlockPackage'));
@@ -371,6 +414,26 @@ function SaleBody({
                       name: template.name,
                     }),
                   );
+                }}
+              />
+            </div>
+          ) : null}
+          {activeTab === 'vouchers' ? (
+            <div role="tabpanel" id={voucherPanelId}>
+              <VoucherBrowser
+                inputRef={searchRef}
+                onAdd={(option) => {
+                  const result = addVoucher(cart, option);
+                  if (result.blocked) {
+                    setAnnounce(t('announce.itemsBlockVoucher'));
+                    return;
+                  }
+                  if (!result.added) {
+                    setAnnounce(t('checkout.blocked.tooMany'));
+                    return;
+                  }
+                  changeCart(result.cart);
+                  setAnnounce(t('announce.added', { name: option.name }));
                 }}
               />
             </div>

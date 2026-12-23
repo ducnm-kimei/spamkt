@@ -232,6 +232,7 @@ const bodies: Record<CampaignTriggerType, CampaignTrigger> = {
   new_customer: { type: 'new_customer', delayMinutes: 60 },
   segment_entry: { type: 'segment_entry' },
   reactivation: { type: 'reactivation', inactiveDays: 60 },
+  package_expiring: { type: 'package_expiring', daysBefore: 7 },
 };
 const triggerTypes = Object.keys(bodies) as CampaignTriggerType[];
 
@@ -283,6 +284,15 @@ describe('saved continuous triggers', () => {
     if (minutes === 90) {
       expect(triggerErrors({ ...emptyContinuous('event'), ...restored })).toEqual(['delayInvalid']);
     }
+  });
+
+  it('round-trips a package reminder milestone', () => {
+    const restored = triggerFromSaved({ type: 'package_expiring', daysBefore: 1 });
+    expect(restored).toMatchObject({ triggerType: 'package_expiring', daysBefore: 1 });
+    expect(triggerBody({ ...emptyContinuous('event'), ...restored })).toEqual({
+      type: 'package_expiring',
+      daysBefore: 1,
+    });
   });
 
   it('restores selected services and reactivation days', () => {

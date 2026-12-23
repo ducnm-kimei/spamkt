@@ -41,6 +41,7 @@ const P1 = uid(121);
 const S1 = uid(131);
 const CUSTOMER = uid(141);
 const ORDER_ID = uid(20);
+const V1 = uid(151);
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
 const FULL = [
   'customer.view',
@@ -153,16 +154,48 @@ const order = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+const voucherOption = (salePriceVnd = 800_000) => ({
+  id: V1,
+  name: 'Voucher 1 triệu',
+  faceValueVnd: 1_000_000,
+  salePriceVnd,
+  validDays: 90,
+});
+const voucherOrder = () =>
+  order({
+    totalVnd: 800_000,
+    items: [
+      {
+        id: uid(53),
+        kind: 'voucher',
+        productId: null,
+        productName: null,
+        quantity: 1,
+        unitPriceVnd: 800_000,
+        serviceId: null,
+        serviceName: null,
+        customerPackageId: null,
+        packageTitle: null,
+        voucherId: V1,
+        voucherName: 'Voucher 1 triệu',
+        faceValueVnd: 1_000_000,
+        validDays: 90,
+      },
+    ],
+  });
+
 interface Routes {
   warehouses?: () => Response;
   balance?: string;
   order?: (n: number, call: Call) => Response;
   payment?: (n: number, call: Call) => Response;
+  vouchers?: (n: number) => Response;
 }
 
 function setup(me: Me, routes: Routes = {}, onShowRecent?: () => void) {
   let orders = 0;
   let payments = 0;
+  let voucherReads = 0;
   const calls = mockApi((call) => {
     if (call.method === 'POST' && call.path === `/customers/${CUSTOMER}/orders`) {
       orders += 1;
@@ -181,6 +214,10 @@ function setup(me: Me, routes: Routes = {}, onShowRecent?: () => void) {
     }
     if (call.path === '/services') {
       return json({ items: [{ id: S1, name: 'Peel da', priceVnd: 300_000 }] });
+    }
+    if (call.path === '/voucher-options') {
+      voucherReads += 1;
+      return routes.vouchers?.(voucherReads) ?? json({ items: [voucherOption()] });
     }
     if (call.path === '/customers') return json({ items: [customerItem], nextCursor: null });
     return problem(500, 'UNEXPECTED');
@@ -538,5 +575,123 @@ describe('SalePanel accessibility and privacy', () => {
     await addProduct();
     expect(within(document.body).getByText(/09xx xxx 123/)).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/\d{9,}/);
+  });
+});
+
+const PENDING = 'Số dư voucher chỉ được cộng khi đơn được trả đủ.';
+const optionReads = (calls: Call[]) => calls.filter((call) => call.path === '/voucher-options');
+
+async function addVoucherLine() {
+  fireEvent.click(await screen.findByRole('tab', { name: 'Voucher' }));
+  fireEvent.click(await screen.findByRole('option', { name: /Voucher 1 triệu/ }));
+  await screen.findByRole('button', { name: 'Xóa Voucher 1 triệu' });
+}
+
+describe('SalePanel vouchers', () => {
+  it('has no voucher tab without customer.order', async () => {
+    const calls = setup(meWith(FULL.filter((name) => name !== 'customer.order')));
+    await screen.findByRole('tab', { name: 'Dịch vụ' });
+    expect(screen.queryByRole('tab', { name: 'Voucher' })).toBeNull();
+    expect(optionReads(calls)).toHaveLength(0);
+  });
+
+  it('loads the options only on the tab, then sells and collects', async () => {
+    const calls = setup(meWith(FULL), { order: () => json(voucherOrder(), 201) });
+    await pickCustomer();
+    expect(optionReads(calls)).toHaveLength(0);
+    await addVoucherLine();
+    expect(optionReads(calls)).toHaveLength(1);
+    fireEvent.click(button('Tạo đơn + thu tiền'));
+    await screen.findByText(/Đã thu 800\.000đ/);
+    expect(posts(calls, '/orders')[0]!.body).toEqual({
+      branchId: BRANCH,
+      items: [{ kind: 'voucher', voucherId: V1, unitPriceVnd: 800_000 }],
+    });
+    expect(posts(calls, '/payments')[0]!.body).toEqual({
+      branchId: BRANCH,
+      amountVnd: 800_000,
+      method: 'cash',
+      orderId: ORDER_ID,
+    });
+    expect(screen.queryByText(PENDING)).toBeNull();
+  });
+
+  it('never pays without customer.payment and says the balance is pending', async () => {
+    const calls = setup(meWith(FULL.filter((name) => name !== 'customer.payment')), {
+      order: () => json(voucherOrder(), 201),
+    });
+    await pickCustomer();
+    await addVoucherLine();
+    fireEvent.click(button('Tạo đơn'));
+    await screen.findByText(PENDING);
+    expect(posts(calls, '/payments')).toHaveLength(0);
+  });
+
+  it('keeps the pending note after a failed payment and does not retry on its own', async () => {
+    const calls = setup(meWith(FULL), {
+      order: () => json(voucherOrder(), 201),
+      payment: () => problem(500, 'INTERNAL_ERROR'),
+    });
+    await pickCustomer();
+    await addVoucherLine();
+    fireEvent.click(button('Tạo đơn + thu tiền'));
+    await screen.findByText(/chưa thu được tiền/);
+    expect(screen.getByText(PENDING)).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(posts(calls, '/payments')).toHaveLength(1);
+  });
+
+  it('blocks other items while the cart has a voucher, across tabs', async () => {
+    setup(meWith(FULL));
+    await pickCustomer();
+    await addVoucherLine();
+    fireEvent.click(screen.getByRole('tab', { name: 'Dịch vụ' }));
+    fireEvent.click(await screen.findByRole('option', { name: /Peel da/ }));
+    expect(screen.queryByLabelText('Giá Peel da')).toBeNull();
+    expect(
+      screen.getByText(
+        'Giỏ đang có voucher. Hãy tạo đơn hoặc xóa voucher trước khi thêm món khác.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('blocks a voucher while the cart has another item', async () => {
+    setup(meWith(FULL));
+    await pickCustomer();
+    await addService();
+    fireEvent.click(screen.getByRole('tab', { name: 'Voucher' }));
+    fireEvent.click(await screen.findByRole('option', { name: /Voucher 1 triệu/ }));
+    expect(screen.getByText('Hãy xóa các món trong giỏ trước khi chọn voucher.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Xóa Voucher 1 triệu' })).toBeNull();
+  });
+
+  it('on a 409 price change keeps the error and updates the cart price', async () => {
+    const calls = setup(meWith(FULL), {
+      order: () => problem(409, 'ORDER_VOUCHER_PRICE_CHANGED'),
+      vouchers: (n) => json({ items: [voucherOption(n === 1 ? 800_000 : 850_000)] }),
+    });
+    await pickCustomer();
+    await addVoucherLine();
+    fireEvent.click(button('Tạo đơn'));
+    const message = /Giá voucher vừa thay đổi/;
+    await screen.findByText(message);
+    const cart = document.getElementById(
+      screen.getByRole('button', { name: 'Xem giỏ' }).getAttribute('aria-controls')!,
+    )!;
+    await waitFor(() => expect(within(cart).getAllByText('850.000đ').length).toBeGreaterThan(0));
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(optionReads(calls).length).toBeGreaterThan(1);
+    expect(posts(calls, '/orders')).toHaveLength(1);
+  });
+
+  it('offers a retry when the options cannot be loaded', async () => {
+    const calls = setup(meWith(FULL), {
+      vouchers: (n) =>
+        n === 1 ? problem(500, 'INTERNAL_ERROR') : json({ items: [voucherOption()] }),
+    });
+    fireEvent.click(await screen.findByRole('tab', { name: 'Voucher' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
+    await screen.findByRole('option', { name: /Voucher 1 triệu/ });
+    expect(optionReads(calls)).toHaveLength(2);
   });
 });

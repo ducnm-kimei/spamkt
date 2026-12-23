@@ -3,7 +3,9 @@
 -- customer_package_usages, and the order line FK of migration 0108. Runs as spa_migrator (FORCE RLS
 -- applies: app.tenant_id is set per tenant), always rolled back. S31-03 (migration 0133): package kind and
 -- validity days. spa_migrator cannot SET ROLE, so "spa_app never updates kind or a customer package's
--- valid_days" is asserted by the column privileges below.
+-- valid_days" is asserted by the column privileges below. S31-04 (migration 0134): expiry ledger rows
+-- with the forfeited sessions and the final 'expired' status; days are Asia/Ho_Chi_Minh. S31-06
+-- (migration 0136): the two reminder markers, updatable and never inserted by spa_app.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -22,11 +24,11 @@ BEGIN
 	END IF;
 	FOR r IN SELECT * FROM (VALUES
 		('customer_packages',
-			'id:uuid:t:,tenant_id:uuid:t:,customer_id:uuid:t:,title:text:t:,catalog_package_id:uuid:f:,branch_id:uuid:f:,expires_on:date:f:,reference_price_vnd:bigint:f:,internal_note:text:f:,status:text:t:''active''::text,cancel_reason:text:f:,version:integer:t:1,created_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),kind:text:t:''sessions''::text,valid_days:integer:f:',
+			'id:uuid:t:,tenant_id:uuid:t:,customer_id:uuid:t:,title:text:t:,catalog_package_id:uuid:f:,branch_id:uuid:f:,expires_on:date:f:,reference_price_vnd:bigint:f:,internal_note:text:f:,status:text:t:''active''::text,cancel_reason:text:f:,version:integer:t:1,created_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),kind:text:t:''sessions''::text,valid_days:integer:f:,expiring_7_at:timestamp with time zone:f:,expiring_1_at:timestamp with time zone:f:',
 			'SELECT',
 			'id,tenant_id,customer_id,title,catalog_package_id,branch_id,expires_on,reference_price_vnd,internal_note,created_by,kind,valid_days',
-			'title,branch_id,expires_on,reference_price_vnd,internal_note,status,cancel_reason,version,updated_at',
-			'no_truncate:refuse_truncate'),
+			'title,branch_id,expires_on,reference_price_vnd,internal_note,status,cancel_reason,version,updated_at,expiring_7_at,expiring_1_at',
+			'expired_guard:customer_package_expired_guard,no_truncate:refuse_truncate'),
 		('customer_package_items',
 			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,service_id:uuid:t:,sessions_included:smallint:f:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),price_vnd:bigint:f:',
 			'SELECT,DELETE',
@@ -34,9 +36,9 @@ BEGIN
 			'sessions_included,updated_at',
 			'items_guard:customer_package_items_guard,no_truncate:refuse_truncate'),
 		('customer_package_usages',
-			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,package_item_id:uuid:t:,kind:text:t:,appointment_id:uuid:f:,reverses_usage_id:uuid:f:,reason:text:f:,actor_user_id:uuid:f:,created_at:timestamp with time zone:t:clock_timestamp()',
+			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,package_item_id:uuid:t:,kind:text:t:,appointment_id:uuid:f:,reverses_usage_id:uuid:f:,reason:text:f:,actor_user_id:uuid:f:,created_at:timestamp with time zone:t:clock_timestamp(),sessions:smallint:f:',
 			'SELECT',
-			'id,tenant_id,package_id,package_item_id,kind,appointment_id,reverses_usage_id,reason,actor_user_id',
+			'id,tenant_id,package_id,package_item_id,kind,appointment_id,reverses_usage_id,reason,actor_user_id,sessions',
 			'',
 			'append_only:refuse_update_delete,no_truncate:refuse_truncate,usage_guard:customer_package_usage_guard')
 	) AS v(tbl, cols, tab, ins, upd, triggers) LOOP
@@ -84,7 +86,8 @@ BEGIN
 			RAISE EXCEPTION '% has a PUBLIC ACL', r.tbl;
 		END IF;
 	END LOOP;
-	FOR r IN SELECT * FROM (VALUES ('customer_package_usage_guard'), ('customer_package_items_guard')) AS v(fn) LOOP
+	FOR r IN SELECT * FROM (VALUES ('customer_package_usage_guard'), ('customer_package_items_guard'),
+			('customer_package_expired_guard')) AS v(fn) LOOP
 		IF NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || r.fn || '()')
 				AND NOT p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, public']
 				AND p.proacl IS NOT NULL)
@@ -330,5 +333,134 @@ BEGIN
 		RAISE EXCEPTION 'tenant b reads rows of tenant a';
 	END IF;
 END $rules$;
+
+DO $expiry$
+DECLARE
+	a uuid := current_setting('test.a')::uuid;
+	us uuid := current_setting('test.user_a')::uuid;
+	cu uuid := current_setting('test.customer_a')::uuid;
+	svc uuid := current_setting('test.service_a')::uuid;
+	svc2 uuid := current_setting('test.service2_a')::uuid;
+	appt uuid := current_setting('test.appointment_a')::uuid;
+	-- The same clock and zone as the guards.
+	today date := (clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
+	due uuid := gen_random_uuid();
+	due_item uuid := gen_random_uuid();
+	full_item uuid := gen_random_uuid();
+	timed uuid := gen_random_uuid();
+	timed_item uuid := gen_random_uuid();
+	same_day uuid := gen_random_uuid();
+	same_day_item uuid := gen_random_uuid();
+	later uuid := gen_random_uuid();
+	later_item uuid := gen_random_uuid();
+	undated uuid := gen_random_uuid();
+	undated_item uuid := gen_random_uuid();
+	done uuid := gen_random_uuid();
+	done_item uuid := gen_random_uuid();
+	spare uuid := gen_random_uuid();
+	spare_item uuid := gen_random_uuid();
+	due_use uuid := gen_random_uuid();
+	due_expiry uuid := gen_random_uuid();
+	use_sql text;
+	set_sql text;
+	r record;
+	got text;
+	got_constraint text;
+	n integer;
+BEGIN
+	PERFORM set_config('app.tenant_id', a::text, true);
+	-- id, package_id, item_id, kind, appointment_id, reverses_usage_id, reason, actor, sessions
+	use_sql := format('INSERT INTO customer_package_usages (tenant_id, id, package_id, package_item_id, kind, appointment_id, reverses_usage_id, reason, actor_user_id, sessions)
+		VALUES (%L, %%L, %%L, %%L, %%L, %%L, %%L, %%L, %%L, %%L)', a);
+	-- assignments, package id
+	set_sql := 'UPDATE customer_packages SET %s WHERE id = %L';
+
+	INSERT INTO customer_packages (id, tenant_id, customer_id, title, expires_on, created_by)
+		VALUES (due, a, cu, 'Due', today - 1, us), (same_day, a, cu, 'Same day', today, us),
+			(later, a, cu, 'Later', today + 1, us), (undated, a, cu, 'Undated', NULL, us),
+			(done, a, cu, 'Done', today - 1, us), (spare, a, cu, 'Spare', today - 30, us);
+	INSERT INTO customer_packages (id, tenant_id, customer_id, title, kind, valid_days, expires_on, created_by)
+		VALUES (timed, a, cu, 'Timed due', 'time', 1, today - 1, us);
+	INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
+		VALUES (due_item, a, due, svc, 3), (full_item, a, due, svc2, 1), (timed_item, a, timed, svc, NULL),
+			(same_day_item, a, same_day, svc, 1), (later_item, a, later, svc, 1),
+			(undated_item, a, undated, svc, 1), (done_item, a, done, svc, 1), (spare_item, a, spare, svc, 1);
+	UPDATE customer_packages SET status = 'completed' WHERE id = done;
+	-- due_item: 1 of 3 used; full_item and the time line: used once.
+	EXECUTE format(use_sql, due_use, due, due_item, 'manual_use', NULL, NULL, 'why', us, NULL);
+	EXECUTE format(use_sql, gen_random_uuid(), due, full_item, 'manual_use', NULL, NULL, 'why', us, NULL);
+	EXECUTE format(use_sql, gen_random_uuid(), timed, timed_item, 'manual_use', NULL, NULL, 'why', us, NULL);
+
+	-- Run in order. name, state ('accepted' or SQLSTATE), constraint (NULL: any), statement.
+	FOR r IN SELECT * FROM (VALUES
+		('expiry of more than what is left', '23514', 'customer_package_expiry_sessions', format(use_sql, gen_random_uuid(), due, due_item, 'expiry', NULL, NULL, NULL, NULL, 3)),
+		('expiry of less than what is left', '23514', 'customer_package_expiry_sessions', format(use_sql, gen_random_uuid(), due, due_item, 'expiry', NULL, NULL, NULL, NULL, 1)),
+		('expiry without sessions', '23514', 'customer_package_expiry_sessions', format(use_sql, gen_random_uuid(), due, due_item, 'expiry', NULL, NULL, NULL, NULL, NULL)),
+		('expiry of a used up line with a session', '23514', 'customer_package_expiry_sessions', format(use_sql, gen_random_uuid(), due, full_item, 'expiry', NULL, NULL, NULL, NULL, 1)),
+		('expiry of a time line with a session', '23514', 'customer_package_expiry_sessions', format(use_sql, gen_random_uuid(), timed, timed_item, 'expiry', NULL, NULL, NULL, NULL, 1)),
+		('expiry on the last day', '23514', 'customer_package_not_expired', format(use_sql, gen_random_uuid(), same_day, same_day_item, 'expiry', NULL, NULL, NULL, NULL, 1)),
+		('expiry before the last day', '23514', 'customer_package_not_expired', format(use_sql, gen_random_uuid(), later, later_item, 'expiry', NULL, NULL, NULL, NULL, 1)),
+		('expiry without an expiry date', '23514', 'customer_package_not_expired', format(use_sql, gen_random_uuid(), undated, undated_item, 'expiry', NULL, NULL, NULL, NULL, 1)),
+		('expiry of a completed package', '23514', 'customer_package_not_active', format(use_sql, gen_random_uuid(), done, done_item, 'expiry', NULL, NULL, NULL, NULL, 1)),
+		('manual use with sessions', '23514', 'customer_package_usages_sessions_shape', format(use_sql, gen_random_uuid(), later, later_item, 'manual_use', NULL, NULL, 'why', us, 1)),
+		('auto with sessions', '23514', 'customer_package_usages_sessions_shape', format(use_sql, gen_random_uuid(), later, later_item, 'auto', appt, NULL, NULL, NULL, 1)),
+		('101 forfeited sessions', '23514', 'customer_package_usages_sessions_range', format(use_sql, gen_random_uuid(), later, later_item, 'manual_use', NULL, NULL, 'why', us, 101)),
+		('negative forfeited sessions', '23514', 'customer_package_usages_sessions_range', format(use_sql, gen_random_uuid(), later, later_item, 'manual_use', NULL, NULL, 'why', us, -1)),
+		('expiry with an actor', '23514', 'customer_package_usages_actor_shape', format(use_sql, gen_random_uuid(), due, due_item, 'expiry', NULL, NULL, NULL, us, 2)),
+		('expiry with a reason', '23514', 'customer_package_usages_reason_shape', format(use_sql, gen_random_uuid(), due, due_item, 'expiry', NULL, NULL, 'why', NULL, 2)),
+		('expire on the last day', '23514', 'customer_package_expire_invalid', format(set_sql, 'status = ''expired''', same_day)),
+		('expire before the last day', '23514', 'customer_package_expire_invalid', format(set_sql, 'status = ''expired''', later)),
+		('expire without an expiry date', '23514', 'customer_package_expire_invalid', format(set_sql, 'status = ''expired''', undated)),
+		('expire a completed package', '23514', 'customer_package_expire_invalid', format(set_sql, 'status = ''expired''', done)),
+		('expiry of what is left', 'accepted', NULL, format(use_sql, due_expiry, due, due_item, 'expiry', NULL, NULL, NULL, NULL, 2)),
+		('expiry of a used up line', 'accepted', NULL, format(use_sql, gen_random_uuid(), due, full_item, 'expiry', NULL, NULL, NULL, NULL, 0)),
+		('expiry of a time line', 'accepted', NULL, format(use_sql, gen_random_uuid(), timed, timed_item, 'expiry', NULL, NULL, NULL, NULL, 0)),
+		-- An expiry row is not a use: what is left is still 2, so only the unique index refuses.
+		('second expiry of a line', '23505', 'customer_package_usages_expiry_key', format(use_sql, gen_random_uuid(), due, due_item, 'expiry', NULL, NULL, NULL, NULL, 2)),
+		('reversal of an expiry', '23514', 'customer_package_reversal_of_expiry', format(use_sql, gen_random_uuid(), due, due_item, 'manual_reversal', NULL, due_expiry, 'why', us, NULL)),
+		('update an expiry row', '42501', NULL, format('UPDATE customer_package_usages SET sessions = 1 WHERE id = %L', due_expiry)),
+		('delete an expiry row', '42501', NULL, format('DELETE FROM customer_package_usages WHERE id = %L', due_expiry)),
+		('expire a package past its last day', 'accepted', NULL, format(set_sql, 'status = ''expired''', due)),
+		('expire a time package past its last day', 'accepted', NULL, format(set_sql, 'status = ''expired''', timed)),
+		('reopen an expired package', '23514', 'customer_package_expired_final', format(set_sql, 'status = ''active''', due)),
+		('complete an expired package', '23514', 'customer_package_expired_final', format(set_sql, 'status = ''completed''', due)),
+		('cancel an expired package', '23514', 'customer_package_expired_final', format(set_sql, 'status = ''cancelled'', cancel_reason = ''why''', due)),
+		('extend an expired package', '23514', 'customer_package_expired_final', format(set_sql, format('expires_on = %L', today + 30), due)),
+		('remove the expiry date of an expired package', '23514', 'customer_package_expired_final', format(set_sql, 'expires_on = NULL', due)),
+		('rename an expired package', 'accepted', NULL, format(set_sql, 'title = ''Renamed''', due)),
+		('manual use of an expired package', '23514', 'customer_package_not_active', format(use_sql, gen_random_uuid(), due, due_item, 'manual_use', NULL, NULL, 'why', us, NULL)),
+		('auto use of an expired package', '23514', 'customer_package_not_active', format(use_sql, gen_random_uuid(), due, due_item, 'auto', appt, NULL, NULL, NULL, NULL)),
+		('reversal of a use in an expired package', '23514', 'customer_package_not_active', format(use_sql, gen_random_uuid(), due, due_item, 'manual_reversal', NULL, due_use, 'why', us, NULL)),
+		('reversal of an expiry in an expired package', '23514', 'customer_package_not_active', format(use_sql, gen_random_uuid(), due, due_item, 'manual_reversal', NULL, due_expiry, 'why', us, NULL))
+	) AS v(name, state, con, stmt) LOOP
+		got := 'accepted';
+		got_constraint := NULL;
+		BEGIN
+			EXECUTE r.stmt;
+		EXCEPTION WHEN OTHERS THEN
+			got := SQLSTATE;
+			GET STACKED DIAGNOSTICS got_constraint = CONSTRAINT_NAME;
+		END;
+		IF got <> r.state OR (r.con IS NOT NULL AND got_constraint IS DISTINCT FROM r.con) THEN
+			RAISE EXCEPTION '%: expected % %, got % %', r.name, r.state, r.con, got, got_constraint;
+		END IF;
+	END LOOP;
+
+	-- FORCE RLS: context b neither sees, expires nor writes an expirable package of a.
+	PERFORM set_config('app.tenant_id', current_setting('test.b'), true);
+	IF EXISTS (SELECT FROM customer_packages WHERE tenant_id = a)
+		OR EXISTS (SELECT FROM customer_package_usages WHERE tenant_id = a) THEN
+		RAISE EXCEPTION 'tenant b reads expiry rows of tenant a';
+	END IF;
+	UPDATE customer_packages SET status = 'expired' WHERE id = spare;
+	GET DIAGNOSTICS n = ROW_COUNT;
+	IF n <> 0 THEN RAISE EXCEPTION 'tenant b expired a package of tenant a'; END IF;
+	BEGIN
+		EXECUTE format(use_sql, gen_random_uuid(), spare, spare_item, 'expiry', NULL, NULL, NULL, NULL, 1);
+		RAISE EXCEPTION 'tenant b wrote an expiry row of tenant a';
+	EXCEPTION WHEN insufficient_privilege THEN
+		NULL;
+	END;
+END $expiry$;
 
 ROLLBACK;

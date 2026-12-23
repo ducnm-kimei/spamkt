@@ -84,8 +84,18 @@ export const JOB_CATALOGUE = {
       }),
     },
   },
+  // S31-04: one tenant-scoped daily expiry of overdue customer packages (from 00:05 in Vietnam).
+  'customer_package.expire': {
+    queue: 'maintenance',
+    data: { 1: z.strictObject({ day: z.iso.date() }) },
+  },
   // S8-13d: one tenant-scoped daily inventory alert.
   'inventory.alert': {
+    queue: 'maintenance',
+    data: { 1: z.strictObject({ day: z.iso.date() }) },
+  },
+  // S32-07: one tenant-scoped daily expiry of overdue granted balance (from 00:05 in Vietnam).
+  'customer_balance.expire': {
     queue: 'maintenance',
     data: { 1: z.strictObject({ day: z.iso.date() }) },
   },

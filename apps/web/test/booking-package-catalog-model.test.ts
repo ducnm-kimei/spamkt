@@ -147,3 +147,50 @@ describe('create schema limits', () => {
     expect(parse([row(ids[0]!)], 'a'.repeat(121))).toBe(false);
   });
 });
+
+describe('time packages (S31-05b)', () => {
+  const time: ServicePackageDto = {
+    ...pkg,
+    kind: 'time',
+    validDays: 90,
+    items: pkg.items.map((item) => ({ ...item, sessionsIncluded: null })),
+  };
+
+  it('updateBody is null for an unchanged time package', () => {
+    expect(updateBody(packageDraft(time), time)).toBeNull();
+  });
+
+  it('sends only the changed name or validity', () => {
+    const draft = packageDraft(time);
+    expect(updateBody({ ...draft, name: 'Tên mới' }, time)).toEqual({
+      version: 4,
+      name: 'Tên mới',
+    });
+    expect(updateBody({ ...draft, validDays: '30' }, time)).toEqual({ version: 4, validDays: 30 });
+  });
+
+  const draft = {
+    name: 'Gói',
+    description: '',
+    price: '',
+    items: [{ serviceId: S1, sessions: '3' }],
+  };
+
+  it('creates a time package with unlimited lines', () => {
+    expect(createBody({ ...draft, kind: 'time', validDays: '30' })).toEqual({
+      name: 'Gói',
+      description: null,
+      referencePriceVnd: null,
+      kind: 'time',
+      validDays: 30,
+      items: [{ serviceId: S1, sessionsIncluded: null }],
+    });
+    expect(createBody({ ...draft, kind: 'time', validDays: '' }).validDays).toBeNull();
+  });
+
+  it('creates a sessions package without kind or an empty validity', () => {
+    const body = createBody({ ...draft, kind: 'sessions', validDays: '' });
+    expect(body).not.toHaveProperty('kind');
+    expect(body).not.toHaveProperty('validDays');
+  });
+});

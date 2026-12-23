@@ -118,6 +118,7 @@ describe('audit action catalogue', () => {
       'customer.package_auto_used', // S13-01a
       'customer.package_cancelled', // S13-01a
       'customer.package_created', // S13-01a
+      'customer.package_expired', // S31-04
       'customer.package_updated', // S13-01a
       'customer.payment_recorded', // S19-04a
       'customer.payment_reversed', // S19-04a
@@ -1215,6 +1216,7 @@ describe('sanitizeAuditEntry', () => {
             : action === 'campaign.stopped' ||
                 action === 'inventory.auto_deducted' ||
                 action === 'customer.package_auto_used' ||
+                action === 'customer.package_expired' ||
                 action.startsWith('appointment_reminder.')
               ? { kind: 'system' as const }
               : action === 'user.password_set'
@@ -1666,6 +1668,13 @@ describe('customer package audit actions (S13-01a)', () => {
         actor: system,
         other: user(),
         after: { appointmentId: uuidv7(), customerId, itemId, usageId, completed: true },
+      },
+      {
+        // S31-04: the daily job only.
+        action: 'customer.package_expired' as const,
+        actor: system,
+        other: user(),
+        after: { customerId, itemCount: 2, expiredSessions: 3 },
       },
     ];
     for (const { action, actor, other, after } of cases) {

@@ -88,7 +88,12 @@ export type PortalOrderList = z.infer<typeof portalOrderListSchema>;
 // Treatment history: purchased packages and completed single-service appointments, no order or
 // service ids, no staff, no cancel reason.
 export const PORTAL_TREATMENT_HISTORY_KINDS = ['package', 'appointment'] as const;
-export const PORTAL_TREATMENT_HISTORY_STATUSES = ['active', 'cancelled', 'completed'] as const;
+export const PORTAL_TREATMENT_HISTORY_STATUSES = [
+  'active',
+  'cancelled',
+  'completed',
+  'expired',
+] as const;
 
 export const portalTreatmentHistoryEntrySchema = z.strictObject({
   id: z.uuid(),

@@ -137,7 +137,7 @@ describe('ownership', () => {
   it('a merged profile package shows under the kept customer', async () => {
     const kept = await w.newUser();
     const merged = await w.newUser();
-    const pk = await seeds.pack(merged.customerId);
+    const pk = await seeds.pack(merged.customerId, { expiresOnSql: `${today} + 5` });
     await withTenant(w.f.ta, (tx) =>
       applyMerge(tx, {
         keptId: kept.customerId,
@@ -145,8 +145,8 @@ describe('ownership', () => {
         actor: { kind: 'system' },
       }),
     );
-    const page = json<{ items: { id: string }[] }>(await get(kept, ''));
-    expect(page.items.map((i) => i.id)).toContain(pk.id);
+    const page = json<{ items: { id: string; daysLeft: number | null }[] }>(await get(kept, ''));
+    expect(page.items.find((i) => i.id === pk.id)?.daysLeft).toBe(5);
   });
 });
 
@@ -187,6 +187,52 @@ describe('status and progress', () => {
       summary: { activeCount: number; usedSessions: number; totalSessions: number };
     }>(await get(u, ''));
     expect(summary).toEqual({ activeCount: 3, usedSessions: 1, totalSessions: 4 });
+  });
+});
+
+describe('days left (S31-06)', () => {
+  type Row = { id: string; daysLeft: number | null };
+  const listed = async (u: PortalUser) => json<{ items: Row[] }>(await get(u, '')).items;
+  const daysLeftOf = async (u: PortalUser, id: string) =>
+    json<Row>(await get(u, `/${id}`)).daysLeft;
+
+  it('counts 0 to 7 Vietnam days; null beyond, without an expiry, once past or completed', async () => {
+    const u = await w.newUser();
+    const cases: [string, number | null][] = [];
+    const add = async (expected: number | null, expiresOnSql?: string) => {
+      const pk = await seeds.pack(u.customerId, expiresOnSql ? { expiresOnSql } : {});
+      cases.push([pk.id, expected]);
+      return pk;
+    };
+    await add(0, today);
+    await add(7, `${today} + 7`);
+    await add(null, `${today} + 8`);
+    await add(null);
+    await add(null, `${today} - 1`);
+    const done = await add(null, `${today} + 3`);
+    await seeds.setStatus(done.id, 'completed');
+    const time = await seeds.pack(u.customerId, { time: true, expiresOnSql: `${today} + 3` });
+    cases.push([time.id, 3]);
+
+    const items = await listed(u);
+    for (const [id, expected] of cases) {
+      expect(items.find((i) => i.id === id)?.daysLeft).toBe(expected);
+      expect(await daysLeftOf(u, id)).toBe(expected);
+    }
+  });
+
+  it('each customer reads only their own expiring package; the other id is the unknown 404', async () => {
+    const a = await w.newUser();
+    const b = await w.newUser();
+    const mine = await seeds.pack(a.customerId, { expiresOnSql: `${today} + 2` });
+    const theirs = await seeds.pack(b.customerId, { expiresOnSql: `${today} + 2` });
+    expect((await listed(a)).map((i) => [i.id, i.daysLeft])).toEqual([[mine.id, 2]]);
+    expect(await daysLeftOf(a, mine.id)).toBe(2);
+    const foreign = await get(a, `/${theirs.id}`);
+    expect(foreign.status).toBe(404);
+    expect(notFound(foreign)).toEqual(
+      notFound(await get(a, '/0190a000-0000-7000-8000-00000000ffff')),
+    );
   });
 });
 

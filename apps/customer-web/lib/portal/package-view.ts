@@ -19,6 +19,17 @@ export function packageStatusView(status: string): {
   }
 }
 
+/** The "days left" badge; null when the package does not expire soon (or an older API). */
+export function expiryBadge(
+  daysLeft: number | null | undefined,
+): { labelKey: 'treatments.expiryToday' | 'treatments.expiryDays'; days: number } | null {
+  if (typeof daysLeft !== 'number') return null;
+  return {
+    labelKey: daysLeft === 0 ? 'treatments.expiryToday' : 'treatments.expiryDays',
+    days: daysLeft,
+  };
+}
+
 /** '2027-03-31' → '31/03/2027'. */
 export function formatDate(ymd: string): string {
   const [y, m, d] = ymd.split('-');

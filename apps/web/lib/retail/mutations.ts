@@ -35,6 +35,9 @@ export type RetailErrorKey =
   | 'idempotencyReused'
   | 'serviceUnavailable'
   | 'branchUnavailable'
+  | 'voucherPriceChanged'
+  | 'voucherUnavailable'
+  | 'voucherMixed'
   | 'generic';
 
 /** `unknown`: the write may have happened (network failure or server error). */
@@ -46,6 +49,9 @@ export function retailErrorKey(error: unknown): RetailErrorKey {
   if (error.status === 409) {
     if (error.code === INVENTORY_ERROR_CODES.INSUFFICIENT_STOCK) return 'insufficientStock';
     if (error.code === INVENTORY_ERROR_CODES.IDEMPOTENCY_KEY_REUSED) return 'idempotencyReused';
+    if (error.code === CUSTOMER_ORDER_ERROR_CODES.ORDER_VOUCHER_PRICE_CHANGED) {
+      return 'voucherPriceChanged';
+    }
     return 'generic';
   }
   if (error.status === 422) {
@@ -66,6 +72,10 @@ export function retailErrorKey(error: unknown): RetailErrorKey {
         return 'serviceUnavailable';
       case CUSTOMER_ORDER_ERROR_CODES.BRANCH_UNAVAILABLE:
         return 'branchUnavailable';
+      case CUSTOMER_ORDER_ERROR_CODES.ORDER_VOUCHER_UNAVAILABLE:
+        return 'voucherUnavailable';
+      case CUSTOMER_ORDER_ERROR_CODES.ORDER_VOUCHER_MIXED:
+        return 'voucherMixed';
       default:
         return 'generic';
     }

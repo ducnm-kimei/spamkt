@@ -231,6 +231,7 @@ const grant = (over: Partial<BillingGrant>): BillingGrant => ({
   remainingVnd: 400_000,
   expiresOn: null,
   open: true,
+  voucherName: null,
   ...over,
 });
 

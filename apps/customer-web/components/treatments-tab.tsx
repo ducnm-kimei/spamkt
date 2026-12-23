@@ -7,7 +7,12 @@ import { useEffect } from 'react';
 import { bookingErrorKind } from '../lib/booking/errors';
 import { t } from '../lib/i18n';
 import { ME_KEY, isUnauthenticated, useMe } from '../lib/portal/booking';
-import { dayOfInstant, formatDate, packageStatusView } from '../lib/portal/package-view';
+import {
+  dayOfInstant,
+  expiryBadge,
+  formatDate,
+  packageStatusView,
+} from '../lib/portal/package-view';
 import { usePackages } from '../lib/portal/packages';
 import { UnavailableNotice } from './customer-shell';
 import { GuestTab } from './guest-tab';
@@ -80,6 +85,7 @@ function PackageList() {
       <ul aria-label={t('treatments.listLabel')} className="khach-list">
         {all.map((p) => {
           const view = packageStatusView(p.displayStatus);
+          const expiry = expiryBadge(p.daysLeft);
           const meta = [
             p.expiresOn ? t('treatments.expires', { date: formatDate(p.expiresOn) }) : null,
             p.nextSessionAt ? t('treatments.next', { date: dayOfInstant(p.nextSessionAt) }) : null,
@@ -87,14 +93,21 @@ function PackageList() {
           return (
             <li key={p.id}>
               <Link
-                aria-labelledby={`pkg-${p.id}-t pkg-${p.id}-s`}
+                aria-labelledby={`pkg-${p.id}-t pkg-${p.id}-s${expiry ? ` pkg-${p.id}-e` : ''}`}
                 className="khach-card khach-card-link khach-package"
                 href={`/lieu-trinh/${p.id}`}
               >
                 <div className="khach-package-head">
                   <h3 id={`pkg-${p.id}-t`}>{p.title}</h3>
-                  <span className={`khach-badge khach-tone-${view.tone}`} id={`pkg-${p.id}-s`}>
-                    {t(view.labelKey)}
+                  <span className="khach-badges">
+                    <span className={`khach-badge khach-tone-${view.tone}`} id={`pkg-${p.id}-s`}>
+                      {t(view.labelKey)}
+                    </span>
+                    {expiry && (
+                      <span className="khach-badge khach-tone-warn" id={`pkg-${p.id}-e`}>
+                        {t(expiry.labelKey, { days: expiry.days })}
+                      </span>
+                    )}
                   </span>
                 </div>
                 {p.totalSessions === null ? (

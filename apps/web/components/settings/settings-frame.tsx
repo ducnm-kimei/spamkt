@@ -4,6 +4,7 @@ import { useTranslations } from 'use-intl';
 import { SETTINGS_TABS, visibleTabs } from '@/components/app/nav';
 import { TabbedFrame } from '@/components/app/tabbed-frame';
 import type { Me } from '@/lib/auth/use-me';
+import { isBookingAll } from '@/lib/booking/access';
 import { usePortalAvailability } from '@/lib/portal/settings';
 import { useTenantProfile } from '@/lib/tenant/queries';
 
@@ -27,7 +28,10 @@ function Frame({ me, current, children, tenantName }: FrameProps & { tenantName?
   const t = useTranslations('settings');
   const portal = usePortalAvailability(me);
   const available = visibleTabs(SETTINGS_TABS, me).filter(
-    (tab) => tab.key !== 'customerApp' || portal === 'enabled',
+    (tab) =>
+      (tab.key !== 'customerApp' || portal === 'enabled') &&
+      // The voucher catalogue is the whole spa's: a branch scope cannot open it.
+      (tab.key !== 'voucher' || isBookingAll(me)),
   );
   const tabs = available.map((tab) => ({
     href: tab.href,
@@ -38,6 +42,7 @@ function Frame({ me, current, children, tenantName }: FrameProps & { tenantName?
         | 'tabs.channel'
         | 'tabs.booking'
         | 'tabs.shifts'
+        | 'tabs.voucher'
         | 'tabs.quickReplies'
         | 'tabs.customerData'
         | 'tabs.campaign'

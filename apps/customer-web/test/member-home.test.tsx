@@ -43,6 +43,7 @@ const pack = (n: number, displayStatus: string) => ({
   displayStatus,
   branchName: 'Cơ sở Quận 1',
   expiresOn: null,
+  daysLeft: null,
   nextSessionAt: null,
   totalSessions: 10,
   usedSessions: n,

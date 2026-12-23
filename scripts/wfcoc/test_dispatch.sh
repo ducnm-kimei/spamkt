@@ -15,10 +15,10 @@ fail=0
 check() { if "$1"; then printf 'ok      %s\n' "$1"; else printf 'FAIL    %s\n' "$1"; fail=1; fi; }
 
 MARK="$T/mark"; export MARK
+# The assertions below are written against the repo scripts/wfcoc/policy.json with no owner pin; the runner exports
+# WFC_POLICY_FILE / WFC_PROVIDER / WFC_MODEL to its own sessions, so no ambient WFC_* may leak in (test_router.py does the same).
+for v in ${!WFC_@}; do [ "$v" = WFC_DISPATCH_NESTED ] || unset "$v"; done
 WFC_CLAUDE_BIN="$T/fake-claude"; WFC_OPENCODE_SH="$T/fake-opencode.sh"; WFC_OC_AUTH="$T/none.json"
-# The assertions below are written against the repo scripts/wfcoc/policy.json; an ambient override (the runner exports
-# WFC_POLICY_FILE for its own sessions) must not leak in. test_router.py strips WFC_* for the same reason.
-unset WFC_POLICY_FILE
 export WFC_CLAUDE_BIN WFC_OPENCODE_SH WFC_OC_AUTH
 
 cat > "$WFC_CLAUDE_BIN" <<'SH'
@@ -63,7 +63,7 @@ t_never_downgrade() {
   FAKE_CLAUDE=quota "$DISPATCH" review_pinned --prompt x --log "$T/log3" >/dev/null 2>&1
   [ $? -eq 3 ] && grep -q '^claude ' "$MARK" && grep -q -- '--model opus' "$MARK" && ! grep -q '^opencode' "$MARK"
 }
-t_ambient_policy_file_ignored() {   # an exported WFC_POLICY_FILE (the runner does) must not change what these tests assert
+t_ambient_policy_file_ignored() {   # exported WFC_POLICY_FILE / WFC_PROVIDER / WFC_MODEL (the runner does) must not change what these tests assert
   [ -z "${WFC_DISPATCH_NESTED:-}" ] || return 0   # the nested run below: skip, avoids recursion
   python3 - "$SRC/scripts/wfcoc/policy.json" "$T/hostile-policy.json" <<'PYX' || return 1
 import json, sys
@@ -71,7 +71,8 @@ p = json.load(open(sys.argv[1]))
 p["roles"]["review_pinned"]["default"] = ["claude", "sonnet"]
 json.dump(p, open(sys.argv[2], "w"))
 PYX
-  WFC_DISPATCH_NESTED=1 WFC_POLICY_FILE="$T/hostile-policy.json" bash "$SRC/scripts/wfcoc/test_dispatch.sh" >"$T/nested.out" 2>&1 \
+  WFC_DISPATCH_NESTED=1 WFC_POLICY_FILE="$T/hostile-policy.json" WFC_PROVIDER=claude WFC_MODEL=sonnet \
+    bash "$SRC/scripts/wfcoc/test_dispatch.sh" >"$T/nested.out" 2>&1 \
     && ! grep -q '^FAIL' "$T/nested.out"
 }
 t_opencode_answer_is_a_native_result() {   # the Jev parsers read only {"type":"result"} lines
@@ -238,8 +239,8 @@ t_rec_all_candidates_exhausted_reports_xingchi_last() {
   rm -f "$MARK"; mkjev "$T/js10"
   JEV_STATE="$T/js10" FAKE_O=quota FAKE_C=quota_json disp code --complexity low --area logic --prompt x --log "$T/rlog10" --jev-state "$T/js10" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && [ "$(ev_count "$T/js10")" = 4 ] \
-    && ev_has "$T/js10" 'sorted((x.get("provider"), x.get("attempt")) for x in p) == [("claude", 2), ("openai", 3), ("opencode-go", 1), ("xingchi", 4)]' \
-    && grep -q '^opencode .*provider=openai seen=2$' "$MARK" && grep -q '^claude seen=1 ' "$MARK" || return 1
+    && ev_has "$T/js10" 'sorted((x.get("provider"), x.get("attempt")) for x in p) == [("claude", 3), ("openai", 2), ("opencode-go", 1), ("xingchi", 4)]' \
+    && grep -q '^opencode .*provider=openai seen=1$' "$MARK" && grep -q '^claude seen=2 ' "$MARK" || return 1
 }
 t_rec_xingchi_uses_its_own_key_after_other_candidates_exhaust() {
   rm -f "$MARK"
@@ -272,7 +273,7 @@ t_rec_report_failure_blocks_the_switch_when_enabled() {   # fail closed: a durab
 t_rec_all_unavailable_reported_route_is_not_reattempted() {   # facts already recorded for every ordinary candidate: no model starts
   rm -f "$MARK"; mkjev "$T/js15"
   python3 -I -c 'import sys,time; sys.path.insert(0, sys.argv[1]); from jev import availability as a
-for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6.1-sol"),("xingchi","opencode","gpt-6.1-sol")),1):
+for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6-luna"),("xingchi","opencode","gpt-6.1-sol")),1):
     a.record(sys.argv[2], "pre", i, {"provider":p,"backend":b,"model":m,"role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/js15" || return 1
   disp code --complexity low --area logic --prompt x --log "$T/rlog15" --jev-state "$T/js15" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && [ ! -e "$MARK" ] && grep -q 'reported out of usage' "$T/rlog15"
@@ -282,7 +283,7 @@ t_rec_exhausted_primary_is_skipped_without_trying_it() {
   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from jev import availability as a
 a.record(sys.argv[2], "pre", 1, {"provider":"opencode-go","backend":"opencode","model":"deepseek-v4.1-flash","role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/js16" || return 1
   disp code --complexity low --area logic --prompt x --log "$T/rlog16" --jev-state "$T/js16" >/dev/null 2>&1; local rc=$?
-  [ $rc -eq 0 ] && no_oc && [ "$(n_claude)" = 1 ]
+  [ $rc -eq 0 ] && grep -q '^opencode .*provider=openai ' "$MARK" && ! grep -q 'provider=opencode-go' "$MARK" && [ "$(n_claude)" = 0 ]
 }
 t_rec_alive_terminal_error_with_the_real_wrapper() {   # real opencode.sh + a bounded fake CLI that prints its quota error and stays alive
   rm -f "$MARK" "$RPIDS"; rm -rf "$T/rr12" "$T/alivebin" "$T/hold12"; mkdir -p "$T/alivebin"; mkjev "$T/js12"; : > "$RPIDS"
@@ -295,14 +296,14 @@ echo '{"type":"step_finish","sessionID":"ses_alive12345","part":{"id":"stp1","co
 echo '{"type":"error","error":{"data":{"message":"You have hit your weekly usage limit"}}}'
 wait "$kid"
 SH
-  chmod +x "$T/alivebin/opencode"; printf '{"opencode-go":{"type":"api","key":"fixture-key"}}' > "$T/auth12.json"
+  chmod +x "$T/alivebin/opencode"; printf '{"opencode-go":{"type":"api","key":"fixture-key"},"openai":{"type":"api","key":"fixture-key"}}' > "$T/auth12.json"
   local t0 rc; t0=$(date +%s); rm -f "$T/partial.txt"
   PATH="$T/alivebin:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold12" COOK2_OC_KILL_GRACE=2 COOK2_OC_ENV_PASS="RPIDS" WFC_OC_AUTH="$T/auth12.json" WFC_TIMEOUT=25 \
     WFC_CLAUDE_BIN="$RC" bound 45 env -u WFC_OPENCODE_SH "$DISPATCH" code --complexity low --area logic --prompt PRIVATE_PROMPT_DO_NOT_COPY \
     --log "$T/rlog12" --receipts "$T/rr12" --jev-state "$T/js12" >/dev/null 2>&1; rc=$?
   local el=$(( $(date +%s) - t0 )) leaked=0 p
   sleep 1; for p in $(cat "$RPIDS"); do kill -0 "$p" 2>/dev/null && { leaked=1; kill -KILL "$p" 2>/dev/null; }; done   # fixture-owned pids only
-  [ $rc -eq 0 ] && [ "$el" -lt 15 ] && [ "$leaked" = 0 ] && [ "$(n_claude)" = 1 ] && [ "$(rcls "$T/rr12")" = "quota success" ] \
+  [ $rc -eq 0 ] && [ "$el" -lt 15 ] && [ "$leaked" = 0 ] && [ "$(n_claude)" = 1 ] && [ "$(rcls "$T/rr12")" = "quota quota success" ] \
     && grep -q '^session id: ses_alive12345$' "$T/rlog12" && [ -e "$T/partial.txt" ] \
     && python3 -I -c 'import json,glob,sys
 r=sorted((json.load(open(f)) for f in glob.glob(sys.argv[1]+"/*.json")), key=lambda x:x["attempt"])

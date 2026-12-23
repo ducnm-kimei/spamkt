@@ -908,6 +908,8 @@ export interface components {
       open: boolean;
       /** @description Still spendable; 0 once the grant is closed or past its last day. */
       remainingVnd: number;
+      /** @description Name of the voucher as sold (phone numbers masked); null for a grant from another source. */
+      voucherName: string | null;
     };
     BookingLinkBranchDto: {
       /** Format: uuid */
@@ -1300,10 +1302,16 @@ export interface components {
         | 'campaign_ended'
         | 'campaign_cancelled'
         | 'steps_changed'
+        | 'package_changed'
         | null;
       /** @enum {string} */
       triggerType:
-        'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
+        | 'appointment_completed'
+        | 'birthday'
+        | 'new_customer'
+        | 'segment_entry'
+        | 'reactivation'
+        | 'package_expiring';
     };
     CampaignHistoryDto: {
       /** Format: uuid */
@@ -1484,6 +1492,11 @@ export interface components {
       to: string;
     };
     CampaignTriggerInputDto: {
+      /**
+       * @description package_expiring only.
+       * @enum {integer}
+       */
+      daysBefore?: 7 | 1;
       /** @description appointment_completed 60-43200, new_customer 60-10080. */
       delayMinutes?: number;
       /** @description reactivation only; 60 when omitted. */
@@ -1492,7 +1505,12 @@ export interface components {
       serviceIds?: string[] | null;
       /** @enum {string} */
       type:
-        'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
+        | 'appointment_completed'
+        | 'birthday'
+        | 'new_customer'
+        | 'segment_entry'
+        | 'reactivation'
+        | 'package_expiring';
     };
     CancelAppointmentDto: {
       note?: string;
@@ -2863,7 +2881,7 @@ export interface components {
       referencePriceVnd: number | null;
       remainingSessions: number | null;
       /** @enum {string} */
-      status: 'active' | 'completed' | 'cancelled';
+      status: 'active' | 'completed' | 'cancelled' | 'expired';
       /** @description Raw title stored; phones masked in the answer. */
       title: string;
       totalSessions: number | null;
@@ -2934,7 +2952,7 @@ export interface components {
       /** Format: uuid */
       itemId: string;
       /** @enum {string} */
-      kind: 'auto' | 'manual_use' | 'manual_reversal';
+      kind: 'auto' | 'manual_use' | 'manual_reversal' | 'expiry';
       /** @description Raw reason stored; phones masked in the answer. */
       reason: string | null;
       /** @description A reversal row gives this session back. */
@@ -2942,6 +2960,8 @@ export interface components {
       /** Format: uuid */
       reversesUsageId: string | null;
       serviceName: string;
+      /** @description Sessions forfeited by an 'expiry' row; null on every other kind. */
+      sessions: number | null;
     };
     CustomerPackageUsageListDto: {
       items: components['schemas']['CustomerPackageUsageDto'][];
@@ -3666,6 +3686,7 @@ export interface components {
         | 'customer.package'
         | 'customer.order'
         | 'customer.payment'
+        | 'customer.refund'
         | 'conversation.delete'
         | 'appointment.approve'
         | 'appointment.create'
@@ -4451,6 +4472,7 @@ export interface components {
         | 'customer.package'
         | 'customer.order'
         | 'customer.payment'
+        | 'customer.refund'
         | 'conversation.delete'
         | 'appointment.approve'
         | 'appointment.create'
@@ -6779,6 +6801,7 @@ export interface operations {
           'application/json': {
             items: {
               branchName: string | null;
+              daysLeft: number | null;
               /** @enum {string} */
               displayStatus: 'active' | 'near_empty' | 'expired' | 'completed';
               /** Format: date */
@@ -6867,6 +6890,7 @@ export interface operations {
         content: {
           'application/json': {
             branchName: string | null;
+            daysLeft: number | null;
             /** @enum {string} */
             displayStatus: 'active' | 'near_empty' | 'expired' | 'completed';
             /** Format: date */
@@ -7435,7 +7459,7 @@ export interface operations {
               packageId: string | null;
               priceVnd: number | null;
               /** @enum {string} */
-              status: 'active' | 'cancelled' | 'completed';
+              status: 'active' | 'cancelled' | 'completed' | 'expired';
             }[];
             nextCursor: string | null;
             totalSpentVnd: number;

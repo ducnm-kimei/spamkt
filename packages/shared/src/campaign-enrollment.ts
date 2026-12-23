@@ -1,9 +1,15 @@
 // US-CMP-17, -19, -21; Q-58, Q-60. Pure campaign enrollment rules; no DB, jobs or clock.
 import { DAY_MS } from './campaign-rules.ts';
 import type { CampaignStatus } from './campaign-status.ts';
+import { daysUntilExpiry, type PackageExpiringMark } from './customer-package.ts';
 
 export type EnrollmentTriggerType =
-  'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
+  | 'appointment_completed'
+  | 'birthday'
+  | 'new_customer'
+  | 'segment_entry'
+  | 'reactivation'
+  | 'package_expiring';
 
 /** erd.md campaign_enrollments.stop_reason without `baseline` (excluded rows only). */
 export const ENROLLMENT_STOP_REASONS = [
@@ -17,22 +23,50 @@ export const ENROLLMENT_STOP_REASONS = [
   'campaign_ended',
   'campaign_cancelled',
   'steps_changed',
+  'package_changed',
 ] as const;
 export type EnrollmentStopReason = (typeof ENROLLMENT_STOP_REASONS)[number];
 
-export function enrollmentSourceKey(
-  source:
-    { trigger: 'birthday'; year: number } | { trigger: Exclude<EnrollmentTriggerType, 'birthday'> },
-): string;
-export function enrollmentSourceKey(
-  source:
-    { trigger: 'birthday'; year: number } | { trigger: Exclude<EnrollmentTriggerType, 'birthday'> },
-): string {
+type EnrollmentSource =
+  | { trigger: 'birthday'; year: number }
+  | { trigger: 'package_expiring'; packageId: string; daysBefore: PackageExpiringMark }
+  | { trigger: Exclude<EnrollmentTriggerType, 'birthday' | 'package_expiring'> };
+
+export function enrollmentSourceKey(source: EnrollmentSource): string {
+  if (source.trigger === 'package_expiring') {
+    return `package:${source.packageId.toLowerCase()}:${source.daysBefore}`;
+  }
   if (source.trigger !== 'birthday') return 'customer';
   if (!Number.isInteger(source.year) || source.year < 1000 || source.year > 9999) {
     throw new RangeError('birthday year must be an integer from 1000 through 9999');
   }
   return `birthday:${source.year}`;
+}
+
+const PACKAGE_SOURCE_KEY =
+  /^package:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(7|1)$/;
+
+export function parsePackageSourceKey(
+  key: string,
+): { packageId: string; daysBefore: PackageExpiringMark } | null {
+  const match = PACKAGE_SOURCE_KEY.exec(key);
+  return match ? { packageId: match[1]!, daysBefore: match[2] === '7' ? 7 : 1 } : null;
+}
+
+/** A package reminder is still worth sending: the campaign still reminds at the mark that created
+ * it, and the package is active, not past its last day and inside that mark. */
+export function packageStillDue(input: {
+  status: string;
+  expiresOn: string | null;
+  vnToday: string;
+  daysBefore: PackageExpiringMark;
+  /** `daysBefore` of the campaign's trigger now; null when it is not `package_expiring`. */
+  currentMark: number | null;
+}): boolean {
+  if (input.currentMark !== input.daysBefore) return false;
+  if (input.status !== 'active' || input.expiresOn === null) return false;
+  const days = daysUntilExpiry(input.expiresOn, input.vnToday);
+  return days >= 0 && days <= input.daysBefore;
 }
 
 export function wasRunningAt(
@@ -129,6 +163,7 @@ export function decideEnrollmentStop(input: {
   sourceAppointmentStatus: string | null;
   newAppointmentAts: readonly number[];
   matchesFilter: boolean | null;
+  packageDue?: boolean | null;
 }): EnrollmentStopReason | null {
   if (!Number.isFinite(input.now) || !Number.isFinite(input.endsAt)) {
     throw new RangeError('enrollment times must be finite');
@@ -158,6 +193,9 @@ export function decideEnrollmentStop(input: {
     input.sourceAppointmentStatus !== 'completed'
   ) {
     return 'appointment_reverted';
+  }
+  if (input.enrollment.triggerType === 'package_expiring' && input.packageDue !== true) {
+    return 'package_changed';
   }
   if (
     input.enrollment.triggerType === 'reactivation' &&

@@ -47,7 +47,7 @@ export interface BillingWriteAccess {
 export function billingWriteAccessOf(
   effective: shared.EffectivePermissions,
   userId: string,
-  permission: 'customer.order' | 'customer.package' | 'customer.payment',
+  permission: 'customer.order' | 'customer.package' | 'customer.payment' | 'customer.refund',
 ): BillingWriteAccess {
   const customer = customerAccessOf(effective, userId);
   const write = shared.scopeOf(effective, permission);
@@ -204,7 +204,7 @@ export async function insertOrder(
     if (owned.length !== packageIds.length) return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
     for (const packageBranchId of new Set(owned.map((row) => row.branchId)))
       await requireWritable(tx, access, kept, packageBranchId);
-    if (owned.some((row) => row.status === 'cancelled'))
+    if (owned.some((row) => row.status === 'cancelled' || row.status === 'expired'))
       return { ok: false, code: 'PACKAGE_UNAVAILABLE' };
     const sold = await list<{ id: string }>(
       tx,

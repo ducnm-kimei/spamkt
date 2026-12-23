@@ -18,7 +18,7 @@ function GrantItem({ grant }: Readonly<{ grant: BillingGrant }>) {
   const status = !grant.open ? t('closed') : grant.remainingVnd <= 0 ? t('spent') : null;
   return (
     <li className="flex flex-col gap-0.5 rounded-control border border-line px-3 py-2 text-sm">
-      <span className="font-medium">{t('grantItem')}</span>
+      <span className="font-medium break-words">{grant.voucherName ?? t('grantItem')}</span>
       <span>
         {t('remaining', {
           remaining: formatVnd(grant.remainingVnd),

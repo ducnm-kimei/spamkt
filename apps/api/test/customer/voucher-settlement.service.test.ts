@@ -2,6 +2,8 @@
 // CustomerOrderService + CustomerPaymentService against real spa_app/RLS. Each test uses its own
 // customer so balances do not mix (the permission cases use kB, which no other test sells to).
 // rawGrant/rawCredit simulate time passing (an already expired voucher grant).
+// S32-06: the billing summary names each voucher grant after the order line's snapshot.
+import { maskPhonesInText } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -49,7 +51,7 @@ async function newCustomer(): Promise<string> {
   return id;
 }
 
-type VoucherSpec = { price: number; face: number; validDays?: number | null };
+type VoucherSpec = { price: number; face: number; validDays?: number | null; name?: string };
 const STANDARD: VoucherSpec = { price: 7 * M, face: 10 * M };
 
 /** One order with a voucher line per spec, sold from new catalogue rows. */
@@ -57,7 +59,7 @@ async function sell(customerId: string, specs: VoucherSpec[] = [STANDARD], branc
   const lines: { voucherId: string; name: string; unitPriceVnd: number }[] = [];
   for (const spec of specs) {
     const voucherId = uuidv7();
-    const name = `Voucher ${voucherId}`;
+    const name = spec.name ?? `Voucher ${voucherId}`;
     await query(sql`INSERT INTO vouchers
       (id, tenant_id, name, face_value_vnd, sale_price_vnd, valid_days, created_by, updated_by)
       VALUES (${voucherId}, ${w.ta}, ${name}, ${spec.face}, ${spec.price}, ${spec.validDays ?? null},
@@ -88,11 +90,11 @@ const pay = (
     orderId,
   });
 
-const reverse = (customerId: string, paymentId: string) =>
-  payments.reverse(owner(), customerId, paymentId, { reason: 'Nhầm' });
+const reverse = (customerId: string, paymentId: string, actor = owner()) =>
+  payments.reverse(actor, customerId, paymentId, { reason: 'Nhầm' });
 
-const cancel = (customerId: string, orderId: string, reversePayments = false) =>
-  orders.cancel(owner(), customerId, orderId, { reason: 'Đổi ý', reversePayments });
+const cancel = (customerId: string, orderId: string, reversePayments = false, actor = owner()) =>
+  orders.cancel(actor, customerId, orderId, { reason: 'Đổi ý', reversePayments });
 
 /** Spends `amountVnd` of the customer's balance on a new service order. */
 async function spend(customerId: string, amountVnd: number) {
@@ -443,6 +445,58 @@ describe('snapshot, lineage and branch', () => {
   });
 });
 
+describe('voucher names on the billing summary (S32-06)', () => {
+  const namesByAmount = async (customerId: string) =>
+    (await payments.balance(owner(), customerId)).grants
+      .map(({ amountVnd, voucherName }) => ({ amountVnd, voucherName }))
+      .sort((a, b) => a.amountVnd - b.amountVnd);
+
+  it('names each grant after its own line; nothing before the order is paid', async () => {
+    const customerId = await newCustomer();
+    const sold = await sell(customerId, [STANDARD, { price: 2 * M, face: 2_500_000 }]);
+    await pay(customerId, sold.orderId, 7 * M);
+    expect((await payments.balance(owner(), customerId)).grants).toEqual([]);
+    await pay(customerId, sold.orderId, 2 * M);
+    expect(await namesByAmount(customerId)).toEqual([
+      { amountVnd: 2_500_000, voucherName: maskPhonesInText(sold.lines[1]!.name) },
+      { amountVnd: 10 * M, voucherName: maskPhonesInText(sold.lines[0]!.name) },
+    ]);
+  });
+
+  it('keeps the name sold after the catalogue renames the voucher', async () => {
+    const customerId = await newCustomer();
+    const sold = await sell(customerId);
+    await query(sql`UPDATE vouchers SET name = ${`Renamed ${uuidv7()}`}, version = version + 1
+      WHERE id = ${sold.lines[0]!.voucherId}`);
+    await pay(customerId, sold.orderId, 7 * M);
+    expect(await namesByAmount(customerId)).toEqual([
+      { amountVnd: 10 * M, voucherName: maskPhonesInText(sold.lines[0]!.name) },
+    ]);
+  });
+
+  it('masks a phone number inside the name', async () => {
+    const customerId = await newCustomer();
+    const name = `Qua ${uuidv7().slice(-8)} sdt 0912345678`;
+    const sold = await sell(customerId, [{ ...STANDARD, name }]);
+    await pay(customerId, sold.orderId, 7 * M);
+    const [named] = await namesByAmount(customerId);
+    expect(named!.voucherName).toBe(maskPhonesInText(name));
+    expect(named!.voucherName).not.toContain('0912345678');
+  });
+
+  it('keeps the name after a merge into the kept profile', async () => {
+    const merged = await newCustomer();
+    const kept = await newCustomer();
+    const sold = await sell(merged);
+    await pay(merged, sold.orderId, 7 * M);
+    await query(sql`UPDATE customers SET merged_into_id = ${kept}, merged_at = now()
+      WHERE id = ${merged}`);
+    expect(await namesByAmount(kept)).toEqual([
+      { amountVnd: 10 * M, voucherName: maskPhonesInText(sold.lines[0]!.name) },
+    ]);
+  });
+});
+
 describe('permissions on the payment that would grant', () => {
   it('403 without customer.payment, 404 out of scope and across tenants: no grant', async () => {
     const sold = await sell(w.k.kB);
@@ -471,5 +525,174 @@ describe('permissions on the payment that would grant', () => {
     );
     expect(await snapshot(sold.orderId)).toEqual(before);
     expect(await grantsOf(w.k.kB)).toEqual([]);
+  });
+});
+
+describe('voiding a voucher needs customer.refund (S32-07)', () => {
+  // editB stands in for a Sale: customer.order + customer.payment at B, no customer.refund.
+  const sale = () => actorOf('editB');
+  const HOWS = ['reverse', 'cancel', 'cancelAndRefund'] as const;
+
+  const undo = (
+    how: (typeof HOWS)[number],
+    customerId: string,
+    sold: { orderId: string; paymentId: string },
+    actor = sale(),
+  ) =>
+    how === 'reverse'
+      ? reverse(customerId, sold.paymentId, actor)
+      : cancel(customerId, sold.orderId, how === 'cancelAndRefund', actor);
+
+  /** A customer of branch B (1-1 conversation on B's Zalo), so editB's branch scope covers them. */
+  async function branchCustomer(): Promise<string> {
+    const id = await newCustomer();
+    await query(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      SELECT ${uuidv7()}::uuid, tenant_id, branch_id, channel_account_id, ${id}::uuid, 'user',
+        ${`thr-${uuidv7()}`}, 'open', now(), now()
+      FROM conversations WHERE id = ${w.cv.cvB}`);
+    return id;
+  }
+
+  /** A voucher order of a branch B customer, sold and collected by the owner. */
+  async function soldAndPaid(amountVnd = 7 * M) {
+    const customerId = await branchCustomer();
+    const sold = await sell(customerId);
+    const payment = await pay(customerId, sold.orderId, amountVnd);
+    return { customerId, orderId: sold.orderId, itemIds: sold.itemIds, paymentId: payment.id };
+  }
+
+  const grantRefund = () =>
+    query(sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+      SELECT tenant_id, role_id, 'customer.refund', 'branch' FROM user_branch_roles
+      WHERE tenant_id = ${w.ta} AND user_id = ${w.actors.editB.userId} AND branch_id = ${w.B}`);
+  const revokeRefund = () =>
+    query(sql`DELETE FROM role_permissions
+      WHERE tenant_id = ${w.ta} AND permission_key = 'customer.refund' AND role_id IN (
+        SELECT role_id FROM user_branch_roles
+        WHERE tenant_id = ${w.ta} AND user_id = ${w.actors.editB.userId})`);
+
+  beforeAll(async () => {
+    await query(sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+      SELECT u.tenant_id, u.role_id, k.key, 'branch'
+      FROM user_branch_roles u, (VALUES ('customer.order'), ('customer.payment')) AS k(key)
+      WHERE u.tenant_id = ${w.ta} AND u.user_id = ${w.actors.editB.userId} AND u.branch_id = ${w.B}
+      ON CONFLICT DO NOTHING`);
+  });
+
+  it.each(HOWS)('%s without customer.refund: 403 and nothing changes', async (how) => {
+    const sold = await soldAndPaid();
+    const before = await snapshot(sold.orderId);
+    await expectFailure(() => undo(how, sold.customerId, sold), 403, 'PERMISSION_DENIED');
+    expect(await snapshot(sold.orderId)).toEqual(before);
+    expect(before.status).toBe('active');
+  });
+
+  it.each(HOWS)('%s of a voucher not fully paid needs no customer.refund', async (how) => {
+    const sold = await soldAndPaid(M);
+    await undo(how, sold.customerId, sold);
+    expect(await grantsOf(sold.customerId)).toEqual([]);
+  });
+
+  it('reversing an overpayment that keeps the order paid needs no customer.refund', async () => {
+    const sold = await soldAndPaid();
+    const extra = await pay(sold.customerId, sold.orderId, M);
+    await reverse(sold.customerId, extra.id, sale());
+    expect((await grantsOf(sold.customerId)).map((g) => g.closeReason)).toEqual([null]);
+  });
+
+  it.each(HOWS)('%s with customer.refund at the order branch voids once', async (how) => {
+    const sold = await soldAndPaid();
+    await grantRefund();
+    try {
+      await undo(how, sold.customerId, sold);
+    } finally {
+      await revokeRefund();
+    }
+    expect((await grantsOf(sold.customerId)).map((g) => g.closeReason)).toEqual(['voided']);
+    expect(await closedAudits(sold.customerId)).toBe(1);
+  });
+
+  it('404 when customer.refund is only held at another branch: nothing changes', async () => {
+    const sold = await soldAndPaid();
+    const roleId = uuidv7();
+    await withTenant(w.ta, async (tx) => {
+      await tx
+        .insert(schema.roles)
+        .values({ id: roleId, tenantId: w.ta, name: `Refund at C ${roleId}` });
+      await tx.insert(schema.rolePermissions).values({
+        tenantId: w.ta,
+        roleId,
+        permissionKey: 'customer.refund',
+        scope: 'branch',
+      });
+      await tx
+        .insert(schema.userBranchRoles)
+        .values({ tenantId: w.ta, userId: w.actors.editB.userId, roleId, branchId: w.C });
+    });
+    try {
+      const before = await snapshot(sold.orderId);
+      for (const how of HOWS)
+        await expectFailure(() => undo(how, sold.customerId, sold), 404, 'NOT_FOUND');
+      expect(await snapshot(sold.orderId)).toEqual(before);
+    } finally {
+      await revokeRefund();
+      await query(sql`DELETE FROM user_branch_roles
+        WHERE tenant_id = ${w.ta} AND role_id = ${roleId}`);
+    }
+  });
+
+  it('403 once customer.refund has just been revoked: nothing changes', async () => {
+    const sold = await soldAndPaid();
+    await grantRefund();
+    await revokeRefund();
+    const before = await snapshot(sold.orderId);
+    await expectFailure(() => undo('cancel', sold.customerId, sold), 403, 'PERMISSION_DENIED');
+    expect(await snapshot(sold.orderId)).toEqual(before);
+  });
+
+  it('404 from another tenant: nothing changes', async () => {
+    const sold = await soldAndPaid();
+    const before = await snapshot(sold.orderId);
+    for (const how of HOWS)
+      await expectFailure(
+        () => undo(how, sold.customerId, sold, actorOf('ownerT2', w.tb)),
+        404,
+        'NOT_FOUND',
+      );
+    expect(await snapshot(sold.orderId)).toEqual(before);
+  });
+});
+
+describe('an expired voucher cannot be undone (S32-07)', () => {
+  it('closed as expired and unspent: 409 VOUCHER_EXPIRED for reversal and cancel', async () => {
+    const { customerId, orderId, paymentId } = await expiredSpentGrant(0);
+    const before = await snapshot(orderId);
+    await expectFailure(() => reverse(customerId, paymentId), 409, 'VOUCHER_EXPIRED');
+    await expectFailure(() => cancel(customerId, orderId), 409, 'VOUCHER_EXPIRED');
+    await expectFailure(() => cancel(customerId, orderId, true), 409, 'VOUCHER_EXPIRED');
+    expect(await snapshot(orderId)).toEqual(before);
+  });
+
+  it('past its last day but not closed yet: 409 VOUCHER_EXPIRED, no grant_close', async () => {
+    const customerId = await newCustomer();
+    const sold = await sell(customerId);
+    const ledger: LedgerWorld = {
+      tenantId: w.ta,
+      branchId: w.B,
+      userId: w.actors.owner.userId,
+      kept: customerId,
+    };
+    await rawGrant(ledger, {
+      expiresOn: await todayPlus(ledger, -1),
+      amountVnd: 10 * M,
+      orderItemId: sold.itemIds[0]!,
+    });
+    const payment = await pay(customerId, sold.orderId, 7 * M);
+    const before = await snapshot(sold.orderId);
+    await expectFailure(() => reverse(customerId, payment.id), 409, 'VOUCHER_EXPIRED');
+    await expectFailure(() => cancel(customerId, sold.orderId), 409, 'VOUCHER_EXPIRED');
+    expect(await snapshot(sold.orderId)).toEqual(before);
+    expect((await grantsOf(customerId)).map((g) => g.closeReason)).toEqual([null]);
   });
 });

@@ -2,8 +2,8 @@
 # Tests of scripts/wfcoc/phase-wfcoc.sh --plan (the model it will give the code implementer), no Docker, no real model:
 #   bash scripts/wfcoc/test_phase_wfcoc.sh   (exit 0 = pass)
 set -uo pipefail
-# the runner exports WFC_POLICY_FILE (the owner's routing policy): these tests assert the repo policy
-unset WFC_POLICY_FILE
+# the runner exports WFC_POLICY_FILE / WFC_PROVIDER / WFC_MODEL: these tests assert the repo policy with no owner pin
+for v in ${!WFC_@}; do [ "$v" = WFC_PHASE_NESTED ] || unset "$v"; done
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 WRAP="$SRC/scripts/wfcoc/phase-wfcoc.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/wfcoc-phase.XXXXXX")
@@ -114,7 +114,7 @@ calls() { grep -c '^phase ' "$MARK" 2>/dev/null || echo 0; }
 t_rec_phase_structured_quota_still_falls_back() {   # GUARD: a real quota stops the model; the next candidate continues the tree
   FAKE_P1=quota run_phase; local rc=$?
   [ $rc -eq 0 ] && [ "$(calls)" = 2 ] && grep -q 'n=1 impl=opencode model=deepseek-v4.1-flash' "$MARK" \
-    && grep -q 'n=2 impl=claude model=sonnet resume=continue' "$MARK"
+    && grep -q 'n=2 impl=opencode model=gpt-6-luna resume=continue' "$MARK"
 }
 t_rec_phase_logic_failure_with_limit_prose_does_not_switch() {   # verify/test failure of a rate-limiter task, last log lines mention limits
   FAKE_P1=prose_fail run_phase; local rc=$?
@@ -133,7 +133,7 @@ t_rec_phase_transient_5xx_does_not_switch_and_is_reported() {
 t_rec_phase_enabled_quota_event_recorded_before_switch() {
   mkjev "$T/pj2"
   WFC_JEV_STATE_DIR="$T/pj2" FAKE_P1=quota run_phase; local rc=$?
-  [ $rc -eq 0 ] && grep -q 'n=2 impl=claude .* seen=1$' "$MARK" \
+  [ $rc -eq 0 ] && grep -q 'n=2 impl=opencode model=gpt-6-luna .* seen=1$' "$MARK" \
     && ev_has "$T/pj2" 'len(p) == 1 and p[0].get("failure_class") == "quota" and p[0].get("provider") == "opencode-go" and p[0].get("model") == "deepseek-v4.1-flash" and p[0].get("role") == "code" and p[0].get("attempt") == 1' \
     && ! grep -qE 'You have hit|Claude usage limit' "$T/pj2/state.json"
 }
@@ -170,12 +170,12 @@ t_rec_phase_exhausted_primary_is_skipped() {
   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from jev import availability as a
 a.record(sys.argv[2], "pre", 1, {"provider":"opencode-go","backend":"opencode","model":"deepseek-v4.1-flash","role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/pj8" || return 1
   WFC_JEV_STATE_DIR="$T/pj8" run_phase; local rc=$?
-  [ $rc -eq 0 ] && [ "$(calls)" = 1 ] && grep -q 'n=1 impl=claude model=sonnet' "$MARK"
+  [ $rc -eq 0 ] && [ "$(calls)" = 1 ] && grep -q 'n=1 impl=opencode model=gpt-6-luna' "$MARK"
 }
 t_rec_phase_all_unavailable_starts_nothing() {
   mkjev "$T/pj9"
   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from jev import availability as a
-for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6.1-sol"),("xingchi","opencode","gpt-6.1-sol")),1):
+for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6-luna"),("xingchi","opencode","gpt-6.1-sol")),1):
     a.record(sys.argv[2], "pre", i, {"provider":p,"backend":b,"model":m,"role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/pj9" || return 1
   WFC_JEV_STATE_DIR="$T/pj9" run_phase; local rc=$?
   [ $rc -eq 1 ] && [ ! -e "$MARK" ]
@@ -253,5 +253,12 @@ check t_rec_phase_exhausted_primary_is_skipped
 check t_rec_phase_all_unavailable_starts_nothing
 check t_jev_key_file_reaches_phase_resolve_not_the_writer
 check t_jev_key_file_override_reaches_phase_and_is_hidden_from_the_writer
+
+t_ambient_runner_env_ignored() {   # the runner exports WFC_POLICY_FILE / WFC_PROVIDER / WFC_MODEL to the gate that runs this file
+  [ -z "${WFC_PHASE_NESTED:-}" ] || return 0   # the nested run below: skip, avoids recursion
+  WFC_PHASE_NESTED=1 WFC_POLICY_FILE="$T/none.json" WFC_PROVIDER=claude WFC_MODEL=sonnet \
+    bash "$SRC/scripts/wfcoc/test_phase_wfcoc.sh" >"$T/nested.out" 2>&1 && ! grep -q '^FAIL' "$T/nested.out"
+}
+check t_ambient_runner_env_ignored
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

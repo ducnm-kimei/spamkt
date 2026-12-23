@@ -5,9 +5,17 @@
 // creates at the edge: one wins), optimistic version, an archived voucher accepts only a restore, a
 // sale price above the face value is accepted with a warning, one `billing.voucher_catalog_changed`
 // audit row per change with the action and column codes only, in the write transaction.
+// S32-06: GET /voucher-options, the seller's read (customer.order) of the active vouchers only.
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { type Permission, type Voucher, VOUCHER_MAX, voucherSchema } from '@spamkt/shared';
+import {
+  maskPhonesInText,
+  type Permission,
+  type Voucher,
+  VOUCHER_MAX,
+  voucherOptionListSchema,
+  voucherSchema,
+} from '@spamkt/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -30,7 +38,7 @@ import {
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 describe('voucher catalogue', () => {
-  type Key = 'owner' | 'mgrA' | 'saleA' | 'chatOnly' | 'revoked' | 'ownerT2' | 'ownerC';
+  type Key = 'owner' | 'mgrA' | 'saleA' | 'chatOnly' | 'revoked' | 'seller' | 'ownerT2' | 'ownerC';
   const MARKER = `Bi mat ${uuidv7().slice(-8)}`;
   const logs: string[] = [];
   let server: Server;
@@ -97,7 +105,16 @@ describe('voucher catalogue', () => {
   beforeAll(async () => {
     [ta, tb, tc] = [await createTestTenant(), await createTestTenant(), await createTestTenant()];
     Object.assign(hostOf, { [HOST.a]: ta, [HOST.b]: tb, [HOST.c]: tc });
-    const keys: Key[] = ['owner', 'mgrA', 'saleA', 'chatOnly', 'revoked', 'ownerT2', 'ownerC'];
+    const keys: Key[] = [
+      'owner',
+      'mgrA',
+      'saleA',
+      'chatOnly',
+      'revoked',
+      'seller',
+      'ownerT2',
+      'ownerC',
+    ];
     const entries: [Key, SignedIn][] = [];
     for (const key of keys) {
       const tenant = key === 'ownerT2' ? tb : key === 'ownerC' ? tc : ta;
@@ -110,6 +127,7 @@ describe('voucher catalogue', () => {
     );
     const chatOnly = await customRole(ta, [['chat.view', 'all']]);
     const revokable = await customRole(ta, [['booking.settings', 'all']]);
+    const seller = await customRole(ta, [['customer.order', 'all']]);
     await withTenant(ta, async (tx) => {
       const ids = await seedSystemRoles(tx, ta);
       const plan: [Key, string, string | null][] = [
@@ -118,6 +136,7 @@ describe('voucher catalogue', () => {
         ['saleA', ids.sale, A],
         ['chatOnly', chatOnly, null],
         ['revoked', revokable, null],
+        ['seller', seller, null],
       ];
       for (const [key, roleId, branchId] of plan)
         await tx
@@ -219,6 +238,102 @@ describe('voucher catalogue', () => {
         ['PATCH', `/vouchers/${uuidv7()}`, { version: 1, sortOrder: 1 }],
       ] as const)
         expect(codeOf(await call('revoked', method, path, body))).toBe('403 PERMISSION_DENIED');
+    });
+  });
+
+  describe('GET /voucher-options (S32-06)', () => {
+    const optionsOf = async (key: Key) => {
+      const reply = await call(key, 'GET', '/voucher-options');
+      expect(reply.status, `${key} ${reply.text}`).toBe(200);
+      expect(reply.headers['cache-control']).toBe('no-store');
+      return voucherOptionListSchema.parse(json(reply.text)).items;
+    };
+    const idsOf = async (key: Key) => (await optionsOf(key)).map((item) => item.id);
+
+    it('customer.order reads the five sale fields; without it 403, signed out 401', async () => {
+      const v = await made('owner', { validDays: 30 });
+      for (const key of ['owner', 'mgrA', 'saleA'] as const) {
+        const reply = await call(key, 'GET', '/voucher-options');
+        expect(reply.status, `${key} ${reply.text}`).toBe(200);
+        expect(reply.headers['cache-control']).toBe('no-store');
+        const items = json(reply.text).items as Record<string, unknown>[];
+        const found = items.find((item) => item.id === v.id)!;
+        expect(Object.keys(found).sort()).toEqual([
+          'faceValueVnd',
+          'id',
+          'name',
+          'salePriceVnd',
+          'validDays',
+        ]);
+        expect(found).toEqual({
+          id: v.id,
+          name: v.name,
+          faceValueVnd: 1_000_000,
+          salePriceVnd: 900_000,
+          validDays: 30,
+        });
+      }
+      expect(codeOf(await call('chatOnly', 'GET', '/voucher-options'))).toBe(
+        '403 PERMISSION_DENIED',
+      );
+      const signedOut = await send(
+        server.port,
+        'GET',
+        `${HOST.a}:${server.port}`,
+        '/voucher-options',
+        { lines: [] },
+      );
+      expect(signedOut.status).toBe(401);
+    });
+
+    it('a revoked customer.order is 403 once the permission cache is cleared', async () => {
+      const who = actors.seller;
+      await optionsOf('seller');
+      await withTenant(ta, async (tx) => {
+        await lockRbacRevision(tx);
+        const [held] = await tx
+          .select({ roleId: userBranchRoles.roleId })
+          .from(userBranchRoles)
+          .where(eq(userBranchRoles.userId, who.userId));
+        await tx
+          .delete(rolePermissions)
+          .where(
+            and(
+              eq(rolePermissions.roleId, held!.roleId),
+              eq(rolePermissions.permissionKey, 'customer.order'),
+            ),
+          );
+      });
+      await server.app.get(PermissionCache).invalidate(ta, [who.userId]);
+      expect(codeOf(await call('seller', 'GET', '/voucher-options'))).toBe('403 PERMISSION_DENIED');
+    });
+
+    it('never lists another tenant voucher', async () => {
+      const mine = await made('owner');
+      const foreign = await made('ownerT2');
+      const theirs = await idsOf('ownerT2');
+      expect(theirs).toContain(foreign.id);
+      expect(theirs).not.toContain(mine.id);
+      expect(await idsOf('owner')).not.toContain(foreign.id);
+    });
+
+    it('leaves archived vouchers out until they are restored', async () => {
+      const v = await made();
+      expect(await idsOf('saleA')).toContain(v.id);
+      const archived = voucherSchema.parse(
+        json((await patch('owner', v, { status: 'archived' })).text),
+      );
+      expect(await idsOf('saleA')).not.toContain(v.id);
+      expect((await patch('owner', archived, { status: 'active' })).status).toBe(200);
+      expect(await idsOf('saleA')).toContain(v.id);
+    });
+
+    it('masks a phone number inside the name', async () => {
+      const v = await made('owner', { name: `Goi ${suffix()} sdt 0912345678` });
+      const reply = await call('saleA', 'GET', '/voucher-options');
+      expect(reply.text).not.toContain('0912345678');
+      const items = voucherOptionListSchema.parse(json(reply.text)).items;
+      expect(items.find((item) => item.id === v.id)?.name).toBe(maskPhonesInText(v.name));
     });
   });
 

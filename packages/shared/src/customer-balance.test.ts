@@ -48,7 +48,15 @@ function addDays(day: string, n: number): string {
 }
 
 function grant(id: string, amountVnd: number, extra: Partial<BalanceGrant> = {}): BalanceGrant {
-  return { id, amountVnd, expiresOn: null, createdAt: T0, closed: false, ...extra };
+  return {
+    id,
+    amountVnd,
+    expiresOn: null,
+    createdAt: T0,
+    closed: false,
+    closeReason: null,
+    ...extra,
+  };
 }
 
 function order(
@@ -664,6 +672,7 @@ describe('voucher settlement plan (S32-05)', () => {
   const inUse: VoucherSettlementPlan = { kind: 'refuse', code: 'VOUCHER_IN_USE' };
   const voided: VoucherSettlementPlan = { kind: 'refuse', code: 'VOUCHER_VOIDED' };
   const close: VoucherSettlementPlan = { kind: 'close', grantIds: ['g1'] };
+  const expired: VoucherSettlementPlan = { kind: 'refuse', code: 'VOUCHER_EXPIRED' };
 
   it.each<
     [string, BalanceState, ReturnType<typeof line>[], VoucherSettlementCause, VoucherSettlementPlan]
@@ -786,6 +795,78 @@ describe('voucher settlement plan (S32-05)', () => {
       inUse,
     ],
     ['cancel, closed unspent grant', state({ grants: [closed] }), [line('i1', 'g1')], cancel, noop],
+    // S32-07: a lapsed voucher keeps the money, so the sale cannot be undone.
+    [
+      'cancel, grant closed as expired',
+      state({ grants: [grant('g1', 10 * M, { closed: true, closeReason: 'expired' })] }),
+      [line('i1', 'g1')],
+      cancel,
+      expired,
+    ],
+    [
+      'cancel, open grant past its last day',
+      state({ grants: [grant('g1', 10 * M, { expiresOn: addDays(TODAY, -1) })] }),
+      [line('i1', 'g1')],
+      cancel,
+      expired,
+    ],
+    [
+      'cancel on the last day of the grant',
+      state({ grants: [grant('g1', 10 * M, { expiresOn: TODAY })] }),
+      [line('i1', 'g1')],
+      cancel,
+      close,
+    ],
+    [
+      'reversal below the total, grant closed as expired',
+      state({
+        orders: [unpaid(M)],
+        grants: [grant('g1', 10 * M, { closed: true, closeReason: 'expired' })],
+      }),
+      [line('i1', 'g1')],
+      reversal,
+      expired,
+    ],
+    [
+      'reversal that stays paid, grant expired',
+      paidState({ grants: [grant('g1', 10 * M, { closed: true, closeReason: 'expired' })] }),
+      [line('i1', 'g1')],
+      reversal,
+      noop,
+    ],
+    [
+      'cancel, grant voided before its date passed',
+      state({
+        grants: [
+          grant('g1', 10 * M, {
+            closed: true,
+            closeReason: 'voided',
+            expiresOn: addDays(TODAY, -1),
+          }),
+        ],
+      }),
+      [line('i1', 'g1')],
+      cancel,
+      noop,
+    ],
+    [
+      'cancel, spent and expired',
+      state({
+        grants: [grant('g1', 10 * M, { expiresOn: addDays(TODAY, -1) })],
+        grantSpends: spent,
+      }),
+      [line('i1', 'g1')],
+      cancel,
+      inUse,
+    ],
+    [
+      'cancel, one of two grants expired refuses the whole order',
+      state({ grants: [open, grant('g2', M, { expiresOn: addDays(TODAY, -1) })] }),
+      [line('i1', 'g1'), line('i2', 'g2')],
+      cancel,
+      expired,
+    ],
+    ['cancel, never granted', state(), [line('i1')], cancel, noop],
     [
       'cancel, one of two grants spent',
       state({ grants: [open, grant('g2', M)], grantSpends: [spend('o', 'g2', 1)] }),

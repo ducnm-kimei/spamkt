@@ -442,6 +442,29 @@ describe('SalePanel custom package', () => {
     });
   });
 
+  it('sells a time package and labels its line unlimited', async () => {
+    const calls = setup(meWith(FULL));
+    await pickCustomer();
+    await openCustom();
+    type('Tiêu đề gói', 'Gói riêng');
+    type('Loại gói', 'time');
+    type('Dịch vụ dòng 1', S1);
+    type('Thành tiền dòng 1 (đ)', '900000');
+    type('Số ngày hiệu lực', '30');
+    fireEvent.click(button('Thêm vào giỏ'));
+    expect(screen.getByText(/Peel da \(không giới hạn\)/)).toBeTruthy();
+    expect(screen.queryByText(/× null/)).toBeNull();
+    await sell();
+    expect(sales(calls)[0]!.body).toMatchObject({
+      package: {
+        kind: 'time',
+        validDays: 30,
+        expiresOn: null,
+        items: [{ serviceId: S1, sessionsIncluded: null, priceVnd: 900_000 }],
+      },
+    });
+  });
+
   it('sends payment null without customer.payment', async () => {
     const calls = setup(meWith(FULL.filter((name) => name !== 'customer.payment')));
     await pickCustomer();
