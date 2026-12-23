@@ -2462,6 +2462,44 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
+    CustomerBalanceReportBranchDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description VND of grant balance. */
+      closingVnd: number;
+      /** @description VND of grant balance. */
+      expiredVnd: number;
+      /** @description VND of grant balance. */
+      issuedVnd: number;
+      /** @description VND of grant balance. */
+      openingVnd: number;
+      /** @description Net VND spent on orders; negative when cancellations give more back. */
+      spentVnd: number;
+      /** @description VND of grant balance. */
+      voidedVnd: number;
+    };
+    CustomerBalanceReportDto: {
+      byBranch: components['schemas']['CustomerBalanceReportBranchDto'][];
+      /** @description VND of grant balance. */
+      closingVnd: number;
+      /** @description VND of grant balance. */
+      expiredVnd: number;
+      /** Format: date */
+      from: string;
+      /** @description VND of grant balance. */
+      issuedVnd: number;
+      /** @description VND of grant balance. */
+      openingVnd: number;
+      /** @description Net VND spent on orders; negative when cancellations give more back. */
+      spentVnd: number;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
+      /** @description VND of grant balance. */
+      voidedVnd: number;
+    };
     CustomerClinicalDto: {
       /** @description The consent in force (granted). */
       consent: components['schemas']['ConsentEntryDto'];

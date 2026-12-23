@@ -5,6 +5,7 @@ import { Controller, Get, Header, Inject, Req } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiProperty, ApiQuery, ApiTags } from '@nestjs/swagger';
 import {
   API_ERROR_CODES,
+  type CustomerBalanceReport,
   type CustomerDebtReport,
   customerDebtReportQuerySchema,
   REVENUE_BEST_SELLERS_MAX,
@@ -89,6 +90,38 @@ export class RevenueReportDto implements RevenueReport {
   productProfit?: RevenueReportProductProfitDto;
 }
 
+const BALANCE_SPENT = {
+  type: 'integer',
+  description: 'Net VND spent on orders; negative when cancellations give more back.',
+} as const;
+const BALANCE_VND = { type: 'integer', description: 'VND of grant balance.' } as const;
+
+export class CustomerBalanceReportBranchDto {
+  @ApiProperty({ format: 'uuid' }) branchId!: string;
+  @ApiProperty() branchName!: string;
+  @ApiProperty(BALANCE_VND) openingVnd!: number;
+  @ApiProperty(BALANCE_VND) issuedVnd!: number;
+  @ApiProperty(BALANCE_SPENT) spentVnd!: number;
+  @ApiProperty(BALANCE_VND) expiredVnd!: number;
+  @ApiProperty(BALANCE_VND) voidedVnd!: number;
+  @ApiProperty(BALANCE_VND) closingVnd!: number;
+}
+
+export class CustomerBalanceReportDto implements CustomerBalanceReport {
+  @ApiProperty({ format: 'date' }) from!: string;
+  @ApiProperty({ format: 'date' }) to!: string;
+  @ApiProperty({ enum: [REVENUE_REPORT_TIME_ZONE] })
+  timeZone!: typeof REVENUE_REPORT_TIME_ZONE;
+  @ApiProperty(BALANCE_VND) openingVnd!: number;
+  @ApiProperty(BALANCE_VND) issuedVnd!: number;
+  @ApiProperty(BALANCE_SPENT) spentVnd!: number;
+  @ApiProperty(BALANCE_VND) expiredVnd!: number;
+  @ApiProperty(BALANCE_VND) voidedVnd!: number;
+  @ApiProperty(BALANCE_VND) closingVnd!: number;
+  @ApiProperty({ type: [CustomerBalanceReportBranchDto], maxItems: REVENUE_REPORT_MAX_ROWS })
+  byBranch!: CustomerBalanceReportBranchDto[];
+}
+
 export class CustomerDebtItemDto {
   @ApiProperty({ format: 'uuid' }) customerId!: string;
   @ApiProperty({
@@ -118,6 +151,8 @@ export const BILLING_REPORT_MODELS = {
   RevenueReportBestSellerDto,
   RevenueReportProductProfitDto,
   RevenueReportDto,
+  CustomerBalanceReportBranchDto,
+  CustomerBalanceReportDto,
   CustomerDebtItemDto,
   CustomerDebtReportDto,
 };
@@ -159,6 +194,40 @@ export class BillingReportController {
     if (!query.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     const access = scopeAccessOf(req, 'report.view', branchFilter);
     return guarded(this.billing.revenue(actorOf(req), access, query.data));
+  }
+
+  @Get('customer-balance')
+  @RequirePermission('report.view')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'getCustomerBalanceReport',
+    summary: 'Grant balance issued, spent, expired, voided and remaining, by Vietnam day.',
+    description: `Days in ${REVENUE_REPORT_TIME_ZONE}; default the last ${REVENUE_REPORT_DEFAULT_DAYS} days to today, at most ${REVENUE_REPORT_MAX_DAYS}. Opening and closing are the balance left at the start and end of the period, on grants neither voided nor past their last day; a day still to come expires nothing. Issued is the value of the grants made in the period. spent, expired and voided are the change over the period; spent is net (credit of active orders from grants, cancelled orders give it back) and may be negative. spent is counted at the branch of the order, everything else at the branch of the grant, so opening + issued - spent - expired - voided = closing holds for the whole brand only. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.`,
+  })
+  @ApiQuery({ name: 'from', required: false, schema: { type: 'string', format: 'date' } })
+  @ApiQuery({ name: 'to', required: false, schema: { type: 'string', format: 'date' } })
+  @ApiQuery({
+    name: 'branchIds',
+    required: false,
+    description: 'Comma-separated branch ids (or repeated); only narrows the scope.',
+    schema: { type: 'string' },
+  })
+  @ApiOkResponse({ type: CustomerBalanceReportDto })
+  @ApiProblemResponse(
+    400,
+    `Unknown key, malformed day, from after to or more than ${REVENUE_REPORT_MAX_DAYS} days (${API_ERROR_CODES.BAD_REQUEST}), or malformed branchIds (${INVALID_BRANCH_FILTER}).`,
+  )
+  @ApiProblemResponse(401, 'Not signed in (AUTH_UNAUTHENTICATED).')
+  @ApiProblemResponse(403, 'Missing report.view (PERMISSION_DENIED).')
+  async getCustomerBalanceReport(@Req() req: Request): Promise<CustomerBalanceReport> {
+    const raw = (req.query ?? {}) as Record<string, unknown>;
+    const branchFilter = parseBranchFilter(raw);
+    const { branchIds: _ignored, ...rest } = raw;
+    void _ignored;
+    const query = revenueReportQuerySchema.safeParse(rest);
+    if (!query.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const access = scopeAccessOf(req, 'report.view', branchFilter);
+    return guarded(this.billing.customerBalance(actorOf(req), access, query.data));
   }
 
   @Get('customer-debt')

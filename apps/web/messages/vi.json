@@ -1175,7 +1175,24 @@
     "debt": {
       "title": "Công nợ cuối kỳ",
       "count": "{count} khách đang nợ",
-      "note": "Tính đến hiện tại, không theo khoảng ngày."
+      "note": "Tính đến hiện tại.",
+      "noteAsOf": "Tính đến hết ngày {date}."
+    },
+    "balance": {
+      "title": "Số dư cấp",
+      "range": "{from} – {to} · Giờ Việt Nam",
+      "closing": "Số dư cấp còn lại (nghĩa vụ phục vụ)",
+      "opening": "Đầu kỳ",
+      "issued": "Phát hành",
+      "spent": "Tiêu từ số dư cấp",
+      "expired": "Hết hạn",
+      "voided": "Đã hủy",
+      "remaining": "Còn lại",
+      "byBranch": "Số dư cấp theo cơ sở",
+      "branch": "Cơ sở",
+      "empty": "Chưa có số dư cấp trong khoảng ngày này.",
+      "performerNote": "Bộ lọc “Người làm” không áp dụng cho số dư cấp.",
+      "note": "Không tính vào doanh thu. Phần đã tiêu tính theo cơ sở của đơn, đã trừ đơn hủy; các số khác tính theo cơ sở phát hành, nên từng cơ sở có thể không tự cân."
     },
     "filters": {
       "label": "Bộ lọc báo cáo",

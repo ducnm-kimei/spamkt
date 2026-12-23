@@ -366,3 +366,12 @@
 ## S32-07 (23/12/2026): PR #2656
 
 - Voucher quá hạn thì không ai đảo thu hay hủy đơn được, kể cả Chủ sở hữu (phương án khác: cho Chủ sở hữu đảo thu mà không cấp lại số dư) → đã chọn: giữ chặn 409.
+
+## S32-08 (23/12/2026)
+
+Các điểm dưới đây là **giả định, chưa được chủ dự án xác nhận**:
+
+- Phát hành, hết hạn, hủy, còn lại của số dư cấp tính theo cơ sở bán voucher; đã tiêu tính theo cơ sở của đơn. Voucher bán ở A dùng ở B thì số từng cơ sở không tự cân, tổng toàn thương hiệu luôn cân.
+- "Đã tiêu" là số ròng: hủy đơn ghi giảm vào ngày hủy, có thể âm. Báo cáo có thêm dòng "Đã hủy" ngoài bốn số trong yêu cầu.
+- Hủy đơn sau khi voucher hết hạn: phần số dư mất tính vào "Hết hạn".
+- Công nợ cuối kỳ của một kỳ đã qua lọc cơ sở theo thành viên hiện tại của khách.

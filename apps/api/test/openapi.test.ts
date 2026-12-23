@@ -511,6 +511,7 @@ describe('OpenAPI generation', () => {
       '/readyz',
       '/reports/appointments', // S5-11a
       '/reports/campaigns', // S7-11a
+      '/reports/customer-balance', // S32-08b
       '/reports/customer-debt', // S19-05b
       '/reports/response-times', // S3-16e
       '/reports/revenue', // S19-05a

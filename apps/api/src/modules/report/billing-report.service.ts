@@ -4,6 +4,8 @@
 import { Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
+  type CustomerBalanceReport,
+  customerBalanceReportSchema,
   type CustomerDebtReport,
   type CustomerDebtReportQuery,
   customerDebtReportSchema,
@@ -11,6 +13,7 @@ import {
   localDayUtcRange,
   REVENUE_REPORT_DEFAULT_DAYS,
   REVENUE_REPORT_MAX_DAYS,
+  REVENUE_REPORT_MAX_ROWS,
   REVENUE_REPORT_TIME_ZONE as TZ,
   type RevenueReport,
   type RevenueReportQuery,
@@ -18,7 +21,7 @@ import {
   summarizeRevenue,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
-import { withTenant } from '../../platform/db/index.js';
+import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { nameOf } from '../chat/content-mask.js';
 import {
@@ -28,6 +31,7 @@ import {
   revenueByBranchAndStaff,
   revenueByLineKind,
 } from '../customer/billing/customer-billing-reports.repository.js';
+import { customerBalanceByBranch } from '../customer/billing/customer-balance-reports.repository.js';
 import { customerAccessOf } from '../customer/customer-scope.js';
 import { permissionsOf } from '../customer/customer.service.js';
 import { type Coverage, costCoverage } from '../inventory/inventory-access.js';
@@ -37,6 +41,26 @@ import { debtorNames } from './debtor-names.repository.js';
 const DAY_MS = 86_400_000;
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY_MS;
 const dayText = (n: number) => new Date(n * DAY_MS).toISOString().slice(0, 10);
+
+async function vietnamToday(tx: Tx): Promise<string> {
+  const { rows } = await tx.execute<{ today: string }>(
+    sql`SELECT ((clock_timestamp() AT TIME ZONE ${TZ})::date)::text AS "today"`,
+  );
+  return rows[0]!.today;
+}
+
+/** The report's Vietnam days: by default the last days up to today; 400 when from is after to or
+ * the range is longer than the maximum. */
+async function reportRange(tx: Tx, query: RevenueReportQuery) {
+  const today = await vietnamToday(tx);
+  const to = query.to ?? today;
+  const from = query.from ?? dayText(dayNumber(to) - (REVENUE_REPORT_DEFAULT_DAYS - 1));
+  const span = dayNumber(to) - dayNumber(from);
+  if (span < 0 || span + 1 > REVENUE_REPORT_MAX_DAYS) {
+    throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+  }
+  return { from, to, today };
+}
 
 /**
  * True when inventory.cost_view covers every branch of the report scope (scope ∩ UI filter), so
@@ -63,15 +87,7 @@ export class BillingReportService {
     query: RevenueReportQuery,
   ): Promise<RevenueReport> {
     return withTenant(actor.tenantId, async (tx) => {
-      const { rows } = await tx.execute<{ today: string }>(
-        sql`SELECT ((clock_timestamp() AT TIME ZONE ${TZ})::date)::text AS "today"`,
-      );
-      const to = query.to ?? rows[0]!.today;
-      const from = query.from ?? dayText(dayNumber(to) - (REVENUE_REPORT_DEFAULT_DAYS - 1));
-      const span = dayNumber(to) - dayNumber(from);
-      if (span < 0 || span + 1 > REVENUE_REPORT_MAX_DAYS) {
-        throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
-      }
+      const { from, to } = await reportRange(tx, query);
       const cov = costCoverage(await permissionsOf(tx, actor.userId));
       const coverage = costCoversReport(cov, access) ? cov : null;
       const result = await revenueByBranchAndStaff(tx, access, { from, to });
@@ -96,6 +112,39 @@ export class BillingReportService {
     });
   }
 
+  /** The grant balance over the days: brand totals are the sum of every branch row. */
+  async customerBalance(
+    actor: { tenantId: string; userId: string },
+    access: ScopeAccess,
+    query: RevenueReportQuery,
+  ): Promise<CustomerBalanceReport> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const { from, to, today } = await reportRange(tx, query);
+      // The day each end of the period belongs to; a day still to come has expired nothing.
+      const dayBefore = dayText(dayNumber(from) - 1);
+      const rows = await customerBalanceByBranch(tx, access, {
+        startMs: localDayUtcRange(from)[0],
+        endMs: localDayUtcRange(to)[1],
+        openingDay: dayBefore < today ? dayBefore : today,
+        closingDay: to < today ? to : today,
+      });
+      const total = (key: Exclude<keyof (typeof rows)[number], 'branchId' | 'branchName'>) =>
+        rows.reduce((sum, row) => sum + row[key], 0);
+      return customerBalanceReportSchema.parse({
+        from,
+        to,
+        timeZone: TZ,
+        openingVnd: total('openingVnd'),
+        issuedVnd: total('issuedVnd'),
+        spentVnd: total('spentVnd'),
+        expiredVnd: total('expiredVnd'),
+        voidedVnd: total('voidedVnd'),
+        closingVnd: total('closingVnd'),
+        byBranch: rows.slice(0, REVENUE_REPORT_MAX_ROWS),
+      });
+    });
+  }
+
   async customerDebt(
     actor: { tenantId: string; userId: string },
     access: ScopeAccess,
@@ -112,11 +161,8 @@ export class BillingReportService {
         throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
       }
       let asOfEndMs: number | undefined; // undefined: now (no asOf, today or a later day)
-      if (query.asOf !== undefined) {
-        const { rows } = await tx.execute<{ today: string }>(
-          sql`SELECT ((clock_timestamp() AT TIME ZONE ${TZ})::date)::text AS "today"`,
-        );
-        if (query.asOf < rows[0]!.today) asOfEndMs = localDayUtcRange(query.asOf)[1];
+      if (query.asOf !== undefined && query.asOf < (await vietnamToday(tx))) {
+        asOfEndMs = localDayUtcRange(query.asOf)[1];
       }
       const page = await debtorsPage(tx, customerAccess, { after, limit: query.limit, asOfEndMs });
       const names = await debtorNames(
