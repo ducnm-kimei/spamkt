@@ -133,7 +133,12 @@ export class CustomerPaymentService {
       },
       ...withContext(context),
     });
-    return shared.customerPaymentSchema.parse(present(await readPayment(tx, result.paymentId)));
+    const stored = present(await readPayment(tx, result.paymentId));
+    // A credit may be several ledger rows (grants first, then cash); the response carries the first
+    // row with the whole amount applied (S32-03 replaces this with the allocations).
+    return shared.customerPaymentSchema.parse(
+      method === 'credit' ? { ...stored, amountVnd } : stored,
+    );
   }
 
   async reverse(

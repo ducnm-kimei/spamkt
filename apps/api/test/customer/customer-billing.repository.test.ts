@@ -1,7 +1,12 @@
 // S19-02b: scoped writes for customer orders, order items and the append-only payment ledger
 // (migration 0106). Runs against real spa_app/RLS inside withTenant; the scope cases cover the
 // 403/404/no-cross-tenant rules of invariants 1-2.
-import type { EffectivePermissions, Permission, Scope } from '@spamkt/shared';
+import {
+  balanceSummary,
+  type EffectivePermissions,
+  type Permission,
+  type Scope,
+} from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -15,10 +20,15 @@ import {
   recordPayment,
   reversePayment,
 } from '../../src/modules/customer/billing/customer-billing.repository.js';
+import {
+  lockCustomerBilling,
+  readBalanceState,
+} from '../../src/modules/customer/billing/customer-balance-ledger.repository.js';
 import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
 import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
+import * as bal from './customer-balance-fixture.js';
 
 afterAll(closeDatabase);
 
@@ -416,6 +426,7 @@ describe('customer billing writes', () => {
       reversalDocumentId: null,
       reversalWarehouseIds: [],
       reversalLineCount: 0,
+      release: { cashCreditReleasedVnd: 0, grantLostVnd: 0, grantReturnedVnd: 0 },
     });
     const [cancelledRow] = await query<{
       status: string;
@@ -764,6 +775,7 @@ describe('customer billing writes', () => {
       reversalDocumentId: null,
       reversalWarehouseIds: [],
       reversalLineCount: 0,
+      release: { cashCreditReleasedVnd: 0, grantLostVnd: 0, grantReturnedVnd: 0 },
     });
     const [orderRow] = await query<{ customer_id: string; status: string }>(
       w,
@@ -1018,5 +1030,137 @@ describe('customer billing writes', () => {
         WHERE id = ${paid.paymentId}`,
     );
     expect(row).toEqual({ amount: '250000', method: 'card', order_id: orderId });
+  });
+});
+
+// S32-02c: credit, cancel and reversal run on the balance ledger.
+describe('balance ledger routing (S32-02c)', () => {
+  const credit = (bw: bal.BalanceWorld, orderId: string, amountVnd: number) =>
+    bal.inTenant(bw, (tx) =>
+      applyCredit(tx, bw.access, {
+        customerId: bw.kept,
+        orderId,
+        branchId: bw.branchId,
+        amountVnd,
+      }),
+    );
+  const ledgerCount = async (bw: bal.BalanceWorld) =>
+    (await bal.rows<{ n: number }>(bw, sql`SELECT count(*)::int AS n FROM customer_payments`))[0]!
+      .n;
+
+  it('splits a credit into grant-first allocations and ok-results every row id', async () => {
+    const bw = await bal.balanceWorld();
+    const grantId = await bal.rawGrant(bw, { expiresOn: null, amountVnd: 6_000_000 });
+    await bal.cash(bw, null, 2_000_000);
+    const orderId = await bal.makeOrder(bw, 8_000_000);
+    const applied = await credit(bw, orderId, 8_000_000);
+    expect(applied).toMatchObject({
+      ok: true,
+      customerId: bw.kept,
+      allocations: [
+        { grantId, amountVnd: 6_000_000 },
+        { grantId: null, amountVnd: 2_000_000 },
+      ],
+    });
+    if (!applied.ok) return;
+    expect(applied.paymentIds).toHaveLength(2);
+    expect(applied.paymentId).toBe(applied.paymentIds[0]);
+  });
+
+  it('cancel returns an open grant and the cash credit, writing no ledger row', async () => {
+    const bw = await bal.balanceWorld();
+    const grantId = await bal.rawGrant(bw, {
+      expiresOn: await bal.todayPlus(bw, 30),
+      amountVnd: 6_000_000,
+    });
+    await bal.cash(bw, null, 2_000_000);
+    const orderId = await bal.makeOrder(bw, 8_000_000);
+    expect((await credit(bw, orderId, 8_000_000)).ok).toBe(true);
+    const before = await ledgerCount(bw);
+    const cancelled = await bal.inTenant(bw, (tx) =>
+      cancelOrder(tx, bw.access, { customerId: bw.kept, orderId, reason: 'Khach doi y' }),
+    );
+    expect(cancelled).toMatchObject({
+      ok: true,
+      release: { cashCreditReleasedVnd: 2_000_000, grantReturnedVnd: 6_000_000, grantLostVnd: 0 },
+    });
+    expect(await ledgerCount(bw)).toBe(before);
+    const summary = balanceSummary(await bal.inTenant(bw, (tx) => readBalanceState(tx, bw.kept)));
+    expect(summary.grants).toMatchObject([{ id: grantId, remainingVnd: 6_000_000, open: true }]);
+    expect(summary.availableVnd).toBe(8_000_000);
+  });
+
+  it('cancel loses what an expired grant paid and leaves the balance at 0', async () => {
+    const bw = await bal.balanceWorld();
+    const grantId = await bal.rawGrant(bw, {
+      expiresOn: await bal.todayPlus(bw, -1),
+      amountVnd: 3_000_000,
+    });
+    const orderId = await bal.makeOrder(bw, 3_000_000);
+    await bal.rawCredit(bw, { orderId, grantId, amountVnd: 3_000_000 });
+    const cancelled = await bal.inTenant(bw, (tx) =>
+      cancelOrder(tx, bw.access, { customerId: bw.kept, orderId, reason: 'Khach doi y' }),
+    );
+    expect(cancelled).toMatchObject({
+      ok: true,
+      release: { cashCreditReleasedVnd: 0, grantReturnedVnd: 0, grantLostVnd: 3_000_000 },
+    });
+    const summary = balanceSummary(await bal.inTenant(bw, (tx) => readBalanceState(tx, bw.kept)));
+    expect(summary.availableVnd).toBe(0);
+  });
+
+  it('reverses cash next to grant spend, refuses cash a cash credit depends on, never a grant', async () => {
+    const bw = await bal.balanceWorld();
+    const grantId = await bal.rawGrant(bw, { expiresOn: null, amountVnd: 4_000_000 });
+    const orderId = await bal.makeOrder(bw, 10_000_000);
+    const cashId = await bal.cash(bw, orderId, 6_000_000);
+    await bal.rawCredit(bw, { orderId, grantId, amountVnd: 4_000_000 });
+    const reverse = (paymentId: string) =>
+      bal.inTenant(bw, (tx) =>
+        reversePayment(tx, bw.access, { customerId: bw.kept, paymentId, reason: 'Nhap nham' }),
+      );
+    expect(await reverse(grantId)).toEqual({ ok: false, code: 'PAYMENT_NOT_REVERSIBLE' });
+    expect(await reverse(cashId)).toMatchObject({ ok: true, amountVnd: 6_000_000 });
+
+    const first = await bal.makeOrder(bw, 100_000);
+    const second = await bal.makeOrder(bw, 100_000);
+    const funding = await bal.cash(bw, first, 200_000);
+    expect((await credit(bw, second, 100_000)).ok).toBe(true);
+    expect(await reverse(funding)).toEqual({ ok: false, code: 'PAYMENT_CREDIT_IN_USE' });
+  });
+
+  it('a payment waits for the customer billing lock, then succeeds', async () => {
+    const bw = await bal.balanceWorld();
+    const orderId = await bal.makeOrder(bw, 100_000);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const holder = bal.inTenant(bw, async (tx) => {
+      await lockCustomerBilling(tx, bw.kept);
+      locked();
+      await hold;
+    });
+    await isLocked;
+    let finished = false;
+    const payer = bal
+      .inTenant(bw, (tx) =>
+        recordPayment(tx, bw.access, {
+          customerId: bw.kept,
+          orderId,
+          branchId: bw.branchId,
+          amountVnd: 50_000,
+          method: 'cash',
+        }),
+      )
+      .then((result) => {
+        finished = true;
+        return result;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(finished).toBe(false);
+    release();
+    await holder;
+    expect(await payer).toMatchObject({ ok: true });
   });
 });

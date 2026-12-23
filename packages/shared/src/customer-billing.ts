@@ -394,12 +394,23 @@ export function availableCreditVnd(
   return Math.max(0, addVnd(cashNet, -allocated));
 }
 
-/** Signed debt = ordered - collected; creditVnd is what the customer prepaid ("khách dư"). */
-export function debtFromTotals(orderedVnd: number, collectedVnd: number): DebtSummary {
-  if (!Number.isSafeInteger(orderedVnd) || !Number.isSafeInteger(collectedVnd)) {
-    throw new RangeError('ordered or collected VND is not a safe integer');
+/**
+ * Signed debt = ordered - collected - grant applied (S32-02a); creditVnd is what the customer
+ * prepaid ("khách dư"). `collectedVnd` stays net cash: a grant spend lowers debt, it is not cash.
+ */
+export function debtFromTotals(
+  orderedVnd: number,
+  collectedVnd: number,
+  grantAppliedVnd = 0,
+): DebtSummary {
+  if (
+    !Number.isSafeInteger(orderedVnd) ||
+    !Number.isSafeInteger(collectedVnd) ||
+    !Number.isSafeInteger(grantAppliedVnd)
+  ) {
+    throw new RangeError('ordered, collected or grant-applied VND is not a safe integer');
   }
-  const debtVnd = orderedVnd - collectedVnd;
+  const debtVnd = orderedVnd - collectedVnd - grantAppliedVnd;
   if (!Number.isSafeInteger(debtVnd)) {
     throw new RangeError(`VND debt is not a safe integer: ${debtVnd}`);
   }

@@ -14,7 +14,9 @@ import {
   type CustomerPaymentKind,
   type CustomerPaymentRecordMethod,
   DISPLAY_TIME_ZONE,
+  balanceAvailableVnd,
   debtFromTotals,
+  grantAppliedVnd,
   vndFromText,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
@@ -23,11 +25,8 @@ import { nameOf } from '../../chat/content-mask.js';
 import { foundInScope, scopedNotFound } from '../../rbac/scope-sql.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import { type CustomerAccess, customerScopeWhere, notMerged } from '../customer-scope.js';
-import {
-  billingCreditState,
-  creditAvailableFromState,
-  resolveBillingCustomer,
-} from './customer-billing.repository.js';
+import { readBalanceState } from './customer-balance-ledger.repository.js';
+import { resolveBillingCustomer } from './customer-billing.repository.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BILLING_CURSOR =
@@ -318,6 +317,7 @@ async function loadPaymentPage(
       JOIN branches b ON b.tenant_id = current_setting('app.tenant_id')::uuid AND b.id = p.branch_id
       LEFT JOIN users u ON u.tenant_id = current_setting('app.tenant_id')::uuid AND u.id = p.actor_user_id
      WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+       AND p.kind IN ('payment', 'reversal', 'credit')
        AND (${filter})
      ORDER BY p.created_at DESC, p.id DESC
      LIMIT ${limit + 1}`);
@@ -396,9 +396,13 @@ export async function customerBalance(
           AND p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})
       ), 0)::text AS "collectedVnd"`);
   const row = rows[0]!;
-  const state = await billingCreditState(tx, kept);
+  const state = await readBalanceState(tx, kept);
   return {
-    ...debtFromTotals(vndFromText(row.orderedVnd), vndFromText(row.collectedVnd)),
-    creditAvailableVnd: creditAvailableFromState(state),
+    ...debtFromTotals(
+      vndFromText(row.orderedVnd),
+      vndFromText(row.collectedVnd),
+      grantAppliedVnd(state),
+    ),
+    creditAvailableVnd: balanceAvailableVnd(state),
   };
 }

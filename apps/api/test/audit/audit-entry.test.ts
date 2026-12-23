@@ -97,6 +97,8 @@ describe('audit action catalogue', () => {
       'conversation.phone_viewed',
       'customer.assignee_added',
       'customer.assignee_removed',
+      'customer.balance_grant_closed', // S32-02d
+      'customer.balance_granted', // S32-02d
       'customer.clinical_changed',
       'customer.clinical_metrics_saved', // S13-03a
       'customer.clinical_viewed',
@@ -1572,6 +1574,29 @@ describe('sale ledger audit fields (S25-03b)', () => {
     rejection({ ...entry, after: { ...after, reversalDocumentId: 'nope' } });
   });
 
+  it('accepts the balance release amounts on a cancelled order, never a negative one (S32-02c)', () => {
+    const after = {
+      status: 'cancelled',
+      customerId: uuidv7(),
+      itemCount: 1,
+      totalVnd: 8_000_000,
+      creditReleasedVnd: 2_000_000,
+      grantReturnedVnd: 6_000_000,
+      grantLostVnd: 0,
+    };
+    const entry = {
+      action: 'customer.order_cancelled' as const,
+      actor: user(),
+      objectId: uuidv7(),
+      after,
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ after });
+    for (const key of ['creditReleasedVnd', 'grantReturnedVnd', 'grantLostVnd']) {
+      rejection({ ...entry, after: { ...after, [key]: -1 } });
+      rejection({ ...entry, after: { ...after, [key]: 1.5 } });
+    }
+  });
+
   it('accepts customerOrderId on a sale_issue document and rejects a non-uuid', () => {
     const after = {
       documentId: uuidv7(),
@@ -1832,6 +1857,65 @@ describe('customer payment audit actions (S19-04a)', () => {
       rejection({ ...entry, actor: { kind: 'system' } });
       rejection({ ...entry, after: { ...after, amountVnd: 0 } });
     }
+  });
+});
+
+describe('customer balance grant audit actions (S32-02d)', () => {
+  it('records ids, VND, enums and the expiry day only', () => {
+    const customerId = uuidv7();
+    const branchId = uuidv7();
+    const granted = [
+      {
+        customerId,
+        branchId,
+        amountVnd: 500_000,
+        source: 'voucher',
+        expiresOn: '2027-01-31',
+        orderItemId: uuidv7(),
+      },
+      { customerId, branchId, amountVnd: 1, source: 'voucher', expiresOn: null },
+    ];
+    for (const after of granted) {
+      const entry = {
+        action: 'customer.balance_granted' as const,
+        actor: user(),
+        objectId: uuidv7(),
+        after,
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'customer_payment', after });
+      rejection({ ...entry, after: { ...after, amountVnd: 0 } });
+      rejection({ ...entry, after: { ...after, reason: 'Goi 0912345678' } });
+      rejection({ ...entry, after: { ...after, expiresOn: '31/01/2027' } });
+      rejection({ ...entry, actor: { kind: 'system' } });
+      rejection({ action: entry.action, objectId: entry.objectId, after });
+      rejection({ action: entry.action, actor: user(), after });
+    }
+  });
+
+  it('accepts a user or system closer and rejects free text and a zero amount', () => {
+    const after = {
+      customerId: uuidv7(),
+      grantId: uuidv7(),
+      amountVnd: 200_000,
+      closeReason: 'expired',
+    };
+    const entry = {
+      action: 'customer.balance_grant_closed' as const,
+      actor: user(),
+      objectId: uuidv7(),
+      after,
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'customer_payment', after });
+    expect(
+      sanitizeAuditEntry({
+        ...entry,
+        actor: { kind: 'system' },
+        after: { ...after, closeReason: 'voided' },
+      }),
+    ).toMatchObject({ after: { closeReason: 'voided' } });
+    rejection({ ...entry, after: { ...after, amountVnd: 0 } });
+    rejection({ ...entry, after: { ...after, note: 'Goi 0912345678' } });
+    rejection({ ...entry, after: { ...after, closeReason: 'other' } });
   });
 });
 

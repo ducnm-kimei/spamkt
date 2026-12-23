@@ -76,6 +76,7 @@ export * from './own-schedule.ts';
 export * from './shift-plan.ts';
 export * from './booking-config.ts';
 export * from './customer-billing.ts';
+export * from './customer-balance.ts';
 export * from './customer-package.ts';
 export * from './customer-package-sale.ts';
 export * from './service-package.ts';

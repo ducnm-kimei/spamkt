@@ -25,82 +25,16 @@ import {
   customerScopeWhere,
   notMerged,
 } from '../customer-scope.js';
+import {
+  lockCustomerBilling,
+  readBalanceState,
+  readCancelRelease,
+  spendBalance,
+} from './customer-balance-ledger.repository.js';
 import { planSale, postSale, type PlanSaleResult } from './sale-issue.repository.js';
 
 const uuid = z.uuid();
 const paymentMethodSchema = z.enum(shared.CUSTOMER_PAYMENT_METHODS);
-
-/** Serializes credit applications and payment reversals for one kept customer in this transaction. */
-async function lockCustomerBilling(tx: Tx, kept: string): Promise<void> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(current_setting('app.tenant_id') || ':customer-billing:' || ${kept}::text, 0))`,
-  );
-}
-
-export interface CreditStateOrder {
-  readonly id: string;
-  readonly totalVnd: number;
-  readonly cashVnd: number;
-  readonly creditVnd: number;
-}
-
-export interface BillingCreditState {
-  readonly cashNetVnd: number;
-  readonly orders: readonly CreditStateOrder[];
-}
-
-/**
- * Cash collected and per-active-order allocations for the kept customer (merged lineage included).
- * Credit entries do not change cashNetVnd; they consume unallocated cash on their order.
- */
-export async function billingCreditState(tx: Tx, kept: string): Promise<BillingCreditState> {
-  const lineage = customerLineage(sql`${kept}::uuid`);
-  const cashRows = await list<{ cashNet: string }>(
-    tx,
-    sql`SELECT coalesce(sum(CASE WHEN p.kind = 'payment' THEN p.amount_vnd ELSE -p.amount_vnd END), 0)::text
-          AS "cashNet"
-        FROM customer_payments p
-        WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
-          AND p.customer_id = ANY (${lineage})
-          AND p.kind IN ('payment', 'reversal')`,
-  );
-  const orderRows = await list<{ id: string; total: string; cash: string; credit: string }>(
-    tx,
-    sql`SELECT o.id::text AS "id",
-          coalesce((SELECT sum(i.unit_price_vnd * i.quantity) FROM customer_order_items i
-            WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = o.id), 0)::text
-            AS "total",
-          coalesce((SELECT sum(CASE WHEN p.kind = 'payment' THEN p.amount_vnd ELSE -p.amount_vnd END)
-            FROM customer_payments p
-            WHERE p.tenant_id = current_setting('app.tenant_id')::uuid AND p.order_id = o.id
-              AND p.kind IN ('payment', 'reversal')), 0)::text AS "cash",
-          coalesce((SELECT sum(p.amount_vnd) FROM customer_payments p
-            WHERE p.tenant_id = current_setting('app.tenant_id')::uuid AND p.order_id = o.id
-              AND p.kind = 'credit'), 0)::text AS "credit"
-        FROM customer_orders o
-        WHERE o.tenant_id = current_setting('app.tenant_id')::uuid
-          AND o.customer_id = ANY (${lineage})
-          AND o.status = 'active'`,
-  );
-  return {
-    cashNetVnd: shared.vndFromText(cashRows[0]!.cashNet),
-    orders: orderRows.map((row) => ({
-      id: row.id,
-      totalVnd: shared.vndFromText(row.total),
-      cashVnd: shared.vndFromText(row.cash),
-      creditVnd: shared.vndFromText(row.credit),
-    })),
-  };
-}
-
-/** Cash collected but not yet allocated to active orders (general payments and overpayments). */
-export function creditAvailableFromState(state: BillingCreditState): number {
-  let allocated = 0;
-  for (const order of state.orders) {
-    allocated += Math.min(order.totalVnd, Math.max(0, order.cashVnd + order.creditVnd));
-  }
-  return Math.max(0, state.cashNetVnd - allocated);
-}
 
 export interface BillingWriteAccess {
   readonly customer: CustomerAccess;
@@ -412,6 +346,7 @@ export type CancelOrderResult =
       reversalDocumentId: string | null;
       reversalLineCount: number;
       reversalWarehouseIds: string[];
+      release: shared.CancelRelease;
     }
   | { ok: false; code: 'ORDER_NOT_EDITABLE' };
 
@@ -433,6 +368,9 @@ export async function cancelOrder(
   );
   await requireWritable(tx, access, kept, order.branchId);
   if (order.status !== 'active') return { ok: false, code: 'ORDER_NOT_EDITABLE' };
+  // S32-02c: what the cancel gives back is read while the order still counts as active; nothing is
+  // written to the ledger (credits count only for active orders).
+  const release = await readCancelRelease(tx, kept, input.orderId);
   // S25-03e: an order that sold products reverses its sale_issue document in this transaction;
   // an archived product or warehouse makes postReversal throw 422 and the whole cancel rolls back.
   const sale = await list<{ id: string }>(
@@ -488,6 +426,7 @@ export async function cancelOrder(
     reversalDocumentId,
     reversalLineCount,
     reversalWarehouseIds,
+    release,
   };
 }
 
@@ -515,6 +454,8 @@ export async function recordPayment(
   await requireWritable(tx, access, kept, input.branchId);
   if (!(await branchAvailable(tx, input.branchId)))
     return { ok: false, code: 'BRANCH_UNAVAILABLE' };
+  // Lock order: billing lock, then the order row lock (S32-05 grants inside this transaction).
+  await lockCustomerBilling(tx, kept);
   let storedCustomerId = kept;
   if (input.orderId !== null) {
     if (!uuid.safeParse(input.orderId).success)
@@ -553,7 +494,13 @@ export async function unreversedOrderPaymentIds(tx: Tx, orderId: string): Promis
 }
 
 export type ApplyCreditResult =
-  | { ok: true; paymentId: string; customerId: string }
+  | {
+      ok: true;
+      paymentId: string;
+      paymentIds: string[];
+      allocations: { grantId: string | null; amountVnd: number }[];
+      customerId: string;
+    }
   | {
       ok: false;
       code:
@@ -592,20 +539,22 @@ export async function applyCredit(
   if (order.length === 0) return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
   await requireWritable(tx, access, kept, order[0]!.branchId);
   if (order[0]!.status !== 'active') return { ok: false, code: 'ORDER_NOT_EDITABLE' };
-  const state = await billingCreditState(tx, kept);
-  const target = state.orders.find((row) => row.id === orderId);
-  if (target === undefined) return { ok: false, code: 'ORDER_NOT_EDITABLE' };
-  const remainingVnd = target.totalVnd - target.cashVnd - target.creditVnd;
-  if (amountVnd > remainingVnd) return { ok: false, code: 'CREDIT_EXCEEDS_REMAINING' };
-  if (amountVnd > creditAvailableFromState(state))
-    return { ok: false, code: 'CREDIT_INSUFFICIENT' };
-  const paymentId = uuidv7();
-  await tx.execute(sql`INSERT INTO customer_payments
-    (id, tenant_id, customer_id, order_id, branch_id, amount_vnd, method, kind, actor_user_id)
-    VALUES (${paymentId}, current_setting('app.tenant_id')::uuid, ${order[0]!.customerId},
-      ${orderId}::uuid, ${input.branchId}, ${amountVnd}, 'credit', 'credit',
-      ${access.customer.userId})`);
-  return { ok: true, paymentId, customerId: order[0]!.customerId };
+  const spent = await spendBalance(tx, {
+    kept,
+    orderId,
+    orderCustomerId: order[0]!.customerId,
+    branchId: input.branchId,
+    amountVnd,
+    actorUserId: access.customer.userId,
+  });
+  if (!spent.ok) return { ok: false, code: spent.code };
+  return {
+    ok: true,
+    paymentId: spent.rows[0]!.id,
+    paymentIds: spent.rows.map((row) => row.id),
+    allocations: spent.rows.map((row) => ({ grantId: row.grantId, amountVnd: row.amountVnd })),
+    customerId: order[0]!.customerId,
+  };
 }
 
 export type ReversePaymentResult =
@@ -652,16 +601,10 @@ export async function reversePayment(
   await requireWritable(tx, access, kept, original.branchId);
   const refusal = shared.reversalRefusal(original.kind, original.reversed);
   if (refusal !== null) return { ok: false, code: refusal };
-  const state = await billingCreditState(tx, kept);
+  const state = await readBalanceState(tx, kept);
   const amountVnd = shared.vndFromText(original.amountVnd);
-  const orderId = original.orderId?.toLowerCase() ?? null;
-  const cashNetAfter = state.cashNetVnd - amountVnd;
-  let allocatedAfter = 0;
-  for (const order of state.orders) {
-    const cash = orderId === order.id ? order.cashVnd - amountVnd : order.cashVnd;
-    allocatedAfter += Math.min(order.totalVnd, Math.max(0, cash + order.creditVnd));
-  }
-  if (cashNetAfter < allocatedAfter) return { ok: false, code: 'PAYMENT_CREDIT_IN_USE' };
+  if (shared.reversalStrandsCredit(state, original.orderId?.toLowerCase() ?? null, amountVnd))
+    return { ok: false, code: 'PAYMENT_CREDIT_IN_USE' };
   const reversalId = uuidv7();
   const inserted = await list<{
     amount: string;

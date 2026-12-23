@@ -20,6 +20,7 @@ import {
   debtorsPage,
   revenueByBranchAndStaff,
 } from '../../src/modules/customer/billing/customer-billing-reports.repository.js';
+import { closeGrant } from '../../src/modules/customer/billing/customer-balance-ledger.repository.js';
 import {
   type BillingWriteAccess,
   billingWriteAccessOf,
@@ -37,6 +38,7 @@ import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
+import * as bal from './customer-balance-fixture.js';
 
 afterAll(closeDatabase);
 
@@ -1415,6 +1417,44 @@ describe('listBranchOrders (S25-05a)', () => {
     const page = await list(w, customerAccess(w));
     expect(page.items[0]!.customerName).not.toContain('0901234567');
     expect(page.items[0]!.customerName).toBe(shared.maskPhonesInText('0901234567'));
+  });
+});
+
+// S32-02c: the balance, the debt and the payment list read from the ledger.
+describe('balance and payments over grants (S32-02c)', () => {
+  it('an order paid entirely by a grant has no debt, and none after cancel', async () => {
+    const bw = await bal.balanceWorld();
+    const grantId = await bal.rawGrant(bw, { expiresOn: null, amountVnd: 5_000_000 });
+    const orderId = await bal.makeOrder(bw, 5_000_000);
+    await bal.rawCredit(bw, { orderId, grantId, amountVnd: 5_000_000 });
+    const read = () => bal.inTenant(bw, (tx) => customerBalance(tx, bw.access.customer, bw.kept));
+    expect(await read()).toEqual({
+      orderedVnd: 5_000_000,
+      collectedVnd: 0,
+      debtVnd: 0,
+      creditVnd: 0,
+      creditAvailableVnd: 0,
+    });
+    const cancelled = await bal.inTenant(bw, (tx) =>
+      cancelOrder(tx, bw.access, { customerId: bw.kept, orderId, reason: 'Khach doi y' }),
+    );
+    expect(cancelled.ok).toBe(true);
+    expect(await read()).toMatchObject({ orderedVnd: 0, debtVnd: 0, creditVnd: 0 });
+  });
+
+  it('lists payments without grant or grant_close rows', async () => {
+    const bw = await bal.balanceWorld();
+    const grantId = await bal.rawGrant(bw, { expiresOn: null, amountVnd: 1_000_000 });
+    const closed = await bal.inTenant(bw, (tx) =>
+      closeGrant(tx, { grantId, reason: 'voided', actorUserId: bw.userId }),
+    );
+    expect(closed).toMatchObject({ ok: true, status: 'closed' });
+    await bal.cash(bw, null, 50_000);
+    const page = await bal.inTenant(bw, (tx) =>
+      listPayments(tx, bw.access.customer, bw.kept, { limit: 50 }),
+    );
+    expect(page.items.map((row) => row.kind)).toEqual(['payment']);
+    expect(shared.customerPaymentListSchema.safeParse(page).success).toBe(true);
   });
 });
 

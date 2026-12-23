@@ -2,6 +2,7 @@
 // authenticated portal session, never one taken from the client. Runs in the caller's withTenant;
 // every table is tenant-pinned. Selects no staff id or name and no cancel reason.
 import {
+  balanceAvailableVnd,
   maskPhonesInText,
   netCollectedVnd,
   orderPaidVnd,
@@ -15,7 +16,7 @@ import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import { type BillingListQuery, encodeBillingCursor } from './customer-billing-read.repository.js';
-import { billingCreditState, creditAvailableFromState } from './customer-billing.repository.js';
+import { readBalanceState } from './customer-balance-ledger.repository.js';
 
 const tenant = sql`current_setting('app.tenant_id')::uuid`;
 const isoMicros = (column: SQL) =>
@@ -197,9 +198,9 @@ export async function ownTotalSpentVnd(tx: Tx, customerId: string): Promise<numb
   return vndFromText(rows[0]!.total);
 }
 
-/** Cash collected but not yet allocated to active orders (the customer's usable balance). */
+/** The customer's usable balance: unallocated cash plus open grants (S32-02c). */
 export async function ownCreditAvailableVnd(tx: Tx, customerId: string): Promise<number> {
-  return creditAvailableFromState(await billingCreditState(tx, customerId));
+  return balanceAvailableVnd(await readBalanceState(tx, customerId));
 }
 
 /**
@@ -221,7 +222,7 @@ export async function listOwnPayments(
       JOIN branches b ON b.tenant_id = ${tenant} AND b.id = p.branch_id
      WHERE p.tenant_id = ${tenant}
        AND p.customer_id = ANY (${customerLineage(sql`${customerId}::uuid`)})
-       AND p.kind <> 'credit'
+       AND p.kind IN ('payment', 'reversal')
        ${after}
      ORDER BY p.created_at DESC, p.id DESC
      LIMIT ${query.limit + 1}`);

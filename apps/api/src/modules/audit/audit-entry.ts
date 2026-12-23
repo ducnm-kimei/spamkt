@@ -20,6 +20,8 @@ import {
   CONSENT_STATUSES,
   CONSENT_TEXT_VERSION_PATTERN,
   CUSTOMER_FIELD_TYPES,
+  CUSTOMER_GRANT_CLOSE_REASONS,
+  CUSTOMER_GRANT_SOURCES,
   CUSTOMER_ORDER_STATUSES,
   CUSTOMER_PAYMENT_METHODS,
   CUSTOMER_PAYMENT_RECORD_METHODS,
@@ -732,6 +734,10 @@ export const AUDIT_ACTIONS = Object.freeze({
     itemCount: count,
     totalVnd: z.int().min(0),
     reversalDocumentId: uuid.optional(),
+    // S32-02c: what the cancel released from the balance ledger (VND, only when above 0).
+    creditReleasedVnd: z.int().min(0).optional(),
+    grantReturnedVnd: z.int().min(0).optional(),
+    grantLostVnd: z.int().min(0).optional(),
   }),
   // S19-04a: customer payments; ids, method and VND amount only, never a reason or phone.
   'customer.payment_recorded': define('customer_payment', BY_USER, REQUIRED, {
@@ -740,6 +746,24 @@ export const AUDIT_ACTIONS = Object.freeze({
     orderId: uuid.nullable(),
     amountVnd: z.int().min(1),
     method: z.enum(CUSTOMER_PAYMENT_RECORD_METHODS),
+  }),
+  // S32-02d: balance grants; ids, VND, enums and one date only, never a reason, note, name or phone.
+  'customer.balance_granted': define('customer_payment', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid,
+    amountVnd: z.int().min(1),
+    source: z.enum(CUSTOMER_GRANT_SOURCES),
+    expiresOn: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable(),
+    orderItemId: uuid.optional(),
+  }),
+  'customer.balance_grant_closed': define('customer_payment', BY_USER_OR_SYSTEM, REQUIRED, {
+    customerId: uuid,
+    grantId: uuid,
+    amountVnd: z.int().min(1),
+    closeReason: z.enum(CUSTOMER_GRANT_CLOSE_REASONS),
   }),
   'customer.payment_reversed': define('customer_payment', BY_USER, REQUIRED, {
     customerId: uuid,
