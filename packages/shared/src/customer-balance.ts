@@ -25,6 +25,7 @@ export interface BalanceGrant {
   /** Fixed-width UTC ISO text, so a plain string compare sorts it. */
   createdAt: string;
   closed: boolean;
+  closeReason: GrantCloseReason | null;
 }
 
 /** Σ credit with a grant on ACTIVE orders, one entry per (order, grant). */
@@ -260,7 +261,7 @@ export type VoucherSettlementCause =
 
 export type VoucherSettlementPlan =
   | { kind: 'noop' }
-  | { kind: 'refuse'; code: 'VOUCHER_IN_USE' | 'VOUCHER_VOIDED' }
+  | { kind: 'refuse'; code: 'VOUCHER_IN_USE' | 'VOUCHER_VOIDED' | 'VOUCHER_EXPIRED' }
   | { kind: 'grant'; itemIds: string[] }
   | { kind: 'close'; grantIds: string[] };
 
@@ -269,7 +270,8 @@ export type VoucherSettlementPlan =
  * read after that write (a cancelled order is no longer in it). Paid = cash plus cash credit on the
  * order covers its total; grant balance never pays a voucher. A paid order grants every line that
  * has no grant yet. A reversal that leaves it unpaid, or a cancel, closes its grants, unless any of
- * them was spent. A voided voucher is never granted again.
+ * them was spent. It is refused too when any of them expired (closed as expired, or past its last
+ * day and not closed yet). A voided voucher is never granted again.
  */
 export function planVoucherSettlement(
   state: BalanceState,
@@ -297,6 +299,14 @@ export function planVoucherSettlement(
   if (grantIds.some((id) => grantSpentVnd(state, id) > 0)) {
     return { kind: 'refuse', code: 'VOUCHER_IN_USE' };
   }
+  // A lapsed voucher keeps the money: undoing the sale must not turn it back into cash credit.
+  const lapsed = state.grants.some(
+    (g) =>
+      grantIds.includes(g.id) &&
+      (g.closeReason === 'expired' ||
+        (!g.closed && g.expiresOn !== null && g.expiresOn < state.today)),
+  );
+  if (lapsed) return { kind: 'refuse', code: 'VOUCHER_EXPIRED' };
   const open = grantIds.filter((id) => !isClosed(id));
   return open.length === 0 ? { kind: 'noop' } : { kind: 'close', grantIds: open };
 }

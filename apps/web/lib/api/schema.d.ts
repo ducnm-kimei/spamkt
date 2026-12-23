@@ -22702,7 +22702,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED); voiding a voucher grant also needs customer.refund (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -22720,7 +22720,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_NOT_EDITABLE: the order is already cancelled. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. */
+      /** @description ORDER_NOT_EDITABLE: the order is already cancelled. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -23762,7 +23762,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing customer.payment or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.payment at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing customer.payment or customer.view (PERMISSION_DENIED); voiding a voucher grant also needs customer.refund (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.payment at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -23780,7 +23780,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent) */
+      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent). VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
       409: {
         headers: {
           [name: string]: unknown;

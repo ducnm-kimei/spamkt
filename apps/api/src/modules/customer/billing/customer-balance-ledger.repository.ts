@@ -92,12 +92,15 @@ export async function readBalanceState(tx: Tx, kept: string): Promise<shared.Bal
     expiresOn: string | null;
     createdAt: string;
     closed: boolean;
+    closeReason: shared.GrantCloseReason | null;
   }>(
     tx,
     sql`SELECT g.id::text AS "id", g.amount_vnd::text AS "amount", g.expires_on::text AS "expiresOn",
           to_char(g.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
           EXISTS (SELECT 1 FROM customer_payments c
-            WHERE c.tenant_id = g.tenant_id AND c.kind = 'grant_close' AND c.grant_id = g.id) AS "closed"
+            WHERE c.tenant_id = g.tenant_id AND c.kind = 'grant_close' AND c.grant_id = g.id) AS "closed",
+          (SELECT c.close_reason FROM customer_payments c
+            WHERE c.tenant_id = g.tenant_id AND c.kind = 'grant_close' AND c.grant_id = g.id) AS "closeReason"
         FROM customer_payments g
         WHERE g.tenant_id = ${TENANT}
           AND g.kind = 'grant'
@@ -131,6 +134,7 @@ export async function readBalanceState(tx: Tx, kept: string): Promise<shared.Bal
       expiresOn: row.expiresOn,
       createdAt: row.createdAt,
       closed: row.closed,
+      closeReason: row.closeReason,
     })),
     grantSpends: spendRows.map((row) => ({
       orderId: row.orderId,
