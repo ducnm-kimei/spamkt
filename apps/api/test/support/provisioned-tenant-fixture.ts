@@ -47,14 +47,16 @@ export async function createTestPlatformAdmin(): Promise<string> {
 export async function createTestPlan(
   maxBranches = 3,
   maxUsers = 10,
-  options: { listsFirst?: boolean; features?: string[] } = {},
+  options: { listsFirst?: boolean; features?: string[]; code?: string } = {},
 ): Promise<string> {
   const id = uuidv7();
   // `listsFirst`: the newest plan sorts first by code, so a capped listing (100 rows, ordered by code)
   // still contains it however many test plans earlier runs left behind.
-  const code = options.listsFirst
+  // `code` overrides the generated code.
+  const generated = options.listsFirst
     ? `a0_${(Number.MAX_SAFE_INTEGER - Date.now()).toString(16).padStart(14, '0')}${id.replaceAll('-', '').slice(-6)}`
     : `t_${id.replaceAll('-', '').slice(-20)}`;
+  const code = options.code ?? generated;
   await withPlatform((tx) =>
     tx.insert(plans).values({
       id,
