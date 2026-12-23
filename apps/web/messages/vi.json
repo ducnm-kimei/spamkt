@@ -5882,6 +5882,7 @@
       "add": "Thêm {name}"
     },
     "cart": {
+      "discountOf": "Chiết khấu {amount}",
       "title": "Giỏ hàng",
       "empty": "Chưa có món nào. Hãy chọn sản phẩm hoặc dịch vụ.",
       "qtyOf": "Số lượng {name}",
@@ -5923,7 +5924,29 @@
       "total": "Tổng cộng {amount}",
       "created": "Đã tạo đơn {no}",
       "packageOnly": "Giỏ đang có gói liệu trình. Hãy tạo đơn hoặc xóa gói trước khi thêm món khác.",
-      "itemsBlockPackage": "Hãy xóa các món trong giỏ trước khi chọn gói liệu trình."
+      "itemsBlockPackage": "Hãy xóa các món trong giỏ trước khi chọn gói liệu trình.",
+      "customReplaced": "Gói mẫu đã thay gói tuỳ chọn trong giỏ."
+    },
+    "custom": {
+      "toggle": "Gói tuỳ chọn",
+      "name": "Tiêu đề gói",
+      "service": "Dịch vụ dòng {no}",
+      "pickService": "Chọn dịch vụ",
+      "sessions": "Số buổi dòng {no}",
+      "linePrice": "Thành tiền dòng {no} (đ)",
+      "removeLine": "Xóa dòng {no}",
+      "addLine": "Thêm dịch vụ",
+      "discount": "Chiết khấu (đ)",
+      "expires": "Hạn dùng (không bắt buộc)",
+      "total": "Tổng: {amount}",
+      "add": "Thêm vào giỏ",
+      "update": "Cập nhật giỏ",
+      "invalid": "Hãy kiểm tra tiêu đề, dịch vụ (không trùng), số buổi, thành tiền và chiết khấu.",
+      "stale": "Thay đổi chưa cập nhật vào giỏ.",
+      "loading": "Đang tải danh sách dịch vụ…",
+      "servicesForbidden": "Bạn chưa có quyền xem danh sách dịch vụ nên chưa soạn được gói tuỳ chọn. Hãy nhờ quản lý cấp quyền.",
+      "servicesError": "Chưa tải được danh sách dịch vụ.",
+      "retry": "Thử lại"
     },
     "sale": {
       "noInventory": "Bạn chưa có quyền xem kho; chỉ bán được dịch vụ.",

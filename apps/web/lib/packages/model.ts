@@ -5,7 +5,7 @@ import type { components } from '@/lib/api/schema';
 import { parseVnd } from '@/lib/billing/mutations';
 
 export type CustomerPackage = components['schemas']['CustomerPackageDto'];
-type CreateCustomerPackageBodyDto = components['schemas']['CreateCustomerPackageBodyDto'];
+export type CreateCustomerPackageBodyDto = components['schemas']['CreateCustomerPackageBodyDto'];
 type UpdateCustomerPackageBodyDto = components['schemas']['UpdateCustomerPackageBodyDto'];
 export type PackageUsage = components['schemas']['CustomerPackageUsageDto'];
 

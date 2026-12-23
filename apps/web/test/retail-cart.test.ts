@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { orderItemsSchema, type OrderItemInput } from '@spamkt/shared';
 import {
   EMPTY_CART,
+  addCustomPackage,
   addPackage,
   addProduct,
   addService,
@@ -503,5 +504,78 @@ describe('retail cart model', () => {
       expect(toPackageSaleBody(addProduct(EMPTY_CART, productInput()), 'b', null)).toBeNull();
       expect(toPackageSaleBody([...cart, ...cart], 'b', null)).toBeNull();
     });
+  });
+});
+
+// S31-02: the custom package line, priced per service line and sold with its own body.
+describe('custom package line', () => {
+  const body = {
+    title: 'Gói riêng',
+    branchId: null,
+    expiresOn: null,
+    internalNote: null,
+    items: [{ serviceId: S1_ID, sessionsIncluded: 3, priceVnd: 900_000 }],
+  };
+  const custom = (discountVnd = 100_000, totalVnd = 800_000) => ({
+    name: 'Gói riêng',
+    itemsSummary: 'Peel da × 3',
+    body,
+    discountVnd,
+    totalVnd,
+  });
+  const template = { id: CP1_ID, name: 'Mẫu', itemsSummary: 'x', referencePriceVnd: 1000 };
+
+  it('builds the body with line prices and the discount, never a unit price', () => {
+    const { cart, blocked } = addCustomPackage(EMPTY_CART, custom());
+    expect(blocked).toBe(false);
+    expect(cartTotal(cart)).toBe(800_000);
+    expect(toPackageSaleBody(cart, 'b', null)).toEqual({
+      package: body,
+      sale: { branchId: 'b', discountVnd: 100_000 },
+      payment: null,
+    });
+    expect(toPackageSaleBody(cart, 'b', { method: 'cash' })?.payment).toEqual({
+      amountVnd: 800_000,
+      method: 'cash',
+    });
+  });
+
+  it('collects nothing for a zero total', () => {
+    const { cart } = addCustomPackage(EMPTY_CART, custom(900_000, 0));
+    expect(toPackageSaleBody(cart, 'b', { method: 'cash' })?.payment).toBeNull();
+  });
+
+  it('ignores price edits and suggestions', () => {
+    const { cart } = addCustomPackage(EMPTY_CART, custom());
+    const key = cart[0]!.key;
+    expect(setPriceText(cart, key, '5')).toEqual(cart);
+    expect(applySuggested(cart, key, 5)).toEqual(cart);
+  });
+
+  it('replaces a template or an older custom line, and is replaced by a template', () => {
+    const withTemplate = addPackage(EMPTY_CART, template).cart;
+    const first = addCustomPackage(withTemplate, custom()).cart;
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ key: 'package:custom' });
+    const second = addCustomPackage(first, custom(0, 900_000)).cart;
+    expect(second).toHaveLength(1);
+    expect(cartTotal(second)).toBe(900_000);
+    const back = addPackage(second, template).cart;
+    expect(back).toHaveLength(1);
+    expect(back[0]).toMatchObject({ catalogPackageId: CP1_ID });
+  });
+
+  it('is blocked by products or services and blocks them', () => {
+    for (const other of [
+      addProduct(EMPTY_CART, { id: P1_ID, code: 'P', name: 'P', baseUnit: 'chai' }),
+      addService(EMPTY_CART, { id: S1_ID, name: 'S' }).cart,
+    ]) {
+      const result = addCustomPackage(other, custom());
+      expect(result.blocked).toBe(true);
+      expect(result.cart).toBe(other);
+    }
+    const { cart } = addCustomPackage(EMPTY_CART, custom());
+    expect(addProduct(cart, { id: P1_ID, code: 'P', name: 'P', baseUnit: 'chai' })).toBe(cart);
+    expect(addService(cart, { id: S1_ID, name: 'S' }).added).toBe(false);
   });
 });

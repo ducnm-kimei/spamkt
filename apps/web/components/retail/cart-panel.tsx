@@ -140,6 +140,7 @@ function CartRow({
   const [qtyText, setQtyText] = useState<string | null>(null);
 
   const issue = lineIssue(line);
+  const custom = line.kind === 'package' ? line.custom : undefined;
   const isProduct = line.kind === 'product';
   const productId = isProduct ? line.productId : null;
   const hint = isProduct ? shortages.find((item) => item.productId === line.productId) : undefined;
@@ -272,25 +273,36 @@ function CartRow({
             </Button>
           </div>
         ) : null}
-        <div className="flex min-w-24 flex-1 flex-col gap-1">
-          <label htmlFor={priceId} className="sr-only">
-            {t('priceOf', { name })}
-          </label>
-          <Input
-            id={priceId}
-            inputMode="numeric"
-            className="min-h-11 min-w-11"
-            aria-invalid={issue !== null}
-            aria-describedby={issue !== null ? priceErrorId : undefined}
-            value={line.priceText}
-            onChange={(event) => changePrice(event.target.value)}
-          />
-          {issue !== null ? (
-            <p id={priceErrorId} className="text-sm text-danger">
-              {issue === 'lineTotalTooHigh' ? t('lineTooHigh') : t('priceInvalid')}
-            </p>
-          ) : null}
-        </div>
+        {custom ? (
+          <div className="flex min-w-24 flex-1 flex-col gap-1 text-sm">
+            <span className="font-medium text-ink">{formatVnd(custom.totalVnd)}</span>
+            {custom.discountVnd > 0 ? (
+              <span className="text-ink-muted">
+                {t('discountOf', { amount: formatVnd(custom.discountVnd) })}
+              </span>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex min-w-24 flex-1 flex-col gap-1">
+            <label htmlFor={priceId} className="sr-only">
+              {t('priceOf', { name })}
+            </label>
+            <Input
+              id={priceId}
+              inputMode="numeric"
+              className="min-h-11 min-w-11"
+              aria-invalid={issue !== null}
+              aria-describedby={issue !== null ? priceErrorId : undefined}
+              value={line.priceText}
+              onChange={(event) => changePrice(event.target.value)}
+            />
+            {issue !== null ? (
+              <p id={priceErrorId} className="text-sm text-danger">
+                {issue === 'lineTotalTooHigh' ? t('lineTooHigh') : t('priceInvalid')}
+              </p>
+            ) : null}
+          </div>
+        )}
       </div>
       {locked ? (
         <div className="flex flex-col gap-1 text-sm">

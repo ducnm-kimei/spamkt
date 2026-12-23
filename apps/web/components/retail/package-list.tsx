@@ -1,7 +1,7 @@
 'use client';
 // S25-07c: catalogue package templates sold at the counter. Filtering is client-side over the
 // template list returned by the API; nothing is written here.
-import { useMemo, useState, type Ref } from 'react';
+import { useMemo, useState, type ReactNode, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
@@ -15,6 +15,7 @@ import { ItemListbox, type ListItem } from './item-listbox';
 export function PackageBrowser({
   onAdd,
   inputRef,
+  custom,
 }: Readonly<{
   onAdd: (template: {
     id: string;
@@ -23,6 +24,8 @@ export function PackageBrowser({
     referencePriceVnd: number | null;
   }) => void;
   inputRef?: Ref<HTMLInputElement>;
+  /** The custom package form; hidden together with the templates when the plan forbids packages. */
+  custom?: ReactNode;
 }>) {
   const t = useTranslations('retail.catalog');
   const [search, setSearch] = useState('');
@@ -57,6 +60,7 @@ export function PackageBrowser({
     return (
       <div className="flex flex-col gap-4">
         {exclusive}
+        {forbidden ? null : custom}
         {forbidden ? (
           <Notice tone="info">{t('packagesUnavailable')}</Notice>
         ) : (
@@ -80,6 +84,7 @@ export function PackageBrowser({
     return (
       <div className="flex flex-col gap-4">
         {exclusive}
+        {custom}
         <Skeleton role="status" aria-label={t('loading')} className="h-14 w-full" />
       </div>
     );
@@ -100,6 +105,7 @@ export function PackageBrowser({
   return (
     <div className="flex flex-col gap-4">
       {exclusive}
+      {custom}
       <ItemListbox
         searchLabel={t('packages')}
         searchPlaceholder={t('searchPackages')}

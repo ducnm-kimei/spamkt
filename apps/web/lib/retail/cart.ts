@@ -7,6 +7,7 @@ import {
   type OrderItemInput,
 } from '@spamkt/shared';
 import { parseVnd } from '@/lib/billing/mutations';
+import type { CreateCustomerPackageBodyDto } from '@/lib/packages/model';
 
 export type ProductLine = {
   kind: 'product';
@@ -33,7 +34,7 @@ export type ServiceLine = {
 
 // S25-07c: a catalogue package template. Exclusive in the cart: it is sold through the atomic
 // package-sale endpoint, never as an order item.
-export type PackageLine = {
+export type TemplatePackageLine = {
   kind: 'package';
   key: string;
   catalogPackageId: string;
@@ -42,7 +43,22 @@ export type PackageLine = {
   priceText: string;
   priceDirty: boolean;
   suggestedVnd: number | null;
+  custom?: undefined;
 };
+
+/** S31-02: a package composed at the counter. Its price comes from its lines, never typed here. */
+export type CustomPackageLine = {
+  kind: 'package';
+  key: 'package:custom';
+  name: string;
+  itemsSummary: string;
+  custom: { body: CreateCustomerPackageBodyDto; discountVnd: number; totalVnd: number };
+  priceText: string;
+  priceDirty: false;
+  suggestedVnd: null;
+};
+
+export type PackageLine = TemplatePackageLine | CustomPackageLine;
 
 export type CartLine = ProductLine | ServiceLine | PackageLine;
 export type Cart = readonly CartLine[];
@@ -143,6 +159,31 @@ export function addPackage(
   return { cart: [line], added: true, blocked: false };
 }
 
+/** Like `addPackage`: the only line of its cart, replacing a template or an older custom one. */
+export function addCustomPackage(
+  cart: Cart,
+  p: {
+    name: string;
+    itemsSummary: string;
+    body: CreateCustomerPackageBodyDto;
+    discountVnd: number;
+    totalVnd: number;
+  },
+): { cart: Cart; blocked: boolean } {
+  if (cart.some((line) => line.kind !== 'package')) return { cart, blocked: true };
+  const line: CustomPackageLine = {
+    kind: 'package',
+    key: 'package:custom',
+    name: p.name,
+    itemsSummary: p.itemsSummary,
+    custom: { body: p.body, discountVnd: p.discountVnd, totalVnd: p.totalVnd },
+    priceText: String(p.totalVnd),
+    priceDirty: false,
+    suggestedVnd: null,
+  };
+  return { cart: [line], blocked: false };
+}
+
 export function setQuantity(cart: Cart, key: string, n: number): Cart {
   if (!Number.isFinite(n)) return cart;
   const line = cart.find((item) => item.key === key);
@@ -154,9 +195,10 @@ export function setQuantity(cart: Cart, key: string, n: number): Cart {
 
 export function setPriceText(cart: Cart, key: string, text: string): Cart {
   if (!cart.some((line) => line.key === key)) return cart;
-  return cart.map((line) =>
-    line.key === key ? { ...line, priceText: text, priceDirty: true } : line,
-  );
+  return cart.map((line) => {
+    if (line.key !== key || (line.kind === 'package' && line.custom)) return line;
+    return { ...line, priceText: text, priceDirty: true };
+  });
 }
 
 export function applySuggested(cart: Cart, key: string, vnd: number | null): Cart {
@@ -239,11 +281,19 @@ export function toOrderItems(cart: Cart): OrderItemInput[] | null {
   return items;
 }
 
-export type PackageSaleRequest = {
-  package: { catalogPackageId: string };
-  sale: { branchId: string; unitPriceVnd: number };
-  payment: { amountVnd: number; method: CustomerPaymentMethod } | null;
-};
+type PackagePayment = { amountVnd: number; method: CustomerPaymentMethod } | null;
+
+export type PackageSaleRequest =
+  | {
+      package: { catalogPackageId: string };
+      sale: { branchId: string; unitPriceVnd: number };
+      payment: PackagePayment;
+    }
+  | {
+      package: CreateCustomerPackageBodyDto;
+      sale: { branchId: string; discountVnd: number };
+      payment: PackagePayment;
+    };
 
 /** Body of POST /customers/{id}/package-sales; null unless the cart is exactly one valid package. */
 export function toPackageSaleBody(
@@ -254,13 +304,18 @@ export function toPackageSaleBody(
   if (cartIssue(cart) !== null || cart.length !== 1) return null;
   const line = cart[0];
   if (line?.kind !== 'package') return null;
+  const paymentOf = (amountVnd: number): PackagePayment =>
+    pay === null || amountVnd === 0 ? null : { amountVnd, method: pay.method };
+  if (line.custom) {
+    const { body, discountVnd, totalVnd } = line.custom;
+    return { package: body, sale: { branchId, discountVnd }, payment: paymentOf(totalVnd) };
+  }
   const unitPriceVnd = linePrice(line);
   if (unitPriceVnd === null) return null;
   return {
     package: { catalogPackageId: line.catalogPackageId },
     sale: { branchId, unitPriceVnd },
-    payment:
-      pay === null || unitPriceVnd === 0 ? null : { amountVnd: unitPriceVnd, method: pay.method },
+    payment: paymentOf(unitPriceVnd),
   };
 }
 

@@ -15,6 +15,7 @@ import { manageCoversBranch } from '@/lib/inventory/access';
 import { useInventoryAvailability } from '@/lib/inventory/availability';
 import {
   EMPTY_CART,
+  addCustomPackage,
   addPackage,
   addProduct,
   addService,
@@ -23,6 +24,7 @@ import {
   toOrderItems,
   toPackageSaleBody,
   type Cart,
+  type CustomPackageLine,
 } from '@/lib/retail/cart';
 import { useRetailPackageSale, useRetailSale, type SaleState } from '@/lib/retail/mutations';
 import { useRetailCatalog } from '@/lib/retail/queries';
@@ -31,6 +33,7 @@ import type { ShortageHint } from '@/lib/retail/stock';
 import { cn } from '@/lib/utils';
 import { CartPanel, lockedKeysOf } from './cart-panel';
 import { CheckoutBar, type PaymentMethod } from './checkout-bar';
+import { CustomPackageForm, EMPTY_CUSTOM_DRAFT } from './custom-package-form';
 import { CustomerPicker, type PickedCustomer } from './customer-picker';
 import { PackageBrowser } from './package-list';
 import { ProductBrowser } from './product-grid';
@@ -128,6 +131,8 @@ function SaleBody({
   const [tab, setTab] = useState<'products' | 'services' | 'packages'>(
     productsEnabled ? 'products' : 'services',
   );
+  // Kept here: the package tab unmounts when the cashier switches tabs.
+  const [customDraft, setCustomDraft] = useState(EMPTY_CUSTOM_DRAFT);
   const [method, setMethod] = useState<PaymentMethod>('cash');
   const [announce, setAnnounce] = useState('');
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -218,6 +223,7 @@ function SaleBody({
     packageSale.reset();
     setMode('order');
     setCart(EMPTY_CART);
+    setCustomDraft(EMPTY_CUSTOM_DRAFT);
     setCustomer(null);
     setSheetOpen(false);
     setTab(productsEnabled ? 'products' : 'services');
@@ -246,6 +252,10 @@ function SaleBody({
       </div>
     );
   }
+
+  const customLine =
+    cart.find((line): line is CustomPackageLine => line.kind === 'package' && !!line.custom) ??
+    null;
 
   const tabItems = [
     ...(productsEnabled
@@ -329,6 +339,22 @@ function SaleBody({
             <div role="tabpanel" id={packagePanelId}>
               <PackageBrowser
                 inputRef={searchRef}
+                custom={
+                  <CustomPackageForm
+                    draft={customDraft}
+                    onDraft={setCustomDraft}
+                    inCart={customLine}
+                    onSubmit={(payload) => {
+                      const result = addCustomPackage(cart, payload);
+                      if (result.blocked) {
+                        setAnnounce(t('announce.itemsBlockPackage'));
+                        return;
+                      }
+                      changeCart(result.cart);
+                      setAnnounce(t('announce.added', { name: payload.name }));
+                    }}
+                  />
+                }
                 onAdd={(template) => {
                   const result = addPackage(cart, template);
                   if (result.blocked) {
@@ -336,6 +362,10 @@ function SaleBody({
                     return;
                   }
                   changeCart(result.cart);
+                  if (customLine !== null && result.added) {
+                    setAnnounce(t('announce.customReplaced'));
+                    return;
+                  }
                   setAnnounce(
                     t(result.added ? 'announce.added' : 'announce.already', {
                       name: template.name,
