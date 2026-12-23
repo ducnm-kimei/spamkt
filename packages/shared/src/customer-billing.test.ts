@@ -818,6 +818,7 @@ describe('read schemas (S20-01a)', () => {
     remainingVnd: 7_000_000,
     expiresOn: '2027-06-30',
     open: true,
+    voucherName: 'Voucher 10 trieu',
   };
   const split = {
     cashCreditVnd: 0,
@@ -851,6 +852,10 @@ describe('read schemas (S20-01a)', () => {
   it('billingGrantSchema is strict: no reason, actor or source key, bad expiry refused', () => {
     expect(billingGrantSchema.parse(grantRow)).toEqual(grantRow);
     expect(billingGrantSchema.parse({ ...grantRow, expiresOn: null }).expiresOn).toBeNull();
+    expect(billingGrantSchema.parse({ ...grantRow, voucherName: null }).voucherName).toBeNull();
+    const unnamed: Record<string, unknown> = { ...grantRow };
+    delete unnamed.voucherName;
+    expect(billingGrantSchema.safeParse(unnamed).success).toBe(false);
     for (const extra of ['reason', 'actorUserId', 'orderItemId', 'source', 'closed']) {
       expect(billingGrantSchema.safeParse({ ...grantRow, [extra]: 'x' }).success, extra).toBe(
         false,
@@ -861,6 +866,7 @@ describe('read schemas (S20-01a)', () => {
       { remainingVnd: -1 },
       { id: 'nope' },
       { open: 'yes' },
+      { voucherName: 1 },
       { expiresOn: '2027-02-31' },
       { expiresOn: '30/06/2027' },
       { expiresOn: '2027-06-30T00:00:00Z' },

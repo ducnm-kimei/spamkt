@@ -203,6 +203,13 @@ export class BillingGrantDto implements shared.BillingGrant {
   expiresOn!: string | null;
   @ApiProperty({ description: 'Server-computed: not closed and not past expiresOn.' })
   open!: boolean;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description:
+      'Name of the voucher as sold (phone numbers masked); null for a grant from another source.',
+  })
+  voucherName!: string | null;
 }
 
 export class CustomerDebtSummaryDto implements shared.BillingSummary {

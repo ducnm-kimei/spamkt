@@ -14,7 +14,8 @@ export type CustomerCheck =
   | 'clinicalView'
   | 'duplicates'
   | 'definitions'
-  | 'packageTemplates';
+  | 'packageTemplates'
+  | 'voucherOptions';
 
 export interface CustomerRouteSpec {
   /** Additional functional permission checked before customer lookup. */
@@ -50,6 +51,7 @@ export const CUSTOMER_PERMISSION_OF: Record<CustomerCheck, string> = {
   duplicates: 'customer.view',
   definitions: 'customer.view',
   packageTemplates: 'customer.package',
+  voucherOptions: 'customer.order',
 };
 
 /** POST routes that only read (no business data changes; phone reveal and the signed photo URL
@@ -70,6 +72,7 @@ export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
   'GET /customer-fields': { target: 'none', check: 'definitions' },
   'GET /orders': { target: 'none', check: 'view' },
   'GET /customer-package-templates': { target: 'none', check: 'packageTemplates' },
+  'GET /voucher-options': { target: 'none', check: 'voucherOptions' },
   'GET /customers/:id': { target: 'customer', check: 'view', followsMerge: true },
   // Interpretation (to confirm): the timeline is a section of the profile (US-CUS-07) opened from
   // US-CUS-02, so the merged id goes to the kept customer's timeline as the profile does.

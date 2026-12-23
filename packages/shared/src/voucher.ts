@@ -105,3 +105,17 @@ export const voucherListSchema = z.strictObject({
 });
 export type Voucher = z.infer<typeof voucherSchema>;
 export type VoucherList = z.infer<typeof voucherListSchema>;
+
+/** S32-06: what a seller picks from: active vouchers only, without status, order or version. */
+export const voucherOptionSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string(),
+  faceValueVnd: z.int().min(1),
+  salePriceVnd: z.int().min(1),
+  validDays: z.int().min(1).nullable(),
+});
+export const voucherOptionListSchema = z.strictObject({
+  items: z.array(voucherOptionSchema).max(VOUCHER_LIST_MAX),
+});
+export type VoucherOption = z.infer<typeof voucherOptionSchema>;
+export type VoucherOptionList = z.infer<typeof voucherOptionListSchema>;

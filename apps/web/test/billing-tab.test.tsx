@@ -326,6 +326,7 @@ describe('billing tab', () => {
       remainingVnd: 7_000_000,
       expiresOn: '2026-12-31',
       open: true,
+      voucherName: null,
     };
     const CLOSED_GRANT = {
       id: uid(82),
@@ -333,6 +334,7 @@ describe('billing tab', () => {
       remainingVnd: 0,
       expiresOn: null,
       open: false,
+      voucherName: null,
     };
     const withGrants = {
       orderedVnd: 10_000_000,

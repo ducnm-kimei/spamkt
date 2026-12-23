@@ -65,6 +65,20 @@ export class VouchersService {
     return shared.voucherListSchema.parse({ items: rows.map(dto) });
   }
 
+  /** S32-06: the active vouchers a seller picks from; the route gate is `customer.order`. */
+  async listOptions(actor: Actor): Promise<shared.VoucherOptionList> {
+    const rows = await withTenant(actor.tenantId, (tx) => repo.listVouchers(tx, false));
+    return shared.voucherOptionListSchema.parse({
+      items: rows.map(({ id, name, faceValueVnd, salePriceVnd, validDays }) => ({
+        id,
+        name: shared.maskPhonesInText(name),
+        faceValueVnd,
+        salePriceVnd,
+        validDays,
+      })),
+    });
+  }
+
   async create(actor: Actor, raw: unknown, c?: AuditContext): Promise<shared.Voucher> {
     const row = await this.run(actor, async (tx) => {
       const b = parsed(shared.voucherCreateSchema, raw);

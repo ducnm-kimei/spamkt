@@ -293,6 +293,7 @@ describe('payment dialog', () => {
           remainingVnd: 4_000_000,
           expiresOn: '2026-12-31',
           open: true,
+          voucherName: null,
         },
       ],
       orders: [order({ totalVnd: 5_000_000 })],
@@ -410,6 +411,7 @@ describe('payment dialog', () => {
     remainingVnd: 10_000_000,
     expiresOn: null,
     open: true,
+    voucherName: null,
   };
 
   it('a voucher order cannot take grant balance', async () => {

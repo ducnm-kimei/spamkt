@@ -16,6 +16,7 @@ import {
   DISPLAY_TIME_ZONE,
   balanceSummary,
   billingBalanceView,
+  maskPhonesInText,
   debtFromTotals,
   vndFromText,
 } from '@spamkt/shared';
@@ -371,6 +372,22 @@ export async function readPayment(tx: Tx, paymentId: string): Promise<CustomerPa
   return foundInScope(items);
 }
 
+/**
+ * Grant id -> snapshot name of the voucher line it came from (never the catalogue's current name),
+ * over the whole lineage of `kept`. Grants of other sources have no entry.
+ */
+async function voucherNamesByGrant(tx: Tx, kept: string): Promise<Map<string, string>> {
+  const { rows } = await tx.execute<{ id: string; name: string }>(sql`
+    SELECT g.id::text AS "id", i.voucher_name AS "name"
+    FROM customer_payments g
+    JOIN customer_order_items i
+      ON i.tenant_id = g.tenant_id AND i.id = g.order_item_id AND i.kind = 'voucher'
+    WHERE g.tenant_id = current_setting('app.tenant_id')::uuid
+      AND g.kind = 'grant'
+      AND g.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})`);
+  return new Map(rows.map(({ id, name }) => [id, maskPhonesInText(name)]));
+}
+
 export async function customerBalance(
   tx: Tx,
   access: CustomerAccess,
@@ -397,6 +414,8 @@ export async function customerBalance(
       ), 0)::text AS "collectedVnd"`);
   const row = rows[0]!;
   const summary = balanceSummary(await readBalanceState(tx, kept));
+  const view = billingBalanceView(summary);
+  const voucherNames = await voucherNamesByGrant(tx, kept);
   return {
     ...debtFromTotals(
       vndFromText(row.orderedVnd),
@@ -404,6 +423,10 @@ export async function customerBalance(
       summary.grantAppliedVnd,
     ),
     creditAvailableVnd: summary.availableVnd,
-    ...billingBalanceView(summary),
+    ...view,
+    grants: view.grants.map((grant) => ({
+      ...grant,
+      voucherName: voucherNames.get(grant.id) ?? null,
+    })),
   };
 }

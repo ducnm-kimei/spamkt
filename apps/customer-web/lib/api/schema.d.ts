@@ -908,6 +908,8 @@ export interface components {
       open: boolean;
       /** @description Still spendable; 0 once the grant is closed or past its last day. */
       remainingVnd: number;
+      /** @description Name of the voucher as sold (phone numbers masked); null for a grant from another source. */
+      voucherName: string | null;
     };
     BookingLinkBranchDto: {
       /** Format: uuid */
