@@ -1,5 +1,6 @@
 // S13-08b; erd.md §18 (migration 0111). Inside the caller's withTenant (RLS). Lock order: catalogue
 // advisory lock → package row FOR UPDATE → services FOR SHARE (as the items guard of 0111).
+import type { PackageKind } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../../platform/db/index.js';
@@ -8,7 +9,7 @@ type ItemRow = {
   serviceId: string;
   serviceName: string;
   serviceStatus: string;
-  sessionsIncluded: number;
+  sessionsIncluded: number | null;
 };
 export type PackageRow = {
   id: string;
@@ -17,22 +18,27 @@ export type PackageRow = {
   referencePriceVnd: number | null;
   sortOrder: number;
   status: 'active' | 'archived';
+  kind: PackageKind;
+  validDays: number | null;
   imageKey: string | null;
   version: number;
   updatedAt: string;
   items: ItemRow[];
 };
-/** Optional ones default on insert (null, null, 0); an update passes them all. */
+/** Optional ones default on insert (null, null, 0, 'sessions', null); `kind` is never updated. */
 export type PackageFields = {
   name: string;
   description?: string | null;
   referencePriceVnd?: number | null;
   sortOrder?: number;
+  kind?: PackageKind;
+  validDays?: number | null;
 };
-export type ItemInput = { serviceId: string; sessionsIncluded: number };
+export type ItemInput = { serviceId: string; sessionsIncluded: number | null };
 export const LIST_LIMIT = 300;
 const COLUMNS = sql`p.id::text AS "id", p.name, p.description,
   p.reference_price_vnd::float8 AS "referencePriceVnd", p.sort_order AS "sortOrder", p.status,
+  p.kind, p.valid_days AS "validDays",
   p.image_key AS "imageKey", p.version,
   to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt",
   coalesce((SELECT json_agg(json_build_object('serviceId', s.id::text, 'serviceName', s.name,
@@ -91,9 +97,10 @@ export async function insertPackage(tx: Tx, f: PackageFields, userId: string): P
   const id = uuidv7();
   await tx.execute(
     sql`INSERT INTO service_packages (id, tenant_id, name, description, reference_price_vnd,
-      sort_order, created_by, updated_by)
+      sort_order, kind, valid_days, created_by, updated_by)
     VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${f.name},
       ${f.description ?? null}, ${f.referencePriceVnd ?? null}, ${f.sortOrder ?? 0},
+      ${f.kind ?? 'sessions'}, ${f.validDays ?? null},
       ${userId}::uuid, ${userId}::uuid)`,
   );
   return id;
@@ -111,7 +118,7 @@ export const updatePackage = (
   tx: Tx,
   id: string,
   version: number,
-  f: PackageFields & { status: PackageRow['status'] },
+  f: PackageFields & { status: PackageRow['status']; validDays: number | null },
   userId: string,
 ) =>
   bump(
@@ -120,7 +127,7 @@ export const updatePackage = (
     version,
     sql`name = ${f.name}, description = ${f.description},
       reference_price_vnd = ${f.referencePriceVnd}, sort_order = ${f.sortOrder},
-      status = ${f.status},
+      valid_days = ${f.validDays}, status = ${f.status},
       archived_at = CASE WHEN ${f.status} = 'archived' THEN coalesce(archived_at, now()) END`,
     userId,
   );

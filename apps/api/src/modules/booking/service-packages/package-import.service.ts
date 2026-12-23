@@ -199,7 +199,12 @@ export class PackageImportService {
           continue;
         }
         const current = await packages.findPackage(tx, pkg.existingId, 'update');
-        const next = { ...fields, sortOrder: current?.sortOrder ?? 0, status: 'active' as const };
+        const next = {
+          ...fields,
+          sortOrder: current?.sortOrder ?? 0,
+          validDays: current?.validDays ?? null,
+          status: 'active' as const,
+        };
         if (
           current === undefined ||
           current.status !== 'active' ||

@@ -2181,6 +2181,7 @@
         "archived": "Đã lưu trữ",
         "empty": "Chưa có gói dịch vụ nào.",
         "item": "{name} ×{count}",
+        "itemUnlimited": "{name} không giới hạn",
         "noPrice": "Chưa có giá gói",
         "serviceArchivedWarning": "Gói có dịch vụ đã lưu trữ, nên sửa lại trước khi bán.",
         "archive": "Lưu trữ",

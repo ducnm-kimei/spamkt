@@ -4,7 +4,12 @@ import { z } from 'zod';
 import { LOGO_CONTENT_TYPES } from './api-contracts.ts';
 import { isWellFormedText } from './auth.ts';
 import { MAX_PAYMENT_VND } from './customer-billing.ts';
-import { PACKAGE_ITEMS_MAX, PACKAGE_SESSIONS_MAX } from './customer-package.ts';
+import {
+  PACKAGE_ITEMS_MAX,
+  PACKAGE_KINDS,
+  PACKAGE_SESSIONS_MAX,
+  PACKAGE_VALID_DAYS_MAX,
+} from './customer-package.ts';
 import { CUSTOMER_IMPORT_STATUSES } from './customers.ts';
 import { PORTAL_ASSET_MAX_BYTES } from './portal.ts';
 
@@ -96,7 +101,8 @@ const items = z
   .array(
     z.strictObject({
       serviceId: uuid,
-      sessionsIncluded: z.int().min(1).max(PACKAGE_SESSIONS_MAX),
+      // null: unlimited, only in a 'time' package.
+      sessionsIncluded: z.int().min(1).max(PACKAGE_SESSIONS_MAX).nullable(),
     }),
   )
   .min(1)
@@ -106,6 +112,8 @@ const items = z
     'duplicate service',
   );
 
+const validDays = z.int().min(1).max(PACKAGE_VALID_DAYS_MAX).nullable().optional();
+
 const fields = {
   name,
   description: description.nullable().optional(),
@@ -114,12 +122,22 @@ const fields = {
   items,
 };
 
-export const servicePackageCreateSchema = z.strictObject(fields);
+export const servicePackageCreateSchema = z
+  .strictObject({ ...fields, kind: z.enum(PACKAGE_KINDS).optional(), validDays })
+  .refine(
+    (body) =>
+      body.kind === 'time'
+        ? typeof body.validDays === 'number' &&
+          body.items.every((item) => item.sessionsIncluded === null)
+        : body.items.every((item) => item.sessionsIncluded !== null),
+    'lines or validity do not fit the kind',
+  );
 export type ServicePackageCreate = z.infer<typeof servicePackageCreateSchema>;
 
 /**
  * PATCH: any subset of the fields, or a status change (archive, restore) on its own; `version` is
- * the optimistic lock.
+ * the optimistic lock. `kind` is set on create only, so lines and validity are checked against the
+ * stored kind by the service.
  */
 export const servicePackageUpdateSchema = z
   .strictObject({
@@ -128,6 +146,7 @@ export const servicePackageUpdateSchema = z
     referencePriceVnd: fields.referencePriceVnd,
     sortOrder: fields.sortOrder,
     items: items.optional(),
+    validDays,
     status: z.enum(SERVICE_PACKAGE_STATUSES).optional(),
     version,
   })
@@ -162,7 +181,7 @@ export const servicePackageItemSchema = z.strictObject({
   serviceId: z.uuid(),
   serviceName: z.string(),
   serviceStatus: z.string(),
-  sessionsIncluded: z.int().min(1),
+  sessionsIncluded: z.int().min(1).nullable(),
 });
 export const servicePackageSchema = z.strictObject({
   id: z.uuid(),
@@ -171,6 +190,8 @@ export const servicePackageSchema = z.strictObject({
   referencePriceVnd: z.int().min(0).nullable(),
   sortOrder: z.int(),
   status: z.enum(SERVICE_PACKAGE_STATUSES),
+  kind: z.enum(PACKAGE_KINDS),
+  validDays: z.int().min(1).nullable(),
   hasImage: z.boolean(),
   imageUrl: z.string().nullable(),
   version: z.int().min(1),

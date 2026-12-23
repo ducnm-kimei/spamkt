@@ -251,6 +251,8 @@ describe('service package catalogue', () => {
       });
       expect(p).toMatchObject({
         status: 'active',
+        kind: 'sessions',
+        validDays: null,
         version: 1,
         hasImage: false,
         imageUrl: null,
@@ -304,6 +306,95 @@ describe('service package catalogue', () => {
       const archived = await service();
       await call('owner', 'PATCH', `/services/${archived}`, { version: 1, status: 'archived' });
       expect(await bad({ items: [line(archived)] })).toBe('422 SERVICE_PACKAGE_SERVICE_INVALID');
+    });
+  });
+
+  describe('kind and validity days (S31-03)', () => {
+    const unlimited = (serviceId: string) => ({ serviceId, sessionsIncluded: null });
+    const post = (extra: Record<string, unknown>) =>
+      call('owner', 'POST', '/service-packages', { name: `K ${suffix()}`, ...extra });
+    const stored = async (id: string) =>
+      (
+        json((await call('owner', 'GET', '/service-packages?includeArchived=true')).text)
+          .items as ServicePackage[]
+      ).find((i) => i.id === id);
+
+    it('defaults to sessions with no validity', async () => {
+      const p = await made();
+      expect({ kind: p.kind, validDays: p.validDays }).toEqual({
+        kind: 'sessions',
+        validDays: null,
+      });
+    });
+
+    it('creates a time package with unlimited lines and reads it back', async () => {
+      const s = await service();
+      const p = await made('owner', { kind: 'time', validDays: 30, items: [unlimited(s)] });
+      expect(await stored(p.id)).toMatchObject({
+        kind: 'time',
+        validDays: 30,
+        items: [{ serviceId: s, sessionsIncluded: null }],
+      });
+      expect(new Set((await audits(ta, p.id))[0]!.after.fieldCodes as string[])).toEqual(
+        new Set(['name', 'valid_days', 'items']),
+      );
+    });
+
+    it('rejects a body whose lines or validity do not fit the kind', async () => {
+      const s = await service();
+      for (const extra of [
+        { kind: 'time', items: [unlimited(s)] },
+        { kind: 'time', validDays: null, items: [unlimited(s)] },
+        { kind: 'time', validDays: 30, items: [line(s)] },
+        { kind: 'sessions', items: [unlimited(s)] },
+        { validDays: 0, items: [line(s)] },
+        { validDays: 3651, items: [line(s)] },
+        { validDays: 1.5, items: [line(s)] },
+      ])
+        expect(codeOf(await post(extra)), JSON.stringify(extra)).toBe('400 BAD_REQUEST');
+    });
+
+    it('edits validDays alone, audits the column code and keeps it when not sent', async () => {
+      const s = await service();
+      const p = await made('owner', { kind: 'time', validDays: 30, items: [unlimited(s)] });
+      const changed = servicePackageSchema.parse(
+        json((await patch('owner', p, { validDays: 60 })).text),
+      );
+      expect(changed).toMatchObject({ kind: 'time', validDays: 60, version: 2 });
+      expect((await audits(ta, p.id)).at(-1)!.after).toEqual({
+        action: 'updated',
+        fieldCodes: ['valid_days'],
+      });
+      const renamed = servicePackageSchema.parse(
+        json((await patch('owner', changed, { name: `R ${suffix()}` })).text),
+      );
+      expect(renamed).toMatchObject({ validDays: 60, version: 3 });
+    });
+
+    it('refuses an edit that does not fit the stored kind and writes nothing', async () => {
+      const s = await service();
+      const time = await made('owner', { kind: 'time', validDays: 30, items: [unlimited(s)] });
+      const counted = await made('owner', { items: [line(s, 2)] });
+      for (const [p, body] of [
+        [time, { validDays: null }],
+        [time, { items: [line(s)] }],
+        [counted, { items: [unlimited(s)] }],
+        [counted, { kind: 'time' }],
+        [time, { kind: 'sessions', validDays: 10 }],
+      ] as const) {
+        const before = (await audits(ta, p.id)).length;
+        expect(codeOf(await patch('owner', p, body)), JSON.stringify(body)).toBe('400 BAD_REQUEST');
+        expect(await stored(p.id)).toEqual(p);
+        expect((await audits(ta, p.id)).length).toBe(before);
+      }
+    });
+
+    it('keeps the 403 and 404 answers for bodies with the new fields', async () => {
+      const p = await made('owner', { validDays: 90 });
+      for (const key of ['saleA', 'mgrA', 'chatOnly'] as const)
+        expect(codeOf(await patch(key, p, { validDays: 10 }))).toBe('403 PERMISSION_DENIED');
+      expect(codeOf(await patch('ownerT2', p, { validDays: 10 }))).toBe('404 NOT_FOUND');
+      expect(await stored(p.id)).toMatchObject({ validDays: 90, version: 1 });
     });
   });
 
@@ -377,7 +468,7 @@ describe('service package catalogue', () => {
       const before = (await audits(ta, p.id)).length;
       const same = await patch('owner', p, {
         sortOrder: 4,
-        items: p.items.map((i) => line(i.serviceId, i.sessionsIncluded)),
+        items: p.items.map((i) => line(i.serviceId, i.sessionsIncluded!)),
       });
       expect(servicePackageSchema.parse(json(same.text))).toMatchObject({ version: 1 });
       expect((await audits(ta, p.id)).length).toBe(before);

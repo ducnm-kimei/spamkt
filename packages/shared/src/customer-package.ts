@@ -23,6 +23,10 @@ export const CUSTOMER_PACKAGE_PAGE_MAX = 50;
 export const PACKAGE_ITEMS_MAX = 5;
 export const CUSTOM_PACKAGE_ITEMS_MAX = 10;
 export const PACKAGE_SESSIONS_MAX = 100;
+/** S31-03: a 'time' package has no session cap on its lines and always has a validity. */
+export const PACKAGE_KINDS = ['sessions', 'time'] as const;
+export type PackageKind = (typeof PACKAGE_KINDS)[number];
+export const PACKAGE_VALID_DAYS_MAX = 3650;
 export const CUSTOMER_PACKAGE_TEMPLATE_LIST_MAX = 300;
 
 export const CUSTOMER_PACKAGE_ERROR_CODES = {

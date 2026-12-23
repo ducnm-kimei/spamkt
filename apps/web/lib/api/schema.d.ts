@@ -36664,7 +36664,7 @@ export interface operations {
               imageUrl: string | null;
               items: {
                 serviceName: string;
-                sessionsIncluded: number;
+                sessionsIncluded: number | null;
               }[];
               name: string;
               referencePriceVnd?: number;
@@ -36729,7 +36729,7 @@ export interface operations {
             imageUrl: string | null;
             items: {
               serviceName: string;
-              sessionsIncluded: number;
+              sessionsIncluded: number | null;
             }[];
             name: string;
             referencePriceVnd?: number;
@@ -39706,8 +39706,10 @@ export interface operations {
                 serviceId: string;
                 serviceName: string;
                 serviceStatus: string;
-                sessionsIncluded: number;
+                sessionsIncluded: number | null;
               }[];
+              /** @enum {string} */
+              kind: 'sessions' | 'time';
               name: string;
               referencePriceVnd: number | null;
               sortOrder: number;
@@ -39715,6 +39717,7 @@ export interface operations {
               status: 'active' | 'archived';
               /** Format: date-time */
               updatedAt: string;
+              validDays: number | null;
               version: number;
             }[];
           };
@@ -39785,11 +39788,14 @@ export interface operations {
           items: {
             /** Format: uuid */
             serviceId: string;
-            sessionsIncluded: number;
+            sessionsIncluded: number | null;
           }[];
+          /** @enum {string} */
+          kind?: 'sessions' | 'time';
           name: string;
           referencePriceVnd?: number | null;
           sortOrder?: number;
+          validDays?: number | null;
         };
       };
     };
@@ -39810,8 +39816,10 @@ export interface operations {
               serviceId: string;
               serviceName: string;
               serviceStatus: string;
-              sessionsIncluded: number;
+              sessionsIncluded: number | null;
             }[];
+            /** @enum {string} */
+            kind: 'sessions' | 'time';
             name: string;
             referencePriceVnd: number | null;
             sortOrder: number;
@@ -39819,6 +39827,7 @@ export interface operations {
             status: 'active' | 'archived';
             /** Format: date-time */
             updatedAt: string;
+            validDays: number | null;
             version: number;
           };
         };
@@ -40406,13 +40415,14 @@ export interface operations {
           items?: {
             /** Format: uuid */
             serviceId: string;
-            sessionsIncluded: number;
+            sessionsIncluded: number | null;
           }[];
           name?: string;
           referencePriceVnd?: number | null;
           sortOrder?: number;
           /** @enum {string} */
           status?: 'active' | 'archived';
+          validDays?: number | null;
           version: number;
         };
       };
@@ -40434,8 +40444,10 @@ export interface operations {
               serviceId: string;
               serviceName: string;
               serviceStatus: string;
-              sessionsIncluded: number;
+              sessionsIncluded: number | null;
             }[];
+            /** @enum {string} */
+            kind: 'sessions' | 'time';
             name: string;
             referencePriceVnd: number | null;
             sortOrder: number;
@@ -40443,6 +40455,7 @@ export interface operations {
             status: 'active' | 'archived';
             /** Format: date-time */
             updatedAt: string;
+            validDays: number | null;
             version: number;
           };
         };
@@ -40559,8 +40572,10 @@ export interface operations {
               serviceId: string;
               serviceName: string;
               serviceStatus: string;
-              sessionsIncluded: number;
+              sessionsIncluded: number | null;
             }[];
+            /** @enum {string} */
+            kind: 'sessions' | 'time';
             name: string;
             referencePriceVnd: number | null;
             sortOrder: number;
@@ -40568,6 +40583,7 @@ export interface operations {
             status: 'active' | 'archived';
             /** Format: date-time */
             updatedAt: string;
+            validDays: number | null;
             version: number;
           };
         };
@@ -40683,8 +40699,10 @@ export interface operations {
               serviceId: string;
               serviceName: string;
               serviceStatus: string;
-              sessionsIncluded: number;
+              sessionsIncluded: number | null;
             }[];
+            /** @enum {string} */
+            kind: 'sessions' | 'time';
             name: string;
             referencePriceVnd: number | null;
             sortOrder: number;
@@ -40692,6 +40710,7 @@ export interface operations {
             status: 'active' | 'archived';
             /** Format: date-time */
             updatedAt: string;
+            validDays: number | null;
             version: number;
           };
         };

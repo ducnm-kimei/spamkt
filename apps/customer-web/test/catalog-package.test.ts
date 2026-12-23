@@ -13,3 +13,9 @@ it('several items are joined with " + "', () => {
     ]),
   ).toBe('10 buổi Facial + 1 buổi Massage');
 });
+
+it('a line with no session count is unlimited', () => {
+  expect(packageSummary([{ serviceName: 'Facial', sessionsIncluded: null }])).toBe(
+    'Facial không giới hạn buổi',
+  );
+});

@@ -141,7 +141,11 @@ function PackageItem({
         <div className="flex min-w-0 flex-1 basis-48 flex-col gap-2">
           <h4 className="font-medium break-words">{item.name}</h4>
           <p className="text-sm text-ink-muted">
-            {itemsLabel(item.items, (entry) => t('item', entry))}
+            {itemsLabel(
+              item.items,
+              (entry) => t('item', entry),
+              (name) => t('itemUnlimited', { name }),
+            )}
           </p>
           <span className="text-sm">{formatVnd(item.referencePriceVnd) || t('noPrice')}</span>
           {item.items.some((entry) => entry.serviceStatus !== 'active') ? (

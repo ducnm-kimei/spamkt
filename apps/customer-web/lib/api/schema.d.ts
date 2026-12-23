@@ -7725,7 +7725,7 @@ export interface operations {
               imageUrl: string | null;
               items: {
                 serviceName: string;
-                sessionsIncluded: number;
+                sessionsIncluded: number | null;
               }[];
               name: string;
               referencePriceVnd?: number;
@@ -7790,7 +7790,7 @@ export interface operations {
             imageUrl: string | null;
             items: {
               serviceName: string;
-              sessionsIncluded: number;
+              sessionsIncluded: number | null;
             }[];
             name: string;
             referencePriceVnd?: number;

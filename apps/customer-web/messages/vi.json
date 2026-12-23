@@ -30,6 +30,7 @@
     "notFound": "Không tìm thấy gói dịch vụ này",
     "includes": "Gói gồm",
     "sessionLine": "{n} buổi {name}",
+    "sessionLineUnlimited": "{name} không giới hạn buổi",
     "priceRef": "Giá tham khảo {price}"
   },
   "branch": {

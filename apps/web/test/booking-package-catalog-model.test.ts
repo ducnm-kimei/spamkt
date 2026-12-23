@@ -20,6 +20,8 @@ const pkg: ServicePackageDto = {
   referencePriceVnd: 1000000,
   sortOrder: 0,
   status: 'active',
+  kind: 'sessions',
+  validDays: null,
   hasImage: false,
   imageUrl: null,
   version: 4,
@@ -107,9 +109,24 @@ describe('package bodies', () => {
     expect(sessions?.items).toHaveLength(2);
   });
   it('joins items with a middle dot', () => {
-    expect(itemsLabel(pkg.items, (i) => `${i.name} ×${i.count}`)).toBe(
-      'Chăm sóc da ×6 · Điều trị ×4',
-    );
+    expect(
+      itemsLabel(
+        pkg.items,
+        (i) => `${i.name} ×${i.count}`,
+        (name) => `${name} ∞`,
+      ),
+    ).toBe('Chăm sóc da ×6 · Điều trị ×4');
+  });
+  it('labels an unlimited line without a count and leaves its draft field empty', () => {
+    const items = [{ ...pkg.items[0]!, sessionsIncluded: null }, pkg.items[1]!];
+    expect(
+      itemsLabel(
+        items,
+        (i) => `${i.name} ×${i.count}`,
+        (name) => `${name} không giới hạn`,
+      ),
+    ).toBe('Chăm sóc da không giới hạn · Điều trị ×4');
+    expect(packageDraft({ ...pkg, items }).items.map((i) => i.sessions)).toEqual(['', '4']);
   });
 });
 

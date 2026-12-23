@@ -141,6 +141,53 @@ describe('servicePackageUpdateSchema', () => {
   });
 });
 
+describe('package kind and validity (S31-03)', () => {
+  const unlimited = { serviceId: serviceA, sessionsIncluded: null };
+  const time = (over: Record<string, unknown> = {}) =>
+    create({ kind: 'time', validDays: 30, items: [unlimited], ...over });
+
+  it.each([
+    ['no kind', create()],
+    ['kind sessions', create({ kind: 'sessions' })],
+    ['kind sessions with a validity', create({ kind: 'sessions', validDays: 90 })],
+    ['time with 30 days and an unlimited line', time()],
+    ['time with 1 day', time({ validDays: 1 })],
+    ['time with 3650 days', time({ validDays: 3650 })],
+  ])('creates %s', (_label, body) => {
+    expect(servicePackageCreateSchema.safeParse(body).success).toBe(true);
+  });
+
+  it.each([
+    ['time without validDays', time({ validDays: undefined })],
+    ['time with a null validDays', time({ validDays: null })],
+    ['time with a counted line', time({ items: [line(serviceA)] })],
+    ['time with one counted line of two', time({ items: [unlimited, line(serviceB)] })],
+    ['sessions with an unlimited line', create({ kind: 'sessions', items: [unlimited] })],
+    ['no kind with an unlimited line', create({ items: [unlimited] })],
+    ['a line without sessionsIncluded', create({ items: [{ serviceId: serviceA }] })],
+    ['validDays 0', time({ validDays: 0 })],
+    ['validDays 3651', time({ validDays: 3651 })],
+    ['validDays 1.5', time({ validDays: 1.5 })],
+    ['an unknown kind', create({ kind: 'money' })],
+  ])('refuses to create %s', (_label, body) => {
+    expect(servicePackageCreateSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('edits validDays alone and unlimited lines, never the kind', () => {
+    const ok = (body: Record<string, unknown>) =>
+      servicePackageUpdateSchema.safeParse({ version: 1, ...body }).success;
+    expect(ok({ validDays: 60 })).toBe(true);
+    expect(ok({ validDays: null })).toBe(true);
+    expect(ok({ items: [unlimited] })).toBe(true);
+    expect(ok({ validDays: 0 })).toBe(false);
+    expect(ok({ validDays: 3651 })).toBe(false);
+    expect(ok({ validDays: 1.5 })).toBe(false);
+    expect(ok({ kind: 'time' })).toBe(false);
+    expect(ok({ kind: 'sessions', name: 'A' })).toBe(false);
+    expect(ok({ status: 'archived', validDays: 60 })).toBe(false);
+  });
+});
+
 describe('response schemas', () => {
   const pkg = {
     id,
@@ -149,6 +196,8 @@ describe('response schemas', () => {
     referencePriceVnd: 100000,
     sortOrder: 0,
     status: 'active',
+    kind: 'sessions',
+    validDays: null,
     hasImage: false,
     imageUrl: null,
     version: 1,
@@ -159,6 +208,9 @@ describe('response schemas', () => {
     expect(servicePackageSchema.safeParse(pkg).success).toBe(true);
     expect(servicePackageSchema.safeParse({ ...pkg, imageKey: 'k' }).success).toBe(false);
     expect(servicePackageListSchema.safeParse({ items: [pkg] }).success).toBe(true);
+    const time = { ...pkg, kind: 'time', validDays: 30 };
+    const items = [{ ...pkg.items[0], sessionsIncluded: null }];
+    expect(servicePackageSchema.safeParse({ ...time, items }).success).toBe(true);
   });
 });
 
