@@ -17,11 +17,14 @@ import {
   orderRemainingVnd,
   planBalanceSpend,
   planGrantClose,
+  planVoucherSettlement,
   reversalStrandsCredit,
   type BalanceGrant,
   type BalanceGrantSpend,
   type BalanceOrder,
   type BalanceState,
+  type VoucherSettlementCause,
+  type VoucherSettlementPlan,
 } from './customer-balance.ts';
 import { availableCreditVnd, type LedgerEntry } from './customer-billing.ts';
 
@@ -48,8 +51,14 @@ function grant(id: string, amountVnd: number, extra: Partial<BalanceGrant> = {})
   return { id, amountVnd, expiresOn: null, createdAt: T0, closed: false, ...extra };
 }
 
-function order(id: string, totalVnd: number, cashVnd = 0, cashCreditVnd = 0): BalanceOrder {
-  return { id, totalVnd, cashVnd, cashCreditVnd };
+function order(
+  id: string,
+  totalVnd: number,
+  cashVnd = 0,
+  cashCreditVnd = 0,
+  hasVoucher = false,
+): BalanceOrder {
+  return { id, totalVnd, cashVnd, cashCreditVnd, hasVoucher };
 }
 
 function state(p: Partial<BalanceState> = {}): BalanceState {
@@ -286,6 +295,48 @@ describe('customer balance math (S32-02a)', () => {
   });
 });
 
+describe('voucher orders take cash credit only (S32-05)', () => {
+  const voucher = order('v', 7 * M, 0, 0, true);
+  const funded = state({
+    cashNetVnd: 2 * M,
+    orders: [voucher, order('o', 7 * M)],
+    grants: [grant('g', 10 * M)],
+  });
+
+  it('refuses grant balance', () => {
+    const s = state({ orders: [voucher], grants: [grant('g', 10 * M)] });
+    expect(planBalanceSpend(s, 'v', 1)).toEqual({ ok: false, code: 'CREDIT_INSUFFICIENT' });
+  });
+
+  it('takes leftover cash and leaves the grant alone', () => {
+    expect(planBalanceSpend(funded, 'v', 2 * M)).toEqual({
+      ok: true,
+      lines: [{ grantId: null, amountVnd: 2 * M }],
+    });
+  });
+
+  it('refuses more than the leftover cash even when grants would cover it', () => {
+    expect(planBalanceSpend(funded, 'v', 3 * M)).toEqual({
+      ok: false,
+      code: 'CREDIT_INSUFFICIENT',
+    });
+  });
+
+  it('still spends grants first on an order without a voucher line', () => {
+    expect(planBalanceSpend(funded, 'o', 3 * M)).toEqual({
+      ok: true,
+      lines: [{ grantId: 'g', amountVnd: 3 * M }],
+    });
+  });
+
+  it('keeps refusing more than the order still owes', () => {
+    expect(planBalanceSpend(funded, 'v', 7 * M + 1)).toEqual({
+      ok: false,
+      code: 'CREDIT_EXCEEDS_REMAINING',
+    });
+  });
+});
+
 describe('legacy parity without grants (S32-02a)', () => {
   it('cashCreditVnd equals availableCreditVnd on 200 seeded cash-only states', () => {
     for (let seed = 1; seed <= 200; seed++) {
@@ -382,7 +433,10 @@ function stateOf(l: Ledger): BalanceState {
     cashNetVnd,
     orders: l.orders
       .filter((o) => o.active)
-      .map((o) => order(o.id, o.totalVnd, per.get(o.id)?.cash ?? 0, per.get(o.id)?.cc ?? 0)),
+      .map((o) => ({
+        ...order(o.id, o.totalVnd, per.get(o.id)?.cash ?? 0, per.get(o.id)?.cc ?? 0),
+        hasVoucher: false,
+      })),
     grants: l.grants,
     grantSpends: [...spends.values()],
   };
@@ -593,6 +647,161 @@ describe('customer balance property sequences (S32-02a)', () => {
         check(m);
       }
     }
+  });
+});
+
+describe('voucher settlement plan (S32-05)', () => {
+  const unpaid = (cash: number, cashCredit = 0) => order('v', 7 * M, cash, cashCredit, true);
+  const paidState = (p: Partial<BalanceState> = {}) => state({ orders: [unpaid(7 * M)], ...p });
+  const line = (itemId: string, grantId: string | null = null) => ({ itemId, grantId });
+  const pay = (amountVnd: number): VoucherSettlementCause => ({ kind: 'payment', amountVnd });
+  const reversal: VoucherSettlementCause = { kind: 'reversal' };
+  const cancel: VoucherSettlementCause = { kind: 'cancel' };
+  const open = grant('g1', 10 * M);
+  const closed = grant('g1', 10 * M, { closed: true });
+  const spent = [spend('o', 'g1', M)];
+  const noop: VoucherSettlementPlan = { kind: 'noop' };
+  const inUse: VoucherSettlementPlan = { kind: 'refuse', code: 'VOUCHER_IN_USE' };
+  const voided: VoucherSettlementPlan = { kind: 'refuse', code: 'VOUCHER_VOIDED' };
+  const close: VoucherSettlementPlan = { kind: 'close', grantIds: ['g1'] };
+
+  it.each<
+    [string, BalanceState, ReturnType<typeof line>[], VoucherSettlementCause, VoucherSettlementPlan]
+  >([
+    ['no voucher line', paidState(), [], pay(7 * M), noop],
+    ['no voucher line, cancel', state({ grants: [open] }), [], cancel, noop],
+    ['payment on a cancelled order', state(), [line('i1')], pay(M), noop],
+    [
+      'payment short of the total',
+      state({ orders: [unpaid(3 * M)] }),
+      [line('i1')],
+      pay(3 * M),
+      noop,
+    ],
+    [
+      'payment that pays exactly',
+      paidState(),
+      [line('i1'), line('i2')],
+      pay(4 * M),
+      { kind: 'grant', itemIds: ['i1', 'i2'] },
+    ],
+    [
+      'cash plus cash credit pays',
+      state({ orders: [unpaid(3 * M, 4 * M)] }),
+      [line('i1')],
+      pay(4 * M),
+      { kind: 'grant', itemIds: ['i1'] },
+    ],
+    [
+      'overpaying first payment',
+      state({ orders: [unpaid(9 * M)] }),
+      [line('i1')],
+      pay(9 * M),
+      { kind: 'grant', itemIds: ['i1'] },
+    ],
+    [
+      'only the lines without a grant',
+      paidState({ grants: [open] }),
+      [line('i1', 'g1'), line('i2')],
+      pay(M),
+      { kind: 'grant', itemIds: ['i2'] },
+    ],
+    [
+      'extra payment once granted',
+      state({ orders: [unpaid(8 * M)], grants: [open] }),
+      [line('i1', 'g1')],
+      pay(M),
+      noop,
+    ],
+    [
+      'extra payment after the grant closed on a paid order',
+      state({ orders: [unpaid(8 * M)], grants: [closed] }),
+      [line('i1', 'g1')],
+      pay(M),
+      noop,
+    ],
+    [
+      'paying again after voided',
+      paidState({ grants: [closed] }),
+      [line('i1', 'g1')],
+      pay(7 * M),
+      voided,
+    ],
+    [
+      'partial payment after voided',
+      state({ orders: [unpaid(M)], grants: [closed] }),
+      [line('i1', 'g1')],
+      pay(M),
+      voided,
+    ],
+    ['reversal that stays paid', paidState({ grants: [open] }), [line('i1', 'g1')], reversal, noop],
+    [
+      'reversal that stays paid, grant spent',
+      paidState({ grants: [open], grantSpends: spent }),
+      [line('i1', 'g1')],
+      reversal,
+      noop,
+    ],
+    [
+      'reversal below the total, unspent',
+      state({ orders: [unpaid(M)], grants: [open] }),
+      [line('i1', 'g1')],
+      reversal,
+      close,
+    ],
+    [
+      'reversal below the total, spent',
+      state({ orders: [unpaid(M)], grants: [open], grantSpends: spent }),
+      [line('i1', 'g1')],
+      reversal,
+      inUse,
+    ],
+    [
+      'reversal below the total, never granted',
+      state({ orders: [unpaid(M)] }),
+      [line('i1')],
+      reversal,
+      noop,
+    ],
+    ['cancel, unspent', state({ grants: [open] }), [line('i1', 'g1')], cancel, close],
+    [
+      'cancel while the order still reads as paid',
+      paidState({ grants: [open] }),
+      [line('i1', 'g1')],
+      cancel,
+      close,
+    ],
+    [
+      'cancel, spent',
+      state({ grants: [open], grantSpends: spent }),
+      [line('i1', 'g1')],
+      cancel,
+      inUse,
+    ],
+    [
+      'cancel, closed grant with spend',
+      state({ grants: [closed], grantSpends: spent }),
+      [line('i1', 'g1')],
+      cancel,
+      inUse,
+    ],
+    ['cancel, closed unspent grant', state({ grants: [closed] }), [line('i1', 'g1')], cancel, noop],
+    [
+      'cancel, one of two grants spent',
+      state({ grants: [open, grant('g2', M)], grantSpends: [spend('o', 'g2', 1)] }),
+      [line('i1', 'g1'), line('i2', 'g2')],
+      cancel,
+      inUse,
+    ],
+    [
+      'cancel closes only the open grants',
+      state({ grants: [open, grant('g2', M, { closed: true })] }),
+      [line('i1', 'g1'), line('i2', 'g2'), line('i3')],
+      cancel,
+      close,
+    ],
+  ])('%s', (_name, s, lines, cause, expected) => {
+    expect(planVoucherSettlement(s, 'v', lines, cause)).toEqual(expected);
   });
 });
 

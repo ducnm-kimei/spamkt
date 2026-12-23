@@ -695,6 +695,42 @@ describe('CustomerOrderService product lines (S25-02c)', () => {
     expect(JSON.stringify(audit)).not.toContain(productId);
   });
 
+  it.each(['product', 'package'] as const)(
+    'refuses a voucher mixed with a %s line and writes no order, line or stock document',
+    async (kind) => {
+      const voucherId = uuidv7();
+      const customerPackageId = uuidv7();
+      await withTenant(w.ta, async (tx) => {
+        await tx.execute(sql`INSERT INTO vouchers
+            (id, tenant_id, name, face_value_vnd, sale_price_vnd, created_by, updated_by)
+          VALUES (${voucherId}, ${w.ta}, ${`Voucher ${voucherId}`}, 7000000, 7000000,
+            ${w.actors.owner.userId}, ${w.actors.owner.userId})`);
+        await tx.execute(sql`INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
+          VALUES (${customerPackageId}, ${w.ta}, ${w.k.kB}, 'Mixed package',
+            ${w.actors.owner.userId})`);
+      });
+      const other =
+        kind === 'product'
+          ? { kind, productId, quantity: 1, unitPriceVnd: 150_000 }
+          : { kind, customerPackageId, unitPriceVnd: 150_000 };
+      const stockDocuments = () =>
+        query<{ n: number }>(sql`SELECT count(*)::int AS n FROM stock_documents`);
+      const before = await counts();
+      const documentsBefore = await stockDocuments();
+      await expectFailure(
+        () =>
+          service.create(actorOf('owner'), w.k.kB, {
+            branchId: w.B,
+            items: [other, { kind: 'voucher', voucherId, unitPriceVnd: 7_000_000 }],
+          }),
+        422,
+        'ORDER_VOUCHER_MIXED',
+      );
+      expect(await counts()).toEqual(before);
+      expect(await stockDocuments()).toEqual(documentsBefore);
+    },
+  );
+
   it('refuses a product line without inventory permission and writes nothing', async () => {
     const before = await counts();
     await expectFailure(
@@ -788,14 +824,35 @@ describe('CustomerOrderService voucher lines (S32-04)', () => {
       );
   });
 
-  it('sells a service with a voucher and the same voucher twice as two snapshot lines', async () => {
-    const voucherId = await mine({ price: 5_000_000, face: 6_000_000 });
-    const mixed = await service.create(
-      owner(),
-      w.k.kB,
-      body(serviceItem(200_000), line(voucherId, 5_000_000)),
+  it('refuses an order mixing a voucher with a service and writes nothing', async () => {
+    const voucherId = await mine({ price: 5_000_000 });
+    const before = await counts();
+    await expectFailure(
+      () => service.create(owner(), w.k.kB, body(serviceItem(200_000), line(voucherId, 5_000_000))),
+      422,
+      'ORDER_VOUCHER_MIXED',
     );
-    expect(mixed.totalVnd).toBe(5_200_000);
+    expect(await counts()).toEqual(before);
+  });
+
+  it('answers 403 or 404, not 422, to a mixed order without permission or out of scope', async () => {
+    const voucherId = await mine();
+    const mixed = body(serviceItem(200_000), line(voucherId));
+    await expectFailure(
+      () => service.create(actorOf('ktvB'), w.k.kB, mixed),
+      403,
+      'PERMISSION_DENIED',
+    );
+    await expectFailure(() => service.create(actorOf('editB'), w.k.kC, mixed), 404, 'NOT_FOUND');
+    await expectFailure(
+      () => service.create(actorOf('ownerT2', w.tb), w.k.kB, mixed),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('sells the same voucher twice as two snapshot lines', async () => {
+    const voucherId = await mine({ price: 5_000_000, face: 6_000_000 });
     const twice = await service.create(
       owner(),
       w.k.kB,

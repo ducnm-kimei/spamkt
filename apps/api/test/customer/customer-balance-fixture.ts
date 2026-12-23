@@ -62,7 +62,10 @@ export async function balanceWorld(): Promise<BalanceWorld> {
   return { tenantId, branchId, userId, serviceId, kept, merged, access };
 }
 
-export const inTenant = <T>(w: BalanceWorld, fn: (tx: Tx) => Promise<T>) =>
+/** What the raw ledger writers need, so a suite with another world can use them too. */
+export type LedgerWorld = Pick<BalanceWorld, 'tenantId' | 'branchId' | 'userId' | 'kept'>;
+
+export const inTenant = <T>(w: Pick<BalanceWorld, 'tenantId'>, fn: (tx: Tx) => Promise<T>) =>
   withTenant(w.tenantId, fn);
 
 export async function rowsIn<T extends Record<string, unknown>>(tenantId: string, q: SQL) {
@@ -84,6 +87,41 @@ export async function makeOrder(
       items: [{ kind: 'service' as const, serviceId: w.serviceId, unitPriceVnd: totalVnd }],
     });
     if (!result.ok) throw new Error(`seed order failed: ${result.code}`);
+    return result.orderId;
+  });
+}
+
+/**
+ * An active order with only voucher lines of `priceVnd` each, sold from a new catalogue voucher.
+ * Face value defaults to the price, the validity to none, the line count to 1.
+ */
+export async function makeVoucherOrder(
+  w: BalanceWorld,
+  priceVnd: number,
+  opts: {
+    faceValueVnd?: number;
+    validDays?: number | null;
+    lines?: number;
+    customerId?: string;
+  } = {},
+): Promise<string> {
+  const voucherId = uuidv7();
+  return inTenant(w, async (tx) => {
+    await tx.execute(sql`INSERT INTO vouchers
+      (id, tenant_id, name, face_value_vnd, sale_price_vnd, valid_days, created_by, updated_by)
+      VALUES (${voucherId}, ${w.tenantId}, ${`Voucher ${voucherId}`},
+        ${opts.faceValueVnd ?? priceVnd}, ${priceVnd}, ${opts.validDays ?? null},
+        ${w.userId}, ${w.userId})`);
+    const result = await insertOrder(tx, w.access, {
+      customerId: opts.customerId ?? w.kept,
+      branchId: w.branchId,
+      items: Array.from({ length: opts.lines ?? 1 }, () => ({
+        kind: 'voucher' as const,
+        voucherId,
+        unitPriceVnd: priceVnd,
+      })),
+    });
+    if (!result.ok) throw new Error(`seed voucher order failed: ${result.code}`);
     return result.orderId;
   });
 }
@@ -117,34 +155,44 @@ export async function firstItemId(w: BalanceWorld, orderId: string): Promise<str
 }
 
 /** Today in Vietnam plus `days`, as YYYY-MM-DD (what the repository calls `today`). */
-export async function todayPlus(w: BalanceWorld, days: number): Promise<string> {
-  const [row] = await rows<{ day: string }>(
-    w,
+export async function todayPlus(w: Pick<BalanceWorld, 'tenantId'>, days: number): Promise<string> {
+  const [row] = await rowsIn<{ day: string }>(
+    w.tenantId,
     sql`SELECT (((clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) + ${days}::int)::text AS day`,
   );
   return row!.day;
 }
 
-/** A grant written straight into the ledger, so it may already be past its last day. */
+/**
+ * A grant written straight into the ledger, so it may already be past its last day. With
+ * `orderItemId` it is the voucher grant of that line.
+ */
 export async function rawGrant(
-  w: BalanceWorld,
-  input: { expiresOn: string | null; amountVnd: number; customerId?: string },
+  w: LedgerWorld,
+  input: {
+    expiresOn: string | null;
+    amountVnd: number;
+    customerId?: string;
+    orderItemId?: string;
+  },
 ): Promise<string> {
   const id = uuidv7();
   await inTenant(w, (tx) =>
     tx.execute(sql`INSERT INTO customer_payments
       (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, grant_source, expires_on,
-        reason, actor_user_id)
+        order_item_id, reason, actor_user_id)
       VALUES (${id}::uuid, ${w.tenantId}::uuid, ${input.customerId ?? w.kept}::uuid,
-        ${w.branchId}::uuid, ${input.amountVnd}::bigint, 'grant', 'grant', 'adjustment',
-        ${input.expiresOn}::date, 'raw test grant', ${w.userId}::uuid)`),
+        ${w.branchId}::uuid, ${input.amountVnd}::bigint, 'grant', 'grant',
+        ${input.orderItemId === undefined ? 'adjustment' : 'voucher'}::text,
+        ${input.expiresOn}::date, ${input.orderItemId ?? null}::uuid, 'raw test grant',
+        ${w.userId}::uuid)`),
   );
   return id;
 }
 
 /** A credit row that spends `grantId` on `orderId`, written straight into the ledger. */
 export async function rawCredit(
-  w: BalanceWorld,
+  w: LedgerWorld,
   input: { orderId: string; grantId: string; amountVnd: number },
 ): Promise<string> {
   const id = uuidv7();

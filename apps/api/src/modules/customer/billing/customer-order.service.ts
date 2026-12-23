@@ -32,6 +32,7 @@ import {
 import { reversePaymentWithAudit } from './customer-payment.service.js';
 import { decodeBillingCursor, listOrders, readOrder } from './customer-billing-read.repository.js';
 import { orderRequestHash } from './order-request-hash.js';
+import { settleVoucherOrder } from './voucher-settlement.js';
 
 type Actor = { tenantId: string; userId: string };
 const CODES = shared.CUSTOMER_ORDER_ERROR_CODES;
@@ -48,6 +49,7 @@ type RefusalCode =
   | 'PRODUCT_UNAVAILABLE'
   | 'VOUCHER_UNAVAILABLE'
   | 'VOUCHER_PRICE_CHANGED'
+  | 'ORDER_VOUCHER_MIXED'
   | 'ORDER_WAREHOUSE_REQUIRED'
   | 'ORDER_WAREHOUSE_UNAVAILABLE'
   | 'ORDER_TOO_MANY_LOTS';
@@ -70,6 +72,7 @@ function refusal(code: RefusalCode): AppException {
   if (code === 'VOUCHER_UNAVAILABLE') return new AppException(422, CODES.ORDER_VOUCHER_UNAVAILABLE);
   if (code === 'VOUCHER_PRICE_CHANGED')
     return new AppException(409, CODES.ORDER_VOUCHER_PRICE_CHANGED);
+  if (code === 'ORDER_VOUCHER_MIXED') return new AppException(422, CODES.ORDER_VOUCHER_MIXED);
   return new AppException(409, CODES.ORDER_NOT_EDITABLE);
 }
 
@@ -292,6 +295,15 @@ export class CustomerOrderService {
         },
         ...withContext(context),
       });
+      // S32-05: closes the voucher grants (409 and full rollback when one was spent), before any
+      // refund so it applies with and without reversePayments.
+      await settleVoucherOrder(
+        tx,
+        this.audit,
+        actor.userId,
+        { orderId: id, cause: { kind: 'cancel' } },
+        context,
+      );
       if (result.reversalDocumentId !== null && result.saleDocumentId !== null) {
         await this.audit.record(tx, {
           action: 'inventory.document_posted',

@@ -22,6 +22,7 @@ import {
   firstItemId,
   inTenant,
   makeOrder,
+  makeVoucherOrder,
   mergeIntoKept,
   rawCredit,
   rawGrant,
@@ -125,6 +126,15 @@ describe('readBalanceState', () => {
     expect(shared.balanceAvailableVnd(s)).toBe(3 * M);
     expect(s.grants).toEqual([]);
     expect(s.grantSpends).toEqual([]);
+  });
+
+  it('flags an order with a voucher line and no other', async () => {
+    const w = await balanceWorld();
+    const voucher = await makeVoucherOrder(w, 3 * M, { lines: 2 });
+    const service = await makeOrder(w, 1 * M);
+    const flags = new Map((await state(w)).orders.map((o) => [o.id, o.hasVoucher]));
+    expect(flags.get(voucher)).toBe(true);
+    expect(flags.get(service)).toBe(false);
   });
 
   it('reads today in Vietnam time and createdAt as fixed-width UTC text', async () => {
@@ -257,7 +267,7 @@ describe('postGrant', () => {
 
   it('is idempotent on the order item of a voucher grant', async () => {
     const w = await balanceWorld();
-    const order = await makeOrder(w, 3 * M);
+    const order = await makeVoucherOrder(w, 3 * M);
     const item = await firstItemId(w, order);
     const first = await grantOk(w, { amountVnd: M, source: 'voucher', orderItemId: item });
     const second = await grantOk(w, { amountVnd: M, source: 'voucher', orderItemId: item });
@@ -268,7 +278,7 @@ describe('postGrant', () => {
 
   it('does not reveal a grant of an unrelated customer on an item conflict', async () => {
     const w = await balanceWorld();
-    const order = await makeOrder(w, 3 * M);
+    const order = await makeVoucherOrder(w, 3 * M);
     const item = await firstItemId(w, order);
     const first = await grantOk(w, { amountVnd: M, source: 'voucher', orderItemId: item });
     const foreign = await grant(w, {
@@ -290,6 +300,18 @@ describe('postGrant', () => {
     await mergeIntoKept(w);
     const again = await grantOk(w, { amountVnd: M, source: 'voucher', orderItemId: item });
     expect(again).toEqual({ ok: true, grantId: first.grantId, created: false });
+  });
+
+  it('refuses a voucher grant on a line that is not a voucher: nothing written', async () => {
+    const w = await balanceWorld();
+    const serviceLine = await firstItemId(w, await makeOrder(w, 3 * M));
+    for (const orderItemId of [serviceLine, uuidv7()]) {
+      expect(await grant(w, { amountVnd: M, source: 'voucher', orderItemId })).toEqual({
+        ok: false,
+        code: 'GRANT_ITEM_NOT_VOUCHER',
+      });
+    }
+    expect(await count(w, `kind = 'grant'`)).toBe(0);
   });
 
   it('refuses a past last day, allows today, and rejects bad input', async () => {

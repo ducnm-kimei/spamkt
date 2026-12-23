@@ -1590,7 +1590,7 @@ describe('voucher order lines (S32-04)', () => {
 
     const before = await countItems(w);
     const refused = await sell(w, [
-      serviceItem(w.serviceId, 100_000),
+      voucherLine(forever, 7_000_000),
       voucherLine(forever, 6_999_999),
     ]);
     expect(refused).toEqual({ ok: false, code: 'VOUCHER_PRICE_CHANGED' });
@@ -1617,15 +1617,16 @@ describe('voucher order lines (S32-04)', () => {
     });
   });
 
-  it('sells a service plus a voucher and the same voucher twice as separate one-unit lines', async () => {
+  it('refuses a service plus a voucher and sells the same voucher twice as one-unit lines', async () => {
     const w = await world();
     const voucherId = await seedVoucher(w.tenantId, w.sale);
+    const before = await countItems(w);
     const mixed = await sell(w, [
       serviceItem(w.serviceId, 300_000),
       voucherLine(voucherId, 7_000_000),
     ]);
-    if (!mixed.ok) throw new Error(`sale refused: ${mixed.code}`);
-    expect(mixed.totalVnd).toBe(7_300_000);
+    expect(mixed).toEqual({ ok: false, code: 'ORDER_VOUCHER_MIXED' });
+    expect(await countItems(w)).toBe(before);
     const twice = await sell(w, [
       voucherLine(voucherId, 7_000_000),
       voucherLine(voucherId, 7_000_000),

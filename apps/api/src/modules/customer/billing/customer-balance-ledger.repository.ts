@@ -13,6 +13,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
 import type { Tx } from '../../../platform/db/index.js';
 import { customerLineage } from '../customer-merge.repository.js';
+import { saleExpirySql } from '../packages/customer-package.repository.js';
 
 const uuid = z.uuid();
 export type GrantSource = (typeof shared.CUSTOMER_GRANT_SOURCES)[number];
@@ -59,7 +60,13 @@ export async function readBalanceState(tx: Tx, kept: string): Promise<shared.Bal
           AND p.customer_id = ANY (${lineage})
           AND p.kind IN ('payment', 'reversal')`,
   );
-  const orderRows = await list<{ id: string; total: string; cash: string; cashCredit: string }>(
+  const orderRows = await list<{
+    id: string;
+    total: string;
+    cash: string;
+    cashCredit: string;
+    hasVoucher: boolean;
+  }>(
     tx,
     sql`SELECT o.id::text AS "id",
           coalesce((SELECT sum(i.unit_price_vnd * i.quantity) FROM customer_order_items i
@@ -70,7 +77,10 @@ export async function readBalanceState(tx: Tx, kept: string): Promise<shared.Bal
               AND p.kind IN ('payment', 'reversal')), 0)::text AS "cash",
           coalesce((SELECT sum(p.amount_vnd) FROM customer_payments p
             WHERE p.tenant_id = ${TENANT} AND p.order_id = o.id
-              AND p.kind = 'credit' AND p.grant_id IS NULL), 0)::text AS "cashCredit"
+              AND p.kind = 'credit' AND p.grant_id IS NULL), 0)::text AS "cashCredit",
+          EXISTS (SELECT 1 FROM customer_order_items v
+            WHERE v.tenant_id = ${TENANT} AND v.order_id = o.id AND v.kind = 'voucher')
+            AS "hasVoucher"
         FROM customer_orders o
         WHERE o.tenant_id = ${TENANT}
           AND o.customer_id = ANY (${lineage})
@@ -113,6 +123,7 @@ export async function readBalanceState(tx: Tx, kept: string): Promise<shared.Bal
       totalVnd: shared.vndFromText(row.total),
       cashVnd: shared.vndFromText(row.cash),
       cashCreditVnd: shared.vndFromText(row.cashCredit),
+      hasVoucher: row.hasVoucher,
     })),
     grants: grantRows.map((row) => ({
       id: row.id,
@@ -125,6 +136,62 @@ export async function readBalanceState(tx: Tx, kept: string): Promise<shared.Bal
       orderId: row.orderId,
       grantId: row.grantId,
       amountVnd: shared.vndFromText(row.amount),
+    })),
+  };
+}
+
+export interface VoucherOrder {
+  /** The kept customer of the order's customer. */
+  kept: string;
+  /** The order's own branch. */
+  branchId: string;
+  lines: {
+    itemId: string;
+    name: string;
+    faceValueVnd: number;
+    expiresOn: string | null;
+    grantId: string | null;
+  }[];
+}
+
+/**
+ * The voucher lines of an order with their snapshot and the grant each already has; undefined when
+ * the order sells no voucher. The last day counts from the sale date (the order), not from payment.
+ */
+export async function readVoucherOrder(tx: Tx, orderId: string): Promise<VoucherOrder | undefined> {
+  const expiry = saleExpirySql(sql`i.valid_days`, sql`o.created_at`);
+  const lines = await list<{
+    kept: string;
+    branchId: string;
+    itemId: string;
+    name: string;
+    faceValue: string;
+    expiresOn: string | null;
+    grantId: string | null;
+  }>(
+    tx,
+    sql`SELECT coalesce(c.merged_into_id, c.id)::text AS "kept", o.branch_id::text AS "branchId",
+          i.id::text AS "itemId", i.voucher_name AS "name", i.face_value_vnd::text AS "faceValue",
+          ${expiry}::text AS "expiresOn", g.id::text AS "grantId"
+        FROM customer_order_items i
+        JOIN customer_orders o ON o.tenant_id = i.tenant_id AND o.id = i.order_id
+        JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
+        LEFT JOIN customer_payments g
+          ON g.tenant_id = i.tenant_id AND g.kind = 'grant' AND g.order_item_id = i.id
+        WHERE i.tenant_id = ${TENANT} AND i.order_id = ${orderId}::uuid AND i.kind = 'voucher'
+        ORDER BY i.id`,
+  );
+  const first = lines[0];
+  if (first === undefined) return undefined;
+  return {
+    kept: first.kept,
+    branchId: first.branchId,
+    lines: lines.map((line) => ({
+      itemId: line.itemId,
+      name: line.name,
+      faceValueVnd: shared.vndFromText(line.faceValue),
+      expiresOn: line.expiresOn,
+      grantId: line.grantId,
     })),
   };
 }
@@ -178,11 +245,12 @@ export async function spendBalance(
 
 export type PostGrantResult =
   | { ok: true; grantId: string; created: boolean }
-  | { ok: false; code: 'GRANT_EXPIRY_IN_PAST' | 'GRANT_NOT_FOUND' };
+  | { ok: false; code: 'GRANT_EXPIRY_IN_PAST' | 'GRANT_NOT_FOUND' | 'GRANT_ITEM_NOT_VOUCHER' };
 
 /**
  * Adds balance to the kept customer as a `grant` row. A voucher grant names its order item and is
- * idempotent on it (a second call returns the first grant with `created: false`). Expiring today is
+ * idempotent on it (a second call returns the first grant with `created: false`); an item that is not
+ * a voucher line is `GRANT_ITEM_NOT_VOUCHER`. Expiring today is
  * allowed (the last day is inclusive); an earlier day is refused. When the item's grant belongs to a
  * customer outside the kept customer's lineage the call returns `GRANT_NOT_FOUND` and never its id.
  */
@@ -213,6 +281,14 @@ export async function postGrant(
     throw new RangeError('a voucher grant needs an order item, any other grant must not have one');
   }
   await lockCustomerBilling(tx, input.kept);
+  if (input.orderItemId !== null) {
+    const item = await list<{ kind: string }>(
+      tx,
+      sql`SELECT kind FROM customer_order_items
+        WHERE tenant_id = ${TENANT} AND id = ${input.orderItemId}::uuid`,
+    );
+    if (item[0]?.kind !== 'voucher') return { ok: false, code: 'GRANT_ITEM_NOT_VOUCHER' };
+  }
   const state = await readBalanceState(tx, input.kept);
   if (input.expiresOn !== null && input.expiresOn < state.today) {
     return { ok: false, code: 'GRANT_EXPIRY_IN_PAST' };

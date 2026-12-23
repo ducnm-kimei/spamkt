@@ -25,6 +25,7 @@ import {
   firstItemId,
   inTenant,
   makeOrder,
+  makeVoucherOrder,
   mergeIntoKept,
   rawCredit,
   rawGrant,
@@ -192,7 +193,7 @@ describe('postGrant', () => {
 
   it('is idempotent on the order item: one grant row and one audit row', async () => {
     const w = await balanceWorld();
-    const item = await firstItemId(w, await makeOrder(w, M));
+    const item = await firstItemId(w, await makeVoucherOrder(w, M));
     const first = await postOk(w, { source: 'voucher', orderItemId: item });
     const again = await postOk(w, { source: 'voucher', orderItemId: item });
     expect(first.created).toBe(true);

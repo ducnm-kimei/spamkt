@@ -165,6 +165,20 @@ describe('create order dialog', () => {
     }
   });
 
+  it('422 ORDER_VOUCHER_MIXED: the Vietnamese message, the dialog stays open', async () => {
+    const calls = setup({ post: () => problem(422, 'ORDER_VOUCHER_MIXED') });
+    await openOrder();
+    fill('Dịch vụ dòng 1', uid(31));
+    await submit('Tạo đơn');
+    expect(
+      await dialog().findByText(
+        'Voucher phải nằm ở đơn riêng, không gộp với dịch vụ, gói hay sản phẩm.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(posts(calls)).toHaveLength(1);
+  });
+
   it('GET /services 403: a notice and no submit', async () => {
     setup({ catalog: () => problem(403, 'FORBIDDEN') });
     await userEvent.click(await screen.findByRole('button', { name: 'Tạo đơn' }));
@@ -368,6 +382,78 @@ describe('payment dialog', () => {
     });
   });
 
+  const voucherOrder = () =>
+    order({
+      totalVnd: 5_000_000,
+      items: [
+        {
+          id: uid(91),
+          kind: 'voucher',
+          serviceId: null,
+          serviceName: null,
+          customerPackageId: null,
+          packageTitle: null,
+          productId: null,
+          productName: null,
+          voucherId: uid(92),
+          voucherName: 'Voucher 7tr',
+          faceValueVnd: 7_000_000,
+          validDays: null,
+          unitPriceVnd: 5_000_000,
+          quantity: 1,
+        },
+      ],
+    });
+  const openGrant = {
+    id: uid(81),
+    amountVnd: 10_000_000,
+    remainingVnd: 10_000_000,
+    expiresOn: null,
+    open: true,
+  };
+
+  it('a voucher order cannot take grant balance', async () => {
+    setup({
+      orders: [voucherOrder()],
+      creditAvailableVnd: 10_000_000,
+      cashCreditVnd: 0,
+      grantCreditVnd: 10_000_000,
+      grants: [openGrant],
+    });
+    await openPayment(1);
+    expect(dialog().getByRole('checkbox', { name: /Dùng số dư khách/ })).toHaveProperty(
+      'disabled',
+      true,
+    );
+    expect(
+      dialog().getByText('Đơn voucher chỉ trừ được tiền khách trả dư, không dùng số dư cấp.'),
+    ).toBeTruthy();
+  });
+
+  it('a voucher order takes leftover cash only, also when picked in the dialog', async () => {
+    const calls = setup({
+      orders: [voucherOrder()],
+      creditAvailableVnd: 12_000_000,
+      cashCreditVnd: 2_000_000,
+      grantCreditVnd: 10_000_000,
+      grants: [openGrant],
+    });
+    await openPayment(0);
+    fill('Gắn đơn', ORDER);
+    await userEvent.click(dialog().getByRole('checkbox', { name: /Dùng số dư khách/ }));
+    expect((dialog().getByLabelText('Số tiền (đ)') as HTMLInputElement).value).toBe('2000000');
+    expect(dialog().getByText('Từ tiền khách trả dư: 2.000.000đ')).toBeTruthy();
+    expect(dialog().queryByText(/Từ khoản cấp/)).toBeNull();
+    await submit('Ghi thu');
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]!.body).toEqual({
+      branchId: BRANCH,
+      amountVnd: 2_000_000,
+      method: 'credit',
+      orderId: ORDER,
+    });
+  });
+
   it('hides the credit option when no credit is available', async () => {
     setup();
     await openPayment(1);
@@ -400,6 +486,8 @@ describe('payment dialog', () => {
     [422, 'CREDIT_INSUFFICIENT', /Số dư khách không đủ/],
     [422, 'CREDIT_EXCEEDS_REMAINING', /vượt quá phần còn nợ/],
     [409, 'PAYMENT_CREDIT_IN_USE', /đã được dùng cho đơn khác/],
+    [409, 'VOUCHER_VOIDED', /Voucher của đơn này đã bị hủy/],
+    [409, 'VOUCHER_EXPIRED', /Voucher đã quá hạn/],
     [500, 'INTERNAL', /Chưa rõ đã lưu hay chưa/],
   ])('%i %s: message, dialog stays, billing refetched', async (status, code, message) => {
     const calls = setup({ post: () => problem(status, code) });
@@ -629,6 +717,8 @@ describe('cancel order and reverse payment', () => {
     ['Hủy đơn', 'Xác nhận hủy', 409, 'ORDER_NOT_EDITABLE', /không còn sửa được/],
     ['Đảo', 'Xác nhận đảo', 404, 'NOT_FOUND', /Không tìm thấy dữ liệu/],
     ['Đảo', 'Xác nhận đảo', 422, 'PAYMENT_NOT_REVERSIBLE', /không đảo được/],
+    ['Hủy đơn', 'Xác nhận hủy', 409, 'VOUCHER_IN_USE', /voucher này đã được dùng/],
+    ['Đảo', 'Xác nhận đảo', 409, 'VOUCHER_IN_USE', /voucher này đã được dùng/],
     ['Đảo', 'Xác nhận đảo', 500, 'INTERNAL', /Chưa rõ đã lưu hay chưa/],
   ] as const)(
     '%s (%s) %i %s: message, dialog stays, billing refetched',

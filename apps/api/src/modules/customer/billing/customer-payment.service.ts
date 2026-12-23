@@ -26,6 +26,7 @@ import {
   listPayments,
   readPayment,
 } from './customer-billing-read.repository.js';
+import { settleVoucherOrder } from './voucher-settlement.js';
 
 type Actor = { tenantId: string; userId: string };
 const ORDER_CODES = shared.CUSTOMER_ORDER_ERROR_CODES;
@@ -74,6 +75,16 @@ export async function reversePaymentWithAudit(
     },
     ...withContext(context),
   });
+  // S32-05: after the audit; a refusal throws and rolls the reversal back.
+  if (result.orderId !== null) {
+    await settleVoucherOrder(
+      tx,
+      audit,
+      actor.userId,
+      { orderId: result.orderId, cause: { kind: 'reversal' } },
+      context,
+    );
+  }
   return result;
 }
 
@@ -165,6 +176,16 @@ export class CustomerPaymentService {
       },
       ...withContext(context),
     });
+    // S32-05: a voucher order that is now fully paid gets its grants in this same transaction.
+    if (orderId !== null) {
+      await settleVoucherOrder(
+        tx,
+        this.audit,
+        actor.userId,
+        { orderId, cause: { kind: 'payment', amountVnd } },
+        context,
+      );
+    }
     const stored = present(await readPayment(tx, result.paymentId));
     // A credit may be several ledger rows (grants first, then cash): the payment is the first row
     // carrying the whole amount applied, and `allocations` lists the slices that match the ledger.
