@@ -291,6 +291,27 @@ export function summarizeCustomerPackage(input: {
   return { totalSessions, usedSessions, remainingSessions, nearEmpty, displayStatus };
 }
 
+export const PACKAGE_EXPIRING_SOON_DAYS = 7;
+
+/** Calendar days from `vnToday` to `expiresOn` (both YYYY-MM-DD); negative once past. */
+export function daysUntilExpiry(expiresOn: string, vnToday: string): number {
+  const utc = (day: string) => {
+    const [y = 0, m = 0, d = 0] = day.split('-').map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  return (utc(expiresOn) - utc(vnToday)) / 86_400_000;
+}
+
+export function isExpiringSoon(
+  input: { expiresOn: string | null; displayStatus: CustomerPackageDisplayStatus },
+  vnToday: string,
+): boolean {
+  if (input.displayStatus !== 'active' && input.displayStatus !== 'near_empty') return false;
+  if (input.expiresOn === null) return false;
+  const days = daysUntilExpiry(input.expiresOn, vnToday);
+  return days >= 0 && days <= PACKAGE_EXPIRING_SOON_DAYS;
+}
+
 // S31-01: a custom package (no catalogue package) is priced per line: sum of the lines minus the
 // discount. Null when the lines, the discount or the subtotal are out of range.
 export function priceCustomPackage(
