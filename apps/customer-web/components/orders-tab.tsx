@@ -366,10 +366,22 @@ function OrdersLedger() {
     treatment.data?.pages[0]?.totalSpentVnd ??
     productOrders.data?.pages[0]?.totalSpentVnd ??
     paymentOrders.data?.pages[0]?.totalSpentVnd;
-  const balance =
-    treatment.data?.pages[0]?.creditAvailableVnd ??
-    productOrders.data?.pages[0]?.creditAvailableVnd ??
-    paymentOrders.data?.pages[0]?.creditAvailableVnd;
+  const firstPageValue = (
+    pick: (page: {
+      creditAvailableVnd: number;
+      cashCreditVnd: number;
+      grantCreditVnd: number;
+    }) => number | undefined,
+  ) =>
+    [treatment, productOrders, paymentOrders]
+      .map((query) => {
+        const page = query.data?.pages[0];
+        return page === undefined ? undefined : pick(page);
+      })
+      .find((value) => value !== undefined);
+  const balance = firstPageValue((page) => page.creditAvailableVnd);
+  const cashCredit = firstPageValue((page) => page.cashCreditVnd);
+  const grantCredit = firstPageValue((page) => page.grantCreditVnd);
   return (
     <>
       <section
@@ -386,6 +398,14 @@ function OrdersLedger() {
             <dd>{balance === undefined ? t('phase2.none') : formatVnd(balance)}</dd>
           </div>
         </dl>
+        {grantCredit !== undefined && grantCredit > 0 ? (
+          <p className="khach-summary-note">
+            {t('phase2.ordersBalanceSplit', {
+              cash: formatVnd(cashCredit ?? 0),
+              grant: formatVnd(grantCredit),
+            })}
+          </p>
+        ) : null}
       </section>
       <div aria-label={t('phase2.ordersFilter')} className="khach-chips" role="group">
         {(

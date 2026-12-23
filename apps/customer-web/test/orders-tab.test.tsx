@@ -50,9 +50,23 @@ interface Routes {
   me?: () => Response;
 }
 const emptyTreatment = () =>
-  json({ items: [], nextCursor: null, totalSpentVnd: 0, creditAvailableVnd: 0 });
+  json({
+    items: [],
+    nextCursor: null,
+    totalSpentVnd: 0,
+    creditAvailableVnd: 0,
+    cashCreditVnd: 0,
+    grantCreditVnd: 0,
+  });
 const emptyOrders = () =>
-  json({ items: [], nextCursor: null, totalSpentVnd: 0, creditAvailableVnd: 0 });
+  json({
+    items: [],
+    nextCursor: null,
+    totalSpentVnd: 0,
+    creditAvailableVnd: 0,
+    cashCreditVnd: 0,
+    grantCreditVnd: 0,
+  });
 const emptyPayments = () => json({ items: [], nextCursor: null });
 
 function stub(routes: Routes = {}) {
@@ -180,6 +194,8 @@ it('shows four tabs and loads treatment history, products, payment tree and paym
         nextCursor: null,
         totalSpentVnd: 9000000,
         creditAvailableVnd: 5000000,
+        cashCreditVnd: 5000000,
+        grantCreditVnd: 0,
       }),
     orders: (url) => {
       if (url.searchParams.get('tab') === 'product') {
@@ -188,6 +204,8 @@ it('shows four tabs and loads treatment history, products, payment tree and paym
           nextCursor: null,
           totalSpentVnd: 9000000,
           creditAvailableVnd: 5000000,
+          cashCreditVnd: 5000000,
+          grantCreditVnd: 0,
         });
       }
       const pay = payment({ method: 'transfer', amountVnd: 500000, orderItems: [] });
@@ -204,6 +222,8 @@ it('shows four tabs and loads treatment history, products, payment tree and paym
         nextCursor: null,
         totalSpentVnd: 9000000,
         creditAvailableVnd: 5000000,
+        cashCreditVnd: 5000000,
+        grantCreditVnd: 0,
       });
     },
     payments: () =>
@@ -291,6 +311,8 @@ it('keeps the total shown while the product tab loads and the tab changes', asyn
         nextCursor: null,
         totalSpentVnd: 1000000,
         creditAvailableVnd: 250000,
+        cashCreditVnd: 250000,
+        grantCreditVnd: 0,
       }),
     orders: () => productPromise,
   });
@@ -301,7 +323,14 @@ it('keeps the total shown while the product tab loads and the tab changes', asyn
   expect(screen.getByText('1.000.000 ₫', { selector: 'dd' })).toBeTruthy();
   expect(screen.getByText('250.000 ₫', { selector: 'dd' })).toBeTruthy();
   resolveProduct(
-    json({ items: [], nextCursor: null, totalSpentVnd: 1000000, creditAvailableVnd: 250000 }),
+    json({
+      items: [],
+      nextCursor: null,
+      totalSpentVnd: 1000000,
+      creditAvailableVnd: 250000,
+      cashCreditVnd: 250000,
+      grantCreditVnd: 0,
+    }),
   );
   expect(await screen.findByText('Chưa có đơn sản phẩm.')).toBeTruthy();
   expect(screen.getByText('1.000.000 ₫', { selector: 'dd' })).toBeTruthy();
@@ -342,6 +371,8 @@ it('filters product lines of a mixed order and keeps cancelled orders and Vietna
         nextCursor: null,
         totalSpentVnd: 650000,
         creditAvailableVnd: 0,
+        cashCreditVnd: 0,
+        grantCreditVnd: 0,
       }),
   });
   view();
@@ -383,6 +414,8 @@ it('renders the payment tree states, linked payments and reversal marks', async 
         nextCursor: null,
         totalSpentVnd: 200000,
         creditAvailableVnd: 0,
+        cashCreditVnd: 0,
+        grantCreditVnd: 0,
       }),
   });
   view();
@@ -465,6 +498,8 @@ it('labels a nameless package entry with its fallback and shows cancelled packag
         nextCursor: null,
         totalSpentVnd: 9000000,
         creditAvailableVnd: 0,
+        cashCreditVnd: 0,
+        grantCreditVnd: 0,
       }),
   });
   view();
@@ -521,6 +556,8 @@ it('shows an alert with retry when treatment history fails while other tabs stil
         nextCursor: null,
         totalSpentVnd: 450000,
         creditAvailableVnd: 0,
+        cashCreditVnd: 0,
+        grantCreditVnd: 0,
       }),
   });
   view(testClient());
@@ -586,9 +623,18 @@ it('drops treatment history, orders and payments data when the me cache is remov
         nextCursor: null,
         totalSpentVnd: 9000000,
         creditAvailableVnd: 0,
+        cashCreditVnd: 0,
+        grantCreditVnd: 0,
       }),
     orders: () =>
-      json({ items: [order()], nextCursor: null, totalSpentVnd: 9000000, creditAvailableVnd: 0 }),
+      json({
+        items: [order()],
+        nextCursor: null,
+        totalSpentVnd: 9000000,
+        creditAvailableVnd: 0,
+        cashCreditVnd: 0,
+        grantCreditVnd: 0,
+      }),
     payments: () =>
       json({
         items: [payment({ orderItems: [{ kind: 'service', name: 'Facial', quantity: 1 }] })],
@@ -651,4 +697,89 @@ it('renders the empty offers section', () => {
   render(<OffersEmpty />);
   expect(screen.getByText('Chưa có ưu đãi.')).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Ưu đãi dành riêng cho bạn' })).toBeTruthy();
+});
+
+const SPLIT_NOTE = 'Tiền trả dư 60.000 ₫ · Số dư được cấp 40.000 ₫';
+const splitPage = (extra: Record<string, unknown> = {}) => ({
+  items: [packageEntry()],
+  nextCursor: null,
+  totalSpentVnd: 1000000,
+  creditAvailableVnd: 100000,
+  cashCreditVnd: 60000,
+  grantCreditVnd: 40000,
+  ...extra,
+});
+
+it('shows the cash and grant split under the balance when a grant is present', async () => {
+  stub({ treatment: () => json(splitPage()) });
+  view();
+  expect(await screen.findByText('100.000 ₫', { selector: 'dd' })).toBeTruthy();
+  expect(screen.getByText(SPLIT_NOTE)).toBeTruthy();
+});
+
+it('shows no split note for a cash-only balance', async () => {
+  const { container } = (() => {
+    stub({
+      treatment: () =>
+        json({
+          items: [packageEntry()],
+          nextCursor: null,
+          totalSpentVnd: 1000000,
+          creditAvailableVnd: 250000,
+          cashCreditVnd: 250000,
+          grantCreditVnd: 0,
+        }),
+    });
+    return view();
+  })();
+  expect(await screen.findByText('250.000 ₫', { selector: 'dd' })).toBeTruthy();
+  expect(container.querySelector('.khach-summary-note')).toBeNull();
+});
+
+it('keeps the split note while the product tab loads', async () => {
+  let resolveProduct!: (response: Response) => void;
+  const productPromise = new Promise<Response>((resolve) => {
+    resolveProduct = resolve;
+  });
+  stub({ treatment: () => json(splitPage()), orders: () => productPromise });
+  view();
+  expect(await screen.findByText(SPLIT_NOTE)).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Sản phẩm' }));
+  expect(screen.getByText(SPLIT_NOTE)).toBeTruthy();
+  expect(screen.getByText('100.000 ₫', { selector: 'dd' })).toBeTruthy();
+  resolveProduct(json({ ...splitPage(), items: [] }));
+  expect(await screen.findByText('Chưa có đơn sản phẩm.')).toBeTruthy();
+  expect(screen.getByText(SPLIT_NOTE)).toBeTruthy();
+});
+
+it('does not crash and shows no note when the first page lacks the split fields', async () => {
+  const { container } = (() => {
+    stub({
+      treatment: () =>
+        json({
+          items: [packageEntry()],
+          nextCursor: null,
+          totalSpentVnd: 1000000,
+          creditAvailableVnd: 250000,
+        }),
+    });
+    return view();
+  })();
+  expect(await screen.findByText('250.000 ₫', { selector: 'dd' })).toBeTruthy();
+  expect(container.querySelector('.khach-summary-note')).toBeNull();
+});
+
+it('does not render a grant list or reasons sent in extra fields', async () => {
+  stub({
+    treatment: () =>
+      json(
+        splitPage({
+          grants: [{ id: 'grant-id-zz9', reason: 'secret-reason-zz9', expiresAt: '2027-01-01' }],
+        }),
+      ),
+  });
+  const { container } = view();
+  expect(await screen.findByText(SPLIT_NOTE)).toBeTruthy();
+  expect(container.textContent).not.toContain('grant-id-zz9');
+  expect(container.textContent).not.toContain('secret-reason-zz9');
 });
