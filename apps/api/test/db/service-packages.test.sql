@@ -1,7 +1,9 @@
 -- S13-08a: exact owner-side catalog and ACL, CHECK / FK / unique refusals, the two guards,
 -- TRUNCATE guards and the catalogue FK of customer_packages (migration 0111): service_packages,
 -- service_package_items, portal_packages and service_package_imports. Runs as spa_migrator (FORCE RLS
--- applies: app.tenant_id is set per tenant), always rolled back.
+-- applies: app.tenant_id is set per tenant), always rolled back. S31-03 (migration 0133): package kind and
+-- validity days. spa_migrator cannot SET ROLE, so "spa_app never updates kind" is asserted by the column
+-- privileges below.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -20,13 +22,13 @@ BEGIN
 	END IF;
 	FOR r IN SELECT * FROM (VALUES
 		('service_packages',
-			'id:uuid:t:,tenant_id:uuid:t:,name:text:t:,description:text:f:,image_key:text:f:,reference_price_vnd:bigint:f:,status:text:t:''active''::text,archived_at:timestamp with time zone:f:,sort_order:integer:t:0,version:integer:t:1,created_by:uuid:t:,updated_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now()',
+			'id:uuid:t:,tenant_id:uuid:t:,name:text:t:,description:text:f:,image_key:text:f:,reference_price_vnd:bigint:f:,status:text:t:''active''::text,archived_at:timestamp with time zone:f:,sort_order:integer:t:0,version:integer:t:1,created_by:uuid:t:,updated_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),kind:text:t:''sessions''::text,valid_days:integer:f:',
 			'SELECT',
-			'id,tenant_id,name,description,reference_price_vnd,sort_order,created_by,updated_by',
-			'name,description,image_key,reference_price_vnd,status,archived_at,sort_order,version,updated_by,updated_at',
+			'id,tenant_id,name,description,reference_price_vnd,sort_order,created_by,updated_by,kind,valid_days',
+			'name,description,image_key,reference_price_vnd,status,archived_at,sort_order,version,updated_by,updated_at,valid_days',
 			'archived_guard:service_package_archived_guard,no_truncate:refuse_truncate'),
 		('service_package_items',
-			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,service_id:uuid:t:,sessions_included:smallint:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now()',
+			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,service_id:uuid:t:,sessions_included:smallint:f:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now()',
 			'SELECT,DELETE',
 			'id,tenant_id,package_id,service_id,sessions_included',
 			'sessions_included,updated_at',
@@ -164,6 +166,9 @@ DECLARE
 	arch_line uuid := gen_random_uuid();
 	arch2 uuid := gen_random_uuid();     -- 'Restore Me', archived, one line (s1), name free
 	taken uuid := gen_random_uuid();
+	timed uuid := gen_random_uuid();     -- active, kind time, one line (s1) without a session count
+	timed_line uuid := gen_random_uuid();
+	kind_sql text;
 	s uuid[] := ARRAY(SELECT gen_random_uuid() FROM generate_series(1, 6));
 	s_arch uuid := gen_random_uuid();
 	foreign_image text := format('tenants/%s/portal/%s.png', b, gen_random_uuid());
@@ -182,6 +187,9 @@ BEGIN
 	-- name, description, price, image_key, status, archived_at, created_by, updated_by
 	pkg_sql := format('INSERT INTO service_packages (id, tenant_id, name, description, reference_price_vnd, image_key, status, archived_at, created_by, updated_by)
 		VALUES (gen_random_uuid(), %L, %%L, %%L, %%L, %%L, %%L, %%L, %%L, %%L)', a);
+	-- name, kind, valid_days
+	kind_sql := format('INSERT INTO service_packages (id, tenant_id, name, created_by, updated_by, kind, valid_days)
+		VALUES (gen_random_uuid(), %L, %%L, %L, %L, %%L, %%L)', a, us, us);
 	-- package_id, service_id, sessions
 	item_sql := format('INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
 		VALUES (gen_random_uuid(), %L, %%L, %%L, %%s)', a);
@@ -214,6 +222,14 @@ BEGIN
 	END LOOP;
 	UPDATE service_packages SET status = 'archived', archived_at = now() WHERE id IN (arch, arch2);
 	INSERT INTO service_packages (id, tenant_id, name, created_by, updated_by) VALUES (taken, a, 'taken name', us, us);
+	-- A time package has lines without a session count; 1 and 3650 validity days are the bounds.
+	INSERT INTO service_packages (id, tenant_id, name, kind, valid_days, created_by, updated_by)
+		VALUES (timed, a, 'Timed', 'time', 1, us, us);
+	INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
+		VALUES (timed_line, a, timed, s[1], NULL);
+	EXECUTE format(kind_sql, 'Timed long', 'time', 3650);
+	EXECUTE format(kind_sql, 'One day', 'sessions', 1);
+	EXECUTE format(kind_sql, 'Ten years', 'sessions', 3650);
 	INSERT INTO portal_packages (tenant_id, package_id, public_description, updated_by)
 		VALUES (a, pkg, repeat('x', 1000), us);
 	INSERT INTO service_package_imports (id, tenant_id, created_by, file_key, file_bytes, row_count, preview_valid, preview_duplicate, preview_invalid, file_expires_at)
@@ -248,6 +264,16 @@ BEGIN
 		('add a line to an archived package', '23514', 'service_package_archived', format(item_sql, arch, s[2], 1)),
 		('delete a line of an archived package', '23514', 'service_package_archived', format('DELETE FROM service_package_items WHERE id = %L', arch_line)),
 		('edit a line of an archived package', '23514', 'service_package_archived', format('UPDATE service_package_items SET sessions_included = 2 WHERE id = %L', arch_line)),
+		('unknown package kind', '23514', 'service_packages_kind', format(kind_sql, 'k1', 'monthly', NULL)),
+		('0 valid days', '23514', 'service_packages_valid_days_range', format(kind_sql, 'k2', 'sessions', 0)),
+		('3651 valid days', '23514', 'service_packages_valid_days_range', format(kind_sql, 'k3', 'sessions', 3651)),
+		('time package without valid days', '23514', 'service_packages_time_days', format(kind_sql, 'k4', 'time', NULL)),
+		('session count on a time line', '23514', 'service_package_items_sessions_kind', format(item_sql, timed, s[2], 1)),
+		('session count set on a time line', '23514', 'service_package_items_sessions_kind', format('UPDATE service_package_items SET sessions_included = 1 WHERE id = %L', timed_line)),
+		('sessions line without a count', '23514', 'service_package_items_sessions_kind', format(item_sql, pkg, s[2], 'NULL')),
+		('count removed from a sessions line', '23514', 'service_package_items_sessions_kind', format('UPDATE service_package_items SET sessions_included = NULL WHERE id = %L', pkg_line)),
+		('restore with other valid days', '23514', 'service_package_archived', format('UPDATE service_packages SET status = ''active'', archived_at = NULL, valid_days = 30 WHERE id = %L', arch2)),
+		('restore with another kind', '23514', 'service_package_archived', format('UPDATE service_packages SET status = ''active'', archived_at = NULL, kind = ''time'' WHERE id = %L', arch2)),
 		('0 sessions', '23514', 'service_package_items_sessions_range', format(item_sql, pkg, s[2], 0)),
 		('101 sessions', '23514', 'service_package_items_sessions_range', format(item_sql, pkg, s[2], 101)),
 		('duplicate service', '23505', 'service_package_items_service_key', format(item_sql, pkg, s[1], 1)),

@@ -162,6 +162,7 @@ export const SERVICE_PACKAGE_CHANGED_FIELDS = [
   'sort_order',
   'status',
   'items',
+  'valid_days',
 ] as const;
 // S32-04: voucher catalogue columns (billing.voucher_catalog_changed); names only.
 export const VOUCHER_CHANGED_FIELDS = [
@@ -548,7 +549,7 @@ export const AUDIT_ACTIONS = Object.freeze({
   // description, price or image key.
   'booking.package_catalog_changed': define('service_package', BY_USER, REQUIRED, {
     action: z.enum(['created', 'updated', 'archived', 'restored', 'image_changed']),
-    fieldCodes: z.array(z.enum(SERVICE_PACKAGE_CHANGED_FIELDS)).min(1).max(7).refine(distinct),
+    fieldCodes: z.array(z.enum(SERVICE_PACKAGE_CHANGED_FIELDS)).min(1).max(8).refine(distinct),
   }),
   // S32-04: the voucher catalogue; objectId the voucher. Column codes only, never a name, face
   // value or price.
@@ -781,6 +782,8 @@ export const AUDIT_ACTIONS = Object.freeze({
     totalSessions: count,
     catalogPackageId: uuid.optional(), // S25-07: the template id only
     discountVnd: z.int().min(0).optional(), // S31-01: custom package sale
+    kind: z.literal('time').optional(), // S31-03: absent for a session package
+    validDays: z.int().min(1).optional(),
   }),
   'customer.package_updated': define('customer_package', BY_USER, REQUIRED, {
     customerId: uuid,

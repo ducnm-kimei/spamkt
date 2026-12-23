@@ -106,7 +106,10 @@ function Upcoming({ pkg }: Readonly<{ pkg: Detail }>) {
 }
 
 function Remaining({ pkg }: Readonly<{ pkg: Detail }>) {
-  const todo = pkg.items.filter((item) => item.remaining > 0);
+  // Lines of a time package have no session count, so nothing is "left to do" on them.
+  const todo = pkg.items.flatMap(({ id, serviceName, used, sessionsIncluded: to }) =>
+    to !== null && to > used ? [{ id, serviceName, used, to }] : [],
+  );
   if (todo.length === 0) return null;
   return (
     <section aria-labelledby="khach-remaining-t">
@@ -116,7 +119,7 @@ function Remaining({ pkg }: Readonly<{ pkg: Detail }>) {
       <ul className="khach-timeline">
         {todo.map((item) => {
           const from = item.used + 1;
-          const to = item.sessionsIncluded;
+          const { to } = item;
           return (
             <li className="khach-timeline-todo" key={item.id}>
               {from === to
@@ -139,39 +142,53 @@ function Content({ pkg }: Readonly<{ pkg: Detail }>) {
         <div className="khach-package-head">
           <span className={`khach-badge khach-tone-${view.tone}`}>{t(view.labelKey)}</span>
         </div>
-        <progress
-          aria-label={t('treatments.progressLabel', {
-            title: pkg.title,
-            used: pkg.usedSessions,
-            total: pkg.totalSessions,
-          })}
-          className="khach-progress"
-          max={pkg.totalSessions}
-          value={pkg.usedSessions}
-        />
-        <span>
-          {t('treatments.progress', { used: pkg.usedSessions, total: pkg.totalSessions })}
-        </span>
+        {pkg.totalSessions === null ? (
+          <span>{t('treatments.progressUnlimited', { used: pkg.usedSessions })}</span>
+        ) : (
+          <>
+            <progress
+              aria-label={t('treatments.progressLabel', {
+                title: pkg.title,
+                used: pkg.usedSessions,
+                total: pkg.totalSessions,
+              })}
+              className="khach-progress"
+              max={pkg.totalSessions}
+              value={pkg.usedSessions}
+            />
+            <span>
+              {t('treatments.progress', { used: pkg.usedSessions, total: pkg.totalSessions })}
+            </span>
+          </>
+        )}
         <ul className="khach-package-items">
           {pkg.items.map((item) => (
             <li key={item.id}>
-              <span>
-                {t('treatments.item', {
-                  name: item.serviceName,
-                  used: item.used,
-                  total: item.sessionsIncluded,
-                })}
-              </span>
-              <progress
-                aria-label={t('treatments.progressLabel', {
-                  title: item.serviceName,
-                  used: item.used,
-                  total: item.sessionsIncluded,
-                })}
-                className="khach-progress"
-                max={item.sessionsIncluded}
-                value={item.used}
-              />
+              {item.sessionsIncluded === null ? (
+                <span>
+                  {t('treatments.itemUnlimited', { name: item.serviceName, used: item.used })}
+                </span>
+              ) : (
+                <>
+                  <span>
+                    {t('treatments.item', {
+                      name: item.serviceName,
+                      used: item.used,
+                      total: item.sessionsIncluded,
+                    })}
+                  </span>
+                  <progress
+                    aria-label={t('treatments.progressLabel', {
+                      title: item.serviceName,
+                      used: item.used,
+                      total: item.sessionsIncluded,
+                    })}
+                    className="khach-progress"
+                    max={item.sessionsIncluded}
+                    value={item.used}
+                  />
+                </>
+              )}
             </li>
           ))}
         </ul>

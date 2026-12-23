@@ -47,7 +47,8 @@ export async function lockPackage(tx: Tx, id: string): Promise<LockedPackage | u
 export type LockedItem = {
   id: string;
   serviceId: string;
-  sessionsIncluded: number;
+  /** null: a line of a time package, no cap. */
+  sessionsIncluded: number | null;
   used: number;
 };
 
@@ -64,6 +65,10 @@ export async function lockItems(tx: Tx, packageId: string): Promise<LockedItem[]
   );
 }
 
+/** An item that can still take a session: no cap (time package), or fewer used than included. */
+const hasSessionSql = sql`(i.sessions_included IS NULL
+  OR ${usedSessionsSql(sql`i.id`)} < i.sessions_included)`;
+
 /** completed when every item is used up, else active; version + 1. A cancelled package is left. */
 export async function settleStatus(
   tx: Tx,
@@ -73,7 +78,7 @@ export async function settleStatus(
     tx,
     sql`UPDATE customer_packages p SET status = CASE WHEN EXISTS (
           SELECT 1 FROM customer_package_items i WHERE i.package_id = p.id
-            AND ${usedSessionsSql(sql`i.id`)} < i.sessions_included)
+            AND ${hasSessionSql})
         THEN 'active' ELSE 'completed' END,
         version = p.version + 1, updated_at = now()
       WHERE p.id = ${packageId} AND p.status <> 'cancelled' RETURNING p.status`,
@@ -104,7 +109,7 @@ export async function useSession(
   const wanted = input.itemId.toLowerCase();
   const item = (await lockItems(tx, pkg.id)).find((i) => i.id === wanted);
   if (!item) return refuse('ITEM_NOT_FOUND');
-  if (item.used >= item.sessionsIncluded) {
+  if (item.sessionsIncluded !== null && item.used >= item.sessionsIncluded) {
     return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_EXHAUSTED);
   }
   if (pkg.expired) return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
@@ -167,7 +172,7 @@ export function packageMatchSql(input: {
       AND p.created_at <= ${completedAt}
       AND (p.branch_id IS NULL OR p.branch_id = ${branchId})
       AND (p.expires_on IS NULL OR p.expires_on >= ${vnDate(completedAt)})
-      AND ${usedSessionsSql(sql`i.id`)} < i.sessions_included`;
+      AND ${hasSessionSql}`;
 }
 
 export type AutoUsageResult =

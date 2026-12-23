@@ -109,7 +109,7 @@ export function packageDraft(pkg?: ServicePackageDto): PackageDraft {
     items: pkg
       ? pkg.items.map((item) => ({
           serviceId: item.serviceId,
-          sessions: String(item.sessionsIncluded),
+          sessions: item.sessionsIncluded === null ? '' : String(item.sessionsIncluded),
         }))
       : [{ serviceId: '', sessions: '1' }],
   };
@@ -150,10 +150,15 @@ export function updateBody(
 }
 
 export function itemsLabel(
-  items: { serviceName: string; sessionsIncluded: number }[],
+  items: { serviceName: string; sessionsIncluded: number | null }[],
   fmt: (item: { name: string; count: number }) => string,
+  unlimited: (name: string) => string,
 ): string {
   return items
-    .map((item) => fmt({ name: item.serviceName, count: item.sessionsIncluded }))
+    .map((item) =>
+      item.sessionsIncluded === null
+        ? unlimited(item.serviceName)
+        : fmt({ name: item.serviceName, count: item.sessionsIncluded }),
+    )
     .join(' · ');
 }

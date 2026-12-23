@@ -30,6 +30,7 @@
     "notFound": "Không tìm thấy gói dịch vụ này",
     "includes": "Gói gồm",
     "sessionLine": "{n} buổi {name}",
+    "sessionLineUnlimited": "{name} không giới hạn buổi",
     "priceRef": "Giá tham khảo {price}"
   },
   "branch": {
@@ -331,8 +332,10 @@
       "expired": "Hết hạn"
     },
     "progress": "{used}/{total} buổi",
+    "progressUnlimited": "Đã làm {used} buổi · Không giới hạn",
     "progressLabel": "Tiến độ {title}: đã làm {used} trên {total} buổi",
     "item": "{name} {used}/{total}",
+    "itemUnlimited": "{name}: {used} buổi",
     "expires": "Hạn {date}",
     "next": "Buổi tới {date}",
     "more": "Xem thêm",

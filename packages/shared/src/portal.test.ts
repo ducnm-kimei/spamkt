@@ -182,6 +182,13 @@ describe('package publication schemas', () => {
     expect(
       portalPublicPackageSchema.safeParse({ ...publicPackage, items: Array(6).fill(item) }).success,
     ).toBe(false);
+    // S31-03: null is an unlimited line of a time package.
+    expect(
+      portalPublicPackageSchema.safeParse({
+        ...publicPackage,
+        items: [{ serviceName: 'Facial', sessionsIncluded: null }],
+      }).success,
+    ).toBe(true);
     for (const sessionsIncluded of [0, 101])
       expect(
         portalPublicPackageSchema.safeParse({

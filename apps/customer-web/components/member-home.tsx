@@ -164,19 +164,25 @@ function PackagesSection() {
                   <h3>{p.title}</h3>
                   <span className={`khach-badge khach-tone-${view.tone}`}>{t(view.labelKey)}</span>
                 </div>
-                <progress
-                  aria-label={t('treatments.progressLabel', {
-                    title: p.title,
-                    used: p.usedSessions,
-                    total: p.totalSessions,
-                  })}
-                  className="khach-progress"
-                  max={p.totalSessions}
-                  value={p.usedSessions}
-                />
-                <span>
-                  {t('treatments.progress', { used: p.usedSessions, total: p.totalSessions })}
-                </span>
+                {p.totalSessions === null ? (
+                  <span>{t('treatments.progressUnlimited', { used: p.usedSessions })}</span>
+                ) : (
+                  <>
+                    <progress
+                      aria-label={t('treatments.progressLabel', {
+                        title: p.title,
+                        used: p.usedSessions,
+                        total: p.totalSessions,
+                      })}
+                      className="khach-progress"
+                      max={p.totalSessions}
+                      value={p.usedSessions}
+                    />
+                    <span>
+                      {t('treatments.progress', { used: p.usedSessions, total: p.totalSessions })}
+                    </span>
+                  </>
+                )}
               </Link>
             </li>
           );

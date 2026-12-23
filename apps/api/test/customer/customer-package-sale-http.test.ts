@@ -722,6 +722,45 @@ describe('POST /customers/:id/package-sales from a catalogue template (S25-07)',
     expect(await counts()).toEqual(before);
   });
 
+  it('sells a time template and a custom time package: expiry from today in Vietnam (S31-03)', async () => {
+    const id = uuidv7();
+    await asOwnerTenant(w.ta, async (c) => {
+      await c.query(
+        `INSERT INTO service_packages
+           (id, tenant_id, name, reference_price_vnd, kind, valid_days, created_by, updated_by)
+         VALUES ($1, $2, 'Goi mau theo thoi gian', 800000, 'time', 30, $3, $3)`,
+        [id, w.ta, w.actors.owner.userId],
+      );
+      await c.query(
+        `INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
+         VALUES ($1, $2, $3, $4, NULL)`,
+        [uuidv7(), w.ta, id, serviceId],
+      );
+    });
+    const [today] = await inTenant<{ day: string }>(sql`SELECT
+      ((clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30)::text AS day`);
+    const custom = saleBody({
+      package: pkgBody({
+        kind: 'time',
+        validDays: 30,
+        items: [{ serviceId, sessionsIncluded: null, priceVnd: 1_000_000 }],
+      }),
+    });
+    for (const body of [templateSale(id), custom]) {
+      const reply = await sell('owner', await newCustomer(), body);
+      expect(reply.status, reply.text).toBe(201);
+      const sale = customerPackageSaleSchema.parse(json(reply.text));
+      expect(sale.package).toMatchObject({
+        kind: 'time',
+        validDays: 30,
+        expiresOn: today!.day,
+        totalSessions: null,
+        remainingSessions: null,
+      });
+      expect(sale.package.items).toMatchObject([{ sessionsIncluded: null, remaining: null }]);
+    }
+  });
+
   it('links the package to the template, one package line at the sale price, debt = price', async () => {
     const id = await template(false, 'Goi mau ban');
     const customer = await newCustomer();

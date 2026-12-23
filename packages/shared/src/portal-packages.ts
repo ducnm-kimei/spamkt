@@ -15,9 +15,10 @@ export const PORTAL_PACKAGE_SESSION_SOURCES = ['auto', 'manual'] as const;
 export const portalPackageItemSchema = z.strictObject({
   id: z.uuid(),
   serviceName: z.string(),
-  sessionsIncluded: z.number().int().min(1),
+  // S31-03: null on a line of a time package (no session cap).
+  sessionsIncluded: z.number().int().min(1).nullable(),
   used: z.number().int().min(0),
-  remaining: z.number().int().min(0),
+  remaining: z.number().int().min(0).nullable(),
 });
 
 export const portalPackageSchema = z.strictObject({
@@ -26,9 +27,9 @@ export const portalPackageSchema = z.strictObject({
   displayStatus: z.enum(PORTAL_PACKAGE_DISPLAY_STATUSES),
   expiresOn: z.iso.date().nullable(),
   branchName: z.string().nullable(),
-  totalSessions: z.number().int().min(0),
+  totalSessions: z.number().int().min(0).nullable(),
   usedSessions: z.number().int().min(0),
-  remainingSessions: z.number().int().min(0),
+  remainingSessions: z.number().int().min(0).nullable(),
   nextSessionAt: z.iso.datetime().nullable(),
   items: z.array(portalPackageItemSchema).max(CUSTOM_PACKAGE_ITEMS_MAX),
 });

@@ -5,6 +5,8 @@ import {
   isWellFormedText,
   MAX_PAYMENT_VND,
   PACKAGE_SESSIONS_MAX,
+  PACKAGE_VALID_DAYS_MAX,
+  type PackageKind,
   SERVICE_PACKAGE_ITEMS_MAX,
   SERVICE_PACKAGE_MAX,
   type ServicePackageImportRowError,
@@ -15,7 +17,14 @@ export type PackageImportContext = {
   /** importKey(name) -> service id or AMBIGUOUS_NAME (ACTIVE services only). */
   services: ReadonlyMap<string, string>;
   /** Every package of the tenant (active and archived). */
-  packages: ReadonlyArray<{ id: string; key: string; status: string; version: number }>;
+  packages: ReadonlyArray<{
+    id: string;
+    key: string;
+    status: string;
+    version: number;
+    kind: PackageKind;
+    validDays: number | null;
+  }>;
   activeCount: number;
 };
 export type PlannedPackage = {
@@ -23,7 +32,9 @@ export type PlannedPackage = {
   name: string;
   description: string | null;
   price: number | null;
-  items: Array<{ serviceId: string; sessionsIncluded: number }>;
+  kind: PackageKind;
+  validDays: number | null;
+  items: Array<{ serviceId: string; sessionsIncluded: number | null }>;
   existingId?: string;
   version?: number;
 };
@@ -34,6 +45,11 @@ export type PackageImportPlan = {
 };
 const PRICE = /^(?:\d{1,12}|\d{1,3}(?:\.\d{3})+|\d{1,3}(?:,\d{3})+)$/u;
 const SESSIONS = /^\d{1,3}$/u;
+const VALID_DAYS = /^\d{1,4}$/u;
+const KINDS = new Map<string, PackageKind>([
+  [importKey('Số buổi'), 'sessions'],
+  [importKey('Thời gian'), 'time'],
+]);
 const textOf = (row: XlsxRow, column: number): string => {
   const cell = row.cells[column];
   return cell === undefined || cell.kind === 'empty' ? '' : cell.text.normalize('NFC').trim();
@@ -57,10 +73,14 @@ type Line = {
   description: string | null;
   price: number | null;
   serviceId: string;
-  sessions: number;
+  /** Raw cell text: what it may hold depends on the kind of the whole package. */
+  sessions: string;
+  /** null: blank. */
+  kind: PackageKind | null;
+  validDays: number | null;
 };
 
-/** One data row: the first failing rule (name, description, price, service, sessions) wins. */
+/** One data row: the first failing rule (name, description, price, service, kind, days) wins. */
 function parseLine(row: XlsxRow, ctx: PackageImportContext): Line {
   const name = textOf(row, 0);
   const description = textOf(row, 1);
@@ -73,7 +93,9 @@ function parseLine(row: XlsxRow, ctx: PackageImportContext): Line {
     description: description === '' ? null : description,
     price: price ?? null,
     serviceId: serviceId ?? '',
-    sessions: 0,
+    sessions: textOf(row, 4),
+    kind: null,
+    validDays: null,
   };
   if (name === '' || !textOk(name, 120)) return { ...line, code: 'package_name_invalid' };
   // A malformed or NUL description could not be stored either: the same code.
@@ -81,10 +103,22 @@ function parseLine(row: XlsxRow, ctx: PackageImportContext): Line {
   if (price === undefined) return { ...line, code: 'price_invalid' };
   if (serviceId === undefined || serviceId === AMBIGUOUS_NAME)
     return { ...line, code: 'service_not_found' };
-  const sessionsText = textOf(row, 4);
-  const sessions = SESSIONS.test(sessionsText) ? Number(sessionsText) : 0;
-  if (sessions < 1 || sessions > PACKAGE_SESSIONS_MAX) return { ...line, code: 'sessions_invalid' };
-  return { ...line, sessions };
+  const kindText = textOf(row, 5);
+  const kind = kindText === '' ? null : KINDS.get(importKey(kindText));
+  if (kind === undefined) return { ...line, code: 'kind_invalid' };
+  const daysText = textOf(row, 6);
+  if (daysText === '') return { ...line, kind };
+  const validDays = VALID_DAYS.test(daysText) ? Number(daysText) : 0;
+  if (validDays < 1 || validDays > PACKAGE_VALID_DAYS_MAX)
+    return { ...line, kind, code: 'valid_days_invalid' };
+  return { ...line, kind, validDays };
+}
+
+/** A time package has unlimited lines (null); a sessions package needs 1..100. undefined: invalid. */
+function sessionsOf(text: string, kind: PackageKind): number | null | undefined {
+  if (kind === 'time') return text === '' ? null : undefined;
+  const sessions = SESSIONS.test(text) ? Number(text) : 0;
+  return sessions >= 1 && sessions <= PACKAGE_SESSIONS_MAX ? sessions : undefined;
 }
 
 export function planPackageImport(
@@ -94,7 +128,7 @@ export function planPackageImport(
   const lines: Line[] = [];
   const groups = new Map<string, Line[]>();
   for (const row of rows) {
-    if (Array.from({ length: 5 }, (_, i) => textOf(row, i)).every((text) => text === '')) continue;
+    if (Array.from({ length: 7 }, (_, i) => textOf(row, i)).every((text) => text === '')) continue;
     const line = parseLine(row, ctx);
     lines.push(line);
     if (line.code === 'package_name_invalid') continue;
@@ -110,25 +144,40 @@ export function planPackageImport(
       for (const line of groupLines) line.code = 'package_archived';
       continue;
     }
+    // The kind is set on create only: an existing package keeps its own.
+    const kind =
+      active?.kind ??
+      groupLines.find((line) => line.code === undefined && line.kind !== null)?.kind ??
+      'sessions';
     let description: string | null = null;
     let price: number | null = null;
+    let fileDays: number | null = null;
     const seen = new Set<string>();
     const items: PlannedPackage['items'] = [];
     for (const line of groupLines) {
       if (line.code !== undefined) continue;
+      const sessionsIncluded = sessionsOf(line.sessions, kind);
       const differs =
         (line.description !== null && description !== null && line.description !== description) ||
-        (line.price !== null && price !== null && line.price !== price);
-      if (differs) line.code = 'package_field_conflict';
+        (line.price !== null && price !== null && line.price !== price) ||
+        (line.validDays !== null && fileDays !== null && line.validDays !== fileDays);
+      if (line.kind !== null && line.kind !== kind) line.code = 'package_field_conflict';
+      else if (sessionsIncluded === undefined) line.code = 'sessions_invalid';
+      else if (differs) line.code = 'package_field_conflict';
       else if (seen.has(line.serviceId)) line.code = 'service_duplicate';
       else if (items.length >= SERVICE_PACKAGE_ITEMS_MAX) line.code = 'too_many_services';
       else {
         description ??= line.description;
         price ??= line.price;
+        fileDays ??= line.validDays;
         seen.add(line.serviceId);
-        items.push({ serviceId: line.serviceId, sessionsIncluded: line.sessions });
+        items.push({ serviceId: line.serviceId, sessionsIncluded });
       }
     }
+    // A blank cell never clears the stored validity; a time package cannot be without one.
+    const validDays = fileDays ?? active?.validDays ?? null;
+    if (kind === 'time' && validDays === null)
+      for (const line of groupLines) line.code ??= 'valid_days_invalid';
     if (groupLines.some((line) => line.code !== undefined)) {
       skipped.add(key);
       continue;
@@ -138,6 +187,8 @@ export function planPackageImport(
       name: groupLines[0]!.name,
       description,
       price,
+      kind,
+      validDays,
       items,
       ...(active === undefined ? {} : { existingId: active.id, version: active.version }),
     });

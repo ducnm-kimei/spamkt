@@ -71,14 +71,28 @@ const mapped = (e: unknown): never => {
     throw new AppException(422, CODES.SERVICE_PACKAGE_SERVICE_INVALID);
   throw e;
 };
-const readRows = (bytes: Uint8Array): Promise<XlsxRow[]> =>
-  readXlsx(bytes, { headers: shared.SERVICE_PACKAGE_IMPORT_HEADERS }).then(
-    (read) => read.rows,
-    (error: unknown) => {
-      if (!(error instanceof XlsxError)) throw error;
-      throw new AppException(422, CODES.IMPORT_FILE_INVALID, xlsxDetail(error));
-    },
-  );
+/** Columns of the template before `Loại gói` and `Số ngày hiệu lực` (S31-03). */
+const LEGACY_HEADER_COUNT = 5;
+const isHeaderMismatch = (e: unknown) => e instanceof XlsxError && e.reason === 'header_mismatch';
+
+/** Also reads a file of the older 5-column template, so a stored preview can still be confirmed. */
+async function readRows(bytes: Uint8Array): Promise<XlsxRow[]> {
+  const headers = shared.SERVICE_PACKAGE_IMPORT_HEADERS;
+  const read = async (count: number) =>
+    (await readXlsx(bytes, { headers: headers.slice(0, count) })).rows;
+  try {
+    return await read(headers.length).catch(async (error: unknown) => {
+      if (!isHeaderMismatch(error)) throw error;
+      return read(LEGACY_HEADER_COUNT).catch((legacy: unknown) => {
+        // Neither template: report the position against the current one.
+        throw isHeaderMismatch(legacy) ? error : legacy;
+      });
+    });
+  } catch (error) {
+    if (!(error instanceof XlsxError)) throw error;
+    throw new AppException(422, CODES.IMPORT_FILE_INVALID, xlsxDetail(error));
+  }
+}
 
 /** Fresh lookups; `lock` takes the active services FOR SHARE (none archived before the commit). */
 async function contextOf(tx: Tx, lock: boolean): Promise<PackageImportContext> {
@@ -190,8 +204,8 @@ export class PackageImportService {
       let created = 0;
       let updated = 0;
       for (const pkg of plan.packages) {
-        const { name, description, price: referencePriceVnd } = pkg;
-        const fields = { name, description, referencePriceVnd };
+        const { name, description, price: referencePriceVnd, kind, validDays } = pkg;
+        const fields = { name, description, referencePriceVnd, kind, validDays };
         if (pkg.existingId === undefined) {
           const packageId = await packages.insertPackage(tx, fields, actor.userId);
           await packages.replaceItems(tx, packageId, pkg.items);
@@ -199,7 +213,11 @@ export class PackageImportService {
           continue;
         }
         const current = await packages.findPackage(tx, pkg.existingId, 'update');
-        const next = { ...fields, sortOrder: current?.sortOrder ?? 0, status: 'active' as const };
+        const next = {
+          ...fields,
+          sortOrder: current?.sortOrder ?? 0,
+          status: 'active' as const,
+        };
         if (
           current === undefined ||
           current.status !== 'active' ||

@@ -18,6 +18,8 @@ export type PackSeed = {
   cancelReason?: string;
   branchId?: string;
   serviceId?: string;
+  /** A time package: uncapped line; needs `expiresOnSql`. */
+  time?: boolean;
 };
 
 export function packageSeeds(w: BookingWorld) {
@@ -32,8 +34,9 @@ export function packageSeeds(w: BookingWorld) {
     await asOwnerTenant(w.f.ta, async (client) => {
       await client.query(
         `INSERT INTO customer_packages
-           (id, tenant_id, customer_id, title, created_by, internal_note, reference_price_vnd, branch_id, expires_on)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${seed.expiresOnSql ?? 'NULL'})`,
+           (id, tenant_id, customer_id, title, created_by, internal_note, reference_price_vnd, branch_id, expires_on,
+            kind, valid_days)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${seed.expiresOnSql ?? 'NULL'}, $9, $10)`,
         [
           id,
           w.f.ta,
@@ -43,12 +46,14 @@ export function packageSeeds(w: BookingWorld) {
           seed.internalNote ?? null,
           seed.referencePriceVnd ?? null,
           seed.branchId ?? null,
+          seed.time ? 'time' : 'sessions',
+          seed.time ? 30 : null,
         ],
       );
       await client.query(
         `INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
          VALUES ($1, $2, $3, $4, $5)`,
-        [itemId, w.f.ta, id, seed.serviceId ?? w.f.svc, seed.included ?? 10],
+        [itemId, w.f.ta, id, seed.serviceId ?? w.f.svc, seed.time ? null : (seed.included ?? 10)],
       );
       return undefined;
     });

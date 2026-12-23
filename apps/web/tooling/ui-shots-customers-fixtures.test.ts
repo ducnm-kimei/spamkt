@@ -120,6 +120,7 @@ describe('ui-shots customers fixture', () => {
     for (const pkg of list.items) {
       expect(
         summarizeCustomerPackage({
+          kind: pkg.kind,
           status: pkg.status,
           expiresOn: pkg.expiresOn,
           vnToday: '2026-11-03',

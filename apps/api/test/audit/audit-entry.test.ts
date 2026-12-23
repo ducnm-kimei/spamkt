@@ -1710,6 +1710,10 @@ describe('service package catalogue audit actions (S13-08a)', () => {
         after: { action: 'image_changed', fieldCodes: ['image_key'] },
       },
       {
+        action: 'booking.package_catalog_changed' as const,
+        after: { action: 'updated', fieldCodes: ['valid_days'] },
+      },
+      {
         action: 'booking.package_catalog_imported' as const,
         after: { status: 'completed', created: 2, updated: 1, invalid: 0 },
       },

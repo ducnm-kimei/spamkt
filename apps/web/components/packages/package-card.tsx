@@ -112,30 +112,38 @@ export function PackageCard({
         <ul className="flex flex-col gap-1">
           {pkg.items.map((item) => (
             <li key={item.id} className="break-words">
-              {t('line', {
-                service: item.serviceName,
-                used: item.used,
-                total: item.sessionsIncluded,
-              })}
+              {item.sessionsIncluded === null
+                ? t('lineUnlimited', { service: item.serviceName, used: item.used })
+                : t('line', {
+                    service: item.serviceName,
+                    used: item.used,
+                    total: item.sessionsIncluded,
+                  })}
             </li>
           ))}
         </ul>
-        <p className="font-semibold">
-          {t('summary', { remaining: pkg.remainingSessions, total: pkg.totalSessions })}
-        </p>
-        <div
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={pkg.totalSessions}
-          aria-valuenow={pkg.usedSessions}
-          aria-label={t('progress', { used: pkg.usedSessions, total: pkg.totalSessions })}
-          className="h-2 w-full overflow-hidden rounded-full bg-line"
-        >
-          <div
-            className="h-full bg-brand"
-            style={{ width: `${progressPercent(pkg.usedSessions, pkg.totalSessions)}%` }}
-          />
-        </div>
+        {pkg.totalSessions === null || pkg.remainingSessions === null ? (
+          <p className="font-semibold">{t('summaryUnlimited', { used: pkg.usedSessions })}</p>
+        ) : (
+          <>
+            <p className="font-semibold">
+              {t('summary', { remaining: pkg.remainingSessions, total: pkg.totalSessions })}
+            </p>
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={pkg.totalSessions}
+              aria-valuenow={pkg.usedSessions}
+              aria-label={t('progress', { used: pkg.usedSessions, total: pkg.totalSessions })}
+              className="h-2 w-full overflow-hidden rounded-full bg-line"
+            >
+              <div
+                className="h-full bg-brand"
+                style={{ width: `${progressPercent(pkg.usedSessions, pkg.totalSessions)}%` }}
+              />
+            </div>
+          </>
+        )}
         <div className="flex flex-col gap-1 text-sm text-ink-muted">
           <p>{pkg.expiresOn ? t('expires', { date: packageDay(pkg.expiresOn) }) : t('noExpiry')}</p>
           <p className="break-words">{pkg.branchName ?? t('branch.all')}</p>

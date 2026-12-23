@@ -35,6 +35,8 @@ const templateA = {
   id: TA,
   name: 'Gói Peel 8 buổi',
   referencePriceVnd: 1_500_000,
+  kind: 'sessions',
+  validDays: null,
   items: [
     { serviceId: S1, serviceName: 'Peel da', sessionsIncluded: 5 },
     { serviceId: S2, serviceName: 'Tư vấn', sessionsIncluded: 3 },
@@ -44,6 +46,8 @@ const templateB = {
   id: TB,
   name: 'Gói Tư vấn',
   referencePriceVnd: null,
+  kind: 'sessions',
+  validDays: null,
   items: [{ serviceId: S2, serviceName: 'Tư vấn', sessionsIncluded: 2 }],
 };
 
@@ -292,6 +296,8 @@ describe('edit and permissions', () => {
           priceVnd: null,
         },
       ],
+      kind: 'sessions',
+      validDays: null,
       totalSessions: 10,
       usedSessions: 0,
       remainingSessions: 10,

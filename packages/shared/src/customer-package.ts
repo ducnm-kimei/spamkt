@@ -23,6 +23,10 @@ export const CUSTOMER_PACKAGE_PAGE_MAX = 50;
 export const PACKAGE_ITEMS_MAX = 5;
 export const CUSTOM_PACKAGE_ITEMS_MAX = 10;
 export const PACKAGE_SESSIONS_MAX = 100;
+/** S31-03: a 'time' package has no session cap on its lines and always has a validity. */
+export const PACKAGE_KINDS = ['sessions', 'time'] as const;
+export type PackageKind = (typeof PACKAGE_KINDS)[number];
+export const PACKAGE_VALID_DAYS_MAX = 3650;
 export const CUSTOMER_PACKAGE_TEMPLATE_LIST_MAX = 300;
 
 export const CUSTOMER_PACKAGE_ERROR_CODES = {
@@ -55,7 +59,8 @@ const referencePriceVnd = z.int().min(0).max(MAX_PAYMENT_VND);
 const version = z.int().min(1);
 const itemFields = {
   serviceId: uuid,
-  sessionsIncluded: z.int().min(1).max(PACKAGE_SESSIONS_MAX),
+  // S31-03: null is a line of a 'time' package (no session cap).
+  sessionsIncluded: z.int().min(1).max(PACKAGE_SESSIONS_MAX).nullable(),
 };
 const itemList = <T extends z.ZodType<{ serviceId: string }>>(item: T) =>
   z
@@ -89,6 +94,9 @@ export const createCustomerPackageBodySchema = z
     title: title.optional(),
     items: createItems.optional(),
     catalogPackageId: uuid.optional(),
+    // S31-03: a custom package only; a template brings its own kind and validity.
+    kind: z.enum(PACKAGE_KINDS).optional(),
+    validDays: z.int().min(1).max(PACKAGE_VALID_DAYS_MAX).nullable().optional(),
   })
   .refine(
     (body) =>
@@ -102,7 +110,23 @@ export const createCustomerPackageBodySchema = z
       (body.items.length <= PACKAGE_ITEMS_MAX &&
         body.items.every((item) => item.priceVnd === undefined)),
     'a template takes fewer lines and no line price',
-  );
+  )
+  // With a template the kind is only known from the database: the repository checks the lines.
+  .refine((body) => {
+    if (body.catalogPackageId !== undefined)
+      return body.kind === undefined && body.validDays === undefined;
+    const lines = body.items ?? [];
+    if (body.kind === 'time')
+      return (
+        typeof body.validDays === 'number' &&
+        body.expiresOn == null &&
+        lines.every((line) => line.sessionsIncluded === null)
+      );
+    return (
+      (typeof body.validDays !== 'number' || body.expiresOn == null) &&
+      lines.every((line) => line.sessionsIncluded !== null)
+    );
+  }, 'kind, validity and lines do not fit');
 export const updateCustomerPackageBodySchema = z
   .strictObject({
     ...fields,
@@ -139,14 +163,16 @@ export const customerPackageItemSchema = z.strictObject({
   id: z.uuid(),
   serviceId: z.uuid(),
   serviceName: z.string(),
-  sessionsIncluded: z.int().min(1),
+  sessionsIncluded: z.int().min(1).nullable(),
   used: z.int().min(0),
-  remaining: z.int().min(0),
+  remaining: z.int().min(0).nullable(),
   priceVnd: z.int().min(0).nullable(),
 });
 export const customerPackageSchema = z.strictObject({
   id: z.uuid(),
   title: z.string(),
+  kind: z.enum(PACKAGE_KINDS),
+  validDays: z.int().min(1).nullable(),
   branchId: z.uuid().nullable(),
   branchName: z.string().nullable(),
   expiresOn: z.iso.date().nullable(),
@@ -159,21 +185,23 @@ export const customerPackageSchema = z.strictObject({
   createdBy: z.uuid(),
   createdByName: z.string().nullable(),
   createdAt: z.iso.datetime(),
-  totalSessions: z.int().min(0),
+  totalSessions: z.int().min(0).nullable(),
   usedSessions: z.int().min(0),
-  remainingSessions: z.int().min(0),
+  remainingSessions: z.int().min(0).nullable(),
   nearEmpty: z.boolean(),
   items: z.array(customerPackageItemSchema),
 });
 export const customerPackageTemplateItemSchema = z.strictObject({
   serviceId: z.uuid(),
   serviceName: z.string(),
-  sessionsIncluded: z.int().min(1).max(PACKAGE_SESSIONS_MAX),
+  sessionsIncluded: z.int().min(1).max(PACKAGE_SESSIONS_MAX).nullable(),
 });
 export const customerPackageTemplateSchema = z.strictObject({
   id: z.uuid(),
   name: z.string(),
   referencePriceVnd: z.int().min(0).nullable(),
+  kind: z.enum(PACKAGE_KINDS),
+  validDays: z.int().min(1).nullable(),
   items: z.array(customerPackageTemplateItemSchema).min(1).max(PACKAGE_ITEMS_MAX),
 });
 export const customerPackageTemplateListSchema = z.strictObject({
@@ -212,30 +240,34 @@ export type CustomerPackageUsage = z.infer<typeof customerPackageUsageSchema>;
 export type CustomerPackageUsageList = z.infer<typeof customerPackageUsageListSchema>;
 
 export interface CustomerPackageSummary {
-  totalSessions: number;
+  totalSessions: number | null;
   usedSessions: number;
-  remainingSessions: number;
+  remainingSessions: number | null;
   nearEmpty: boolean;
   displayStatus: CustomerPackageDisplayStatus;
 }
 
 /** Totals over the item lines; `expiresOn` and `vnToday` are Vietnam calendar days (YYYY-MM-DD).
- * Display precedence: cancelled > completed > expired > near_empty (total remaining <= 1) > active. */
+ * Display precedence: cancelled > completed > expired > near_empty (total remaining <= 1) > active.
+ * A 'time' package has no total or remaining sessions and is never near empty. */
 export function summarizeCustomerPackage(input: {
+  kind: PackageKind;
   status: CustomerPackageStatus;
   expiresOn: string | null;
   vnToday: string;
-  items: readonly { sessionsIncluded: number; used: number }[];
+  items: readonly { sessionsIncluded: number | null; used: number }[];
 }): CustomerPackageSummary {
-  let totalSessions = 0;
+  let included = 0;
   let usedSessions = 0;
   for (const item of input.items) {
-    totalSessions += item.sessionsIncluded;
+    included += item.sessionsIncluded ?? 0;
     usedSessions += item.used;
   }
-  const remainingSessions = totalSessions - usedSessions;
+  const totalSessions = input.kind === 'time' ? null : included;
+  const remainingSessions = totalSessions === null ? null : totalSessions - usedSessions;
   const expired = input.expiresOn !== null && input.expiresOn < input.vnToday;
-  const nearEmpty = input.status === 'active' && !expired && remainingSessions <= 1;
+  const nearEmpty =
+    input.status === 'active' && !expired && remainingSessions !== null && remainingSessions <= 1;
   const displayStatus =
     input.status !== 'active'
       ? input.status

@@ -3,18 +3,20 @@
 import { summarizeCustomerPackage } from '@spamkt/shared';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PackagesTab } from '../components/packages/packages-tab';
 import {
   json,
   mockApi,
   ownerMe,
+  polyfillDialog,
   problem,
   renderScreen,
   uid,
   type Call,
 } from './helpers/api-harness';
 
+beforeAll(polyfillDialog);
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -58,7 +60,15 @@ function pkg(spec: Spec) {
     createdByName: 'Lan',
     createdAt: '2026-12-01T03:00:00.000Z',
     items,
-    ...summarizeCustomerPackage({ status, expiresOn, vnToday: '2026-12-17', items }),
+    kind: 'sessions' as const,
+    validDays: null,
+    ...summarizeCustomerPackage({
+      kind: 'sessions',
+      status,
+      expiresOn,
+      vnToday: '2026-12-17',
+      items,
+    }),
   };
 }
 const page = (items: unknown[], nextCursor: string | null = null) => json({ items, nextCursor });
@@ -80,10 +90,16 @@ const usage = (n: number, over: Record<string, unknown> = {}) => ({
 interface Options {
   list?: (c: Call) => Response;
   usages?: (c: Call) => Response;
+  /** Extra permissions on top of the owner's (the write actions). */
+  permissions?: Record<string, unknown>;
 }
 function setup(options: Options = {}) {
   const calls = mockApi((c) => {
-    if (c.path === '/me') return json(ownerMe);
+    if (c.path === '/me')
+      return json({
+        ...ownerMe,
+        permissions: { ...ownerMe.permissions, ...options.permissions },
+      });
     if (c.path === `/customers/${ID}/packages`) return options.list?.(c) ?? page([]);
     if (/\/packages\/[^/]+\/usages$/.test(c.path)) return options.usages?.(c) ?? page([]);
     return undefined;
@@ -258,5 +274,45 @@ describe('packages tab: usage history', () => {
     });
     await userEvent.click(await screen.findByRole('button', { name: /Lượt dùng/ }));
     expect(await screen.findByText('Không tải được lượt dùng.')).toBeTruthy();
+  });
+});
+
+describe('packages tab: a time package (S31-03)', () => {
+  const timePackage = () => ({
+    ...pkg({ title: 'Gói 30 ngày', expiresOn: '2027-01-22', lines: [['Peel da', 1, 0]] }),
+    kind: 'time' as const,
+    validDays: 30,
+    totalSessions: null,
+    usedSessions: 7,
+    remainingSessions: null,
+    nearEmpty: false,
+    displayStatus: 'active' as const,
+    items: [
+      {
+        id: uid(901),
+        serviceId: uid(902),
+        serviceName: 'Peel da',
+        sessionsIncluded: null,
+        used: 7,
+        remaining: null,
+      },
+    ],
+  });
+
+  it('shows the used count without a total or a progress bar', async () => {
+    setup({ list: () => page([timePackage()]) });
+    expect(await screen.findByText('Đã dùng 7 buổi (không giới hạn)')).toBeTruthy();
+    expect(screen.getByText('Peel da: đã dùng 7 buổi (không giới hạn)')).toBeTruthy();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(text()).not.toContain('Sắp hết');
+  });
+
+  it('offers its line for a manual use', async () => {
+    setup({
+      list: () => page([timePackage()]),
+      permissions: { 'customer.package': ownerMe.permissions['tenant.settings'] },
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Trừ 1 buổi' }));
+    expect(screen.getByRole('option', { name: 'Peel da (không giới hạn)' })).toBeTruthy();
   });
 });

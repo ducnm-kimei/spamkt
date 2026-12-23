@@ -932,6 +932,13 @@
       "when": 1798012800000,
       "tag": "0132_s31_package_item_price",
       "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1798099200000,
+      "tag": "0133_s31_package_kind",
+      "breakpoints": true
     }
   ]
 }

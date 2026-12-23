@@ -190,6 +190,30 @@ describe('status and progress', () => {
   });
 });
 
+describe('time packages (S31-03)', () => {
+  it('has no totals or remaining, keeps the summary on session packages and shows the next visit', async () => {
+    const u = await w.newUser();
+    const counted = await seeds.pack(u.customerId, { included: 2 });
+    const time = await seeds.pack(u.customerId, { time: true, expiresOnSql: `${today} + 30` });
+    for (let i = 0; i < 3; i += 1) await seeds.manualUse(time, `seed-${i}`);
+    const visit = await seeds.futureAppointment(u.customerId, { hours: 3000, status: 'confirmed' });
+
+    const list = portalPackageListSchema.parse(json(await get(u, '')));
+    expect(list.summary).toEqual({ activeCount: 2, usedSessions: 0, totalSessions: 2 });
+    expect(list.items.find((i) => i.id === counted.id)?.totalSessions).toBe(2);
+    expect(list.items.find((i) => i.id === time.id)).toMatchObject({
+      displayStatus: 'active',
+      totalSessions: null,
+      usedSessions: 3,
+      remainingSessions: null,
+      items: [{ sessionsIncluded: null, used: 3, remaining: null }],
+    });
+    expect(list.items.find((i) => i.id === time.id)?.nextSessionAt).not.toBeNull();
+    const detail = portalPackageDetailSchema.parse(json(await get(u, `/${time.id}`)));
+    expect(detail.upcoming.map((a) => a.id)).toEqual([visit]);
+  });
+});
+
 describe('timeline', () => {
   it('nets a reversal, hides it, and tells auto from manual with the right time', async () => {
     const u = await w.newUser();

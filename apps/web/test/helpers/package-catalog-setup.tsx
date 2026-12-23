@@ -45,6 +45,8 @@ export const pkgOf = (n: number, over: Partial<ServicePackageDto> = {}): Service
   referencePriceVnd: 1500000,
   sortOrder: 0,
   status: 'active',
+  kind: 'sessions',
+  validDays: null,
   hasImage: false,
   imageUrl: null,
   version: 2,

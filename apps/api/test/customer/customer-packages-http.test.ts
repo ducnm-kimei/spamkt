@@ -15,6 +15,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { saleExpirySql } from '../../src/modules/customer/packages/customer-package.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
 import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
@@ -1182,6 +1183,8 @@ describe('GET /customer-package-templates (S25-07)', () => {
       id: ids.good,
       name: 'Goi tot',
       referencePriceVnd: null,
+      kind: 'sessions',
+      validDays: null,
       items: [
         { serviceId: services[1], serviceName: 'Facial', sessionsIncluded: 2 },
         { serviceId: services[0], serviceName: 'Massage', sessionsIncluded: 6 },
@@ -1203,5 +1206,168 @@ describe('GET /customer-package-templates (S25-07)', () => {
       await setPlan(planId);
     }
     expect((await list('saleB')).status).toBe(200);
+  });
+});
+
+describe('time packages and sale-date expiry (S31-03)', () => {
+  const openLine = (serviceId = services[0]) => ({ serviceId, sessionsIncluded: null });
+  const timeBody = (over: Record<string, unknown> = {}) => ({
+    kind: 'time',
+    validDays: 30,
+    items: [openLine()],
+    ...over,
+  });
+  const madeTime = async (over: Record<string, unknown> = {}) =>
+    made(w.k.kB, timeBody(over) as Record<string, unknown>);
+
+  const dayFromToday = async (days: number) =>
+    (
+      await inTenant<{ day: string }>(sql`SELECT
+        ((clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${days}::int)::text AS day`)
+    )[0]!.day;
+
+  let seq = 0;
+  async function catalogue(
+    kind: 'sessions' | 'time',
+    validDays: number | null,
+    sessions: number | null = kind === 'time' ? null : 4,
+  ): Promise<string> {
+    const id = uuidv7();
+    await asOwnerTenant(w.ta, async (c) => {
+      await c.query(
+        `INSERT INTO service_packages (id, tenant_id, name, kind, valid_days, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $6)`,
+        [id, w.ta, `Goi han ${++seq}`, kind, validDays, w.actors.owner.userId],
+      );
+      await c.query(
+        `INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [uuidv7(), w.ta, id, services[0], sessions],
+      );
+    });
+    return id;
+  }
+  const fromCatalogue = (id: string, over: Record<string, unknown> = {}) =>
+    request(w, 'owner', 'POST', base(w.k.kB), { catalogPackageId: id, ...over });
+
+  it.each([
+    ['2026-12-23T16:59:59Z', '2027-01-22'],
+    ['2026-12-23T17:00:00Z', '2027-01-23'],
+  ])('counts validity from the Vietnam day of %s', async (at, day) => {
+    const [row] = await inTenant<{ day: string }>(
+      sql`SELECT ${saleExpirySql(30, sql`${at}::timestamptz`)}::text AS day`,
+    );
+    expect(row!.day).toBe(day);
+  });
+
+  it('creates a custom time package: expiry from the sale day, no totals, audited', async () => {
+    const pkg = await madeTime();
+    expect(pkg).toMatchObject({
+      kind: 'time',
+      validDays: 30,
+      expiresOn: await dayFromToday(30),
+      totalSessions: null,
+      usedSessions: 0,
+      remainingSessions: null,
+      nearEmpty: false,
+      displayStatus: 'active',
+    });
+    expect(pkg.items).toMatchObject([{ sessionsIncluded: null, remaining: null, used: 0 }]);
+    const [created] = await audits(pkg.id);
+    expect(created!.after).toMatchObject({ kind: 'time', validDays: 30, totalSessions: 0 });
+  });
+
+  it('copies a time template, also when the web sends a null expiry', async () => {
+    const id = await catalogue('time', 15);
+    for (const over of [{}, { expiresOn: null }, { expiresOn: null, items: [openLine()] }]) {
+      const pkg = parsed(await fromCatalogue(id, over), 201);
+      expect(pkg).toMatchObject({ kind: 'time', validDays: 15, totalSessions: null });
+      expect(pkg.expiresOn).toBe(await dayFromToday(15));
+    }
+  });
+
+  it('applies the validity of a sessions template; a typed date wins', async () => {
+    const id = await catalogue('sessions', 10);
+    const byDays = parsed(await fromCatalogue(id, { expiresOn: null }), 201);
+    expect(byDays).toMatchObject({ kind: 'sessions', validDays: 10, totalSessions: 4 });
+    expect(byDays.expiresOn).toBe(await dayFromToday(10));
+    const typed = parsed(await fromCatalogue(id, { expiresOn: '2999-01-31' }), 201);
+    expect(typed).toMatchObject({ validDays: 10, expiresOn: '2999-01-31' });
+  });
+
+  it('refuses a typed expiry or a session count that does not fit, and writes nothing', async () => {
+    const time = await catalogue('time', 15);
+    const counted = await catalogue('sessions', null);
+    const customer = w.k.kB;
+    const before = await packageCount(customer);
+    for (const reply of [
+      await fromCatalogue(time, { expiresOn: '2999-01-31' }),
+      await fromCatalogue(time, { items: [line(services[0], 5)] }),
+      await fromCatalogue(counted, { items: [openLine()] }),
+      await fromCatalogue(time, { validDays: 5 }),
+      await create('owner', customer, timeBody({ validDays: null })),
+      await create('owner', customer, timeBody({ expiresOn: '2999-01-31' })),
+      await create('owner', customer, { items: [openLine()] }),
+    ])
+      expect(codeOf(reply)).toBe('400 BAD_REQUEST');
+    expect(await packageCount(customer)).toBe(before);
+  });
+
+  it('PATCH refuses a new expiry or counted lines on a time package and writes nothing', async () => {
+    const pkg = await madeTime();
+    for (const change of [
+      { expiresOn: '2999-01-31' },
+      { expiresOn: null },
+      { items: [line(services[0], 5)] },
+    ])
+      expect(codeOf(await patch('owner', w.k.kB, pkg.id, { version: 1, ...change }))).toBe(
+        '400 BAD_REQUEST',
+      );
+    expect(parsed(await get('owner', w.k.kB, pkg.id))).toEqual(pkg);
+    const counted = await made();
+    expect(
+      codeOf(await patch('owner', w.k.kB, counted.id, { version: 1, items: [openLine()] })),
+    ).toBe('400 BAD_REQUEST');
+    const renamed = parsed(
+      await patch('owner', w.k.kB, pkg.id, {
+        version: 1,
+        title: 'Ten moi',
+        expiresOn: pkg.expiresOn,
+        items: [openLine(), openLine(services[1])],
+      }),
+    );
+    expect(renamed).toMatchObject({ title: 'Ten moi', version: 2, totalSessions: null });
+    expect(renamed.items).toHaveLength(2);
+  });
+
+  it('never exhausts by hand: 101 uses keep it active and can be reversed', async () => {
+    const pkg = await madeTime();
+    for (let i = 0; i < 100; i += 1) await useOne(pkg);
+    const used = await useSession('owner', w.k.kB, pkg);
+    expect(used.status, used.text).toBe(201);
+    const read = parsed(await get('owner', w.k.kB, pkg.id));
+    expect(read).toMatchObject({ status: 'active', displayStatus: 'active', usedSessions: 101 });
+    const [usage] = await inTenant<{ id: string }>(sql`SELECT id FROM customer_package_usages
+      WHERE package_id = ${pkg.id}::uuid AND reason = 'Dung tay'`);
+    const reversed = await reverseUsage('owner', w.k.kB, pkg.id, usage!.id);
+    expect(reversed.status, reversed.text).toBe(201);
+    expect(parsed(await get('owner', w.k.kB, pkg.id)).usedSessions).toBe(100);
+  });
+
+  it('refuses a manual use of an expired time package', async () => {
+    const pkg = await madeTime();
+    await inTenant(
+      sql`UPDATE customer_packages SET expires_on = ${PAST}::date WHERE id = ${pkg.id}::uuid`,
+    );
+    expect(codeOf(await useSession('owner', w.k.kB, pkg))).toBe('409 PACKAGE_NOT_ACTIVE');
+    expect(parsed(await get('owner', w.k.kB, pkg.id)).displayStatus).toBe('expired');
+  });
+
+  it('keeps 403 before the body and 404 for another tenant', async () => {
+    expect(codeOf(await create('ktvB', w.k.kB, timeBody()))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await create('ktvB', w.k.kB, timeBody({ validDays: null })))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect((await create('ownerT2', w.k.kB, timeBody())).status).toBe(404);
   });
 });

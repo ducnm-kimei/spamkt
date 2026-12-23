@@ -60,6 +60,19 @@ async function isPastInVietnam(tx: Tx, date: string): Promise<boolean> {
   return row!.past;
 }
 
+/** S31-03: last valid day of a package sold now: the sale date in Vietnam + `days`. */
+export const saleExpirySql = (days: number, at: SQL = sql`clock_timestamp()`) =>
+  sql`((${at} AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${days}::int)`;
+
+async function saleExpiry(tx: Tx, days: number): Promise<string> {
+  const [row] = await list<{ day: string }>(tx, sql`SELECT ${saleExpirySql(days)}::text AS day`);
+  return row!.day;
+}
+
+/** S31-03: a line has a session count exactly when the package is not a 'time' package. */
+const linesFit = (kind: shared.PackageKind, items: readonly ItemInput[]) =>
+  items.every((item) => (item.sessionsIncluded === null) === (kind === 'time'));
+
 /** Every service active and locked against archiving until commit. */
 async function servicesAvailable(tx: Tx, items: readonly ItemInput[]): Promise<boolean> {
   const ids = items.map((item) => item.serviceId);
@@ -89,21 +102,26 @@ export type InsertPackageResult =
       itemCount: number;
       totalSessions: number;
       catalogPackageId: string | null;
+      kind: shared.PackageKind;
+      validDays: number | null;
     }
   | Refused;
 
 type Template = {
   name: string;
   referencePriceVnd: number | null;
+  kind: shared.PackageKind;
+  validDays: number | null;
   items: ItemInput[];
 };
 
 /** An active catalogue package with its lines, locked against archiving until commit; null when
  * missing, archived, another tenant's (RLS) or not visible. */
 async function readTemplate(tx: Tx, id: string): Promise<Template | null> {
-  const [row] = await list<{ id: string; name: string; referencePriceVnd: number | null }>(
+  const [row] = await list<Omit<Template, 'items'>>(
     tx,
-    sql`SELECT id::text AS id, name, reference_price_vnd::float8 AS "referencePriceVnd"
+    sql`SELECT name, reference_price_vnd::float8 AS "referencePriceVnd", kind,
+        valid_days AS "validDays"
       FROM service_packages WHERE id = ${id}::uuid AND status = 'active' FOR SHARE`,
   );
   if (row === undefined) return null;
@@ -115,15 +133,16 @@ async function readTemplate(tx: Tx, id: string): Promise<Template | null> {
       WHERE i.package_id = ${id}::uuid
       ORDER BY lower(s.name), s.id`,
   );
-  return { name: row.name, referencePriceVnd: row.referencePriceVnd, items };
+  return { ...row, items };
 }
 
 /** The picker: active templates with at least one line and no archived service, in catalogue
- * order. Names and sessions only: no description or image. */
+ * order. Names, sessions, kind and validity only: no description or image. */
 export async function listTemplates(tx: Tx): Promise<shared.CustomerPackageTemplate[]> {
   return list<shared.CustomerPackageTemplate>(
     tx,
     sql`SELECT p.id::text AS "id", p.name, p.reference_price_vnd::float8 AS "referencePriceVnd",
+        p.kind, p.valid_days AS "validDays",
         (SELECT json_agg(json_build_object('serviceId', s.id::text, 'serviceName', s.name,
             'sessionsIncluded', i.sessions_included) ORDER BY lower(s.name), s.id)
           FROM service_package_items i
@@ -155,13 +174,14 @@ export async function insertPackage(
 ): Promise<InsertPackageResult> {
   const kept = await resolveBillingCustomer(tx, access.customer, customerId);
   const branchId = input.branchId ?? null;
-  const expiresOn = input.expiresOn ?? null;
   await requireWritable(tx, access, kept, branchId);
   // S25-07: a template is copied as a snapshot; the own title, price and sessions win over it.
   let title = input.title;
   let referencePriceVnd = input.referencePriceVnd ?? null;
   let items = input.items;
   let catalogPackageId: string | null = null;
+  let kind: shared.PackageKind = input.kind ?? 'sessions';
+  let validDays = input.validDays ?? null;
   if (input.catalogPackageId !== undefined) {
     const template = await readTemplate(tx, input.catalogPackageId);
     if (template === null) throw scopedNotFound();
@@ -173,28 +193,38 @@ export async function insertPackage(
     referencePriceVnd =
       input.referencePriceVnd !== undefined ? input.referencePriceVnd : template.referencePriceVnd;
     items = input.items ?? template.items;
+    kind = template.kind;
+    validDays = template.validDays;
   }
   if (title === undefined || items === undefined) return refuse('INVALID_INPUT');
+  // A time package always expires validDays after the sale; no typed date replaces that.
+  if (!linesFit(kind, items) || (kind === 'time' && input.expiresOn != null))
+    return refuse('INVALID_INPUT');
   if (branchId !== null && !(await branchAvailable(tx, branchId)))
     return refuse(CODES.BRANCH_UNAVAILABLE);
   if (!(await servicesAvailable(tx, items))) return refuse(CODES.PACKAGE_SERVICE_UNAVAILABLE);
+  // A typed date wins over the validity; the web sends null for an empty field.
+  const expiresOn = input.expiresOn ?? (validDays ? await saleExpiry(tx, validDays) : null);
   if (expiresOn !== null && (await isPastInVietnam(tx, expiresOn)))
     return refuse('EXPIRES_ON_PAST');
   const packageId = uuidv7();
   await tx.execute(sql`INSERT INTO customer_packages
     (id, tenant_id, customer_id, title, catalog_package_id, branch_id, expires_on,
-      reference_price_vnd, internal_note, created_by)
+      reference_price_vnd, internal_note, created_by, kind, valid_days)
     VALUES (${packageId}, ${tenant}, ${kept}, ${title}, ${catalogPackageId}::uuid,
       ${branchId}::uuid, ${expiresOn}::date, ${referencePriceVnd}::bigint,
-      ${input.internalNote ?? null}::text, ${access.customer.userId})`);
+      ${input.internalNote ?? null}::text, ${access.customer.userId}, ${kind},
+      ${validDays}::int)`);
   await insertItems(tx, packageId, items);
   return {
     ok: true,
     packageId,
     customerId: kept,
     itemCount: items.length,
-    totalSessions: items.reduce((sum, item) => sum + item.sessionsIncluded, 0),
+    totalSessions: items.reduce((sum, item) => sum + (item.sessionsIncluded ?? 0), 0),
     catalogPackageId,
+    kind,
+    validDays,
   };
 }
 
@@ -208,6 +238,7 @@ type LockedRow = {
   status: shared.CustomerPackageStatus;
   version: number;
   catalogPackageId: string | null;
+  kind: shared.PackageKind;
 };
 
 /** The package of this customer (or of a profile merged into it), locked; else the scoped 404. */
@@ -218,7 +249,7 @@ async function lockOwnPackage(tx: Tx, kept: string, packageId: string): Promise<
       tx,
       sql`SELECT id, title, branch_id AS "branchId", expires_on::text AS "expiresOn",
           reference_price_vnd::text AS "referencePriceVnd", internal_note AS "internalNote",
-          status, version, catalog_package_id AS "catalogPackageId"
+          status, version, catalog_package_id AS "catalogPackageId", kind
         FROM customer_packages WHERE id = ${packageId}
           AND customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) FOR UPDATE`,
     ),
@@ -259,6 +290,11 @@ export async function updatePackage(
   if (current.status === 'cancelled') return refuse(CODES.PACKAGE_NOT_ACTIVE);
   if (current.version !== input.version) return refuse(CODES.VERSION_CONFLICT);
   if (current.catalogPackageId !== null && (input.items?.length ?? 0) > shared.PACKAGE_ITEMS_MAX)
+    return refuse('INVALID_INPUT');
+  // S31-03: the expiry of a time package is fixed by the sale; lines follow the kind.
+  if (current.kind === 'time' && next.expiresOn !== current.expiresOn)
+    return refuse('INVALID_INPUT');
+  if (input.items !== undefined && !linesFit(current.kind, input.items))
     return refuse('INVALID_INPUT');
   if (newBranch && next.branchId !== null && !(await branchAvailable(tx, next.branchId)))
     return refuse(CODES.BRANCH_UNAVAILABLE);
@@ -330,6 +366,7 @@ export async function cancelPackage(
 }
 
 type ReadRow = Omit<LockedRow, 'referencePriceVnd' | 'catalogPackageId'> & {
+  validDays: number | null;
   referencePriceVnd: string | null;
   branchName: string | null;
   cancelReason: string | null;
@@ -355,7 +392,8 @@ async function selectPackages(
 ): Promise<shared.CustomerPackage[]> {
   const rows = await list<ReadRow>(
     tx,
-    sql`SELECT p.id, p.title, p.branch_id AS "branchId", b.name AS "branchName",
+    sql`SELECT p.id, p.title, p.kind, p.valid_days AS "validDays",
+        p.branch_id AS "branchId", b.name AS "branchName",
         p.expires_on::text AS "expiresOn",
         p.reference_price_vnd::text AS "referencePriceVnd", p.internal_note AS "internalNote",
         p.status, p.cancel_reason AS "cancelReason", p.version, p.created_by AS "createdBy",
@@ -382,12 +420,16 @@ async function selectPackages(
       ...header,
       referencePriceVnd: referencePriceVnd === null ? null : shared.vndFromText(referencePriceVnd),
       ...shared.summarizeCustomerPackage({
+        kind: header.kind,
         status: header.status,
         expiresOn: header.expiresOn,
         vnToday,
         items,
       }),
-      items: items.map((item) => ({ ...item, remaining: item.sessionsIncluded - item.used })),
+      items: items.map((item) => ({
+        ...item,
+        remaining: item.sessionsIncluded === null ? null : item.sessionsIncluded - item.used,
+      })),
     };
   });
 }

@@ -107,7 +107,7 @@ export const portalPublicPackageSchema = z.strictObject({
     .array(
       z.strictObject({
         serviceName: z.string(),
-        sessionsIncluded: z.int().min(1).max(100),
+        sessionsIncluded: z.int().min(1).max(100).nullable(),
       }),
     )
     .min(1)

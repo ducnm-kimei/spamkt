@@ -40,15 +40,23 @@ export class CustomerPackageItemDto implements shared.CustomerPackageItem {
   @ApiProperty(UUID) id!: string;
   @ApiProperty(UUID) serviceId!: string;
   @ApiProperty() serviceName!: string;
-  @ApiProperty({ type: 'integer', minimum: 1 }) sessionsIncluded!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 1,
+    nullable: true,
+    description: 'Null: a line of a time package (no session cap).',
+  })
+  sessionsIncluded!: number | null;
   @ApiProperty({ type: 'integer', minimum: 0 }) used!: number;
-  @ApiProperty({ type: 'integer', minimum: 0 }) remaining!: number;
+  @ApiProperty({ type: 'integer', minimum: 0, nullable: true }) remaining!: number | null;
   @ApiProperty({ type: 'integer', minimum: 0, nullable: true }) priceVnd!: number | null;
 }
 
 export class CustomerPackageDto implements shared.CustomerPackage {
   @ApiProperty(UUID) id!: string;
   @ApiProperty({ description: 'Raw title stored; phones masked in the answer.' }) title!: string;
+  @ApiProperty({ enum: [...shared.PACKAGE_KINDS] }) kind!: shared.PackageKind;
+  @ApiProperty({ type: 'integer', minimum: 1, nullable: true }) validDays!: number | null;
   @ApiProperty({ ...UUID, type: String, nullable: true }) branchId!: string | null;
   @ApiProperty({ type: String, nullable: true }) branchName!: string | null;
   @ApiProperty({ type: String, format: 'date', nullable: true }) expiresOn!: string | null;
@@ -73,17 +81,23 @@ export class CustomerPackageDto implements shared.CustomerPackage {
   @ApiProperty(UUID) createdBy!: string;
   @ApiProperty({ type: String, nullable: true }) createdByName!: string | null;
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
-  @ApiProperty({ type: 'integer', minimum: 0 }) totalSessions!: number;
+  @ApiProperty({ type: 'integer', minimum: 0, nullable: true }) totalSessions!: number | null;
   @ApiProperty({ type: 'integer', minimum: 0 }) usedSessions!: number;
-  @ApiProperty({ type: 'integer', minimum: 0 }) remainingSessions!: number;
+  @ApiProperty({ type: 'integer', minimum: 0, nullable: true }) remainingSessions!: number | null;
   @ApiProperty() nearEmpty!: boolean;
   @ApiProperty({ type: [CustomerPackageItemDto] }) items!: CustomerPackageItemDto[];
 }
 
 export class CustomerPackageItemInputDto {
   @ApiProperty(UUID) serviceId!: string;
-  @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.PACKAGE_SESSIONS_MAX })
-  sessionsIncluded!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 1,
+    maximum: shared.PACKAGE_SESSIONS_MAX,
+    nullable: true,
+    description: 'Null only on a line of a time package.',
+  })
+  sessionsIncluded!: number | null;
   @ApiProperty({
     type: 'integer',
     minimum: 0,
@@ -109,6 +123,22 @@ export class CreateCustomerPackageBodyDto {
     description: 'Template copied as a snapshot (else 404).',
   })
   catalogPackageId?: string;
+  @ApiProperty({
+    enum: [...shared.PACKAGE_KINDS],
+    required: false,
+    description: 'Custom package only (default sessions); refused with catalogPackageId.',
+  })
+  kind?: shared.PackageKind;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 1,
+    maximum: shared.PACKAGE_VALID_DAYS_MAX,
+    required: false,
+    nullable: true,
+    description:
+      'Custom package only; refused with catalogPackageId. Required for kind time. Without expiresOn the package expires this many days after the sale date in Asia/Ho_Chi_Minh.',
+  })
+  validDays?: number | null;
   @ApiProperty({ ...UUID, type: String, required: false, nullable: true })
   branchId?: string | null;
   @ApiProperty({
@@ -116,7 +146,7 @@ export class CreateCustomerPackageBodyDto {
     format: 'date',
     required: false,
     nullable: true,
-    description: 'Not before today in Asia/Ho_Chi_Minh.',
+    description: 'Not before today in Asia/Ho_Chi_Minh. Must be empty for a time package.',
   })
   expiresOn?: string | null;
   @ApiProperty({
@@ -145,7 +175,13 @@ export class UpdateCustomerPackageBodyDto {
   @ApiProperty({ minLength: 1, maxLength: 120, required: false }) title?: string;
   @ApiProperty({ ...UUID, type: String, required: false, nullable: true })
   branchId?: string | null;
-  @ApiProperty({ type: String, format: 'date', required: false, nullable: true })
+  @ApiProperty({
+    type: String,
+    format: 'date',
+    required: false,
+    nullable: true,
+    description: 'A time package refuses a change.',
+  })
   expiresOn?: string | null;
   @ApiProperty({
     type: 'integer',

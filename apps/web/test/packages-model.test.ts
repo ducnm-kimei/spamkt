@@ -122,6 +122,38 @@ describe('createBody / updateBody (S13-02b)', () => {
     expect(updateBody(pkg, form({ title: '' }), false)).toBeNull();
   });
 
+  it('a time template sends lines without a session count (S31-03)', () => {
+    const picked = form({
+      catalogPackageId: B,
+      unlimited: true,
+      items: [{ serviceId: A, sessions: '' }],
+    });
+    expect(createBody(picked)).toMatchObject({
+      catalogPackageId: B,
+      expiresOn: null,
+      items: [{ serviceId: A, sessionsIncluded: null }],
+    });
+  });
+
+  it('a time package can be edited without touching its expiry (S31-03)', () => {
+    const time = {
+      ...pkg,
+      kind: 'time',
+      expiresOn: '2027-01-22',
+      items: [{ serviceId: A, sessionsIncluded: null }],
+    } as unknown as CustomerPackage;
+    const typed = {
+      unlimited: true,
+      expiresOn: '2027-01-22',
+      items: [{ serviceId: A, sessions: '' }],
+    };
+    expect(updateBody(time, form({ ...typed, title: 'Mới' }), false)).toEqual({
+      version: 3,
+      title: 'Mới',
+    });
+    expect(updateBody(time, form({ ...typed, title: 'Gói 10' }), false)).toBeNull();
+  });
+
   it('items only when unlocked', () => {
     const items = [{ serviceId: B, sessions: '4' }];
     expect(updateBody(pkg, form({ items }), true)).toBeNull();

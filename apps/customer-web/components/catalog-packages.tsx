@@ -3,7 +3,7 @@
 // A reference price only when the spa shows prices; no buy or payment action, only "Đặt lịch".
 import Link from 'next/link';
 import { t } from '../lib/i18n';
-import { packageSummary } from '../lib/portal/catalog-package';
+import { packageLine, packageSummary } from '../lib/portal/catalog-package';
 import {
   formatVnd,
   publicErrorKind,
@@ -110,12 +110,7 @@ function DetailContent({ pkg }: Readonly<{ pkg: PublicPackage }>) {
         <h2 className="khach-section-title">{t('catalogPackages.includes')}</h2>
         <ul className="khach-package-lines">
           {pkg.items.map((item) => (
-            <li key={item.serviceName}>
-              {t('catalogPackages.sessionLine', {
-                n: item.sessionsIncluded,
-                name: item.serviceName,
-              })}
-            </li>
+            <li key={item.serviceName}>{packageLine(item)}</li>
           ))}
         </ul>
         {price !== null && <p className="khach-price">{price}</p>}

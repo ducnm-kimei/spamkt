@@ -2181,6 +2181,7 @@
         "archived": "Đã lưu trữ",
         "empty": "Chưa có gói dịch vụ nào.",
         "item": "{name} ×{count}",
+        "itemUnlimited": "{name} không giới hạn",
         "noPrice": "Chưa có giá gói",
         "serviceArchivedWarning": "Gói có dịch vụ đã lưu trữ, nên sửa lại trước khi bán.",
         "archive": "Lưu trữ",
@@ -2229,7 +2230,9 @@
             "package_field_conflict": "Các dòng của cùng gói không khớp nhau",
             "package_archived": "Gói đã lưu trữ",
             "package_limit": "Đã đạt giới hạn số gói",
-            "package_skipped": "Gói bị bỏ qua vì có dòng lỗi"
+            "package_skipped": "Gói bị bỏ qua vì có dòng lỗi",
+            "kind_invalid": "Loại gói không hợp lệ (Số buổi hoặc Thời gian)",
+            "valid_days_invalid": "Số ngày hiệu lực không hợp lệ (1–3650; bắt buộc với gói thời gian)"
           }
         },
         "image": {
@@ -5127,7 +5130,9 @@
       },
       "nearEmpty": "Sắp hết",
       "line": "{service} {used}/{total}",
+      "lineUnlimited": "{service}: đã dùng {used} buổi (không giới hạn)",
       "summary": "Tổng còn {remaining}/{total} buổi",
+      "summaryUnlimited": "Đã dùng {used} buổi (không giới hạn)",
       "progress": "Đã dùng {used}/{total} buổi",
       "expires": "Hạn {date}",
       "noExpiry": "Không hạn",
@@ -5166,6 +5171,7 @@
         "title": "Trừ 1 buổi",
         "line": "Dịch vụ",
         "lineOption": "{service} (còn {remaining})",
+        "lineOptionUnlimited": "{service} (không giới hạn)",
         "confirm": "Xác nhận trừ",
         "saved": "Đã trừ 1 buổi"
       },

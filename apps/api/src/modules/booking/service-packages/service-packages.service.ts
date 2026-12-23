@@ -29,13 +29,16 @@ function parsed<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
   if (!result.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
   return result.data;
 }
-/** DB errors to API errors: name taken, archived (409), inactive service (422), line cap (400). */
+/** DB errors to API errors: name taken, archived (409), inactive service (422), line shape (400). */
 const mapped = (e: unknown): never => {
   if (repo.isNameTaken(e)) throw fail(409, C.SERVICE_PACKAGE_NAME_TAKEN);
   if (repo.isGuard(e, 'service_package_archived')) throw fail(409, C.SERVICE_PACKAGE_ARCHIVED);
   if (repo.isGuard(e, 'service_package_item_service_inactive'))
     throw fail(422, C.SERVICE_PACKAGE_SERVICE_INVALID);
-  if (repo.isGuard(e, 'service_package_items_cap'))
+  if (
+    repo.isGuard(e, 'service_package_items_cap') ||
+    repo.isGuard(e, 'service_package_items_sessions_kind')
+  )
     throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
   throw e;
 };
@@ -45,6 +48,7 @@ const CODES = [
   ['referencePriceVnd', 'reference_price_vnd'],
   ['sortOrder', 'sort_order'],
   ['status', 'status'],
+  ['validDays', 'valid_days'],
 ] as const satisfies readonly (readonly [keyof repo.PackageFields | 'status', Column])[];
 const itemsKey = (items: readonly repo.ItemInput[]) =>
   items
@@ -115,7 +119,15 @@ export class ServicePackagesService {
           b.referencePriceVnd === undefined ? cur.referencePriceVnd : b.referencePriceVnd,
         sortOrder: b.sortOrder ?? cur.sortOrder,
         status: b.status ?? cur.status,
+        validDays: b.validDays === undefined ? cur.validDays : b.validDays,
       };
+      // The kind is fixed: validity and new lines must fit the stored one.
+      const unlimited = cur.kind === 'time';
+      if (
+        (unlimited && next.validDays === null) ||
+        b.items?.some((i) => (i.sessionsIncluded === null) !== unlimited)
+      )
+        throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
       const codes: Column[] = CODES.filter(([key]) => next[key] !== cur[key]).map(([, c]) => c);
       const itemsChanged = b.items !== undefined && itemsKey(b.items) !== itemsKey(cur.items);
       if (itemsChanged) codes.push('items');

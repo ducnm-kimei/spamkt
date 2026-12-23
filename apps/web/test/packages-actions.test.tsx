@@ -67,7 +67,15 @@ function pkg(over: { status?: Status; usedA?: number; expiresOn?: string | null 
     createdByName: 'Lan',
     createdAt: '2026-12-01T03:00:00.000Z',
     items,
-    ...summarizeCustomerPackage({ status, expiresOn, vnToday: '2026-12-17', items }),
+    kind: 'sessions' as const,
+    validDays: null,
+    ...summarizeCustomerPackage({
+      kind: 'sessions',
+      status,
+      expiresOn,
+      vnToday: '2026-12-17',
+      items,
+    }),
   };
 }
 

@@ -5,6 +5,7 @@
 import {
   maskPhonesInText,
   type CustomerPackageStatus,
+  type PackageKind,
   type PortalPackage,
   type PortalPackageSession,
   type PortalPackageUpcoming,
@@ -40,7 +41,8 @@ const upcomingWhere = (customerId: string) => {
     AND (p.branch_id IS NULL OR a.branch_id = p.branch_id)
     AND a.service_id IN (SELECT i.service_id FROM customer_package_items i
       WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id
-        AND ${usedSessionsSql(sql`i.id`)} < i.sessions_included)`;
+        AND (i.sessions_included IS NULL
+          OR ${usedSessionsSql(sql`i.id`)} < i.sessions_included))`;
 };
 
 type Cursor = { at: string; id: string };
@@ -61,13 +63,14 @@ function decode(cursor: string | undefined): Cursor | undefined {
 type PackageRow = {
   id: string;
   title: string;
+  kind: PackageKind;
   branchName: string | null;
   expiresOn: string | null;
   status: CustomerPackageStatus;
   vnToday: string;
   cursorAt: string;
   nextSessionAt: string | Date | null;
-  items: { id: string; serviceName: string; sessionsIncluded: number; used: number }[];
+  items: { id: string; serviceName: string; sessionsIncluded: number | null; used: number }[];
 };
 
 async function selectPackages(
@@ -78,7 +81,7 @@ async function selectPackages(
 ): Promise<(PortalPackage & { cursorAt: string })[]> {
   const rows = await rowsOf<PackageRow>(
     tx,
-    sql`SELECT p.id, p.title, b.name AS "branchName", p.expires_on::text AS "expiresOn", p.status,
+    sql`SELECT p.id, p.title, p.kind, b.name AS "branchName", p.expires_on::text AS "expiresOn", p.status,
         ${vnToday}::text AS "vnToday", ${isoMicros(sql`p.created_at`)} AS "cursorAt",
         (SELECT coalesce(json_agg(json_build_object('id', i.id, 'serviceName', s.name,
             'sessionsIncluded', i.sessions_included,
@@ -97,6 +100,7 @@ async function selectPackages(
   );
   return rows.map((row) => {
     const summary = summarizeCustomerPackage({
+      kind: row.kind,
       status: row.status,
       expiresOn: row.expiresOn,
       vnToday: row.vnToday,
@@ -117,7 +121,7 @@ async function selectPackages(
         serviceName: maskPhonesInText(item.serviceName),
         sessionsIncluded: item.sessionsIncluded,
         used: item.used,
-        remaining: item.sessionsIncluded - item.used,
+        remaining: item.sessionsIncluded === null ? null : item.sessionsIncluded - item.used,
       })),
       cursorAt: row.cursorAt,
     };
@@ -150,13 +154,16 @@ export async function listPackages(
   };
 }
 
-/** Totals over the live packages (not expired, not completed, not cancelled). */
+/** Totals over the live packages (not expired, not completed, not cancelled). Time packages count
+ * in `activeCount` only: they have no session total to compare the used ones with. */
 export async function packageSummary(tx: Tx, customerId: string) {
   const rows = await rowsOf<{ activeCount: number; usedSessions: number; totalSessions: number }>(
     tx,
     sql`SELECT count(DISTINCT p.id)::int AS "activeCount",
-        coalesce(sum(${usedSessionsSql(sql`i.id`)}), 0)::int AS "usedSessions",
-        coalesce(sum(i.sessions_included), 0)::int AS "totalSessions"
+        coalesce(sum(${usedSessionsSql(sql`i.id`)}) FILTER (WHERE p.kind = 'sessions'), 0)::int
+          AS "usedSessions",
+        coalesce(sum(i.sessions_included) FILTER (WHERE p.kind = 'sessions'), 0)::int
+          AS "totalSessions"
       FROM customer_packages p
       JOIN customer_package_items i ON i.tenant_id = p.tenant_id AND i.package_id = p.id
       WHERE p.tenant_id = ${tenant} AND p.customer_id = ANY (${lineage(customerId)})
