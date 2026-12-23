@@ -88,7 +88,7 @@ class AvailabilityRoute(unittest.TestCase):
         self.assertEqual((before["provider"], before["model"]), ("opencode-go", "deepseek-v4.1-flash"))
         self.report("opencode-go", "deepseek-v4.1-flash")
         after = self.resolve(bare)
-        self.assertEqual((after["provider"], after["model"]), ("claude", "sonnet"))
+        self.assertEqual((after["provider"], after["model"]), ("openai", "gpt-6-luna"))
         self.assertEqual((len(self.calls), self.paid_requests()), (0, 0))
 
     def test_report_expires_with_the_provider_hold(self):
