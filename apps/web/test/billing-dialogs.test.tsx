@@ -486,6 +486,8 @@ describe('payment dialog', () => {
     [422, 'CREDIT_INSUFFICIENT', /Số dư khách không đủ/],
     [422, 'CREDIT_EXCEEDS_REMAINING', /vượt quá phần còn nợ/],
     [409, 'PAYMENT_CREDIT_IN_USE', /đã được dùng cho đơn khác/],
+    [409, 'VOUCHER_VOIDED', /Voucher của đơn này đã bị hủy/],
+    [409, 'VOUCHER_EXPIRED', /Voucher đã quá hạn/],
     [500, 'INTERNAL', /Chưa rõ đã lưu hay chưa/],
   ])('%i %s: message, dialog stays, billing refetched', async (status, code, message) => {
     const calls = setup({ post: () => problem(status, code) });
@@ -715,6 +717,8 @@ describe('cancel order and reverse payment', () => {
     ['Hủy đơn', 'Xác nhận hủy', 409, 'ORDER_NOT_EDITABLE', /không còn sửa được/],
     ['Đảo', 'Xác nhận đảo', 404, 'NOT_FOUND', /Không tìm thấy dữ liệu/],
     ['Đảo', 'Xác nhận đảo', 422, 'PAYMENT_NOT_REVERSIBLE', /không đảo được/],
+    ['Hủy đơn', 'Xác nhận hủy', 409, 'VOUCHER_IN_USE', /voucher này đã được dùng/],
+    ['Đảo', 'Xác nhận đảo', 409, 'VOUCHER_IN_USE', /voucher này đã được dùng/],
     ['Đảo', 'Xác nhận đảo', 500, 'INTERNAL', /Chưa rõ đã lưu hay chưa/],
   ] as const)(
     '%s (%s) %i %s: message, dialog stays, billing refetched',

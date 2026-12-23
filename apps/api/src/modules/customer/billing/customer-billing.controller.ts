@@ -522,7 +522,10 @@ export class CustomerBillingController {
     404,
     `${NOT_FOUND} Also an order whose branch is outside the caller's inventory coverage, or a linked payment branch outside the caller's payment write scope.`,
   )
-  @ApiProblemResponse(409, `${C.ORDER_NOT_EDITABLE}: the order is already cancelled.`)
+  @ApiProblemResponse(
+    409,
+    `${C.ORDER_NOT_EDITABLE}: the order is already cancelled. ${C.VOUCHER_IN_USE}: balance granted by this voucher order was already spent; nothing changes.`,
+  )
   @ApiProblemResponse(
     422,
     'WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: the sold product or warehouse is archived; unarchive it first, the order stays active.',
@@ -606,7 +609,10 @@ export class CustomerBillingController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'Missing customer.payment or customer.view (PERMISSION_DENIED).')
   @ApiProblemResponse(404, NOT_FOUND)
-  @ApiProblemResponse(409, `${C.ORDER_NOT_EDITABLE}: the linked order is already cancelled.`)
+  @ApiProblemResponse(
+    409,
+    `${C.ORDER_NOT_EDITABLE}: the linked order is already cancelled. ${P.VOUCHER_VOIDED}: the voucher of this order was voided; cancel it and sell a new one. ${P.VOUCHER_EXPIRED}: the voucher is past its last day, so no balance can be granted.`,
+  )
   @ApiProblemResponse(
     422,
     `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${P.CREDIT_INSUFFICIENT}, ${P.CREDIT_EXCEEDS_REMAINING}`,
@@ -640,7 +646,7 @@ export class CustomerBillingController {
   @ApiProblemResponse(404, NOT_FOUND)
   @ApiProblemResponse(
     409,
-    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE}, ${P.PAYMENT_CREDIT_IN_USE}`,
+    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE}, ${P.PAYMENT_CREDIT_IN_USE}, ${P.VOUCHER_IN_USE} (balance granted by the voucher order was already spent)`,
   )
   async reverse(
     @Req() req: Request,

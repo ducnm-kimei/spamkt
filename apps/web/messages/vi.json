@@ -5394,6 +5394,9 @@
         "CREDIT_INSUFFICIENT": "Số dư khách không đủ để trừ.",
         "CREDIT_EXCEEDS_REMAINING": "Số tiền vượt quá phần còn nợ của đơn.",
         "ORDER_VOUCHER_MIXED": "Voucher phải nằm ở đơn riêng, không gộp với dịch vụ, gói hay sản phẩm.",
+        "VOUCHER_IN_USE": "Số dư từ voucher này đã được dùng, không đảo hay hủy được.",
+        "VOUCHER_VOIDED": "Voucher của đơn này đã bị hủy. Hãy hủy đơn và bán đơn mới.",
+        "VOUCHER_EXPIRED": "Voucher đã quá hạn, không cấp số dư được.",
         "unknown": "Chưa rõ đã lưu hay chưa. Kiểm tra danh sách trước khi gửi lại.",
         "generic": "Không lưu được. Thử lại."
       }

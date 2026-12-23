@@ -248,6 +248,59 @@ export function planGrantClose(
   return { kind: 'close', amountVnd: remaining };
 }
 
+/** One voucher line of an order; `grantId` is the grant it already produced. */
+export interface VoucherSettlementLine {
+  itemId: string;
+  grantId: string | null;
+}
+
+/** What just happened to the order; `amountVnd` is the payment or credit just recorded on it. */
+export type VoucherSettlementCause =
+  { kind: 'payment'; amountVnd: number } | { kind: 'reversal' } | { kind: 'cancel' };
+
+export type VoucherSettlementPlan =
+  | { kind: 'noop' }
+  | { kind: 'refuse'; code: 'VOUCHER_IN_USE' | 'VOUCHER_VOIDED' }
+  | { kind: 'grant'; itemIds: string[] }
+  | { kind: 'close'; grantIds: string[] };
+
+/**
+ * S32-05: what a voucher order's grants must become after a payment, reversal or cancel. `state` is
+ * read after that write (a cancelled order is no longer in it). Paid = cash plus cash credit on the
+ * order covers its total; grant balance never pays a voucher. A paid order grants every line that
+ * has no grant yet. A reversal that leaves it unpaid, or a cancel, closes its grants, unless any of
+ * them was spent. A voided voucher is never granted again.
+ */
+export function planVoucherSettlement(
+  state: BalanceState,
+  orderId: string,
+  lines: readonly VoucherSettlementLine[],
+  cause: VoucherSettlementCause,
+): VoucherSettlementPlan {
+  if (lines.length === 0) return { kind: 'noop' };
+  const order = state.orders.find((o) => o.id === orderId);
+  const collected = order ? addVnd(order.cashVnd, order.cashCreditVnd) : 0;
+  const paid = order !== undefined && collected >= order.totalVnd;
+  const grantIds = lines.flatMap((l) => (l.grantId === null ? [] : [l.grantId]));
+  const isClosed = (id: string) => state.grants.some((g) => g.id === id && g.closed);
+
+  if (cause.kind === 'payment') {
+    if (order === undefined) return { kind: 'noop' };
+    const paidBefore = addVnd(collected, -cause.amountVnd) >= order.totalVnd;
+    if (!paidBefore && grantIds.some(isClosed)) return { kind: 'refuse', code: 'VOUCHER_VOIDED' };
+    if (!paid) return { kind: 'noop' };
+    const itemIds = lines.filter((l) => l.grantId === null).map((l) => l.itemId);
+    return itemIds.length === 0 ? { kind: 'noop' } : { kind: 'grant', itemIds };
+  }
+
+  if (cause.kind === 'reversal' && paid) return { kind: 'noop' };
+  if (grantIds.some((id) => grantSpentVnd(state, id) > 0)) {
+    return { kind: 'refuse', code: 'VOUCHER_IN_USE' };
+  }
+  const open = grantIds.filter((id) => !isClosed(id));
+  return open.length === 0 ? { kind: 'noop' } : { kind: 'close', grantIds: open };
+}
+
 export function balanceSummary(state: BalanceState): BalanceSummary {
   const grants = state.grants
     .map((g) => ({ g, open: isGrantOpen(g, state.today) }))

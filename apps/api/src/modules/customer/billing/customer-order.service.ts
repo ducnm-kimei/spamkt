@@ -32,6 +32,7 @@ import {
 import { reversePaymentWithAudit } from './customer-payment.service.js';
 import { decodeBillingCursor, listOrders, readOrder } from './customer-billing-read.repository.js';
 import { orderRequestHash } from './order-request-hash.js';
+import { settleVoucherOrder } from './voucher-settlement.js';
 
 type Actor = { tenantId: string; userId: string };
 const CODES = shared.CUSTOMER_ORDER_ERROR_CODES;
@@ -294,6 +295,15 @@ export class CustomerOrderService {
         },
         ...withContext(context),
       });
+      // S32-05: closes the voucher grants (409 and full rollback when one was spent), before any
+      // refund so it applies with and without reversePayments.
+      await settleVoucherOrder(
+        tx,
+        this.audit,
+        actor.userId,
+        { orderId: id, cause: { kind: 'cancel' } },
+        context,
+      );
       if (result.reversalDocumentId !== null && result.saleDocumentId !== null) {
         await this.audit.record(tx, {
           action: 'inventory.document_posted',

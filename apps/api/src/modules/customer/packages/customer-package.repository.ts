@@ -61,7 +61,7 @@ async function isPastInVietnam(tx: Tx, date: string): Promise<boolean> {
 }
 
 /** S31-03: last valid day of a package sold now: the sale date in Vietnam + `days`. */
-export const saleExpirySql = (days: number, at: SQL = sql`clock_timestamp()`) =>
+export const saleExpirySql = (days: number | SQL, at: SQL = sql`clock_timestamp()`) =>
   sql`((${at} AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${days}::int)`;
 
 async function saleExpiry(tx: Tx, days: number): Promise<string> {

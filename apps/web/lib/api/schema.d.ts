@@ -22718,7 +22718,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_NOT_EDITABLE: the order is already cancelled. */
+      /** @description ORDER_NOT_EDITABLE: the order is already cancelled. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -23676,7 +23676,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_NOT_EDITABLE: the linked order is already cancelled. */
+      /** @description ORDER_NOT_EDITABLE: the linked order is already cancelled. VOUCHER_VOIDED: the voucher of this order was voided; cancel it and sell a new one. VOUCHER_EXPIRED: the voucher is past its last day, so no balance can be granted. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -23778,7 +23778,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE */
+      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent) */
       409: {
         headers: {
           [name: string]: unknown;
