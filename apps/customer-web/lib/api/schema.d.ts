@@ -898,6 +898,17 @@ export interface components {
       /** @description Next `cursor`. */
       nextCursor: string | null;
     };
+    BillingGrantDto: {
+      amountVnd: number;
+      /** @description Last day the grant can be spent (inclusive, Vietnam time); null: never expires. */
+      expiresOn: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Server-computed: not closed and not past expiresOn. */
+      open: boolean;
+      /** @description Still spendable; 0 once the grant is closed or past its last day. */
+      remainingVnd: number;
+    };
     BookingLinkBranchDto: {
       /** Format: uuid */
       id: string;
@@ -2414,6 +2425,14 @@ export interface components {
       /** @description <tenant origin><fixed page>#<token>: shown once, never retrievable again. The token is in the fragment, so no server or log sees it in a URL. */
       link: string;
     };
+    CreditAllocationDto: {
+      amountVnd: number;
+      /**
+       * Format: uuid
+       * @description The grant this slice was taken from; null: cash credit.
+       */
+      grantId: string | null;
+    };
     CustomerAppointmentsPageDto: {
       items: components['schemas']['AppointmentDto'][];
       nextCursor: string | null;
@@ -2482,12 +2501,20 @@ export interface components {
       totalDebtVnd: number;
     };
     CustomerDebtSummaryDto: {
+      /** @description Cash collected but not yet allocated to active orders. */
+      cashCreditVnd: number;
       collectedVnd: number;
-      /** @description Cash collected but not yet allocated to active orders (can be applied as credit). */
+      /** @description The whole spendable balance: cashCreditVnd + grantCreditVnd (can be applied as credit). */
       creditAvailableVnd: number;
       creditVnd: number;
-      /** @description Ordered minus collected; negative: prepaid. */
+      /** @description Ordered minus collected minus grantAppliedVnd; negative: prepaid. */
       debtVnd: number;
+      /** @description Grant balance spent on active orders; lowers debt, is not revenue. */
+      grantAppliedVnd: number;
+      /** @description Open grants minus what active orders spent from them; not collected cash. */
+      grantCreditVnd: number;
+      /** @description Every grant: open ones first in spend order (earliest expiry, oldest, id). */
+      grants: components['schemas']['BillingGrantDto'][];
       orderedVnd: number;
     };
     CustomerDetailDto: {
@@ -4177,6 +4204,32 @@ export interface components {
        * @description Absent or null: a general payment not linked to an order. Required when method is credit.
        */
       orderId?: string | null;
+    };
+    RecordedCustomerPaymentDto: {
+      actorName: string | null;
+      /** Format: uuid */
+      actorUserId: string;
+      /** @description Only for method credit: how the amount was spent (grants first, then cash), matching the ledger rows. amountVnd is the whole amount; id is the first row. */
+      allocations?: components['schemas']['CreditAllocationDto'][];
+      amountVnd: number;
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind: 'payment' | 'reversal' | 'credit';
+      /** @enum {string} */
+      method: 'cash' | 'transfer' | 'card' | 'credit';
+      /** Format: uuid */
+      orderId: string | null;
+      /** @description Raw reason stored; phones masked in the answer. */
+      reason: string | null;
+      reversed: boolean;
+      /** Format: uuid */
+      reversesPaymentId: string | null;
     };
     RejectAppointmentDto: {
       note?: string;
@@ -6614,7 +6667,9 @@ export interface operations {
         };
         content: {
           'application/json': {
+            cashCreditVnd: number;
             creditAvailableVnd: number;
+            grantCreditVnd: number;
             items: {
               branchName: string;
               /** Format: date-time */
@@ -7362,7 +7417,9 @@ export interface operations {
         };
         content: {
           'application/json': {
+            cashCreditVnd: number;
             creditAvailableVnd: number;
+            grantCreditVnd: number;
             items: {
               /** Format: date-time */
               at: string;

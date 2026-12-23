@@ -681,6 +681,10 @@ describe('billing read lists and balance', () => {
       debtVnd: 70_000,
       creditVnd: 0,
       creditAvailableVnd: 30_000,
+      cashCreditVnd: 30_000,
+      grantCreditVnd: 0,
+      grantAppliedVnd: 0,
+      grants: [],
     });
   });
 
@@ -706,7 +710,14 @@ describe('billing read lists and balance', () => {
     );
     expect(expected.debtVnd).toBe(70_000);
     const balance = await withTenant(w.tenantId, (tx) => customerBalance(tx, access, w.kB));
-    expect(balance).toEqual({ ...expected, creditAvailableVnd: 30_000 });
+    expect(balance).toEqual({
+      ...expected,
+      creditAvailableVnd: 30_000,
+      cashCreditVnd: 30_000,
+      grantCreditVnd: 0,
+      grantAppliedVnd: 0,
+      grants: [],
+    });
   });
 
   it('totals product lines as price times quantity and exposes product fields (S25-02b)', async () => {
@@ -747,6 +758,10 @@ describe('billing read lists and balance', () => {
       debtVnd: 350_000,
       creditVnd: 0,
       creditAvailableVnd: 100_000,
+      cashCreditVnd: 100_000,
+      grantCreditVnd: 0,
+      grantAppliedVnd: 0,
+      grants: [],
     });
   });
 
@@ -786,6 +801,10 @@ describe('billing read lists and balance', () => {
       debtVnd: 550_000,
       creditVnd: 0,
       creditAvailableVnd: 200_000,
+      cashCreditVnd: 200_000,
+      grantCreditVnd: 0,
+      grantAppliedVnd: 0,
+      grants: [],
     });
   });
 
@@ -801,7 +820,14 @@ describe('billing read lists and balance', () => {
     expect(expected.debtVnd).toBe(-150_000);
     expect(expected.creditVnd).toBe(150_000);
     const balance = await withTenant(w.tenantId, (tx) => customerBalance(tx, access, w.kB));
-    expect(balance).toEqual({ ...expected, creditAvailableVnd: 150_000 });
+    expect(balance).toEqual({
+      ...expected,
+      creditAvailableVnd: 150_000,
+      cashCreditVnd: 150_000,
+      grantCreditVnd: 0,
+      grantAppliedVnd: 0,
+      grants: [],
+    });
   });
 
   it('lists and sums a merged profile under both ids and shows only the kept id in debtors', async () => {
@@ -844,6 +870,10 @@ describe('billing read lists and balance', () => {
         debtVnd: 170_000,
         creditVnd: 0,
         creditAvailableVnd: 30_000,
+        cashCreditVnd: 30_000,
+        grantCreditVnd: 0,
+        grantAppliedVnd: 0,
+        grants: [],
       });
     }
     const debtors = await withTenant(w.tenantId, (tx) => debtorsPage(tx, access, { limit: 10 }));
@@ -1434,6 +1464,10 @@ describe('balance and payments over grants (S32-02c)', () => {
       debtVnd: 0,
       creditVnd: 0,
       creditAvailableVnd: 0,
+      cashCreditVnd: 0,
+      grantCreditVnd: 0,
+      grantAppliedVnd: 5_000_000,
+      grants: [{ id: grantId, amountVnd: 5_000_000, remainingVnd: 0, expiresOn: null, open: true }],
     });
     const cancelled = await bal.inTenant(bw, (tx) =>
       cancelOrder(tx, bw.access, { customerId: bw.kept, orderId, reason: 'Khach doi y' }),

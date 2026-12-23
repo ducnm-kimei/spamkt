@@ -185,19 +185,89 @@ export class CustomerPaymentListDto implements shared.CustomerPaymentList {
   nextCursor!: string | null;
 }
 
+export class BillingGrantDto implements shared.BillingGrant {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty({ type: 'integer', minimum: 1 }) amountVnd!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    description: 'Still spendable; 0 once the grant is closed or past its last day.',
+  })
+  remainingVnd!: number;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+    description: 'Last day the grant can be spent (inclusive, Vietnam time); null: never expires.',
+  })
+  expiresOn!: string | null;
+  @ApiProperty({ description: 'Server-computed: not closed and not past expiresOn.' })
+  open!: boolean;
+}
+
 export class CustomerDebtSummaryDto implements shared.BillingSummary {
   @ApiProperty({ type: 'integer', minimum: 0 }) orderedVnd!: number;
   @ApiProperty({ type: 'integer' }) collectedVnd!: number;
-  @ApiProperty({ type: 'integer', description: 'Ordered minus collected; negative: prepaid.' })
+  @ApiProperty({
+    type: 'integer',
+    description: 'Ordered minus collected minus grantAppliedVnd; negative: prepaid.',
+  })
   debtVnd!: number;
   @ApiProperty({ type: 'integer', minimum: 0 }) creditVnd!: number;
   @ApiProperty({
     type: 'integer',
     minimum: 0,
     description:
-      'Cash collected but not yet allocated to active orders (can be applied as credit).',
+      'The whole spendable balance: cashCreditVnd + grantCreditVnd (can be applied as credit).',
   })
   creditAvailableVnd!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    description: 'Cash collected but not yet allocated to active orders.',
+  })
+  cashCreditVnd!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    description: 'Open grants minus what active orders spent from them; not collected cash.',
+  })
+  grantCreditVnd!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    description: 'Grant balance spent on active orders; lowers debt, is not revenue.',
+  })
+  grantAppliedVnd!: number;
+  @ApiProperty({
+    type: [BillingGrantDto],
+    description: 'Every grant: open ones first in spend order (earliest expiry, oldest, id).',
+  })
+  grants!: BillingGrantDto[];
+}
+
+export class CreditAllocationDto implements shared.CreditAllocation {
+  @ApiProperty({
+    ...UUID,
+    type: String,
+    nullable: true,
+    description: 'The grant this slice was taken from; null: cash credit.',
+  })
+  grantId!: string | null;
+  @ApiProperty({ type: 'integer', minimum: 1 }) amountVnd!: number;
+}
+
+export class RecordedCustomerPaymentDto
+  extends CustomerPaymentDto
+  implements shared.RecordedCustomerPayment
+{
+  @ApiPropertyOptional({
+    type: [CreditAllocationDto],
+    minItems: 1,
+    description:
+      'Only for method credit: how the amount was spent (grants first, then cash), matching the ledger rows. amountVnd is the whole amount; id is the first row.',
+  })
+  allocations?: CreditAllocationDto[];
 }
 
 export class RecordCustomerPaymentBodyDto {
@@ -283,6 +353,9 @@ export const CUSTOMER_BILLING_MODELS = {
   CreateCustomerOrderBodyDto,
   CancelCustomerOrderBodyDto,
   CustomerPaymentDto,
+  RecordedCustomerPaymentDto,
+  CreditAllocationDto,
+  BillingGrantDto,
   CustomerPaymentListDto,
   CustomerDebtSummaryDto,
   RecordCustomerPaymentBodyDto,
@@ -502,7 +575,7 @@ export class CustomerBillingController {
   @ApiOperation({
     operationId: 'getCustomerBilling',
     description:
-      'Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND, plus creditAvailableVnd (unallocated cash over active orders); a merged id is followed one step.',
+      'Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND, plus creditAvailableVnd (the whole balance: unallocated cash and open grants), its two sources cashCreditVnd and grantCreditVnd, grantAppliedVnd (grant balance spent on active orders) and every grant; a merged id is followed one step.',
   })
   @ApiParam(ID_PARAM)
   @ApiOkResponse({ type: CustomerDebtSummaryDto })
@@ -521,11 +594,11 @@ export class CustomerBillingController {
   @ApiOperation({
     operationId: 'recordCustomerPayment',
     description:
-      'Records a cash payment for the customer (order-linked or general), or with method credit applies existing unallocated credit to one active order without collecting cash or counting revenue; not idempotent.',
+      'Records a cash payment for the customer (order-linked or general), or with method credit applies the balance to one active order (open grants first, then cash credit) without collecting cash or counting revenue, and answers with allocations; not idempotent.',
   })
   @ApiParam(ID_PARAM)
   @ApiBody({ type: RecordCustomerPaymentBodyDto })
-  @ApiCreatedResponse({ type: CustomerPaymentDto })
+  @ApiCreatedResponse({ type: RecordedCustomerPaymentDto })
   @ApiProblemResponse(
     400,
     `${BAD} Also an amount outside 1..${shared.MAX_PAYMENT_VND}, an unknown method, a credit without orderId or an unknown field.`,
@@ -538,7 +611,10 @@ export class CustomerBillingController {
     422,
     `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${P.CREDIT_INSUFFICIENT}, ${P.CREDIT_EXCEEDS_REMAINING}`,
   )
-  async record(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerPayment> {
+  async record(
+    @Req() req: Request,
+    @Param('id') id: string,
+  ): Promise<shared.RecordedCustomerPayment> {
     scopeAccessOf(req, 'customer.payment');
     return guarded(
       this.payments.record(actorOf(req), id, req.body as unknown, auditContextOf(req)),

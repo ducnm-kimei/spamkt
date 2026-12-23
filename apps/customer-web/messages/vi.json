@@ -429,6 +429,7 @@
     "offersEmpty": "Chưa có ưu đãi.",
     "ordersTotal": "Tổng chi tiêu",
     "ordersBalance": "Số dư",
+    "ordersBalanceSplit": "Tiền trả dư {cash} · Số dư được cấp {grant}",
     "ordersSummary": "Tổng chi tiêu và số dư",
     "ordersFilter": "Lọc đơn hàng",
     "ordersPackages": "Liệu trình",

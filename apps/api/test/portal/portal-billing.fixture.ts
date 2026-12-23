@@ -315,6 +315,28 @@ export async function seedPayment(
   });
 }
 
+/**
+ * A grant of tenant A written straight into the ledger (S32-03; nothing in the product creates one
+ * before S32-05). Returns the grant id. The reason is a marker the portal must never show.
+ */
+export async function seedGrant(
+  w: BillingWorld,
+  customerId: string,
+  amountVnd: number,
+  expiresOn: string | null = null,
+): Promise<string> {
+  const id = uuid();
+  await withTenant(w.ta, (tx) =>
+    tx.execute(sql`INSERT INTO customer_payments
+      (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, grant_source, expires_on,
+        reason, actor_user_id)
+      VALUES (${id}::uuid, ${w.ta}::uuid, ${customerId}::uuid, ${w.branchA}::uuid,
+        ${amountVnd}::bigint, 'grant', 'grant', 'adjustment', ${expiresOn}::date,
+        'Secret grant reason', ${w.userA}::uuid)`),
+  );
+  return id;
+}
+
 /** Applies existing customer credit to an order of tenant A. Returns the credit ledger id. */
 export async function seedCreditPayment(
   w: BillingWorld,

@@ -7,6 +7,7 @@ import { BillingTab } from '../components/billing/billing-tab';
 import {
   json,
   mockApi,
+  managerMe,
   ownerMe,
   problem,
   renderScreen,
@@ -68,6 +69,7 @@ const payment = (n: number, over: Record<string, unknown> = {}) => ({
   reversed: false,
   ...over,
 });
+const ALL_SCOPE = { all: true, branchIds: [], assigned: false, own: false };
 const page = (items: unknown[], nextCursor: string | null = null) => json({ items, nextCursor });
 
 interface BillingFixture {
@@ -76,8 +78,13 @@ interface BillingFixture {
   debtVnd?: number;
   creditVnd?: number;
   creditAvailableVnd?: number;
+  cashCreditVnd?: number;
+  grantCreditVnd?: number;
+  grantAppliedVnd?: number;
+  grants?: unknown[];
 }
 interface Options {
+  me?: unknown;
   billing?: BillingFixture;
   summary?: () => Response;
   orders?: (c: Call) => Response;
@@ -85,7 +92,7 @@ interface Options {
 }
 function setup(options: Options = {}) {
   const calls = mockApi((c) => {
-    if (c.path === '/me') return json(ownerMe);
+    if (c.path === '/me') return json(options.me ?? ownerMe);
     if (c.path === `/customers/${ID}/billing`)
       return (
         options.summary?.() ??
@@ -118,7 +125,7 @@ describe('billing tab', () => {
         creditAvailableVnd: 50_000,
       },
     });
-    expect(await screen.findByText('Số dư khách có thể dùng: 50.000đ')).toBeTruthy();
+    expect(await screen.findByText('Số dư khách: 50.000đ')).toBeTruthy();
     expect(within(screen.getByLabelText('Tổng cộng của khách')).getByText('Còn nợ')).toBeTruthy();
     expect(text()).not.toContain('-50.000');
   });
@@ -186,7 +193,7 @@ describe('billing tab', () => {
     expect(totals.queryByText('12.950.000đ')).toBeNull();
     expect(totals.getByText('7.950.000đ')).toBeTruthy();
     expect(totals.getByText('5.000.000đ')).toBeTruthy();
-    expect(screen.getByText('Số dư khách có thể dùng: 5.550.000đ')).toBeTruthy();
+    expect(screen.getByText('Số dư khách: 5.550.000đ')).toBeTruthy();
     expect(screen.getByText('Khách dư sau khi trừ hết công nợ: 550.000đ')).toBeTruthy();
     const [card] = await orderCards();
     expect(within(card!).getByText('Đã thanh toán 4.000.000đ')).toBeTruthy();
@@ -206,7 +213,7 @@ describe('billing tab', () => {
     const totals = within(await screen.findByLabelText('Tổng cộng của khách'));
     expect(totals.getByText('200.000đ')).toBeTruthy();
     expect(totals.getByText('300.000đ')).toBeTruthy();
-    expect(screen.getByText('Số dư khách có thể dùng: 100.000đ')).toBeTruthy();
+    expect(screen.getByText('Số dư khách: 100.000đ')).toBeTruthy();
     expect(screen.getByText('Sau khi dùng hết số dư, còn phải thu: 200.000đ')).toBeTruthy();
   });
 
@@ -310,5 +317,101 @@ describe('billing tab', () => {
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
     expect(text()).not.toMatch(/\dđ/);
+  });
+
+  describe('balance card', () => {
+    const OPEN_GRANT = {
+      id: uid(81),
+      amountVnd: 10_000_000,
+      remainingVnd: 7_000_000,
+      expiresOn: '2026-12-31',
+      open: true,
+    };
+    const CLOSED_GRANT = {
+      id: uid(82),
+      amountVnd: 500_000,
+      remainingVnd: 0,
+      expiresOn: null,
+      open: false,
+    };
+    const withGrants = {
+      orderedVnd: 10_000_000,
+      collectedVnd: 7_000_000,
+      debtVnd: 0,
+      creditVnd: 0,
+      creditAvailableVnd: 7_000_000,
+      cashCreditVnd: 0,
+      grantCreditVnd: 7_000_000,
+      grantAppliedVnd: 3_000_000,
+      grants: [OPEN_GRANT, CLOSED_GRANT],
+    };
+
+    it('shows the total, then both sources and every grant when expanded', async () => {
+      setup({ billing: withGrants });
+      expect(await screen.findByText('Số dư khách: 7.000.000đ')).toBeTruthy();
+      const toggle = screen.getByRole('button', { name: 'Chi tiết số dư' });
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      await userEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      const region = within(document.getElementById(toggle.getAttribute('aria-controls')!)!);
+      expect(region.getByText('Tiền khách trả dư')).toBeTruthy();
+      expect(region.getByText('Số dư cấp')).toBeTruthy();
+      expect(region.getAllByText('Khoản cấp')).toHaveLength(2);
+      expect(region.getByText('Còn 7.000.000đ / 10.000.000đ')).toBeTruthy();
+      expect(region.getByText('Hạn 31/12/2026')).toBeTruthy();
+      expect(region.getByText('Còn 0đ / 500.000đ')).toBeTruthy();
+      expect(region.getByText('Không hạn')).toBeTruthy();
+      expect(region.getByText('Đã đóng hoặc hết hạn')).toBeTruthy();
+      expect(region.queryByText('Đã dùng hết')).toBeNull();
+      expect(text()).not.toMatch(/lý do|reason/i);
+    });
+
+    it('labels an open grant with nothing left as used up', async () => {
+      setup({
+        billing: {
+          ...withGrants,
+          grants: [{ ...OPEN_GRANT, remainingVnd: 0 }],
+        },
+      });
+      await userEvent.click(await screen.findByRole('button', { name: 'Chi tiết số dư' }));
+      expect(screen.getByText('Đã dùng hết')).toBeTruthy();
+    });
+
+    it('grants only: no "still owed after using the balance" line', async () => {
+      setup({
+        billing: {
+          orderedVnd: 500_000,
+          collectedVnd: 0,
+          debtVnd: 200_000,
+          creditVnd: 0,
+          creditAvailableVnd: 300_000,
+          cashCreditVnd: 0,
+          grantCreditVnd: 300_000,
+          grantAppliedVnd: 0,
+          grants: [OPEN_GRANT],
+        },
+        orders: () => page([order()]),
+      });
+      expect(await screen.findByText('Số dư khách: 300.000đ')).toBeTruthy();
+      expect(text()).not.toContain('còn phải thu');
+      expect(text()).not.toContain('Khách dư sau khi trừ hết công nợ');
+    });
+
+    it('is absent without any balance or grant', async () => {
+      setup();
+      await screen.findByText('Chưa có đơn nào');
+      expect(screen.queryByRole('button', { name: 'Chi tiết số dư' })).toBeNull();
+      expect(text()).not.toContain('Số dư khách');
+    });
+
+    it('is shown without customer.payment, but with no pay button', async () => {
+      setup({
+        me: { ...managerMe, permissions: { 'customer.view': ALL_SCOPE } },
+        billing: withGrants,
+        orders: () => page([order()]),
+      });
+      expect(await screen.findByText('Số dư khách: 7.000.000đ')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Thu tiền' })).toBeNull();
+    });
   });
 });

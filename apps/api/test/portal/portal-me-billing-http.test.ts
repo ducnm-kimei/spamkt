@@ -24,6 +24,7 @@ import {
   seedAppointment,
   seedAutoUsage,
   seedCreditPayment,
+  seedGrant,
   seedMixedOrder,
   seedOrders,
   seedPackageOrder,
@@ -140,6 +141,8 @@ describe('GET /portal/me/orders', () => {
       nextCursor: null,
       totalSpentVnd: 0,
       creditAvailableVnd: 0,
+      cashCreditVnd: 0,
+      grantCreditVnd: 0,
     });
   });
 
@@ -372,6 +375,48 @@ describe('GET /portal/me/orders', () => {
     );
     expect(history.totalSpentVnd).toBe(300_000);
     expect(history.creditAvailableVnd).toBe(200_000);
+    expect([list.cashCreditVnd, list.grantCreditVnd]).toEqual([200_000, 0]);
+    expect([history.cashCreditVnd, history.grantCreditVnd]).toEqual([200_000, 0]);
+  });
+
+  it('splits the balance into cash and grant credit, totals only, and keeps it to the own customer (S32-03)', async () => {
+    const crypto = app.get(CryptoService, { strict: false });
+    const owner = await seedAccount(crypto, w.ta, { phone: '0901234541', password: PASSWORD });
+    const other = await seedAccount(crypto, w.ta, { phone: '0901234542', password: PASSWORD });
+    const { token } = await seedSession(w.ta, owner.accountId);
+    const { token: otherToken } = await seedSession(w.ta, other.accountId);
+    await seedPayment(w, owner.customerId, 60_000);
+    const grantId = await seedGrant(w, owner.customerId, 40_000);
+
+    const ordersReply = await get('a', '/portal/me/orders', token);
+    const historyReply = await get('a', '/portal/me/treatment-history', token);
+    for (const reply of [ordersReply, historyReply]) {
+      expect(reply.status, reply.text).toBe(200);
+      const parsed = body(reply);
+      expect([parsed.creditAvailableVnd, parsed.cashCreditVnd, parsed.grantCreditVnd]).toEqual([
+        100_000, 60_000, 40_000,
+      ]);
+      expect(parsed).not.toHaveProperty('grants');
+      for (const leaked of [grantId, 'Secret grant reason', 'grant_id', 'expiresOn'])
+        expect(reply.text, leaked).not.toContain(leaked);
+    }
+    expect(portalOrderListSchema.parse(body(ordersReply)).grantCreditVnd).toBe(40_000);
+
+    // a customer of the same tenant sees nothing of it
+    for (const path of ['/portal/me/orders', '/portal/me/treatment-history']) {
+      const reply = await get('a', path, otherToken);
+      expect(reply.status, reply.text).toBe(200);
+      const parsed = body(reply);
+      expect([parsed.creditAvailableVnd, parsed.cashCreditVnd, parsed.grantCreditVnd]).toEqual([
+        0, 0, 0,
+      ]);
+      expect(reply.text).not.toContain(grantId);
+    }
+    // the customer id still comes from the session only
+    for (const path of ['/portal/me/orders', '/portal/me/treatment-history'])
+      expect((await get('a', `${path}?customerId=${owner.customerId}`, otherToken)).status).toBe(
+        400,
+      );
   });
 
   it.each(['?cursor=abc', '?limit=0', '?limit=51', '?tab=payments', `?customerId=${uuid()}`])(

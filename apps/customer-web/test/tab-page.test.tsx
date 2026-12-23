@@ -151,9 +151,23 @@ const stubPhase2 = (phase2: boolean) =>
       let body: unknown = homeWith(phase2);
       if (path.endsWith('/portal/me')) body = meOk;
       else if (path.endsWith('/portal/me/treatment-history')) {
-        body = { items: [], nextCursor: null, totalSpentVnd: 0, creditAvailableVnd: 0 };
+        body = {
+          items: [],
+          nextCursor: null,
+          totalSpentVnd: 0,
+          creditAvailableVnd: 0,
+          cashCreditVnd: 0,
+          grantCreditVnd: 0,
+        };
       } else if (path.endsWith('/portal/me/orders')) {
-        body = { items: [], nextCursor: null, totalSpentVnd: 0, creditAvailableVnd: 0 };
+        body = {
+          items: [],
+          nextCursor: null,
+          totalSpentVnd: 0,
+          creditAvailableVnd: 0,
+          cashCreditVnd: 0,
+          grantCreditVnd: 0,
+        };
       } else if (path.endsWith('/portal/me/payments')) body = { items: [], nextCursor: null };
       return new Response(JSON.stringify(body), {
         status: 200,

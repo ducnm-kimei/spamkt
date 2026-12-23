@@ -261,3 +261,35 @@ export function balanceSummary(state: BalanceState): BalanceSummary {
     grants,
   };
 }
+
+export interface BillingBalanceView {
+  cashCreditVnd: number;
+  grantCreditVnd: number;
+  grantAppliedVnd: number;
+  grants: BalanceSummary['grants'];
+}
+
+export interface PortalBalanceView {
+  creditAvailableVnd: number;
+  cashCreditVnd: number;
+  grantCreditVnd: number;
+}
+
+/** Staff billing view: the two sources, what grants paid, and every grant (open first, V3 order). */
+export function billingBalanceView(s: BalanceSummary): BillingBalanceView {
+  return {
+    cashCreditVnd: s.cashCreditVnd,
+    grantCreditVnd: s.grantCreditVnd,
+    grantAppliedVnd: s.grantAppliedVnd,
+    grants: s.grants,
+  };
+}
+
+/** Customer portal view: totals only, never the grant list. */
+export function portalBalanceView(s: BalanceSummary): PortalBalanceView {
+  return {
+    creditAvailableVnd: s.availableVnd,
+    cashCreditVnd: s.cashCreditVnd,
+    grantCreditVnd: s.grantCreditVnd,
+  };
+}

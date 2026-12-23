@@ -2,14 +2,16 @@
 // authenticated portal session, never one taken from the client. Runs in the caller's withTenant;
 // every table is tenant-pinned. Selects no staff id or name and no cancel reason.
 import {
-  balanceAvailableVnd,
+  balanceSummary,
   maskPhonesInText,
   netCollectedVnd,
   orderPaidVnd,
+  type PortalBalanceView,
   type PortalOrder,
   type PortalOrderTab,
   type PortalPayment,
   type PortalTreatmentHistoryEntry,
+  portalBalanceView,
   vndFromText,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
@@ -198,9 +200,12 @@ export async function ownTotalSpentVnd(tx: Tx, customerId: string): Promise<numb
   return vndFromText(rows[0]!.total);
 }
 
-/** The customer's usable balance: unallocated cash plus open grants (S32-02c). */
-export async function ownCreditAvailableVnd(tx: Tx, customerId: string): Promise<number> {
-  return balanceAvailableVnd(await readBalanceState(tx, customerId));
+/**
+ * The customer's usable balance (S32-03): the total (unallocated cash plus open grants) and its two
+ * sources. Totals only, never the grant list.
+ */
+export async function ownBalanceView(tx: Tx, customerId: string): Promise<PortalBalanceView> {
+  return portalBalanceView(balanceSummary(await readBalanceState(tx, customerId)));
 }
 
 /**

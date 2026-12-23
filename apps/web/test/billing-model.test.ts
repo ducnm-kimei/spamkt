@@ -4,13 +4,16 @@ import {
   billingDate,
   billingTotals,
   canReverse,
+  grantDay,
   orderMoney,
   orderNo,
   orderPaymentState,
   payableOrders,
+  previewCreditSpend,
   refundableOrderVnd,
   splitPayments,
   unpaidOrderCount,
+  type BillingGrant,
   type CustomerOrder,
   type CustomerPayment,
 } from '../lib/billing/model';
@@ -105,6 +108,8 @@ describe('billing model', () => {
       paidVnd: 7_950_000,
       remainingVnd: 5_000_000,
       availableCreditVnd: 5_550_000,
+      cashCreditVnd: 5_550_000,
+      grantCreditVnd: 0,
       netDebtVnd: 0,
       netCreditVnd: 550_000,
     });
@@ -124,6 +129,8 @@ describe('billing model', () => {
       paidVnd: 200_000,
       remainingVnd: 300_000,
       availableCreditVnd: 100_000,
+      cashCreditVnd: 100_000,
+      grantCreditVnd: 0,
       netDebtVnd: 200_000,
       netCreditVnd: 0,
     });
@@ -215,5 +222,135 @@ describe('billing model', () => {
     const other: CustomerOrder = { ...order, id: 'o2' };
     const over = payment({ amountVnd: 400_000 });
     expect(unpaidOrderCount([order, other], [over], loaded)).toBeNull();
+  });
+});
+
+const grant = (over: Partial<BillingGrant>): BillingGrant => ({
+  id: 'g1',
+  amountVnd: 400_000,
+  remainingVnd: 400_000,
+  expiresOn: null,
+  open: true,
+  ...over,
+});
+
+describe('billing totals with grants', () => {
+  it('counts a grant spent on an order as paid (voucher fully covers the order)', () => {
+    expect(
+      billingTotals({
+        orderedVnd: 10_000_000,
+        collectedVnd: 7_000_000,
+        debtVnd: 0,
+        creditVnd: 0,
+        creditAvailableVnd: 7_000_000,
+        cashCreditVnd: 0,
+        grantCreditVnd: 7_000_000,
+        grantAppliedVnd: 3_000_000,
+      }),
+    ).toMatchObject({
+      paidVnd: 10_000_000,
+      remainingVnd: 0,
+      availableCreditVnd: 7_000_000,
+      cashCreditVnd: 0,
+      grantCreditVnd: 7_000_000,
+    });
+  });
+
+  it('adds the applied grant to the allocated cash and caps the total by the ordered amount', () => {
+    expect(
+      billingTotals({
+        orderedVnd: 12_950_000,
+        collectedVnd: 13_500_000,
+        debtVnd: 0,
+        creditVnd: 0,
+        creditAvailableVnd: 7_550_000,
+        cashCreditVnd: 5_550_000,
+        grantCreditVnd: 2_000_000,
+        grantAppliedVnd: 1_000_000,
+      }),
+    ).toMatchObject({ paidVnd: 8_950_000, remainingVnd: 4_000_000 });
+    expect(
+      billingTotals({
+        orderedVnd: 1_000_000,
+        collectedVnd: 13_500_000,
+        debtVnd: 0,
+        creditVnd: 0,
+        creditAvailableVnd: 5_550_000,
+        cashCreditVnd: 5_550_000,
+        grantCreditVnd: 0,
+        grantAppliedVnd: 1_000_000,
+      }),
+    ).toMatchObject({ paidVnd: 1_000_000, remainingVnd: 0 });
+  });
+
+  it('falls back to the legacy total as cash credit when the new fields are absent', () => {
+    expect(
+      billingTotals({
+        orderedVnd: 500_000,
+        collectedVnd: 300_000,
+        debtVnd: 200_000,
+        creditVnd: 0,
+        creditAvailableVnd: 100_000,
+      }),
+    ).toMatchObject({ paidVnd: 200_000, cashCreditVnd: 100_000, grantCreditVnd: 0 });
+  });
+});
+
+describe('previewCreditSpend', () => {
+  const A = grant({ id: 'A', amountVnd: 400_000, remainingVnd: 400_000, expiresOn: '2026-12-31' });
+  const B = grant({ id: 'B', amountVnd: 300_000, remainingVnd: 300_000 });
+
+  it('spends grants in the given order, then cash credit', () => {
+    expect(previewCreditSpend([A, B], 500_000, 1_000_000)).toEqual({
+      lines: [
+        { grantId: 'A', amountVnd: 400_000 },
+        { grantId: 'B', amountVnd: 300_000 },
+        { grantId: null, amountVnd: 300_000 },
+      ],
+      shortfallVnd: 0,
+    });
+  });
+
+  it('never reorders: a later grant is not taken before an earlier one', () => {
+    expect(previewCreditSpend([B, A], 0, 500_000).lines).toEqual([
+      { grantId: 'B', amountVnd: 300_000 },
+      { grantId: 'A', amountVnd: 200_000 },
+    ]);
+  });
+
+  it('skips closed grants and grants with nothing left', () => {
+    const closed = grant({ id: 'C', open: false, remainingVnd: 900_000 });
+    const spent = grant({ id: 'D', remainingVnd: 0 });
+    expect(previewCreditSpend([closed, spent, B], 100_000, 350_000)).toEqual({
+      lines: [
+        { grantId: 'B', amountVnd: 300_000 },
+        { grantId: null, amountVnd: 50_000 },
+      ],
+      shortfallVnd: 0,
+    });
+  });
+
+  it('reports a shortfall when the amount is above every source', () => {
+    expect(previewCreditSpend([A], 100_000, 1_000_000)).toEqual({
+      lines: [
+        { grantId: 'A', amountVnd: 400_000 },
+        { grantId: null, amountVnd: 100_000 },
+      ],
+      shortfallVnd: 500_000,
+    });
+  });
+
+  it('uses cash only when there are no grants', () => {
+    expect(previewCreditSpend([], 500_000, 200_000)).toEqual({
+      lines: [{ grantId: null, amountVnd: 200_000 }],
+      shortfallVnd: 0,
+    });
+  });
+});
+
+describe('grantDay', () => {
+  it('formats the YYYY-MM-DD string without a timezone shift', () => {
+    expect(grantDay('2026-12-31')).toBe('31/12/2026');
+    expect(grantDay('2027-01-01')).toBe('01/01/2027');
   });
 });

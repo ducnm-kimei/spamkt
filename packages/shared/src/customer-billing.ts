@@ -283,9 +283,33 @@ export const debtSummarySchema = z.strictObject({
   debtVnd: z.int(),
   creditVnd: z.int().min(0),
 });
-/** Billing summary adds the cash pool not yet allocated to active orders (credit can be applied). */
+/** S32-03: one grant of the balance. No reason, actor, order line or source label: clients use `open`. */
+export const billingGrantSchema = z.strictObject({
+  id: z.uuid(),
+  amountVnd: z.int().min(1),
+  remainingVnd: z.int().min(0),
+  expiresOn: localDateSchema.nullable(),
+  open: z.boolean(),
+});
+/**
+ * Billing summary: `creditAvailableVnd` is the whole balance (cash credit + open grants). The split,
+ * what grants already paid on active orders and every grant (open first, V3 spend order) follow.
+ */
 export const billingSummarySchema = debtSummarySchema.extend({
   creditAvailableVnd: z.int().min(0),
+  cashCreditVnd: z.int().min(0),
+  grantCreditVnd: z.int().min(0),
+  grantAppliedVnd: z.int().min(0),
+  grants: z.array(billingGrantSchema),
+});
+/** One slice of a credit spend: `grantId` null is cash credit. */
+export const creditAllocationSchema = z.strictObject({
+  grantId: z.uuid().nullable(),
+  amountVnd: z.int().min(1),
+});
+/** Reply of POST payments: the first ledger row, plus the allocations when `method` is `credit`. */
+export const recordedCustomerPaymentSchema = customerPaymentSchema.extend({
+  allocations: z.array(creditAllocationSchema).min(1).optional(),
 });
 export type CustomerOrderItem = z.infer<typeof customerOrderItemSchema>;
 export type CustomerOrder = z.infer<typeof customerOrderSchema>;
@@ -293,6 +317,9 @@ export type CustomerOrderList = z.infer<typeof customerOrderListSchema>;
 export type BranchOrder = z.infer<typeof branchOrderSchema>;
 export type BranchOrderList = z.infer<typeof branchOrderListSchema>;
 export type CustomerPayment = z.infer<typeof customerPaymentSchema>;
+export type BillingGrant = z.infer<typeof billingGrantSchema>;
+export type CreditAllocation = z.infer<typeof creditAllocationSchema>;
+export type RecordedCustomerPayment = z.infer<typeof recordedCustomerPaymentSchema>;
 export type CustomerPaymentList = z.infer<typeof customerPaymentListSchema>;
 
 export interface DebtSummary {
@@ -303,8 +330,16 @@ export interface DebtSummary {
 }
 
 export interface BillingSummary extends DebtSummary {
-  /** Cash collected but not yet allocated to an active order (general payments, overpayments). */
+  /** The whole balance: cash credit plus the open grants. */
   creditAvailableVnd: number;
+  /** Cash collected and not yet allocated to an active order (general payments, overpayments). */
+  cashCreditVnd: number;
+  /** Open grants minus what active orders spent from them. */
+  grantCreditVnd: number;
+  /** Σ grant spend on active orders: lowers debt, is not collected cash. */
+  grantAppliedVnd: number;
+  /** Every grant, open first in V3 spend order. */
+  grants: BillingGrant[];
 }
 
 export interface LedgerEntry {

@@ -845,6 +845,13 @@ textarea.khach-field {
   grid-template-columns: repeat(2, 1fr);
 }
 
+.khach-summary-note {
+  margin: 8px 0 0;
+  color: var(--color-ink-muted);
+  font-size: 0.8125rem;
+  text-align: center;
+}
+
 .khach-money {
   font-variant-numeric: tabular-nums;
   font-weight: 600;

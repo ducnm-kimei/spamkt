@@ -3,6 +3,8 @@ import {
   allocatedCashVnd,
   balanceAvailableVnd,
   balanceSummary,
+  billingBalanceView,
+  portalBalanceView,
   cancelRelease,
   cashCreditVnd,
   compareGrantsForSpend,
@@ -591,5 +593,63 @@ describe('customer balance property sequences (S32-02a)', () => {
         check(m);
       }
     }
+  });
+});
+
+describe('balance views for the API (S32-03)', () => {
+  it('voucher example: 10M grant, 3M spent, 7M cash order', () => {
+    const s = state({
+      cashNetVnd: 7 * M,
+      orders: [order('v', 7 * M, 7 * M), order('o', 3 * M)],
+      grants: [grant('g', 10 * M)],
+      grantSpends: [spend('o', 'g', 3 * M)],
+    });
+    const view = billingBalanceView(balanceSummary(s));
+    expect(view).toEqual({
+      cashCreditVnd: 0,
+      grantCreditVnd: 7 * M,
+      grantAppliedVnd: 3 * M,
+      grants: [{ id: 'g', amountVnd: 10 * M, remainingVnd: 7 * M, expiresOn: null, open: true }],
+    });
+    expect(portalBalanceView(balanceSummary(s))).toEqual({
+      creditAvailableVnd: 7 * M,
+      cashCreditVnd: 0,
+      grantCreditVnd: 7 * M,
+    });
+  });
+
+  it('lists a closed grant after the open ones and keeps cash and grant apart', () => {
+    const s = state({
+      cashNetVnd: 2 * M,
+      grants: [
+        grant('a-closed', M, { closed: true, expiresOn: '2026-01-01' }),
+        grant('b-open', 4 * M, { expiresOn: '2027-01-01' }),
+      ],
+    });
+    const summary = balanceSummary(s);
+    const view = billingBalanceView(summary);
+    expect(view.grants.map((g) => [g.id, g.open])).toEqual([
+      ['b-open', true],
+      ['a-closed', false],
+    ]);
+    expect(view.cashCreditVnd).toBe(2 * M);
+    expect(view.grantCreditVnd).toBe(4 * M);
+    expect(portalBalanceView(summary).creditAvailableVnd).toBe(6 * M);
+    expect(Object.keys(portalBalanceView(summary)).sort()).toEqual([
+      'cashCreditVnd',
+      'creditAvailableVnd',
+      'grantCreditVnd',
+    ]);
+  });
+
+  it('keeps every grant in the billing view, in summary order', () => {
+    const grants = Array.from({ length: 101 }, (_, i) =>
+      grant(`g${String(i).padStart(3, '0')}`, M),
+    );
+    const summary = balanceSummary(state({ grants }));
+    const view = billingBalanceView(summary);
+    expect(view.grants).toHaveLength(101);
+    expect(view.grants.map((g) => g.id)).toEqual(summary.grants.map((g) => g.id));
+    expect(view.grantCreditVnd).toBe(101 * M);
   });
 });

@@ -30,7 +30,14 @@ const order = {
   payments: [{ ...payment, orderId: id }],
   items: [{ id, kind: 'service', name: 'Massage', unitPriceVnd: 150000, quantity: 1 }],
 };
-const list = { items: [order], nextCursor: null, totalSpentVnd: 150000, creditAvailableVnd: 0 };
+const list = {
+  items: [order],
+  nextCursor: null,
+  totalSpentVnd: 150000,
+  creditAvailableVnd: 0,
+  cashCreditVnd: 0,
+  grantCreditVnd: 0,
+};
 
 describe('portalOrderListQuerySchema', () => {
   it('defaults the page size and accepts an optional order tab', () => {
@@ -67,6 +74,8 @@ describe('portalOrderListSchema', () => {
         nextCursor: null,
         totalSpentVnd: 0,
         creditAvailableVnd: 0,
+        cashCreditVnd: 0,
+        grantCreditVnd: 0,
       }).success,
     ).toBe(true);
   });
@@ -172,7 +181,14 @@ describe('portalTreatmentHistorySchema', () => {
     status: 'active',
     packageId: id,
   };
-  const page = { items: [entry], nextCursor: null, totalSpentVnd: 9000000, creditAvailableVnd: 0 };
+  const page = {
+    items: [entry],
+    nextCursor: null,
+    totalSpentVnd: 9000000,
+    creditAvailableVnd: 0,
+    cashCreditVnd: 0,
+    grantCreditVnd: 0,
+  };
 
   it('accepts package and appointment entries and an empty page', () => {
     expect(portalTreatmentHistorySchema.safeParse(page).success).toBe(true);
@@ -197,6 +213,8 @@ describe('portalTreatmentHistorySchema', () => {
         nextCursor: null,
         totalSpentVnd: 0,
         creditAvailableVnd: 0,
+        cashCreditVnd: 0,
+        grantCreditVnd: 0,
       }).success,
     ).toBe(true);
   });
@@ -281,5 +299,46 @@ describe('portalPaymentListSchema', () => {
     expect(portalPaymentListSchema.safeParse(wrap({ ...payment, amountVnd: 0 })).success).toBe(
       false,
     );
+  });
+});
+
+describe('portal balance split (S32-03)', () => {
+  const treatment = {
+    items: [],
+    nextCursor: null,
+    totalSpentVnd: 0,
+    creditAvailableVnd: 100000,
+    cashCreditVnd: 60000,
+    grantCreditVnd: 40000,
+  };
+  const orders = { ...treatment };
+
+  it.each([
+    ['orders', portalOrderListSchema, orders],
+    ['treatment history', portalTreatmentHistorySchema, treatment],
+  ] as const)('%s carries the total and both sources', (_name, schema, body) => {
+    expect(schema.safeParse(body).success).toBe(true);
+  });
+
+  it.each([
+    ['orders', portalOrderListSchema, orders],
+    ['treatment history', portalTreatmentHistorySchema, treatment],
+  ] as const)('%s requires both numbers, non-negative integers', (_name, schema, body) => {
+    const noCash: Record<string, unknown> = { ...body };
+    delete noCash.cashCreditVnd;
+    const noGrant: Record<string, unknown> = { ...body };
+    delete noGrant.grantCreditVnd;
+    expect(schema.safeParse(noCash).success).toBe(false);
+    expect(schema.safeParse(noGrant).success).toBe(false);
+    expect(schema.safeParse({ ...body, cashCreditVnd: -1 }).success).toBe(false);
+    expect(schema.safeParse({ ...body, grantCreditVnd: -1 }).success).toBe(false);
+    expect(schema.safeParse({ ...body, grantCreditVnd: 1.5 }).success).toBe(false);
+  });
+
+  it.each([
+    ['orders', portalOrderListSchema, orders],
+    ['treatment history', portalTreatmentHistorySchema, treatment],
+  ] as const)('%s never lists the grants', (_name, schema, body) => {
+    expect(schema.safeParse({ ...body, grants: [] }).success).toBe(false);
   });
 });

@@ -10,7 +10,14 @@ import {
   useBranchChoice,
 } from '@/components/billing/billing-dialog';
 import { Input } from '@/components/ui/input';
-import { orderNo, type CustomerOrder, type CustomerPayment } from '@/lib/billing/model';
+import {
+  grantDay,
+  orderNo,
+  previewCreditSpend,
+  type BillingGrant,
+  type CustomerOrder,
+  type CustomerPayment,
+} from '@/lib/billing/model';
 import { parseVnd, useRecordPayment } from '@/lib/billing/mutations';
 import { formatVnd } from '@/lib/booking/services';
 
@@ -20,6 +27,8 @@ export function PaymentDialog({
   orderId: initialOrderId,
   suggestedVnd,
   availableCreditVnd,
+  cashCreditVnd,
+  grants,
   remainingByOrder,
   onClose,
 }: Readonly<{
@@ -31,6 +40,10 @@ export function PaymentDialog({
   suggestedVnd: number;
   /** Cash collected but not yet allocated to active orders. */
   availableCreditVnd: number;
+  /** Part of the balance that is leftover cash (the rest is grants). */
+  cashCreditVnd: number;
+  /** Every grant in the server's spend order; the preview walks them as given. */
+  grants: readonly BillingGrant[];
   /** Outstanding balance per order id, computed from the whole payment ledger. */
   remainingByOrder: ReadonlyMap<string, number>;
   onClose: () => void;
@@ -45,6 +58,14 @@ export function PaymentDialog({
   const branch = useBranchChoice(initialOrder?.branchId);
   const selectedRemaining = orderId ? (remainingByOrder.get(orderId) ?? 0) : 0;
   const creditMax = Math.min(availableCreditVnd, selectedRemaining);
+  const parsedAmount = parseVnd(amount);
+  // Advisory only: the server picks the real allocation and may refuse (422) if it moved.
+  const preview =
+    useCredit && creditMax > 0 && parsedAmount && parsedAmount > 0
+      ? previewCreditSpend(grants, cashCreditVnd, Math.min(parsedAmount, creditMax))
+      : null;
+  const grantById = new Map(grants.map((grant) => [grant.id, grant]));
+  const grantCreditVnd = Math.max(0, availableCreditVnd - cashCreditVnd);
 
   const pickOrder = (nextOrderId: string) => {
     setOrderId(nextOrderId);
@@ -140,6 +161,33 @@ export function PaymentDialog({
               {orderId && creditMax > 0
                 ? t('form.payment.creditHint', { amount: formatVnd(creditMax) })
                 : t('form.payment.creditPickOrder')}
+            </span>
+            {preview && preview.lines.length > 0 ? (
+              <ul className="flex flex-col gap-0.5">
+                {preview.lines.map((line) => {
+                  const expiresOn =
+                    line.grantId === null ? null : (grantById.get(line.grantId)?.expiresOn ?? null);
+                  const amountText = formatVnd(line.amountVnd);
+                  return (
+                    <li key={line.grantId ?? 'cash'}>
+                      {line.grantId === null
+                        ? t('form.payment.creditFromCash', { amount: amountText })
+                        : expiresOn === null
+                          ? t('form.payment.creditFromGrantNoExpiry', { amount: amountText })
+                          : t('form.payment.creditFromGrant', {
+                              date: grantDay(expiresOn),
+                              amount: amountText,
+                            })}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+            <span className="text-xs text-ink-muted">
+              {t('form.payment.creditSources', {
+                cash: formatVnd(cashCreditVnd),
+                grant: formatVnd(grantCreditVnd),
+              })}
             </span>
           </span>
         </label>
