@@ -87,6 +87,8 @@ export function revenueKindsBalanced(
 export const customerDebtReportQuerySchema = z.strictObject({
   cursor: z.string().min(1).max(200).optional(),
   limit: z.coerce.number().int().min(1).max(50).default(30),
+  /** Debt at the end of this Vietnam day; missing, today or later means now. */
+  asOf: requestDate.optional(),
 });
 export type CustomerDebtReportQuery = z.infer<typeof customerDebtReportQuerySchema>;
 

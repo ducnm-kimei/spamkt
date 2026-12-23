@@ -181,12 +181,25 @@ describe('customer debt report contracts', () => {
     });
   });
 
-  it.each([[{ limit: '0' }], [{ limit: '51' }], [{ limit: '1.5' }], [{ from: '2026-01-01' }]])(
-    'refuses %j',
-    (query) => {
-      expect(customerDebtReportQuerySchema.safeParse(query).success).toBe(false);
-    },
-  );
+  it('accepts an as-of day', () => {
+    expect(customerDebtReportQuerySchema.parse({ asOf: '2026-12-10' })).toEqual({
+      asOf: '2026-12-10',
+      limit: 30,
+    });
+  });
+
+  it.each([
+    [{ limit: '0' }],
+    [{ limit: '51' }],
+    [{ limit: '1.5' }],
+    [{ from: '2026-01-01' }],
+    [{ asOf: '2026-02-31' }],
+    [{ asOf: '1999-12-31' }],
+    [{ asOf: '2100-01-02' }],
+    [{ asOf: 'x' }],
+  ])('refuses %j', (query) => {
+    expect(customerDebtReportQuerySchema.safeParse(query).success).toBe(false);
+  });
 
   it('parses a report and refuses extra keys, zero debt and more than 50 items', () => {
     const report = {
