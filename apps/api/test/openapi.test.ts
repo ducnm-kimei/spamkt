@@ -1235,7 +1235,7 @@ describe('pagination schemas', () => {
         ),
       );
     };
-    const trigger = ['type', 'serviceIds', 'delayMinutes', 'inactiveDays'];
+    const trigger = ['type', 'serviceIds', 'delayMinutes', 'inactiveDays', 'daysBefore'];
     const steps = ['delayDays', 'template'];
     inspect(schema('CreateCampaignBodyDto'), {
       $: [
@@ -1258,6 +1258,10 @@ describe('pagination schemas', () => {
       $: ['version', 'name', 'segmentId', 'template', 'startsAt', 'trigger', 'steps', 'endsAt'],
       '$.trigger': trigger,
       '$.steps[]': steps,
+    });
+    expect(schema('CampaignTriggerInputDto').properties?.daysBefore).toMatchObject({
+      type: 'integer',
+      enum: [7, 1],
     });
     inspect(schema('CampaignEligibilityPreviewBodyDto'), {
       $: ['branchId', 'channelAccountId', 'channelAccountIds', 'segmentId', 'kind', 'trigger'],
@@ -1359,6 +1363,7 @@ describe('pagination schemas', () => {
       'campaign_ended',
       'campaign_cancelled',
       'steps_changed',
+      'package_changed',
     ];
     expect(query('reason')?.schema?.enum).toEqual(stopReasons);
     const enrollment = schema('CampaignEnrollmentReadDto');
