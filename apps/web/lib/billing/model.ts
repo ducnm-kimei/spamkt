@@ -4,9 +4,16 @@ import type { components } from '@/lib/api/schema';
 
 export type CustomerOrder = components['schemas']['CustomerOrderDto'];
 export type CustomerPayment = components['schemas']['CustomerPaymentDto'];
+export type BillingGrant = components['schemas']['BillingGrantDto'];
 
 /** UUID v7 starts with the time, so the last four characters tell orders apart. */
 export const orderNo = (id: string) => `#${id.slice(-4)}`;
+
+/** `dd/MM/yyyy` from a `YYYY-MM-DD` day (a Vietnam calendar day): split, never parsed as a Date. */
+export function grantDay(day: string): string {
+  const [year, month, date] = day.split('-');
+  return `${date}/${month}/${year}`;
+}
 
 /** `dd/MM/yyyy` in Asia/Ho_Chi_Minh. */
 export function billingDate(iso: string): string {
@@ -39,7 +46,14 @@ export interface BillingSummaryInput {
   readonly collectedVnd: number;
   readonly debtVnd: number;
   readonly creditVnd: number;
+  /** The whole spendable balance: cash credit + grant credit. */
   readonly creditAvailableVnd?: number;
+  /** Cash collected but not yet allocated; absent on a legacy payload (then the total is cash). */
+  readonly cashCreditVnd?: number;
+  readonly grantCreditVnd?: number;
+  /** Grant balance already spent on active orders. */
+  readonly grantAppliedVnd?: number;
+  readonly grants?: readonly BillingGrant[];
 }
 
 export interface BillingTotals {
@@ -49,8 +63,12 @@ export interface BillingTotals {
   readonly paidVnd: number;
   /** Sum of active order balances still owed. */
   readonly remainingVnd: number;
-  /** Cash collected but not yet allocated to an active order. */
+  /** Whole spendable balance (cash credit + grant credit). */
   readonly availableCreditVnd: number;
+  /** Cash collected but not yet allocated to an active order. */
+  readonly cashCreditVnd: number;
+  /** Open grants minus what active orders already spent from them. */
+  readonly grantCreditVnd: number;
   /** Net payable after using available credit. */
   readonly netDebtVnd: number;
   /** Net overpayment after offsetting every active order balance. */
@@ -58,22 +76,63 @@ export interface BillingTotals {
 }
 
 /**
- * Operational totals from the billing summary: `collectedVnd - creditAvailableVnd` is the amount
- * allocated to active orders (cash linked plus credit applied), so the remainder is the unpaid
- * order balance. Net debt/credit are the server's totals after offsetting available credit.
+ * Operational totals from the billing summary. Paid on active orders = cash collected minus the
+ * unallocated cash credit, plus the grant balance actually spent on orders (a grant is not
+ * collected cash, so `collectedVnd - creditAvailableVnd` would miss it). Net debt/credit are the
+ * server's totals after offsetting available credit.
  */
 export function billingTotals(summary: BillingSummaryInput): BillingTotals {
   const orderedVnd = Math.max(0, summary.orderedVnd);
   const availableCreditVnd = Math.max(0, summary.creditAvailableVnd ?? 0);
-  const paidVnd = Math.max(0, Math.min(orderedVnd, summary.collectedVnd - availableCreditVnd));
+  const cashCreditVnd = Math.max(0, summary.cashCreditVnd ?? summary.creditAvailableVnd ?? 0);
+  const grantCreditVnd = Math.max(0, summary.grantCreditVnd ?? 0);
+  const grantAppliedVnd = Math.max(0, summary.grantAppliedVnd ?? 0);
+  const paidVnd = Math.min(
+    orderedVnd,
+    Math.max(0, summary.collectedVnd - cashCreditVnd) + grantAppliedVnd,
+  );
   return {
     orderedVnd,
     paidVnd,
     remainingVnd: orderedVnd - paidVnd,
     availableCreditVnd,
+    cashCreditVnd,
+    grantCreditVnd,
     netDebtVnd: Math.max(0, summary.debtVnd),
     netCreditVnd: Math.max(0, summary.creditVnd),
   };
+}
+
+export interface CreditSpendLine {
+  /** Null: the customer's cash credit. */
+  readonly grantId: string | null;
+  readonly amountVnd: number;
+}
+
+/**
+ * Advisory preview of paying `amountVnd` with credit: the open grants in the order given (the
+ * server's spend order), then the cash credit. The server decides; this never reorders.
+ */
+export function previewCreditSpend(
+  grants: readonly BillingGrant[],
+  cashCreditVnd: number,
+  amountVnd: number,
+): { lines: CreditSpendLine[]; shortfallVnd: number } {
+  const lines: CreditSpendLine[] = [];
+  let left = Math.max(0, amountVnd);
+  for (const grant of grants) {
+    if (left <= 0) break;
+    if (!grant.open || grant.remainingVnd <= 0) continue;
+    const take = Math.min(grant.remainingVnd, left);
+    lines.push({ grantId: grant.id, amountVnd: take });
+    left -= take;
+  }
+  const cash = Math.min(Math.max(0, cashCreditVnd), left);
+  if (cash > 0) {
+    lines.push({ grantId: null, amountVnd: cash });
+    left -= cash;
+  }
+  return { lines, shortfallVnd: left };
 }
 
 export type OrderPaymentState = 'cancelled' | 'unpaid' | 'partial' | 'paid' | 'overpaid';

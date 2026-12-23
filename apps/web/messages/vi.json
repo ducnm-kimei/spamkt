@@ -5257,6 +5257,18 @@
       "loadMore": "Xem thêm đơn",
       "emptyTitle": "Chưa có đơn nào",
       "empty": "Đơn bán dịch vụ và gói liệu trình của khách sẽ hiện ở đây.",
+      "balance": {
+        "title": "Số dư khách: {amount}",
+        "cash": "Tiền khách trả dư",
+        "grant": "Số dư cấp",
+        "detail": "Chi tiết số dư",
+        "grantItem": "Khoản cấp",
+        "remaining": "Còn {remaining} / {amount}",
+        "expires": "Hạn {date}",
+        "noExpiry": "Không hạn",
+        "closed": "Đã đóng hoặc hết hạn",
+        "spent": "Đã dùng hết"
+      },
       "debt": {
         "availableCredit": "Số dư khách có thể dùng: {amount}",
         "creditAfterDebt": "Khách dư sau khi trừ hết công nợ: {amount}",
@@ -5341,6 +5353,10 @@
           "useCredit": "Dùng số dư khách (có thể dùng {amount})",
           "creditHint": "Trừ tối đa {amount} vào đơn này, không thu thêm tiền mặt.",
           "creditPickOrder": "Chọn một đơn để trừ số dư.",
+          "creditSources": "Gồm {cash} tiền khách trả dư và {grant} số dư cấp.",
+          "creditFromGrant": "Từ khoản cấp (hạn {date}): {amount}",
+          "creditFromGrantNoExpiry": "Từ khoản cấp (không hạn): {amount}",
+          "creditFromCash": "Từ tiền khách trả dư: {amount}",
           "submit": "Ghi thu",
           "saved": "Đã ghi thu",
           "invalid": "Nhập số tiền là số nguyên lớn hơn 0, không vượt quá số dư và số còn nợ của đơn."

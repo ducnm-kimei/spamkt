@@ -48,6 +48,9 @@ interface Options {
   orders?: unknown[];
   payments?: unknown[];
   creditAvailableVnd?: number;
+  cashCreditVnd?: number;
+  grantCreditVnd?: number;
+  grants?: unknown[];
   paymentsReply?: (c: Call) => Response | Promise<Response>;
   post?: () => Response | Promise<Response>;
   catalog?: () => Response;
@@ -65,6 +68,14 @@ function setup(options: Options = {}) {
         debtVnd: 700_000,
         creditVnd: 0,
         creditAvailableVnd: options.creditAvailableVnd ?? 0,
+        ...(options.grants
+          ? {
+              cashCreditVnd: options.cashCreditVnd ?? 0,
+              grantCreditVnd: options.grantCreditVnd ?? 0,
+              grantAppliedVnd: 0,
+              grants: options.grants,
+            }
+          : {}),
       });
     if (c.path === `/customers/${ID}/orders`)
       return json({ items: options.orders ?? [order()], nextCursor: null });
@@ -254,6 +265,68 @@ describe('payment dialog', () => {
       method: 'credit',
       orderId: ORDER,
     });
+  });
+
+  it('previews the grant and cash split, and still posts a plain credit body', async () => {
+    const calls = setup({
+      creditAvailableVnd: 6_000_000,
+      cashCreditVnd: 2_000_000,
+      grantCreditVnd: 4_000_000,
+      grants: [
+        {
+          id: uid(81),
+          amountVnd: 4_000_000,
+          remainingVnd: 4_000_000,
+          expiresOn: '2026-12-31',
+          open: true,
+        },
+      ],
+      orders: [order({ totalVnd: 5_000_000 })],
+    });
+    await openPayment(1);
+    await userEvent.click(dialog().getByRole('checkbox', { name: /Dùng số dư khách/ }));
+    expect(dialog().getByText('Từ khoản cấp (hạn 31/12/2026): 4.000.000đ')).toBeTruthy();
+    expect(dialog().getByText('Từ tiền khách trả dư: 1.000.000đ')).toBeTruthy();
+    expect(
+      dialog().getByText('Gồm 2.000.000đ tiền khách trả dư và 4.000.000đ số dư cấp.'),
+    ).toBeTruthy();
+    await submit('Ghi thu');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(calls)[0]!.body).toEqual({
+      branchId: BRANCH,
+      amountVnd: 5_000_000,
+      method: 'credit',
+      orderId: ORDER,
+    });
+  });
+
+  it('shows no preview for an invalid amount', async () => {
+    setup({
+      creditAvailableVnd: 3_000_000,
+      cashCreditVnd: 3_000_000,
+      grants: [],
+    });
+    await openPayment(1);
+    await userEvent.click(dialog().getByRole('checkbox', { name: /Dùng số dư khách/ }));
+    expect(dialog().getByText('Từ tiền khách trả dư: 500.000đ')).toBeTruthy();
+    fill('Số tiền (đ)', 'abc');
+    expect(dialog().queryByText(/Từ tiền khách trả dư:/)).toBeNull();
+  });
+
+  it('a 422 CREDIT_INSUFFICIENT shows the error and refetches the billing summary', async () => {
+    const calls = setup({
+      creditAvailableVnd: 3_000_000,
+      cashCreditVnd: 3_000_000,
+      grants: [],
+      post: () => problem(422, 'CREDIT_INSUFFICIENT'),
+    });
+    const billingCalls = () => calls.filter((c) => c.path === `/customers/${ID}/billing`).length;
+    await openPayment(1);
+    const before = billingCalls();
+    await userEvent.click(dialog().getByRole('checkbox', { name: /Dùng số dư khách/ }));
+    await submit('Ghi thu');
+    expect(await dialog().findByText('Số dư khách không đủ để trừ.')).toBeTruthy();
+    await waitFor(() => expect(billingCalls()).toBeGreaterThan(before));
   });
 
   it('requires an order before using credit and caps the amount by the order balance', async () => {

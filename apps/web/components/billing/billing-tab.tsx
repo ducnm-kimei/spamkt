@@ -3,6 +3,7 @@
 // every amount: no partial or fake zero figures.
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { BalanceCard } from '@/components/billing/balance-card';
 import { CreateOrderDialog } from '@/components/billing/create-order-dialog';
 import { OrderCard, PaymentList } from '@/components/billing/order-card';
 import { PaymentDialog } from '@/components/billing/payment-dialog';
@@ -125,17 +126,14 @@ export function BillingTab({
               </Button>
             ) : null}
           </div>
-          {totals.availableCreditVnd > 0 ? (
-            <p className="text-sm font-semibold">
-              {t('debt.availableCredit', { amount: formatVnd(totals.availableCreditVnd) })}
-            </p>
-          ) : null}
-          {totals.remainingVnd > 0 && totals.availableCreditVnd > 0 && totals.netCreditVnd > 0 ? (
+          <BalanceCard summary={summary.data} />
+          {/* The server's debt nets cash credit only, never grants. */}
+          {totals.remainingVnd > 0 && totals.cashCreditVnd > 0 && totals.netCreditVnd > 0 ? (
             <p className="text-sm text-ink-muted">
               {t('debt.creditAfterDebt', { amount: formatVnd(totals.netCreditVnd) })}
             </p>
           ) : null}
-          {totals.remainingVnd > 0 && totals.availableCreditVnd > 0 && totals.netDebtVnd > 0 ? (
+          {totals.remainingVnd > 0 && totals.cashCreditVnd > 0 && totals.netDebtVnd > 0 ? (
             <p className="text-sm text-ink-muted">
               {t('debt.netDebt', { amount: formatVnd(totals.netDebtVnd) })}
             </p>
@@ -206,7 +204,9 @@ export function BillingTab({
           orders={payable}
           orderId={dialog.orderId}
           suggestedVnd={dialog.suggestedVnd}
-          availableCreditVnd={summary.data.creditAvailableVnd ?? 0}
+          availableCreditVnd={totals.availableCreditVnd}
+          cashCreditVnd={totals.cashCreditVnd}
+          grants={summary.data.grants ?? []}
           remainingByOrder={remainingByOrder}
           onClose={() => setDialog(null)}
         />
