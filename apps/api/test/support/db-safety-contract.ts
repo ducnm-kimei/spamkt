@@ -879,6 +879,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     },
     // S13-01a, migration 0108: state columns of the package and the session count of a line are
     // updatable, lines are deletable (the guard freezes used packages), usages are append-only.
+    // S31-03, migration 0133: kind and valid_days are insertable; only the catalogue updates valid_days.
     'public.customer_packages': {
       table: ['SELECT'],
       columns: {
@@ -893,6 +894,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'reference_price_vnd',
           'internal_note',
           'created_by',
+          'kind',
+          'valid_days',
         ],
         UPDATE: [
           'title',
@@ -944,6 +947,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'sort_order',
           'created_by',
           'updated_by',
+          'kind',
+          'valid_days',
         ],
         UPDATE: [
           'name',
@@ -956,6 +961,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'version',
           'updated_by',
           'updated_at',
+          'valid_days',
         ],
       },
     },

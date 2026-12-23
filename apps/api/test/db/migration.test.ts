@@ -1330,6 +1330,9 @@ describe('migrations 0000-0003: tenant tables', () => {
           'customer_id',
           'catalog_package_id',
           'created_by',
+          // S31-03, migration 0133: fixed at sale.
+          'kind',
+          'valid_days',
         ]),
         ...['title', 'branch_id', 'expires_on', 'reference_price_vnd', 'internal_note'].map(
           (c) => ({
@@ -1363,8 +1366,16 @@ describe('migrations 0000-0003: tenant tables', () => {
         ]),
         // S13-08a, migration 0111: the service package catalogue (table-level SELECT/DELETE/INSERT of
         // portal_packages do not show here). Imports and packages have no DELETE.
-        ...insert('service_packages', ['id', 'tenant_id', 'created_by']),
-        ...['name', 'description', 'reference_price_vnd', 'sort_order', 'updated_by'].map((c) => ({
+        // S31-03, migration 0133: kind is set once; valid_days of the catalogue stays editable.
+        ...insert('service_packages', ['id', 'tenant_id', 'created_by', 'kind']),
+        ...[
+          'name',
+          'description',
+          'reference_price_vnd',
+          'sort_order',
+          'updated_by',
+          'valid_days',
+        ].map((c) => ({
           col: `service_packages.${c}`,
           privileges: 'INSERT,UPDATE',
         })),

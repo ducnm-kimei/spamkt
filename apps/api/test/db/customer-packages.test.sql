@@ -1,7 +1,9 @@
 -- S13-01a: exact owner-side catalog and ACL, CHECK / FK / unique refusals, the two guards,
 -- append-only and TRUNCATE guards of customer_packages, customer_package_items and
 -- customer_package_usages, and the order line FK of migration 0108. Runs as spa_migrator (FORCE RLS
--- applies: app.tenant_id is set per tenant), always rolled back.
+-- applies: app.tenant_id is set per tenant), always rolled back. S31-03 (migration 0133): package kind and
+-- validity days. spa_migrator cannot SET ROLE, so "spa_app never updates kind or a customer package's
+-- valid_days" is asserted by the column privileges below.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -20,13 +22,13 @@ BEGIN
 	END IF;
 	FOR r IN SELECT * FROM (VALUES
 		('customer_packages',
-			'id:uuid:t:,tenant_id:uuid:t:,customer_id:uuid:t:,title:text:t:,catalog_package_id:uuid:f:,branch_id:uuid:f:,expires_on:date:f:,reference_price_vnd:bigint:f:,internal_note:text:f:,status:text:t:''active''::text,cancel_reason:text:f:,version:integer:t:1,created_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now()',
+			'id:uuid:t:,tenant_id:uuid:t:,customer_id:uuid:t:,title:text:t:,catalog_package_id:uuid:f:,branch_id:uuid:f:,expires_on:date:f:,reference_price_vnd:bigint:f:,internal_note:text:f:,status:text:t:''active''::text,cancel_reason:text:f:,version:integer:t:1,created_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),kind:text:t:''sessions''::text,valid_days:integer:f:',
 			'SELECT',
-			'id,tenant_id,customer_id,title,catalog_package_id,branch_id,expires_on,reference_price_vnd,internal_note,created_by',
+			'id,tenant_id,customer_id,title,catalog_package_id,branch_id,expires_on,reference_price_vnd,internal_note,created_by,kind,valid_days',
 			'title,branch_id,expires_on,reference_price_vnd,internal_note,status,cancel_reason,version,updated_at',
 			'no_truncate:refuse_truncate'),
 		('customer_package_items',
-			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,service_id:uuid:t:,sessions_included:smallint:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),price_vnd:bigint:f:',
+			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,service_id:uuid:t:,sessions_included:smallint:f:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),price_vnd:bigint:f:',
 			'SELECT,DELETE',
 			'id,tenant_id,package_id,service_id,sessions_included,price_vnd',
 			'sessions_included,updated_at',
@@ -164,6 +166,10 @@ DECLARE
 	manual_id uuid := gen_random_uuid();
 	reversal_id uuid := gen_random_uuid();
 	only_id uuid := gen_random_uuid();
+	timed uuid := gen_random_uuid();
+	timed_item uuid := gen_random_uuid();
+	timed_use uuid := gen_random_uuid();
+	kind_sql text;
 	pkg_sql text;
 	item_sql text;
 	price_sql text;
@@ -178,6 +184,9 @@ BEGIN
 	-- customer_id, title, branch_id, price, note, created_by
 	pkg_sql := format('INSERT INTO customer_packages (id, tenant_id, customer_id, title, branch_id, reference_price_vnd, internal_note, created_by)
 		VALUES (gen_random_uuid(), %L, %%L, %%L, %%L, %%L, %%L, %%L)', a);
+	-- kind, valid_days, expires_on
+	kind_sql := format('INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by, kind, valid_days, expires_on)
+		VALUES (gen_random_uuid(), %L, %L, ''kind'', %L, %%L, %%L, %%L)', a, cu, us);
 	-- package_id, service_id, sessions
 	item_sql := format('INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
 		VALUES (gen_random_uuid(), %L, %%L, %%L, %%s)', a);
@@ -195,6 +204,14 @@ BEGIN
 		VALUES (one, a, cu, repeat('x', 120), us), (unused, a, cu, 'Unused', us);
 	INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
 		VALUES (one_item, a, one, svc, 1), (unused_item, a, unused, svc, 100);
+	-- A time package has lines without a session count; 1 and 3650 validity days are the bounds.
+	INSERT INTO customer_packages (id, tenant_id, customer_id, title, kind, valid_days, expires_on, created_by)
+		VALUES (timed, a, cu, 'Timed', 'time', 1, current_date + 1, us);
+	INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
+		VALUES (timed_item, a, timed, svc, NULL);
+	EXECUTE format(kind_sql, 'time', 3650, current_date + 3650);
+	EXECUTE format(kind_sql, 'sessions', 1, NULL);
+	EXECUTE format(kind_sql, 'sessions', 3650, NULL);
 	INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by) VALUES (ord, a, cu, br, us);
 	EXECUTE format(order_sql, pkg);
 	-- pkg (3 sessions): one auto use, two manual uses, one of them reversed. one (1 session): used up.
@@ -220,6 +237,15 @@ BEGIN
 		('customer of another tenant', '23503', NULL, format(pkg_sql, current_setting('test.customer_b'), 't', NULL, NULL, NULL, us)),
 		('branch of another tenant', '23503', NULL, format(pkg_sql, cu, 't', current_setting('test.branch_b'), NULL, NULL, us)),
 		('creator of another tenant', '23503', NULL, format(pkg_sql, cu, 't', NULL, NULL, NULL, current_setting('test.user_b'))),
+		('unknown package kind', '23514', 'customer_packages_kind', format(kind_sql, 'monthly', NULL, NULL)),
+		('0 valid days', '23514', 'customer_packages_valid_days_range', format(kind_sql, 'sessions', 0, NULL)),
+		('3651 valid days', '23514', 'customer_packages_valid_days_range', format(kind_sql, 'sessions', 3651, NULL)),
+		('time package without an expiry date', '23514', 'customer_packages_time_expiry', format(kind_sql, 'time', 30, NULL)),
+		('time package without valid days', '23514', 'customer_packages_time_expiry', format(kind_sql, 'time', NULL, current_date)),
+		('session count on a time line', '23514', 'customer_package_items_sessions_kind', format(item_sql, timed, svc2, 1)),
+		('session count set on a time line', '23514', 'customer_package_items_sessions_kind', format('UPDATE customer_package_items SET sessions_included = 1 WHERE id = %L', timed_item)),
+		('sessions line without a count', '23514', 'customer_package_items_sessions_kind', format(item_sql, unused, svc2, 'NULL')),
+		('count removed from a sessions line', '23514', 'customer_package_items_sessions_kind', format('UPDATE customer_package_items SET sessions_included = NULL WHERE id = %L', unused_item)),
 		('0 sessions', '23514', NULL, format(item_sql, unused, svc2, 0)),
 		('101 sessions', '23514', NULL, format(item_sql, unused, svc2, 101)),
 		('negative line price', '23514', 'customer_package_items_price_check', format(price_sql, unused, svc2, -1)),
@@ -268,6 +294,10 @@ BEGIN
 		END IF;
 	END LOOP;
 
+	-- A time line has no cap: uses are still counted and one can be given back.
+	EXECUTE format(use_sql, timed_use, timed, timed_item, 'manual_use', NULL, NULL, 'why', us);
+	EXECUTE format(use_sql, gen_random_uuid(), timed, timed_item, 'manual_use', NULL, NULL, 'why', us);
+	EXECUTE format(use_sql, gen_random_uuid(), timed, timed_item, 'manual_reversal', NULL, timed_use, 'why', us);
 	-- A free line is a valid price.
 	EXECUTE format(price_sql, unused, svc2, 0);
 	-- Unused lines stay editable; a completed or cancelled package takes no new use.
