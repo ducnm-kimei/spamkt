@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest';
-import { dayOfInstant, formatDate, formatDay, packageStatusView } from '../lib/portal/package-view';
+import {
+  dayOfInstant,
+  expiryBadge,
+  formatDate,
+  formatDay,
+  packageStatusView,
+} from '../lib/portal/package-view';
 
 it.each([
   ['active', 'treatments.status.active', 'ok'],
@@ -9,6 +15,15 @@ it.each([
   ['something_new', 'treatments.status.active', 'ok'],
 ])('maps %s', (status, labelKey, tone) => {
   expect(packageStatusView(status)).toEqual({ labelKey, tone });
+});
+
+it.each([
+  [undefined, null],
+  [null, null],
+  [0, { labelKey: 'treatments.expiryToday', days: 0 }],
+  [3, { labelKey: 'treatments.expiryDays', days: 3 }],
+])('expiry badge for daysLeft %s', (daysLeft, expected) => {
+  expect(expiryBadge(daysLeft)).toEqual(expected);
 });
 
 it('formats dates', () => {

@@ -6795,6 +6795,7 @@ export interface operations {
           'application/json': {
             items: {
               branchName: string | null;
+              daysLeft: number | null;
               /** @enum {string} */
               displayStatus: 'active' | 'near_empty' | 'expired' | 'completed';
               /** Format: date */
@@ -6883,6 +6884,7 @@ export interface operations {
         content: {
           'application/json': {
             branchName: string | null;
+            daysLeft: number | null;
             /** @enum {string} */
             displayStatus: 'active' | 'near_empty' | 'expired' | 'completed';
             /** Format: date */

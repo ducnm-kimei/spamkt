@@ -5,6 +5,8 @@
 import {
   maskPhonesInText,
   type CustomerPackageStatus,
+  daysUntilExpiry,
+  isExpiringSoon,
   type PackageKind,
   type PortalPackage,
   type PortalPackageSession,
@@ -121,6 +123,14 @@ async function selectPackages(
       title: maskPhonesInText(row.title),
       displayStatus: summary.displayStatus as PortalPackage['displayStatus'],
       expiresOn: row.expiresOn,
+      daysLeft:
+        row.expiresOn !== null &&
+        isExpiringSoon(
+          { expiresOn: row.expiresOn, displayStatus: summary.displayStatus },
+          row.vnToday,
+        )
+          ? daysUntilExpiry(row.expiresOn, row.vnToday)
+          : null,
       branchName: row.branchName === null ? null : maskPhonesInText(row.branchName),
       totalSessions: summary.totalSessions,
       usedSessions: summary.usedSessions,

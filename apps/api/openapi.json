@@ -56613,6 +56613,12 @@
                             "nullable": true,
                             "type": "string"
                           },
+                          "daysLeft": {
+                            "maximum": 7,
+                            "minimum": 0,
+                            "nullable": true,
+                            "type": "integer"
+                          },
                           "displayStatus": {
                             "enum": ["active", "near_empty", "expired", "completed"],
                             "type": "string"
@@ -56702,6 +56708,7 @@
                           "title",
                           "displayStatus",
                           "expiresOn",
+                          "daysLeft",
                           "branchName",
                           "totalSessions",
                           "usedSessions",
@@ -56826,6 +56833,12 @@
                       "nullable": true,
                       "type": "string"
                     },
+                    "daysLeft": {
+                      "maximum": 7,
+                      "minimum": 0,
+                      "nullable": true,
+                      "type": "integer"
+                    },
                     "displayStatus": {
                       "enum": ["active", "near_empty", "expired", "completed"],
                       "type": "string"
@@ -56940,6 +56953,7 @@
                     "title",
                     "displayStatus",
                     "expiresOn",
+                    "daysLeft",
                     "branchName",
                     "totalSessions",
                     "usedSessions",

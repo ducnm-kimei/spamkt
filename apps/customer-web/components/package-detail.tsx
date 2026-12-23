@@ -9,7 +9,12 @@ import { vnTime } from '../lib/booking/time';
 import { bookingErrorKind } from '../lib/booking/errors';
 import { t } from '../lib/i18n';
 import { ME_KEY, isUnauthenticated } from '../lib/portal/booking';
-import { dayOfInstant, formatDate, packageStatusView } from '../lib/portal/package-view';
+import {
+  dayOfInstant,
+  expiryBadge,
+  formatDate,
+  packageStatusView,
+} from '../lib/portal/package-view';
 import { usePackage, usePackageSessions } from '../lib/portal/packages';
 import { ClinicalSection } from './clinical-section';
 import { CustomerShell, UnavailableNotice } from './customer-shell';
@@ -135,12 +140,20 @@ function Remaining({ pkg }: Readonly<{ pkg: Detail }>) {
 
 function Content({ pkg }: Readonly<{ pkg: Detail }>) {
   const view = packageStatusView(pkg.displayStatus);
+  const expiry = expiryBadge(pkg.daysLeft);
   const open = pkg.displayStatus === 'active' || pkg.displayStatus === 'near_empty';
   return (
     <>
       <section className="khach-card khach-package">
         <div className="khach-package-head">
-          <span className={`khach-badge khach-tone-${view.tone}`}>{t(view.labelKey)}</span>
+          <span className="khach-badges">
+            <span className={`khach-badge khach-tone-${view.tone}`}>{t(view.labelKey)}</span>
+            {expiry && (
+              <span className="khach-badge khach-tone-warn">
+                {t(expiry.labelKey, { days: expiry.days })}
+              </span>
+            )}
+          </span>
         </div>
         {pkg.totalSessions === null ? (
           <span>{t('treatments.progressUnlimited', { used: pkg.usedSessions })}</span>

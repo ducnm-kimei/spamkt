@@ -31,6 +31,7 @@ const pkg = (n: number, over: Partial<Pkg> = {}): Pkg => ({
   displayStatus: 'active',
   branchName: null,
   expiresOn: null,
+  daysLeft: null,
   nextSessionAt: null,
   totalSessions: 6,
   usedSessions: 4,
@@ -277,4 +278,41 @@ it('shows a time package without a progress bar or a session total (S31-03)', as
   expect(await screen.findByText('Đã làm 7 buổi · Không giới hạn')).toBeTruthy();
   expect(screen.getByText('Chăm sóc da: 7 buổi')).toBeTruthy();
   expect(screen.queryByRole('progressbar')).toBeNull();
+});
+
+it('shows the days-left badge next to the status badge and keeps the expiry line (S31-06)', async () => {
+  world.list = () =>
+    json({
+      items: [pkg(1, { displayStatus: 'near_empty', expiresOn: '2027-03-31', daysLeft: 3 })],
+      nextCursor: null,
+      summary,
+    });
+  mount();
+  const link = await screen.findByRole('link', { name: 'Gói 1 Sắp hết Còn 3 ngày' });
+  expect(within(link).getByText('Sắp hết')).toBeTruthy();
+  expect(within(link).getByText('Còn 3 ngày')).toBeTruthy();
+  expect(within(link).getByText('Hạn 31/03/2027')).toBeTruthy();
+});
+
+it('says the package expires today at zero days left (S31-06)', async () => {
+  world.list = () =>
+    json({
+      items: [pkg(1, { expiresOn: '2027-03-31', daysLeft: 0 })],
+      nextCursor: null,
+      summary,
+    });
+  mount();
+  expect(await screen.findByText('Hết hạn hôm nay')).toBeTruthy();
+});
+
+it('shows no expiry badge without days left (S31-06)', async () => {
+  world.list = () =>
+    json({
+      items: [pkg(1, { expiresOn: '2027-03-31', daysLeft: null })],
+      nextCursor: null,
+      summary,
+    });
+  mount();
+  expect(await screen.findByRole('link', { name: 'Gói 1 Đang dùng' })).toBeTruthy();
+  expect(screen.queryByText(/Còn \d+ ngày|Hết hạn hôm nay/)).toBeNull();
 });

@@ -2,7 +2,7 @@
 // Pure zod, shared by the API and the customer web. Strict objects are the leak guard: no price,
 // internal note, cancel reason, usage reason, actor, appointment id or other customer's data.
 import { z } from 'zod';
-import { CUSTOM_PACKAGE_ITEMS_MAX } from './customer-package.ts';
+import { CUSTOM_PACKAGE_ITEMS_MAX, PACKAGE_EXPIRING_SOON_DAYS } from './customer-package.ts';
 
 export const PORTAL_PACKAGE_DISPLAY_STATUSES = [
   'active',
@@ -26,6 +26,8 @@ export const portalPackageSchema = z.strictObject({
   title: z.string(),
   displayStatus: z.enum(PORTAL_PACKAGE_DISPLAY_STATUSES),
   expiresOn: z.iso.date().nullable(),
+  // S31-06: days before the last usable day (Vietnam date); null unless the package expires soon.
+  daysLeft: z.number().int().min(0).max(PACKAGE_EXPIRING_SOON_DAYS).nullable(),
   branchName: z.string().nullable(),
   totalSessions: z.number().int().min(0).nullable(),
   usedSessions: z.number().int().min(0),
