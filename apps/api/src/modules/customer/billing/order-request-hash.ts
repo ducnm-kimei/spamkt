@@ -19,7 +19,9 @@ export function orderRequestHash(
         ? item.serviceId
         : item.kind === 'package'
           ? item.customerPackageId
-          : item.productId
+          : item.kind === 'voucher'
+            ? item.voucherId
+            : item.productId
       ).toLowerCase(),
       item.kind === 'product' ? item.quantity : 1,
       item.unitPriceVnd,

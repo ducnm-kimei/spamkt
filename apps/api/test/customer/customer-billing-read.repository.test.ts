@@ -1417,3 +1417,175 @@ describe('listBranchOrders (S25-05a)', () => {
     expect(page.items[0]!.customerName).toBe(shared.maskPhonesInText('0901234567'));
   });
 });
+
+describe('voucher order lines (S32-04)', () => {
+  async function seedVoucher(
+    tenantId: string,
+    createdBy: string,
+    patch: { name?: string; face?: number; price?: number; validDays?: number | null } = {},
+  ) {
+    const id = uuidv7();
+    await withTenant(tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO vouchers
+          (id, tenant_id, name, face_value_vnd, sale_price_vnd, valid_days, created_by, updated_by)
+        VALUES (${id}, ${tenantId}, ${patch.name ?? `Voucher ${id}`}, ${patch.face ?? 10_000_000},
+          ${patch.price ?? 7_000_000}, ${patch.validDays === undefined ? 90 : patch.validDays},
+          ${createdBy}, ${createdBy})`),
+    );
+    return id;
+  }
+  const voucherLine = (voucherId: string, unitPriceVnd: number) => ({
+    kind: 'voucher' as const,
+    voucherId,
+    unitPriceVnd,
+  });
+  const sell = (w: World, items: unknown[]) =>
+    withTenant(w.tenantId, (tx) =>
+      insertOrder(tx, writeAccess(w), { customerId: w.kB, branchId: w.B, items }),
+    );
+  const countItems = async (w: World) =>
+    withTenant(
+      w.tenantId,
+      async (tx) =>
+        (await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM customer_order_items`))
+          .rows[0]!.n,
+    );
+
+  it('freezes name, face value, validity and price in the line and keeps them after the catalogue changes', async () => {
+    const w = await world();
+    const voucherId = await seedVoucher(w.tenantId, w.sale, { name: 'Voucher 7tr' });
+    const sold = await sell(w, [voucherLine(voucherId, 7_000_000)]);
+    if (!sold.ok) throw new Error(`sale refused: ${sold.code}`);
+    expect(sold.totalVnd).toBe(7_000_000);
+    const expectedLine = {
+      kind: 'voucher',
+      voucherId,
+      voucherName: 'Voucher 7tr',
+      faceValueVnd: 10_000_000,
+      validDays: 90,
+      unitPriceVnd: 7_000_000,
+      quantity: 1,
+      serviceId: null,
+      serviceName: null,
+      customerPackageId: null,
+      packageTitle: null,
+      productId: null,
+      productName: null,
+    };
+    const access = customerAccess(w);
+    const first = await withTenant(w.tenantId, (tx) => readOrder(tx, sold.orderId));
+    expect(first.items).toEqual([expect.objectContaining(expectedLine)]);
+    expect(shared.customerOrderSchema.safeParse(first).success).toBe(true);
+    expect(await withTenant(w.tenantId, (tx) => customerBalance(tx, access, w.kB))).toMatchObject({
+      orderedVnd: 7_000_000,
+      debtVnd: 7_000_000,
+    });
+
+    await withTenant(w.tenantId, (tx) =>
+      tx.execute(sql`UPDATE vouchers SET sale_price_vnd = 8000000, face_value_vnd = 12000000,
+        name = 'Renamed', version = version + 1 WHERE id = ${voucherId}`),
+    );
+    await withTenant(w.tenantId, (tx) =>
+      tx.execute(sql`UPDATE vouchers SET status = 'archived', archived_at = now(),
+        version = version + 1 WHERE id = ${voucherId}`),
+    );
+    const again = await withTenant(w.tenantId, (tx) => readOrder(tx, sold.orderId));
+    expect(again.items).toEqual([expect.objectContaining(expectedLine)]);
+    expect(await withTenant(w.tenantId, (tx) => customerBalance(tx, access, w.kB))).toMatchObject({
+      debtVnd: 7_000_000,
+    });
+    const listed = await withTenant(w.tenantId, (tx) =>
+      listOrders(tx, access, w.kB, { limit: 10 }),
+    );
+    expect(listed.items.find((o) => o.id === sold.orderId)?.items[0]).toMatchObject({
+      voucherName: 'Voucher 7tr',
+      faceValueVnd: 10_000_000,
+    });
+
+    const refused = await sell(w, [voucherLine(voucherId, 8_000_000)]);
+    expect(refused).toEqual({ ok: false, code: 'VOUCHER_UNAVAILABLE' });
+  });
+
+  it('keeps a null validity and refuses a changed price without writing any line', async () => {
+    const w = await world();
+    const forever = await seedVoucher(w.tenantId, w.sale, { validDays: null });
+    const sold = await sell(w, [voucherLine(forever, 7_000_000)]);
+    if (!sold.ok) throw new Error(`sale refused: ${sold.code}`);
+    const read = await withTenant(w.tenantId, (tx) => readOrder(tx, sold.orderId));
+    expect(read.items[0]).toMatchObject({ validDays: null, faceValueVnd: 10_000_000 });
+
+    const before = await countItems(w);
+    const refused = await sell(w, [
+      serviceItem(w.serviceId, 100_000),
+      voucherLine(forever, 6_999_999),
+    ]);
+    expect(refused).toEqual({ ok: false, code: 'VOUCHER_PRICE_CHANGED' });
+    expect(await countItems(w)).toBe(before);
+  });
+
+  it('refuses an unknown id and another tenant voucher (RLS hides it) before a price check', async () => {
+    const w = await world();
+    const other = await world();
+    const foreign = await seedVoucher(other.tenantId, other.sale);
+    expect(await sell(w, [voucherLine(foreign, 7_000_000)])).toEqual({
+      ok: false,
+      code: 'VOUCHER_UNAVAILABLE',
+    });
+    expect(await sell(w, [voucherLine(uuidv7(), 1)])).toEqual({
+      ok: false,
+      code: 'VOUCHER_UNAVAILABLE',
+    });
+    const mine = await seedVoucher(w.tenantId, w.sale);
+    // A wrong price on one line plus an unknown id on another: existence is checked first.
+    expect(await sell(w, [voucherLine(mine, 1), voucherLine(uuidv7(), 7_000_000)])).toEqual({
+      ok: false,
+      code: 'VOUCHER_UNAVAILABLE',
+    });
+  });
+
+  it('sells a service plus a voucher and the same voucher twice as separate one-unit lines', async () => {
+    const w = await world();
+    const voucherId = await seedVoucher(w.tenantId, w.sale);
+    const mixed = await sell(w, [
+      serviceItem(w.serviceId, 300_000),
+      voucherLine(voucherId, 7_000_000),
+    ]);
+    if (!mixed.ok) throw new Error(`sale refused: ${mixed.code}`);
+    expect(mixed.totalVnd).toBe(7_300_000);
+    const twice = await sell(w, [
+      voucherLine(voucherId, 7_000_000),
+      voucherLine(voucherId, 7_000_000),
+    ]);
+    if (!twice.ok) throw new Error(`sale refused: ${twice.code}`);
+    expect(twice.totalVnd).toBe(14_000_000);
+    const read = await withTenant(w.tenantId, (tx) => readOrder(tx, twice.orderId));
+    expect(read.items).toHaveLength(2);
+    expect(read.items.map((i) => i.quantity)).toEqual([1, 1]);
+    expect(new Set(read.items.map((i) => i.id)).size).toBe(2);
+    expect(read.items.every((i) => i.voucherName !== null && i.faceValueVnd === 10_000_000)).toBe(
+      true,
+    );
+  });
+
+  it('cancels an unpaid voucher order without any payment row', async () => {
+    const w = await world();
+    const voucherId = await seedVoucher(w.tenantId, w.sale);
+    const sold = await sell(w, [voucherLine(voucherId, 7_000_000)]);
+    if (!sold.ok) throw new Error(`sale refused: ${sold.code}`);
+    const cancelled = await withTenant(w.tenantId, (tx) =>
+      cancelOrder(tx, writeAccess(w), {
+        customerId: w.kB,
+        orderId: sold.orderId,
+        reason: 'Changed mind',
+      }),
+    );
+    expect(cancelled.ok).toBe(true);
+    const payments = await withTenant(
+      w.tenantId,
+      async (tx) =>
+        (await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM customer_payments`))
+          .rows[0]!.n,
+    );
+    expect(payments).toBe(0);
+  });
+});

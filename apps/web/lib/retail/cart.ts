@@ -291,6 +291,12 @@ export function intentFingerprint(input: {
           customerPackageId: item.customerPackageId.toLowerCase(),
           unitPriceVnd: item.unitPriceVnd,
         };
+      case 'voucher':
+        return {
+          kind: 'voucher',
+          voucherId: item.voucherId.toLowerCase(),
+          unitPriceVnd: item.unitPriceVnd,
+        };
       default:
         throw new Error(`unreachable order item kind: ${String(item satisfies never)}`);
     }

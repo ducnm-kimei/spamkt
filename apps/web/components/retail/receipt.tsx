@@ -59,7 +59,7 @@ export function Receipt({
         {order.items.map((item) => (
           <li key={item.id} className="flex items-start justify-between gap-2 text-sm text-ink">
             <span className="min-w-0">
-              {item.productName ?? item.serviceName ?? item.packageTitle}
+              {item.productName ?? item.serviceName ?? item.packageTitle ?? item.voucherName}
               {item.quantity > 1 ? ` x ${item.quantity}` : ''}
             </span>
             <span className="shrink-0">{formatVnd(item.unitPriceVnd)}</span>

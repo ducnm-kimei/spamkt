@@ -24,8 +24,8 @@ BEGIN
 			'status,cancel_reason,version,updated_at',
 			'no_truncate:refuse_truncate'),
 		('customer_order_items',
-			'id:uuid:t:,tenant_id:uuid:t:,order_id:uuid:t:,kind:text:t:,service_id:uuid:f:,customer_package_id:uuid:f:,unit_price_vnd:bigint:t:,created_at:timestamp with time zone:t:now(),product_id:uuid:f:,quantity:integer:t:1,cost_total_vnd:bigint:f:',
-			'id,tenant_id,order_id,kind,service_id,customer_package_id,unit_price_vnd,product_id,quantity,cost_total_vnd',
+			'id:uuid:t:,tenant_id:uuid:t:,order_id:uuid:t:,kind:text:t:,service_id:uuid:f:,customer_package_id:uuid:f:,unit_price_vnd:bigint:t:,created_at:timestamp with time zone:t:now(),product_id:uuid:f:,quantity:integer:t:1,cost_total_vnd:bigint:f:,voucher_id:uuid:f:,voucher_name:text:f:,face_value_vnd:bigint:f:,valid_days:integer:f:',
+			'id,tenant_id,order_id,kind,service_id,customer_package_id,unit_price_vnd,product_id,quantity,cost_total_vnd,voucher_id,voucher_name,face_value_vnd,valid_days',
 			'',
 			'append_only:refuse_update_delete,no_truncate:refuse_truncate'),
 		('customer_payments',
@@ -104,6 +104,17 @@ BEGIN
 		AND confrelid = 'public.products'::regclass) THEN
 		RAISE EXCEPTION 'product_id has no foreign key';
 	END IF;
+	-- Migration 0131 (S32-04) added the voucher line columns and their FK.
+	IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.customer_order_items'::regclass
+		AND conname = 'customer_order_items_voucher_fk' AND contype = 'f' AND convalidated
+		AND confrelid = 'public.vouchers'::regclass AND confdeltype = 'r') THEN
+		RAISE EXCEPTION 'voucher_id has no foreign key';
+	END IF;
+	IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.customer_order_items'::regclass
+		AND conname IN ('customer_order_items_voucher_snapshot', 'customer_order_items_voucher_price')
+		AND contype = 'c' HAVING count(*) = 2) THEN
+		RAISE EXCEPTION 'voucher line CHECKs are missing';
+	END IF;
 END $catalog$;
 
 DO $setup$
@@ -133,6 +144,11 @@ BEGIN
 		INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
 			VALUES (current_setting('test.product_' || label)::uuid, t, 'SP-' || label, 'Retail ' || label, 'retail', 'cai',
 				current_setting('test.user_' || label)::uuid);
+		-- A voucher per tenant (S32-04 voucher order lines).
+		PERFORM set_config('test.voucher_' || label, gen_random_uuid()::text, true);
+		INSERT INTO vouchers (id, tenant_id, name, face_value_vnd, sale_price_vnd, valid_days, created_by, updated_by)
+			VALUES (current_setting('test.voucher_' || label)::uuid, t, 'Voucher ' || label, 10000000, 7000000, 365,
+				current_setting('test.user_' || label)::uuid, current_setting('test.user_' || label)::uuid);
 	END LOOP;
 END $setup$;
 
@@ -150,6 +166,8 @@ DECLARE
 	other_pay uuid := gen_random_uuid();
 	pkg uuid := gen_random_uuid();
 	prod uuid := current_setting('test.product_a')::uuid;
+	vou uuid := current_setting('test.voucher_a')::uuid;
+	vou_sql text;
 	item_sql text;
 	prod_sql text;
 	pay_sql text;
@@ -190,6 +208,9 @@ BEGIN
 	-- kind, service_id, customer_package_id, product_id, unit_price_vnd, quantity, cost_total_vnd
 	prod_sql := format('INSERT INTO customer_order_items (id, tenant_id, order_id, kind, service_id, customer_package_id, product_id, unit_price_vnd, quantity, cost_total_vnd)
 		VALUES (gen_random_uuid(), %L, %L, %%L, %%L, %%L, %%L, %%s, %%s, %%L)', a, ord);
+	-- kind, service_id, voucher_id, voucher_name, face_value_vnd, valid_days, unit_price_vnd, quantity
+	vou_sql := format('INSERT INTO customer_order_items (id, tenant_id, order_id, kind, service_id, voucher_id, voucher_name, face_value_vnd, valid_days, unit_price_vnd, quantity)
+		VALUES (gen_random_uuid(), %L, %L, %%L, %%L, %%L, %%L, %%L, %%L, %%s, %%s)', a, ord);
 	-- id, customer_id, order_id, amount_vnd, method, kind, reverses_payment_id, reason
 	pay_sql := format('INSERT INTO customer_payments (tenant_id, branch_id, actor_user_id,
 		id, customer_id, order_id, amount_vnd, method, kind, reverses_payment_id, reason)
@@ -201,6 +222,17 @@ BEGIN
 	EXECUTE format(prod_sql, 'product', NULL, NULL, prod, 1000, 1, NULL);
 	EXECUTE format(prod_sql, 'product', NULL, NULL, prod, 0, 999, 0);
 	EXECUTE format(prod_sql, 'product', NULL, NULL, prod, 1000, 3, 4500);
+	-- A voucher line: sale price below the face value, validity snapshot, or none.
+	EXECUTE format(vou_sql, 'voucher', NULL, vou, 'Voucher a', 10000000, 365, 7000000, 1);
+	EXECUTE format(vou_sql, 'voucher', NULL, vou, 'Voucher a', 2147483647, NULL, 1, 1);
+	-- Selling a voucher is a snapshot: a later price change or archive leaves the sold line alone.
+	UPDATE vouchers SET sale_price_vnd = 1, name = 'Renamed' WHERE id = vou;
+	UPDATE vouchers SET status = 'archived', archived_at = now() WHERE id = vou;
+	IF (SELECT count(*) FROM customer_order_items WHERE voucher_id = vou AND unit_price_vnd = 7000000
+		AND voucher_name = 'Voucher a' AND face_value_vnd = 10000000 AND valid_days = 365) <> 1 THEN
+		RAISE EXCEPTION 'a voucher line changed with its voucher';
+	END IF;
+	UPDATE vouchers SET status = 'active', archived_at = NULL WHERE id = vou;
 	EXECUTE format(pay_sql, pay, cu, NULL, 1000, 'cash', 'payment', NULL, NULL);
 	EXECUTE format(pay_sql, other_pay, other, other_order, 1000, 'transfer', 'payment', NULL, NULL);
 	EXECUTE format(pay_sql, gen_random_uuid(), cu, ord, 1000, 'credit', 'credit', NULL, NULL);
@@ -229,6 +261,22 @@ BEGIN
 		('unknown product', '23503', format(prod_sql, 'product', NULL, NULL, gen_random_uuid(), 1000, 1, NULL)),
 		('product of another tenant', '23503', format(prod_sql, 'product', NULL, NULL, current_setting('test.product_b'), 1000, 1, NULL)),
 		('negative price', '23514', format(item_sql, 'service', svc, NULL, -1)),
+		('voucher without voucher_id', '23514', format(vou_sql, 'voucher', NULL, NULL, 'Voucher a', 10000000, 365, 7000000, 1)),
+		('voucher without name', '23514', format(vou_sql, 'voucher', NULL, vou, NULL, 10000000, 365, 7000000, 1)),
+		('voucher without face value', '23514', format(vou_sql, 'voucher', NULL, vou, 'Voucher a', NULL, 365, 7000000, 1)),
+		('voucher blank name', '23514', format(vou_sql, 'voucher', NULL, vou, '', 10000000, 365, 7000000, 1)),
+		('voucher face value 0', '23514', format(vou_sql, 'voucher', NULL, vou, 'Voucher a', 0, 365, 7000000, 1)),
+		('voucher face value 2147483648', '23514', format(vou_sql, 'voucher', NULL, vou, 'Voucher a', 2147483648, 365, 7000000, 1)),
+		('voucher valid days 0', '23514', format(vou_sql, 'voucher', NULL, vou, 'Voucher a', 10000000, 0, 7000000, 1)),
+		('voucher valid days 3651', '23514', format(vou_sql, 'voucher', NULL, vou, 'Voucher a', 10000000, 3651, 7000000, 1)),
+		('voucher quantity 2', '23514', format(vou_sql, 'voucher', NULL, vou, 'Voucher a', 10000000, 365, 7000000, 2)),
+		('voucher price 0', '23514', format(vou_sql, 'voucher', NULL, vou, 'Voucher a', 10000000, 365, 0, 1)),
+		('voucher with service', '23514', format(vou_sql, 'voucher', svc, vou, 'Voucher a', 10000000, 365, 7000000, 1)),
+		('voucher_id on a service line', '23514', format(vou_sql, 'service', svc, vou, NULL, NULL, NULL, 1000, 1)),
+		('voucher name on a service line', '23514', format(vou_sql, 'service', svc, NULL, 'Voucher a', 10000000, NULL, 1000, 1)),
+		('valid days on a service line', '23514', format(vou_sql, 'service', svc, NULL, NULL, NULL, 30, 1000, 1)),
+		('unknown voucher', '23503', format(vou_sql, 'voucher', NULL, gen_random_uuid(), 'Voucher a', 10000000, 365, 7000000, 1)),
+		('voucher of another tenant', '23503', format(vou_sql, 'voucher', NULL, current_setting('test.voucher_b'), 'Voucher b', 10000000, 365, 7000000, 1)),
 		('amount 0', '23514', format(pay_sql, gen_random_uuid(), cu, NULL, 0, 'cash', 'payment', NULL, NULL)),
 		('amount -1', '23514', format(pay_sql, gen_random_uuid(), cu, NULL, -1, 'cash', 'payment', NULL, NULL)),
 		('bad method', '23514', format(pay_sql, gen_random_uuid(), cu, NULL, 1, 'online', 'payment', NULL, NULL)),

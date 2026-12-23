@@ -66,7 +66,7 @@ export function decodeBillingCursor(cursor: string): BillingListCursor | undefin
 
 export interface OrderLineItem {
   readonly id: string;
-  readonly kind: 'service' | 'package' | 'product';
+  readonly kind: 'service' | 'package' | 'product' | 'voucher';
   readonly serviceId: string | null;
   readonly serviceName: string | null;
   readonly customerPackageId: string | null;
@@ -112,13 +112,17 @@ async function loadOrderPage(tx: Tx, filter: SQL, limit: number): Promise<Custom
     const { rows: lines } = await tx.execute<{
       orderId: string;
       id: string;
-      kind: 'service' | 'package' | 'product';
+      kind: 'service' | 'package' | 'product' | 'voucher';
       serviceId: string | null;
       serviceName: string | null;
       customerPackageId: string | null;
       packageTitle: string | null;
       productId: string | null;
       productName: string | null;
+      voucherId: string | null;
+      voucherName: string | null;
+      faceValueVnd: string | null;
+      validDays: number | null;
       unitPriceVnd: string;
       quantity: number;
     }>(sql`
@@ -126,6 +130,8 @@ async function loadOrderPage(tx: Tx, filter: SQL, limit: number): Promise<Custom
              i.service_id::text AS "serviceId", s.name AS "serviceName",
              i.customer_package_id::text AS "customerPackageId", cp.title AS "packageTitle",
              i.product_id::text AS "productId", pr.name AS "productName",
+             i.voucher_id::text AS "voucherId", i.voucher_name AS "voucherName",
+             i.face_value_vnd::text AS "faceValueVnd", i.valid_days AS "validDays",
              i.unit_price_vnd::text AS "unitPriceVnd", i.quantity AS "quantity"
         FROM customer_order_items i
         LEFT JOIN services s
@@ -147,6 +153,10 @@ async function loadOrderPage(tx: Tx, filter: SQL, limit: number): Promise<Custom
         packageTitle: line.packageTitle,
         productId: line.productId,
         productName: line.productName,
+        voucherId: line.voucherId,
+        voucherName: line.voucherName,
+        faceValueVnd: line.faceValueVnd === null ? null : vndFromText(line.faceValueVnd),
+        validDays: line.validDays,
         unitPriceVnd: vndFromText(line.unitPriceVnd),
         quantity: line.quantity,
       });

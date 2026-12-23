@@ -88,16 +88,22 @@ function ListState({
   );
 }
 
-function lineFallback(kind: 'service' | 'package' | 'product') {
+function lineFallback(kind: 'service' | 'package' | 'product' | 'voucher') {
   return kind === 'package'
     ? 'orders.packageLine'
     : kind === 'product'
       ? 'orders.productLine'
-      : 'orders.serviceLine';
+      : kind === 'voucher'
+        ? 'orders.voucherLine'
+        : 'orders.serviceLine';
 }
 
 function lineText(
-  line: { name: string | null; kind: 'service' | 'package' | 'product'; quantity: number },
+  line: {
+    name: string | null;
+    kind: 'service' | 'package' | 'product' | 'voucher';
+    quantity: number;
+  },
   unitPriceVnd?: number,
 ) {
   const name = line.name ?? t(lineFallback(line.kind));

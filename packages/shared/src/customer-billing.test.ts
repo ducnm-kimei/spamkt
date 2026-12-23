@@ -32,6 +32,7 @@ import {
   lineTotalVnd,
   netCollectedVnd,
   orderItemsSchema,
+  customerOrderItemSchema,
   orderPaidVnd,
   orderShortageDetailsSchema,
   orderTotalVnd,
@@ -126,8 +127,8 @@ describe('orderItemsSchema', () => {
 });
 
 describe('order item kinds and quantity bound (S25-02a)', () => {
-  it('lists service, package and product kinds', () => {
-    expect([...CUSTOMER_ORDER_ITEM_KINDS]).toEqual(['service', 'package', 'product']);
+  it('lists service, package, product and voucher kinds', () => {
+    expect([...CUSTOMER_ORDER_ITEM_KINDS]).toEqual(['service', 'package', 'product', 'voucher']);
   });
 
   it('caps a product line quantity at 999', () => {
@@ -197,8 +198,10 @@ describe('CUSTOMER_ORDER_ERROR_CODES and paging', () => {
       ORDER_WAREHOUSE_UNAVAILABLE: 'ORDER_WAREHOUSE_UNAVAILABLE',
       ORDER_INSUFFICIENT_STOCK: 'ORDER_INSUFFICIENT_STOCK',
       ORDER_TOO_MANY_LOTS: 'ORDER_TOO_MANY_LOTS',
+      ORDER_VOUCHER_UNAVAILABLE: 'ORDER_VOUCHER_UNAVAILABLE',
+      ORDER_VOUCHER_PRICE_CHANGED: 'ORDER_VOUCHER_PRICE_CHANGED',
     });
-    expect(Object.keys(CUSTOMER_ORDER_ERROR_CODES)).toHaveLength(11);
+    expect(Object.keys(CUSTOMER_ORDER_ERROR_CODES)).toHaveLength(13);
     expect(ORDER_PAGE_DEFAULT).toBe(30);
     expect(ORDER_PAGE_MAX).toBe(50);
   });
@@ -895,5 +898,99 @@ describe('S32-01 grant ledger constants', () => {
     ],
   ])('%s', (_name, actual, expected) => {
     expect(actual).toEqual(expected);
+  });
+});
+
+describe('voucher order lines (S32-04)', () => {
+  const VOUCHER_ID = 'f6666666-6666-4666-8666-666666666666';
+  const voucherItem = (unitPriceVnd: number, voucherId = VOUCHER_ID) => ({
+    kind: 'voucher' as const,
+    voucherId,
+    unitPriceVnd,
+  });
+
+  it('accepts a voucher line and lower-cases its id', () => {
+    const parsed = orderItemsSchema.parse([voucherItem(7_000_000, VOUCHER_ID.toUpperCase())]);
+    expect(parsed).toEqual([voucherItem(7_000_000)]);
+  });
+
+  it.each([
+    { price: 1, ok: true },
+    { price: 0, ok: false },
+    { price: -1, ok: false },
+    { price: 1.5, ok: false },
+    { price: MAX_UNIT_PRICE_VND, ok: true },
+    { price: MAX_UNIT_PRICE_VND + 1, ok: false },
+  ])('unit price $price -> accepted $ok', ({ price, ok }) => {
+    expect(orderItemsSchema.safeParse([voucherItem(price)]).success).toBe(ok);
+  });
+
+  it.each([
+    ['quantity', { quantity: 1 }],
+    ['faceValueVnd', { faceValueVnd: 10_000_000 }],
+    ['name', { name: 'Voucher' }],
+    ['validDays', { validDays: 90 }],
+  ])(
+    'rejects the client-supplied key %s (strict body, the server owns the snapshot)',
+    (_k, extra) => {
+      expect(orderItemsSchema.safeParse([{ ...voucherItem(7_000_000), ...extra }]).success).toBe(
+        false,
+      );
+    },
+  );
+
+  it('rejects a voucher line without an id or with a malformed id', () => {
+    expect(orderItemsSchema.safeParse([{ kind: 'voucher', unitPriceVnd: 1000 }]).success).toBe(
+      false,
+    );
+    expect(orderItemsSchema.safeParse([voucherItem(1000, 'not-a-uuid')]).success).toBe(false);
+  });
+
+  it('allows the same voucher twice but still refuses the same product twice', () => {
+    expect(orderItemsSchema.safeParse([voucherItem(1000), voucherItem(1000)]).success).toBe(true);
+    expect(orderItemsSchema.safeParse([productItem(1), productItem(2)]).success).toBe(false);
+  });
+
+  it('keeps the 1..20 line bound', () => {
+    const lines = (count: number) => Array.from({ length: count }, () => voucherItem(1000));
+    expect(orderItemsSchema.safeParse(lines(20)).success).toBe(true);
+    expect(orderItemsSchema.safeParse(lines(21)).success).toBe(false);
+  });
+
+  it('totals voucher lines by unit price', () => {
+    expect(orderTotalVnd([voucherItem(7_000_000), serviceItem(300_000)])).toBe(7_300_000);
+  });
+
+  it('defines the two refusal codes', () => {
+    expect(CUSTOMER_ORDER_ERROR_CODES.ORDER_VOUCHER_UNAVAILABLE).toBe('ORDER_VOUCHER_UNAVAILABLE');
+    expect(CUSTOMER_ORDER_ERROR_CODES.ORDER_VOUCHER_PRICE_CHANGED).toBe(
+      'ORDER_VOUCHER_PRICE_CHANGED',
+    );
+  });
+
+  it('customerOrderItemSchema carries the four snapshot fields', () => {
+    const base = {
+      id: SERVICE_ID,
+      kind: 'voucher' as const,
+      serviceId: null,
+      serviceName: null,
+      customerPackageId: null,
+      packageTitle: null,
+      unitPriceVnd: 7_000_000,
+      quantity: 1,
+      productId: null,
+      productName: null,
+      voucherId: VOUCHER_ID,
+      voucherName: 'Voucher 7tr',
+      faceValueVnd: 10_000_000,
+      validDays: 90,
+    };
+    expect(customerOrderItemSchema.parse(base)).toEqual(base);
+    expect(customerOrderItemSchema.safeParse({ ...base, validDays: null }).success).toBe(true);
+    expect(customerOrderItemSchema.safeParse({ ...base, faceValueVnd: 0 }).success).toBe(false);
+    expect(customerOrderItemSchema.safeParse({ ...base, validDays: 3651 }).success).toBe(false);
+    const withoutId: Record<string, unknown> = { ...base };
+    delete withoutId.voucherId;
+    expect(customerOrderItemSchema.safeParse(withoutId).success).toBe(false);
   });
 });
