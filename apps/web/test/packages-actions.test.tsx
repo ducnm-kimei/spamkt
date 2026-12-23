@@ -40,6 +40,7 @@ function pkg(over: { status?: Status; usedA?: number; expiresOn?: string | null 
       sessionsIncluded: 2,
       used: usedA,
       remaining: 2 - usedA,
+      priceVnd: null,
     },
     {
       id: B,
@@ -48,6 +49,7 @@ function pkg(over: { status?: Status; usedA?: number; expiresOn?: string | null 
       sessionsIncluded: 3,
       used: 1,
       remaining: 2,
+      priceVnd: null,
     },
   ];
   return {

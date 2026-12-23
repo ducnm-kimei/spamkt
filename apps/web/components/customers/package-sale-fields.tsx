@@ -15,11 +15,23 @@ import type { CreatePackageInput } from '@/lib/packages/mutations';
 
 export type PackageSaleExtra = Exclude<CreatePackageInput['sale'], null>;
 
+/** S31-01: a custom package priced per line; a null field is not valid yet. */
+export interface CustomPrice {
+  discountVnd: number | null;
+  totalVnd: number | null;
+}
+
 /**
  * State of both blocks. A value the user edited is kept when the reference price changes later
- * (`null` means "not edited": follow the source).
+ * (`null` means "not edited": follow the source). With `custom` the sale price is the line total
+ * minus the discount and cannot be typed here.
  */
-export function usePackageSale(enabled: boolean, referencePrice: string, packageBranchId: string) {
+export function usePackageSale(
+  enabled: boolean,
+  referencePrice: string,
+  packageBranchId: string,
+  custom: CustomPrice | null = null,
+) {
   const me = useMe().data;
   const branches = me?.branches ?? [];
   const canOrder = enabled && me !== undefined && can(me, 'customer.order');
@@ -35,7 +47,8 @@ export function usePackageSale(enabled: boolean, referencePrice: string, package
   const paying = canPay && active && payOn;
   const wanted = branchEdit ?? packageBranchId;
   const branchId = (branches.find((b) => b.id === wanted) ?? branches[0])?.id;
-  const price = priceEdit ?? referencePrice;
+  const priced = active && custom !== null;
+  const price = custom ? String(custom.totalVnd ?? '') : (priceEdit ?? referencePrice);
   const amount = amountEdit ?? price;
 
   const unitPriceVnd = parseVnd(price);
@@ -47,9 +60,14 @@ export function usePackageSale(enabled: boolean, referencePrice: string, package
   const build = (): PackageSaleExtra | null | 'invalid' => {
     if (!active) return null;
     if (!branchId || !priceOk || unitPriceVnd === null) return 'invalid';
-    if (!paying) return { sale: { branchId, unitPriceVnd } };
+    let sale: PackageSaleExtra['sale'] = { branchId, unitPriceVnd };
+    if (custom) {
+      if (custom.discountVnd === null) return 'invalid';
+      sale = { branchId, discountVnd: custom.discountVnd };
+    }
+    if (!paying) return { sale };
     if (!amountOk || amountVnd === null) return 'invalid';
-    return { sale: { branchId, unitPriceVnd }, payment: { amountVnd, method } };
+    return { sale, payment: { amountVnd, method } };
   };
 
   return {
@@ -62,6 +80,7 @@ export function usePackageSale(enabled: boolean, referencePrice: string, package
     branches,
     branchId,
     setBranchEdit,
+    priced,
     price,
     setPriceEdit,
     amount,
@@ -107,17 +126,19 @@ export function PackageSaleFields({ state }: Readonly<{ state: PackageSaleState 
           ) : (
             <Notice tone="warning">{t('noBranch')}</Notice>
           )}
-          <div className="flex min-w-0 flex-col gap-1">
-            <label htmlFor={`${ids}-price`} className="text-sm font-medium">
-              {t('price')}
-            </label>
-            <Input
-              id={`${ids}-price`}
-              inputMode="numeric"
-              value={state.price}
-              onChange={(e) => state.setPriceEdit(e.target.value)}
-            />
-          </div>
+          {state.priced ? null : (
+            <div className="flex min-w-0 flex-col gap-1">
+              <label htmlFor={`${ids}-price`} className="text-sm font-medium">
+                {t('price')}
+              </label>
+              <Input
+                id={`${ids}-price`}
+                inputMode="numeric"
+                value={state.price}
+                onChange={(e) => state.setPriceEdit(e.target.value)}
+              />
+            </div>
+          )}
           {state.canPay ? (
             <>
               <label className="flex items-center gap-2 text-sm font-medium">

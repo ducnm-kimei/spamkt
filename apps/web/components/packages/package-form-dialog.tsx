@@ -1,8 +1,10 @@
 'use client';
-// S13-02b; invariants 2, 8: create or edit one customer package of 1–5 service lines. The price is
-// a reference only (no payment here). Lines are read only once a session has been used.
+// S13-02b, S31-01; invariants 2, 8: create or edit one customer package: up to 5 service lines from a
+// template, up to 10 for a custom one. A new custom package sold with an order is priced per line;
+// otherwise the price is a reference only. Lines are read only once a session has been used, and
+// lines and price of a package sold per line never change.
 import type { UseMutationResult } from '@tanstack/react-query';
-import { PACKAGE_ITEMS_MAX } from '@spamkt/shared';
+import { CUSTOM_PACKAGE_ITEMS_MAX, PACKAGE_ITEMS_MAX, priceCustomPackage } from '@spamkt/shared';
 import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { BillingDialog, SelectField } from '@/components/billing/billing-dialog';
@@ -15,9 +17,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { useMe } from '@/lib/auth/use-me';
-import { useServiceOptions } from '@/lib/billing/mutations';
+import { parseVnd, useServiceOptions } from '@/lib/billing/mutations';
+import { formatVnd } from '@/lib/booking/services';
 import {
   createBody,
+  isPricedPackage,
   updateBody,
   type CustomerPackage,
   type PackageForm,
@@ -48,6 +52,7 @@ function startForm(pkg?: CustomerPackage, initial?: PackageInitial) {
         key,
         serviceId: item.serviceId,
         sessions: Number.isNaN(item.sessionsIncluded) ? '' : String(item.sessionsIncluded),
+        price: '',
       }),
     ),
   };
@@ -88,11 +93,29 @@ function PackageDialog<TBody>({
   const [note, setNote] = useState(start.note);
   const [lines, setLines] = useState<Line[]>(start.lines);
   const locked = (pkg?.usedSessions ?? 0) > 0;
+  const soldPerLine = pkg !== undefined && isPricedPackage(pkg);
+  const linesLocked = locked || soldPerLine;
+  const [discount, setDiscount] = useState('');
   const templates = useCustomerPackageTemplates(!pkg);
   const [catalogId, setCatalogId] = useState<string | null>(null);
   const fromTemplate = catalogId !== null;
-  const sale = usePackageSale(!pkg, price, branchId);
+  const discountVnd = discount.trim() === '' ? 0 : parseVnd(discount);
+  const linePrices = lines.map((line) => parseVnd(line.price ?? ''));
+  const totalVnd =
+    discountVnd !== null && linePrices.every((value): value is number => value !== null)
+      ? (priceCustomPackage(linePrices, discountVnd)?.totalVnd ?? null)
+      : null;
+  const sale = usePackageSale(
+    !pkg,
+    price,
+    branchId,
+    !pkg && !fromTemplate ? { discountVnd, totalVnd } : null,
+  );
   const saleBody = sale.build();
+  // A new package from no template takes more lines; an edited one keeps the cap it was made with.
+  const maxLines = (pkg ? pkg.items.length > PACKAGE_ITEMS_MAX : !fromTemplate)
+    ? CUSTOM_PACKAGE_ITEMS_MAX
+    : PACKAGE_ITEMS_MAX;
 
   const patch = (key: number, change: Partial<Line>) =>
     setLines((all) => all.map((line) => (line.key === key ? { ...line, ...change } : line)));
@@ -110,12 +133,13 @@ function PackageDialog<TBody>({
         key: nextKey.current++,
         serviceId: item.serviceId,
         sessions: String(item.sessionsIncluded),
+        price: '',
       })),
     );
   };
   const addLine = () => {
     const key = nextKey.current++;
-    setLines((all) => [...all, { key, serviceId: '', sessions: '' }]);
+    setLines((all) => [...all, { key, serviceId: '', sessions: '', price: '' }]);
   };
   const branchOptions =
     pkg?.branchId && !branches.some((b) => b.id === pkg.branchId)
@@ -133,7 +157,11 @@ function PackageDialog<TBody>({
       title={pkg ? t('titleEdit') : t('titleCreate')}
       submitLabel={pkg ? t('submitEdit') : t('submitCreate')}
       savedTitle={pkg ? t('savedEdit') : t('savedCreate')}
-      invalidText={saleBody === 'invalid' ? t('sale.invalid') : t('invalid')}
+      invalidText={
+        saleBody === 'invalid' && !(sale.priced && totalVnd === null)
+          ? t('sale.invalid')
+          : t('invalid')
+      }
       disabled={!services.data}
       mutation={mutation}
       errorText={(e) => tRoot(`errors.${packageErrorKey(e)}`)}
@@ -146,7 +174,7 @@ function PackageDialog<TBody>({
             expiresOn,
             price,
             note,
-            items: lines.map(({ serviceId, sessions }) => ({ serviceId, sessions })),
+            items: lines.map(({ serviceId, sessions, price }) => ({ serviceId, sessions, price })),
             catalogPackageId: catalogId,
           },
           locked,
@@ -161,6 +189,7 @@ function PackageDialog<TBody>({
         </Notice>
       ) : null}
       {locked ? <Notice tone="warning">{t('lockedHint')}</Notice> : null}
+      {soldPerLine ? <Notice tone="warning">{t('pricedHint')}</Notice> : null}
       {!pkg && templates.data !== undefined && templates.data.length > 0 ? (
         <>
           <SelectField
@@ -195,7 +224,7 @@ function PackageDialog<TBody>({
             <SelectField
               label={t('service', { no: index + 1 })}
               value={line.serviceId}
-              disabled={locked || fromTemplate}
+              disabled={linesLocked || fromTemplate}
               onChange={(e) => patch(line.key, { serviceId: e.target.value })}
             >
               <option value="">{t('pickService')}</option>
@@ -213,10 +242,10 @@ function PackageDialog<TBody>({
                 id={`${ids}-n-${line.key}`}
                 inputMode="numeric"
                 value={line.sessions}
-                disabled={locked}
+                disabled={linesLocked}
                 onChange={(e) => patch(line.key, { sessions: e.target.value })}
               />
-              {!locked && !fromTemplate && lines.length > 1 ? (
+              {!linesLocked && !fromTemplate && lines.length > 1 ? (
                 <Button
                   variant="ghost"
                   aria-label={t('removeLine', { no: index + 1 })}
@@ -226,13 +255,44 @@ function PackageDialog<TBody>({
                 </Button>
               ) : null}
             </div>
+            {sale.priced ? (
+              <div className="flex min-w-0 flex-col gap-1">
+                <label htmlFor={`${ids}-p-${line.key}`} className="text-sm font-medium">
+                  {t('linePrice', { no: index + 1 })}
+                </label>
+                <Input
+                  id={`${ids}-p-${line.key}`}
+                  inputMode="numeric"
+                  value={line.price ?? ''}
+                  onChange={(e) => patch(line.key, { price: e.target.value })}
+                />
+              </div>
+            ) : null}
           </li>
         ))}
       </ul>
-      {!locked && !fromTemplate && lines.length < PACKAGE_ITEMS_MAX ? (
+      {!linesLocked && !fromTemplate && lines.length < maxLines ? (
         <Button variant="outline" onClick={addLine}>
           {t('addLine')}
         </Button>
+      ) : null}
+      {sale.priced ? (
+        <>
+          <div className="flex min-w-0 flex-col gap-1">
+            <label htmlFor={`${ids}-discount`} className="text-sm font-medium">
+              {t('discount')}
+            </label>
+            <Input
+              id={`${ids}-discount`}
+              inputMode="numeric"
+              value={discount}
+              onChange={(e) => setDiscount(e.target.value)}
+            />
+          </div>
+          <p aria-live="polite" className="text-sm font-medium">
+            {t('total', { amount: totalVnd === null ? '—' : formatVnd(totalVnd) })}
+          </p>
+        </>
       ) : null}
       <div className="flex min-w-0 flex-col gap-1">
         <label htmlFor={`${ids}-expires`} className="text-sm font-medium">
@@ -257,17 +317,20 @@ function PackageDialog<TBody>({
           </option>
         ))}
       </SelectField>
-      <div className="flex min-w-0 flex-col gap-1">
-        <label htmlFor={`${ids}-price`} className="text-sm font-medium">
-          {t('price')}
-        </label>
-        <Input
-          id={`${ids}-price`}
-          inputMode="numeric"
-          value={price}
-          onChange={(e) => setPrice(e.target.value)}
-        />
-      </div>
+      {sale.priced ? null : (
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor={`${ids}-price`} className="text-sm font-medium">
+            {t('price')}
+          </label>
+          <Input
+            id={`${ids}-price`}
+            inputMode="numeric"
+            value={price}
+            disabled={soldPerLine}
+            onChange={(e) => setPrice(e.target.value)}
+          />
+        </div>
+      )}
       <div className="flex min-w-0 flex-col gap-1">
         <label htmlFor={`${ids}-note`} className="text-sm font-medium">
           {t('note')}
@@ -317,8 +380,9 @@ export function PackageFormDialog({
       initial={initial}
       mutation={create}
       build={(form, _locked, sale) => {
-        const body = createBody(form);
-        if (body === null || sale === 'invalid') return null;
+        if (sale === 'invalid') return null;
+        const body = createBody(form, sale !== null && 'discountVnd' in sale.sale);
+        if (body === null) return null;
         return sale === null ? { sale: null, body } : { sale, body };
       }}
       onClose={onClose}

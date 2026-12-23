@@ -925,6 +925,13 @@
       "when": 1797930000000,
       "tag": "0131_s32_vouchers",
       "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1798012800000,
+      "tag": "0132_s31_package_item_price",
+      "breakpoints": true
     }
   ]
 }

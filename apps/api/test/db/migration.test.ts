@@ -1341,7 +1341,13 @@ describe('migrations 0000-0003: tenant tables', () => {
           col: `customer_packages.${c}`,
           privileges: 'UPDATE',
         })),
-        ...insert('customer_package_items', ['id', 'tenant_id', 'package_id', 'service_id']),
+        ...insert('customer_package_items', [
+          'id',
+          'tenant_id',
+          'package_id',
+          'service_id',
+          'price_vnd',
+        ]),
         { col: 'customer_package_items.sessions_included', privileges: 'INSERT,UPDATE' },
         { col: 'customer_package_items.updated_at', privileges: 'UPDATE' },
         ...insert('customer_package_usages', [

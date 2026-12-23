@@ -5,11 +5,14 @@ import {
   createCustomerPackageBodySchema,
   customerPackageListQuerySchema,
   customerPackageTemplateListSchema,
+  priceCustomPackage,
   summarizeCustomerPackage,
   updateCustomerPackageBodySchema,
   type CustomerPackageDisplayStatus,
   type CustomerPackageStatus,
 } from './customer-package.ts';
+import { customerPackageSaleBodySchema } from './customer-package-sale.ts';
+import { MAX_UNIT_PRICE_VND } from './customer-billing.ts';
 
 const A = '01900000-0000-7000-8000-00000000000a';
 const B = '01900000-0000-7000-8000-00000000000b';
@@ -136,11 +139,12 @@ describe('customer package bodies', () => {
     expect(createCustomerPackageBodySchema.safeParse({ ...create, ...nulls }).success).toBe(true);
   });
 
-  const six = Array.from({ length: 6 }, (_, i) =>
-    line(`01900000-0000-7000-8000-00000000000${i}`, 1),
-  );
+  const lines = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      line(`01900000-0000-7000-8000-${String(i).padStart(12, '0')}`, 1),
+    );
   it.each<[string, object]>([
-    ['six items', { items: six }],
+    ['eleven items', { items: lines(11) }],
     ['no item', { items: [] }],
     ['a duplicate service', { items: [line(A, 1), line(A.toUpperCase(), 2)] }],
     ['zero sessions', { items: [line(A, 0)] }],
@@ -154,6 +158,32 @@ describe('customer package bodies', () => {
     ['an unknown key', { status: 'active' }],
   ])('refuses %s', (_name, over) => {
     expect(createCustomerPackageBodySchema.safeParse({ ...create, ...over }).success).toBe(false);
+  });
+
+  it('takes ten custom lines; a catalogue package keeps five lines and no line price', () => {
+    const ok = (body: object) => createCustomerPackageBodySchema.safeParse(body).success;
+    const priced = [{ ...line(A, 1), priceVnd: 1 }];
+    expect(ok({ ...create, items: lines(10) })).toBe(true);
+    expect(ok({ ...create, items: priced })).toBe(true);
+    expect(ok({ catalogPackageId: B, items: lines(5) })).toBe(true);
+    expect(ok({ catalogPackageId: B, items: lines(6) })).toBe(false);
+    expect(ok({ catalogPackageId: B, items: priced })).toBe(false);
+  });
+
+  it('a patch never takes a line price', () => {
+    const body = { version: 1, items: [{ ...line(A, 1), priceVnd: 1 }] };
+    expect(updateCustomerPackageBodySchema.safeParse(body).success).toBe(false);
+  });
+
+  it('a sale needs exactly one of unit price and discount', () => {
+    const ok = (sale: object) =>
+      customerPackageSaleBodySchema.safeParse({ package: {}, sale: { branchId: B, ...sale } })
+        .success;
+    expect(ok({ unitPriceVnd: 1 })).toBe(true);
+    expect(ok({ discountVnd: 0 })).toBe(true);
+    expect(ok({})).toBe(false);
+    expect(ok({ unitPriceVnd: 1, discountVnd: 0 })).toBe(false);
+    expect(ok({ discountVnd: -1 })).toBe(false);
   });
 
   it('patches need a version and at least one field', () => {
@@ -176,5 +206,28 @@ describe('customer package bodies', () => {
     expect(cancelCustomerPackageBodySchema.safeParse({ reason: 'x' }).success).toBe(false);
     expect(customerPackageListQuerySchema.parse({})).toEqual({ limit: 30 });
     expect(customerPackageListQuerySchema.safeParse({ limit: '51' }).success).toBe(false);
+  });
+});
+
+describe('priceCustomPackage', () => {
+  const max = MAX_UNIT_PRICE_VND;
+  const lines = (n: number) => Array.from({ length: n }, () => 1);
+  it.each<[string, number[], number, { subtotalVnd: number; totalVnd: number } | null]>([
+    ['sums the lines', [100, 200], 0, { subtotalVnd: 300, totalVnd: 300 }],
+    ['allows a full discount', [100, 200], 300, { subtotalVnd: 300, totalVnd: 0 }],
+    ['allows a free line', [0], 0, { subtotalVnd: 0, totalVnd: 0 }],
+    ['rejects a negative discount', [100, 200], -1, null],
+    ['rejects a discount above the subtotal', [100, 200], 301, null],
+    ['rejects a negative price', [-1], 0, null],
+    ['rejects a fractional price', [1.5], 0, null],
+    ['rejects a NaN price', [Number.NaN], 0, null],
+    ['rejects a fractional discount', [100], 1.5, null],
+    ['rejects no lines', [], 0, null],
+    ['allows 10 lines', lines(10), 0, { subtotalVnd: 10, totalVnd: 10 }],
+    ['rejects 11 lines', lines(11), 0, null],
+    ['allows the largest subtotal', [max - 1, 1], 0, { subtotalVnd: max, totalVnd: max }],
+    ['rejects a subtotal above the largest', [max, 1], 0, null],
+  ])('%s', (_name, prices, discount, expected) => {
+    expect(priceCustomPackage(prices, discount)).toEqual(expected);
   });
 });

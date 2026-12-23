@@ -52,6 +52,8 @@ function refusal(code: PackageRefusal): AppException {
       return new AppException(409, CODES.VERSION_CONFLICT);
     case 'PACKAGE_IN_USE':
       return new AppException(409, CODES.PACKAGE_IN_USE);
+    case 'PACKAGE_PRICED':
+      return new AppException(409, CODES.PACKAGE_PRICED);
   }
 }
 
@@ -65,6 +67,29 @@ function manualRefusal(code: Extract<ManualUsageResult, { ok: false }>['code']):
     default:
       return new AppException(409, CODES[code]);
   }
+}
+
+/** A line price is only taken by a package sale. */
+function unpriced(body: shared.CreateCustomerPackageBody): shared.CreateCustomerPackageBody {
+  if (body.items?.some((item) => item.priceVnd !== undefined)) throw badRequest();
+  return body;
+}
+
+/** S31-01: a custom package: every line priced, the reference price is the sum minus discount. */
+function priced(
+  body: shared.CreateCustomerPackageBody,
+  discountVnd: number,
+): shared.CreateCustomerPackageBody {
+  const prices = (body.items ?? []).flatMap((item) => item.priceVnd ?? []);
+  if (
+    body.catalogPackageId !== undefined ||
+    body.referencePriceVnd !== undefined ||
+    prices.length !== body.items?.length
+  )
+    throw badRequest();
+  const money = shared.priceCustomPackage(prices, discountVnd);
+  if (money === null) throw badRequest();
+  return { ...body, referencePriceVnd: money.totalVnd };
 }
 
 const masked = (text: string | null) => (text === null ? null : shared.maskPhonesInText(text));
@@ -105,18 +130,22 @@ export class CustomerPackageService {
     );
   }
 
-  /** S20-03b: the whole create inside the caller's transaction; every failure throws. */
+  /** S20-03b: the whole create inside the caller's transaction; every failure throws.
+   * S31-01: `pricing` (package sale of a custom package) derives the price from the lines. */
   async createInTx(
     tx: Tx,
     actor: Actor,
     customerId: string,
     rawBody: unknown,
     context?: AuditContext,
+    pricing?: { discountVnd: number },
   ): Promise<shared.CustomerPackage> {
     const access = await this.writeAccess(tx, actor.userId);
     const parsed = shared.createCustomerPackageBodySchema.safeParse(rawBody ?? {});
     if (!parsed.success) throw badRequest();
-    const result = await insertPackage(tx, access, customerId, parsed.data);
+    const input =
+      pricing === undefined ? unpriced(parsed.data) : priced(parsed.data, pricing.discountVnd);
+    const result = await insertPackage(tx, access, customerId, input);
     if (!result.ok) throw refusal(result.code);
     const { branchId } = parsed.data;
     await this.audit.record(tx, {
@@ -129,6 +158,7 @@ export class CustomerPackageService {
         itemCount: result.itemCount,
         totalSessions: result.totalSessions,
         ...(result.catalogPackageId !== null ? { catalogPackageId: result.catalogPackageId } : {}),
+        ...(pricing !== undefined ? { discountVnd: pricing.discountVnd } : {}),
       },
       ...withContext(context),
     });

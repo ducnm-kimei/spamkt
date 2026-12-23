@@ -6,6 +6,8 @@ import {
   portalPackageListSchema,
   portalPackageSessionListSchema,
 } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyMerge } from '../../src/modules/customer/customer-merge.repository.js';
 import { withTenant } from '../../src/platform/db/index.js';
@@ -65,6 +67,26 @@ describe('contract and headers', () => {
       items: [],
       nextCursor: null,
     });
+  });
+});
+
+describe('custom package size (S31-01)', () => {
+  it('reads a package of ten lines', async () => {
+    const u = await w.newUser();
+    const pk = await seeds.pack(u.customerId);
+    await withTenant(w.f.ta, async (tx) => {
+      for (let i = 1; i < 10; i += 1) {
+        const serviceId = uuid();
+        await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
+          VALUES (${serviceId}::uuid, ${w.f.ta}::uuid, ${`Ten lines ${i}`}, 30)`);
+        await tx.execute(sql`INSERT INTO customer_package_items
+            (id, tenant_id, package_id, service_id, sessions_included)
+          VALUES (${uuid()}::uuid, ${w.f.ta}::uuid, ${pk.id}::uuid, ${serviceId}::uuid, 1)`);
+      }
+    });
+    const reply = await get(u, `/${pk.id}`);
+    expect(reply.status).toBe(200);
+    expect(portalPackageDetailSchema.parse(json(reply)).items).toHaveLength(10);
   });
 });
 

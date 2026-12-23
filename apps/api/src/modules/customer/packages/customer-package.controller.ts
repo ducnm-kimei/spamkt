@@ -43,6 +43,7 @@ export class CustomerPackageItemDto implements shared.CustomerPackageItem {
   @ApiProperty({ type: 'integer', minimum: 1 }) sessionsIncluded!: number;
   @ApiProperty({ type: 'integer', minimum: 0 }) used!: number;
   @ApiProperty({ type: 'integer', minimum: 0 }) remaining!: number;
+  @ApiProperty({ type: 'integer', minimum: 0, nullable: true }) priceVnd!: number | null;
 }
 
 export class CustomerPackageDto implements shared.CustomerPackage {
@@ -83,6 +84,14 @@ export class CustomerPackageItemInputDto {
   @ApiProperty(UUID) serviceId!: string;
   @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.PACKAGE_SESSIONS_MAX })
   sessionsIncluded!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: shared.MAX_UNIT_PRICE_VND,
+    required: false,
+    description: 'Only for package-sales of a custom package; refused elsewhere.',
+  })
+  priceVnd?: number;
 }
 
 export class CreateCustomerPackageBodyDto {
@@ -124,9 +133,8 @@ export class CreateCustomerPackageBodyDto {
     type: [CustomerPackageItemInputDto],
     minItems: 1,
     required: false,
-    maxItems: shared.PACKAGE_ITEMS_MAX,
-    description:
-      'One line per service; no duplicate service. Required without catalogPackageId; with it, the same services as the template (own sessions win).',
+    maxItems: shared.CUSTOM_PACKAGE_ITEMS_MAX,
+    description: `One line per service; no duplicate service. Required without catalogPackageId; with it, at most ${shared.PACKAGE_ITEMS_MAX} lines of the same services as the template (own sessions win).`,
   })
   items?: CustomerPackageItemInputDto[];
 }
@@ -153,8 +161,8 @@ export class UpdateCustomerPackageBodyDto {
     type: [CustomerPackageItemInputDto],
     required: false,
     minItems: 1,
-    maxItems: shared.PACKAGE_ITEMS_MAX,
-    description: 'Replaces the lines; refused once any session was used or reversed.',
+    maxItems: shared.CUSTOM_PACKAGE_ITEMS_MAX,
+    description: `Replaces the lines (at most ${shared.PACKAGE_ITEMS_MAX} for a template package); refused once any session was used or reversed, or when the lines are priced.`,
   })
   items?: CustomerPackageItemInputDto[];
 }
@@ -256,7 +264,7 @@ export class CustomerPackageController {
   @ApiCreatedResponse({ type: CustomerPackageDto })
   @ApiProblemResponse(
     400,
-    `${BAD} Also 0 or 6 lines, a duplicate service, sessions outside 1..${shared.PACKAGE_SESSIONS_MAX}, an expiry before today, neither a template nor title and items, or lines whose services differ from the template's.`,
+    `${BAD} Also 0 or too many lines, a line price, a duplicate service, sessions outside 1..${shared.PACKAGE_SESSIONS_MAX}, an expiry before today, neither a template nor title and items, or lines whose services differ from the template's.`,
   )
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(
@@ -315,7 +323,10 @@ export class CustomerPackageController {
     `Missing customer.package or customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`,
   )
   @ApiProblemResponse(404, NOT_FOUND)
-  @ApiProblemResponse(409, `${C.PACKAGE_NOT_ACTIVE}, ${C.VERSION_CONFLICT}, ${C.PACKAGE_IN_USE}`)
+  @ApiProblemResponse(
+    409,
+    `${C.PACKAGE_NOT_ACTIVE}, ${C.VERSION_CONFLICT}, ${C.PACKAGE_IN_USE}, ${C.PACKAGE_PRICED}`,
+  )
   @ApiProblemResponse(422, `${C.BRANCH_UNAVAILABLE}, ${C.PACKAGE_SERVICE_UNAVAILABLE}`)
   async update(
     @Req() req: Request,

@@ -195,7 +195,7 @@ describe('picking a template', () => {
     expect(writes(calls)[0]!.body).toMatchObject({ catalogPackageId: TA, referencePriceVnd: null });
   });
 
-  it('"Nhập tay" returns to manual editing, keeps the values and drops the id', async () => {
+  it('"Gói tuỳ chọn" returns to manual editing, keeps the values and drops the id', async () => {
     const calls = await openWithPicker();
     pickTemplate(TA);
     pickTemplate('');
@@ -249,6 +249,20 @@ describe('with an order', () => {
   });
 });
 
+describe('template sale price', () => {
+  it('follows the reference price until edited', async () => {
+    await openWithPicker({
+      permissions: ['customer.view', 'customer.package', 'customer.order'],
+    });
+    pickTemplate(TA);
+    fill('Giá tham khảo (đ)', '1800000');
+    expect(input('Giá bán (đ)').value).toBe('1800000');
+    fill('Giá bán (đ)', '1700000');
+    fill('Giá tham khảo (đ)', '2000000');
+    expect(input('Giá bán (đ)').value).toBe('1700000');
+  });
+});
+
 describe('edit and permissions', () => {
   it('edit mode never shows the picker and does not request the templates', async () => {
     const pkg = {
@@ -273,6 +287,7 @@ describe('edit and permissions', () => {
           sessionsIncluded: 10,
           used: 0,
           remaining: 10,
+          priceVnd: null,
         },
       ],
       totalSessions: 10,

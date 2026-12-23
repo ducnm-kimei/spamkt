@@ -7080,7 +7080,7 @@ export interface components {
        */
       expiresOn?: string | null;
       internalNote?: string | null;
-      /** @description One line per service; no duplicate service. Required without catalogPackageId; with it, the same services as the template (own sessions win). */
+      /** @description One line per service; no duplicate service. Required without catalogPackageId; with it, at most 5 lines of the same services as the template (own sessions win). */
       items?: components['schemas']['CustomerPackageItemInputDto'][];
       referencePriceVnd?: number | null;
       /** @description Trimmed; 1-120 characters. Required without catalogPackageId. */
@@ -7623,6 +7623,7 @@ export interface components {
     CustomerPackageItemDto: {
       /** Format: uuid */
       id: string;
+      priceVnd: number | null;
       remaining: number;
       /** Format: uuid */
       serviceId: string;
@@ -7631,6 +7632,8 @@ export interface components {
       used: number;
     };
     CustomerPackageItemInputDto: {
+      /** @description Only for package-sales of a custom package; refused elsewhere. */
+      priceVnd?: number;
       /** Format: uuid */
       serviceId: string;
       sessionsIncluded: number;
@@ -7655,7 +7658,10 @@ export interface components {
     CustomerPackageSaleLineDto: {
       /** Format: uuid */
       branchId: string;
-      unitPriceVnd: number;
+      /** @description Required without catalogPackageId (every line then has priceVnd); refused with it. */
+      discountVnd?: number;
+      /** @description Required with catalogPackageId; refused without. */
+      unitPriceVnd?: number;
     };
     CustomerPackageSalePaymentDto: {
       amountVnd: number;
@@ -9923,7 +9929,7 @@ export interface components {
       /** Format: date */
       expiresOn?: string | null;
       internalNote?: string | null;
-      /** @description Replaces the lines; refused once any session was used or reversed. */
+      /** @description Replaces the lines (at most 5 for a template package); refused once any session was used or reversed, or when the lines are priced. */
       items?: components['schemas']['CustomerPackageItemInputDto'][];
       referencePriceVnd?: number | null;
       title?: string;
@@ -22878,7 +22884,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerPackageDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST). Also 0 or 6 lines, a duplicate service, sessions outside 1..100, an expiry before today, neither a template nor title and items, or lines whose services differ from the template's. */
+      /** @description Invalid body (BAD_REQUEST). Also 0 or too many lines, a line price, a duplicate service, sessions outside 1..100, an expiry before today, neither a template nor title and items, or lines whose services differ from the template's. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -23071,7 +23077,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PACKAGE_NOT_ACTIVE, VERSION_CONFLICT, PACKAGE_IN_USE */
+      /** @description PACKAGE_NOT_ACTIVE, VERSION_CONFLICT, PACKAGE_IN_USE, PACKAGE_PRICED */
       409: {
         headers: {
           [name: string]: unknown;

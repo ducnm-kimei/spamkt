@@ -5,6 +5,7 @@
 import {
   billingSummarySchema,
   customerPackageSaleSchema,
+  MAX_UNIT_PRICE_VND,
   PLAN_FEATURE_CUSTOMER_APP,
 } from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
@@ -34,12 +35,12 @@ const inTenant = async <T extends Record<string, unknown>>(query: SQL) =>
 
 const pkgBody = (over: Record<string, unknown> = {}) => ({
   title: 'Goi ban',
-  items: [{ serviceId, sessionsIncluded: 5 }],
+  items: [{ serviceId, sessionsIncluded: 5, priceVnd: 1_000_000 }],
   ...over,
 });
 const saleBody = (over: Record<string, unknown> = {}) => ({
   package: pkgBody(),
-  sale: { branchId: w.B, unitPriceVnd: 1_000_000 },
+  sale: { branchId: w.B, discountVnd: 0 },
   ...over,
 });
 const sell = (key: Key, customerId: string, body: unknown = saleBody()) =>
@@ -196,7 +197,7 @@ describe('POST /customers/:id/package-sales', () => {
     const reply = await sell(
       'owner',
       w.k.kB,
-      saleBody({ sale: { branchId: w.B, unitPriceVnd: 0 } }),
+      saleBody({ sale: { branchId: w.B, discountVnd: 1_000_000 } }),
     );
     expect(reply.status, reply.text).toBe(201);
     expect(customerPackageSaleSchema.parse(json(reply.text)).order.totalVnd).toBe(0);
@@ -206,14 +207,18 @@ describe('POST /customers/:id/package-sales', () => {
     const before = await counts();
     const bad: unknown[] = [
       saleBody({ payment: { amountVnd: 0, method: 'cash' } }),
-      saleBody({ sale: { branchId: w.B, unitPriceVnd: -1 } }),
+      saleBody({ sale: { branchId: w.B, discountVnd: -1 } }),
       saleBody({ extra: 1 }),
       saleBody({ orderId: uuidv7() }),
       saleBody({ payment: { amountVnd: 1, method: 'cash', orderId: uuidv7() } }),
       saleBody({ package: pkgBody({ items: [] }) }),
       saleBody({
         package: pkgBody({
-          items: Array.from({ length: 6 }, () => ({ serviceId, sessionsIncluded: 1 })),
+          items: Array.from({ length: 11 }, () => ({
+            serviceId: uuidv7(),
+            sessionsIncluded: 1,
+            priceVnd: 1,
+          })),
         }),
       }),
     ];
@@ -235,11 +240,7 @@ describe('POST /customers/:id/package-sales', () => {
       'saleB',
       { 'customer.package': true, 'customer.view': true, 'customer.order': false },
       async () => {
-        for (const body of [
-          {},
-          saleBody({ sale: { branchId: w.B, unitPriceVnd: -1 } }),
-          saleBody(),
-        ])
+        for (const body of [{}, saleBody({ sale: { branchId: w.B, discountVnd: -1 } }), saleBody()])
           expect(codeOf(await sell('saleB', w.k.kSale, body))).toBe('403 PERMISSION_DENIED');
       },
     );
@@ -283,11 +284,7 @@ describe('POST /customers/:id/package-sales', () => {
       'saleB',
       { 'customer.package': true, 'customer.order': true, 'customer.view': true },
       async () => {
-        reply = await sell(
-          'saleB',
-          w.k.kB,
-          saleBody({ sale: { branchId: w.C, unitPriceVnd: 1_000 } }),
-        );
+        reply = await sell('saleB', w.k.kB, saleBody({ sale: { branchId: w.C, discountVnd: 0 } }));
       },
     );
     expect(reply.status, reply.text).toBe(404);
@@ -321,7 +318,7 @@ describe('POST /customers/:id/package-sales', () => {
     const reply = await sell(
       'owner',
       w.k.kB,
-      saleBody({ sale: { branchId: archivedBranch, unitPriceVnd: 1 } }),
+      saleBody({ sale: { branchId: archivedBranch, discountVnd: 0 } }),
     );
     expect(codeOf(reply)).toBe('422 BRANCH_UNAVAILABLE');
     expect(await counts()).toEqual(before);
@@ -333,7 +330,9 @@ describe('POST /customers/:id/package-sales', () => {
       'owner',
       w.k.kB,
       saleBody({
-        package: pkgBody({ items: [{ serviceId: archivedService, sessionsIncluded: 1 }] }),
+        package: pkgBody({
+          items: [{ serviceId: archivedService, sessionsIncluded: 1, priceVnd: 1 }],
+        }),
       }),
     );
     expect(codeOf(reply)).toBe('422 PACKAGE_SERVICE_UNAVAILABLE');
@@ -375,17 +374,16 @@ describe('POST /customers/:id/package-sales', () => {
       saleBody({ payment: { amountVnd: 500_000, method: 'transfer' } }),
     );
     const sale = customerPackageSaleSchema.parse(json(reply.text));
-    const edit = await request(
-      w,
-      'owner',
-      'PATCH',
-      `/customers/${w.k.kB}/packages/${sale.package.id}`,
-      {
-        title: 'Doi ten',
-        referencePriceVnd: 1,
-        version: sale.package.version,
-      },
-    );
+    const path = `/customers/${w.k.kB}/packages/${sale.package.id}`;
+    const repriced = await request(w, 'owner', 'PATCH', path, {
+      referencePriceVnd: 1,
+      version: sale.package.version,
+    });
+    expect(codeOf(repriced)).toBe('409 PACKAGE_PRICED');
+    const edit = await request(w, 'owner', 'PATCH', path, {
+      title: 'Doi ten',
+      version: sale.package.version,
+    });
     expect(edit.status, edit.text).toBe(200);
     const cancelled = await request(
       w,
@@ -527,7 +525,11 @@ describe('POST /customers/:id/package-sales', () => {
             await sell(
               'owner',
               customerId,
-              saleBody({ package: pkgBody({ items: [{ serviceId, sessionsIncluded: 3 }] }) }),
+              saleBody({
+                package: pkgBody({
+                  items: [{ serviceId, sessionsIncluded: 3, priceVnd: 1_000_000 }],
+                }),
+              }),
             )
           ).text,
         ),
@@ -563,6 +565,114 @@ describe('POST /customers/:id/package-sales', () => {
   });
 });
 
+// S31-01: a custom package is priced per line: total = sum of the lines minus the discount.
+describe('POST /customers/:id/package-sales with line prices (S31-01)', () => {
+  const extra: string[] = [];
+  beforeAll(async () => {
+    for (let i = 0; i < 10; i += 1) {
+      const id = uuidv7();
+      extra.push(id);
+      await inTenant(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
+        VALUES (${id}, ${w.ta}, ${`Line ${i}`}, 30)`);
+    }
+  });
+  const lines = (prices: (number | undefined)[]) =>
+    prices.map((priceVnd, i) => ({
+      serviceId: extra[i]!,
+      sessionsIncluded: 2,
+      ...(priceVnd === undefined ? {} : { priceVnd }),
+    }));
+  const priced = (
+    prices: (number | undefined)[],
+    discountVnd: number,
+    over: Record<string, unknown> = {},
+  ) =>
+    saleBody({
+      package: pkgBody({ items: lines(prices), ...over }),
+      sale: { branchId: w.B, discountVnd },
+    });
+
+  it.each([1, 10])('sells %i lines: one order line at sum minus discount', async (count) => {
+    const prices = Array.from({ length: count }, (_, i) => 100_000 + i);
+    const total = prices.reduce((sum, price) => sum + price, 0) - 5_000;
+    const reply = await sell('owner', await newCustomer(), priced(prices, 5_000));
+    expect(reply.status, reply.text).toBe(201);
+    const sale = customerPackageSaleSchema.parse(json(reply.text));
+    expect(sale.package.referencePriceVnd).toBe(total);
+    expect(sale.package.items.map((item) => item.priceVnd)).toEqual(prices);
+    expect(sale.order.items).toHaveLength(1);
+    expect(sale.order.items[0]).toMatchObject({ kind: 'package', unitPriceVnd: total });
+    const [audit] = await inTenant<{ after: unknown }>(sql`SELECT after FROM audit_logs
+      WHERE action = 'customer.package_created' AND object_id = ${sale.package.id}::uuid`);
+    expect(audit!.after).toMatchObject({ discountVnd: 5_000, itemCount: count });
+  });
+
+  it('a discount equal to the sum gives total 0', async () => {
+    const reply = await sell('owner', w.k.kB, priced([300, 200], 500));
+    expect(reply.status, reply.text).toBe(201);
+    const sale = customerPackageSaleSchema.parse(json(reply.text));
+    expect(sale.order.totalVnd).toBe(0);
+    expect(sale.package.referencePriceVnd).toBe(0);
+  });
+
+  it('bad money answers 400 and writes nothing', async () => {
+    const before = await counts();
+    const bad: unknown[] = [
+      priced([500], -1),
+      priced([500], 501),
+      priced([MAX_UNIT_PRICE_VND, 1], 0),
+      priced([500, undefined], 0),
+      priced([500], 0, { referencePriceVnd: 500 }),
+      saleBody({ sale: { branchId: w.B, unitPriceVnd: 1 } }),
+      saleBody({ sale: { branchId: w.B, discountVnd: 0, unitPriceVnd: 1 } }),
+    ];
+    for (const body of bad)
+      expect(codeOf(await sell('owner', w.k.kB, body))).toBe('400 BAD_REQUEST');
+    expect(await counts()).toEqual(before);
+  });
+
+  it('keeps the four permission cases with priced lines', async () => {
+    const grants = { 'customer.package': true, 'customer.order': true, 'customer.view': true };
+    await withRolePerms('saleB', grants, async () => {
+      expect((await sell('saleB', w.k.kB)).status).toBe(201);
+      const before = await counts();
+      const outside = saleBody({ sale: { branchId: w.C, discountVnd: 0 } });
+      expect(codeOf(await sell('saleB', w.k.kB, outside))).toBe('404 NOT_FOUND');
+      expect(codeOf(await sell('saleB', w.k.kSale))).toBe('404 NOT_FOUND');
+      expect(codeOf(await sell('ktvB', w.k.kB))).toBe('403 PERMISSION_DENIED');
+      expect(codeOf(await sell('ownerT2', w.k.kB))).toBe('404 NOT_FOUND');
+      expect(await counts()).toEqual(before);
+    });
+  });
+
+  it('a tenant with no catalogue package sells a custom one', async () => {
+    const [customer, service] = [uuidv7(), uuidv7()];
+    const branchId = await withTenant(w.tb, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+        VALUES (${customer}, ${w.tb}, 'manual')`);
+      await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
+        VALUES (${service}, ${w.tb}, 'Massage', 30)`);
+      const catalog = await tx.execute<{ n: number }>(
+        sql`SELECT count(*)::int AS n FROM service_packages`,
+      );
+      expect(catalog.rows[0]!.n).toBe(0);
+      const branch = await tx.execute<{ id: string }>(
+        sql`SELECT id FROM branches WHERE status = 'active' ORDER BY name, id LIMIT 1`,
+      );
+      return branch.rows[0]!.id;
+    });
+    const reply = await sell('ownerT2', customer, {
+      package: {
+        title: 'Goi tu tao',
+        items: [{ serviceId: service, sessionsIncluded: 1, priceVnd: 100 }],
+      },
+      sale: { branchId, discountVnd: 0 },
+    });
+    expect(reply.status, reply.text).toBe(201);
+    expect(customerPackageSaleSchema.parse(json(reply.text)).order.totalVnd).toBe(100);
+  });
+});
+
 // S25-07: the same sale from a catalogue template (`package: { catalogPackageId }`).
 describe('POST /customers/:id/package-sales from a catalogue template (S25-07)', () => {
   let templateSeq = 0;
@@ -589,7 +699,28 @@ describe('POST /customers/:id/package-sales from a catalogue template (S25-07)',
     return id;
   }
   const templateSale = (catalogPackageId: string, over: Record<string, unknown> = {}) =>
-    saleBody({ package: { catalogPackageId }, ...over });
+    saleBody({
+      package: { catalogPackageId },
+      sale: { branchId: w.B, unitPriceVnd: 1_000_000 },
+      ...over,
+    });
+
+  it('refuses a discount or a line price on a template sale', async () => {
+    const id = await template();
+    const before = await counts();
+    const bad = [
+      templateSale(id, { sale: { branchId: w.B, discountVnd: 0 } }),
+      templateSale(id, {
+        package: {
+          catalogPackageId: id,
+          items: [{ serviceId, sessionsIncluded: 7, priceVnd: 1 }],
+        },
+      }),
+    ];
+    for (const body of bad)
+      expect(codeOf(await sell('owner', w.k.kB, body))).toBe('400 BAD_REQUEST');
+    expect(await counts()).toEqual(before);
+  });
 
   it('links the package to the template, one package line at the sale price, debt = price', async () => {
     const id = await template(false, 'Goi mau ban');

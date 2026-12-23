@@ -234,8 +234,23 @@ export class CustomerPackageSalePaymentDto {
 
 export class CustomerPackageSaleLineDto {
   @ApiProperty(UUID) branchId!: string;
-  @ApiProperty({ type: 'integer', minimum: 0, maximum: shared.MAX_UNIT_PRICE_VND })
-  unitPriceVnd!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: shared.MAX_UNIT_PRICE_VND,
+    required: false,
+    description: 'Required with catalogPackageId; refused without.',
+  })
+  unitPriceVnd?: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: shared.MAX_UNIT_PRICE_VND,
+    required: false,
+    description:
+      'Required without catalogPackageId (every line then has priceVnd); refused with it.',
+  })
+  discountVnd?: number;
 }
 
 export class CustomerPackageSaleBodyDto {

@@ -777,9 +777,9 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
         package: {
           title: 'Matrix',
           branchId,
-          items: [{ serviceId: uuidv7(), sessionsIncluded: 1 }],
+          items: [{ serviceId: uuidv7(), sessionsIncluded: 1, priceVnd: 1 }],
         },
-        sale: { branchId, unitPriceVnd: 1 },
+        sale: { branchId, discountVnd: 0 },
       };
     },
     ok: 422,

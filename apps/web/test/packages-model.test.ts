@@ -66,7 +66,7 @@ describe('createBody / updateBody (S13-02b)', () => {
 
   it('is null when the form is invalid', () => {
     expect(createBody(form({ title: '  ' }))).toBeNull();
-    expect(createBody(form({ items: [0, 1, 2, 3, 4, 5].map(line) }))).toBeNull();
+    expect(createBody(form({ items: Array.from({ length: 11 }, (_, n) => line(n)) }))).toBeNull();
     expect(createBody(form({ items: [line(1), line(1)] }))).toBeNull();
     for (const sessions of ['0', '101', '1.5', '']) {
       expect(createBody(form({ items: [{ serviceId: A, sessions }] }))).toBeNull();
@@ -85,6 +85,18 @@ describe('createBody / updateBody (S13-02b)', () => {
     });
   });
 
+  it('priced: every line carries priceVnd and there is no reference price', () => {
+    const items = [{ serviceId: A, sessions: '4', price: '500.000' }];
+    expect(createBody(form({ price: '900000', items }), true)).toEqual({
+      title: 'Gói 10',
+      branchId: null,
+      expiresOn: null,
+      internalNote: null,
+      items: [{ serviceId: A, sessionsIncluded: 4, priceVnd: 500_000 }],
+    });
+    expect(createBody(form(), true)).toBeNull();
+  });
+
   const pkg = {
     title: 'Gói 10',
     branchId: null,
@@ -94,6 +106,15 @@ describe('createBody / updateBody (S13-02b)', () => {
     version: 3,
     items: [{ serviceId: A, sessionsIncluded: 4 }],
   } as unknown as CustomerPackage;
+
+  it('a priced package never sends items or a price', () => {
+    const priced = {
+      ...pkg,
+      items: [{ serviceId: A, sessionsIncluded: 4, priceVnd: 500_000 }],
+    } as unknown as CustomerPackage;
+    const changed = form({ title: 'Mới', price: '1', items: [{ serviceId: B, sessions: '9' }] });
+    expect(updateBody(priced, changed, false)).toEqual({ version: 3, title: 'Mới' });
+  });
 
   it('sends only the changed fields plus version', () => {
     expect(updateBody(pkg, form({ title: 'Mới' }), false)).toEqual({ version: 3, title: 'Mới' });
