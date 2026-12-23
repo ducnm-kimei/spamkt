@@ -38,5 +38,8 @@ t_post_merge_skips_when_pre_merge_green_on_same_files() {
   FAKE_RC=0 gate >/dev/null; git switch -q -c other dev; echo x > other.ts; git add -A; git commit -qm 'feat(S10-01): other (#2)'; push dev; git switch -q work
   merge_task; [ "$(FAKE_RC=1 post)" = 0 ] && [ ! -s "$FAKE_LOG" ] && grep -q "not rerun" "$R/out.txt"; }
 t_post_merge_runs_without_pre_merge_record() { rm -f .cook/task-gate-pre/S9-01; [ "$(FAKE_RC=0 post)" = 0 ] && grep -q "tier=task" "$FAKE_LOG"; }
-for t in t_green_tests_the_branch_head_and_marks_nothing t_red_exits_1_and_marks_nothing t_broken_ci_exits_2 t_unpushed_branch_exits_2 t_post_merge_skips_when_pre_merge_green_on_same_files t_post_merge_runs_without_pre_merge_record; do check "$t"; done
+t_red_pre_merge_drops_old_green_record() { FAKE_RC=0 gate >/dev/null; [ -s .cook/task-gate-pre/S9-01 ]; FAKE_RC=1 gate >/dev/null; [ ! -e .cook/task-gate-pre/S9-01 ]; }
+t_post_merge_runs_when_content_differs() { FAKE_RC=0 gate >/dev/null; printf 'g\n%s\n' code.ts | sed '1s/.*/'"$(git rev-parse HEAD~1)"'/' > .cook/task-gate-pre/S9-01
+  [ "$(FAKE_RC=0 post)" = 0 ] && grep -q "tier=task" "$FAKE_LOG"; }
+for t in t_green_tests_the_branch_head_and_marks_nothing t_red_exits_1_and_marks_nothing t_broken_ci_exits_2 t_unpushed_branch_exits_2 t_post_merge_skips_when_pre_merge_green_on_same_files t_post_merge_runs_without_pre_merge_record t_red_pre_merge_drops_old_green_record t_post_merge_runs_when_content_differs; do check "$t"; done
 exit $fail

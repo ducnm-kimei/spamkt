@@ -139,7 +139,7 @@ fi
 # often as on code: a first red there is not a result; run the gate again, and treat a repeat as a real failure.
 if grep -qE '^make (build-images|smoke-zalo|e2e-zalo|e2e-khach): [1-9][0-9]*$' "$W/sprint-gate.log"; then
   # First red on this head: possibly infra, no red mark. A second red on the same head is a real failure.
-  mkdir -p "$main/.cook"; seen="$main/.cook/sprint-gate-red-${sha:0:12}"
+  mkdir -p "$main/.cook"; seen="$main/.cook/sprint-gate-red-$T-${sha:0:12}"
   if [ ! -f "$seen" ]; then
     : > "$seen"; tail -15 "$W/sprint-gate.log"
     echo "sprint gate $T: build-images/smoke-zalo/e2e red (possible infra): no red mark, run it again; a second red on this head marks the sprint red"; exit 2

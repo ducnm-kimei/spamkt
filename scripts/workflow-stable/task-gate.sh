@@ -62,6 +62,8 @@ if [ "$PRE" = 1 ]; then
   sha=$(git rev-parse FETCH_HEAD)
   git merge-base --is-ancestor "origin/$COOK2_BASE" "$sha" || echo "task-gate: note: $BRANCH is behind origin/$COOK2_BASE; the gate after the merge still covers the combination"
 fi
+# A new pre-merge run invalidates the previous verdict at once: only a run that ends green writes it again (red, infra, docs-only: none).
+[ "$PRE" = 0 ] || rm -f "$main/.cook/task-gate-pre/$T"
 record() { printf '{"task":"%s","sha":"%s","ok":%s,%s"at":"%s"}\n' "$1" "$sha" "$2" "${3:+\"skipped\":\"$3\",}" "$(date -u +%FT%TZ)" > "$4"; }
 
 # Files the task changed: its squash commits on the base branch carry the task id in the title, with or without a phase
@@ -86,10 +88,12 @@ fi
 # Pre-merge verdict (owner decision 23/12/2026, parallel sprints): the --pre-merge gate recorded the branch files it tested green.
 # After the merge, when the merged files are EXACTLY those and the task has no red mark, the post-merge run is skipped: other
 # PRs that landed on the base meanwhile are NOT retested here (interactions are caught by the sprint gate). Changed file list
-# (a fix commit, a conflict resolution) or COOK2_TASK_GATE_FULL=1 runs the full light gate as before.
+# or their CONTENT at the merged head differs from the tested branch head (a fix commit that kept the file list, another PR that
+# touched the same files, a conflict resolution), or COOK2_TASK_GATE_FULL=1 runs the full light gate as before.
 PRE_REC="$main/.cook/task-gate-pre/$T"
 if [ "$PRE" = 0 ] && [ -z "${COOK2_TASK_GATE_FULL:-}" ] && [ -f "$PRE_REC" ] && [ ! -f "$RED/$T" ] \
-   && [ "$(sed 1d "$PRE_REC")" = "$FILES" ]; then
+   && [ "$(sed 1d "$PRE_REC")" = "$FILES" ] \
+   && git diff --quiet "$(head -1 "$PRE_REC")" "$sha" -- $(sed 1d "$PRE_REC") 2>/dev/null; then
   record "$T" true "pre-merge gate green on $(head -1 "$PRE_REC" | cut -c1-7); merged files identical" "$W/task-gate.json"
   rm -f "$PRE_REC"
   bash "$COOK2_HELPERS/mark-done.sh" "$T" "$sha" 2>&1 | tail -3 || echo "task-gate: mark-done failed (done mark kept); mark the row by hand"
