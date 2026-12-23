@@ -168,7 +168,7 @@ export class BillingReportController {
     operationId: 'getCustomerDebtReport',
     summary: 'Customers with a positive current balance, largest debt first.',
     description:
-      'Current debt: active orders minus net payments, no date range. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.',
+      'Active orders minus net payments minus grant balance spent on them. asOf: end of that Vietnam day; default, today or later means now. Branch membership is always current. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.',
   })
   @ApiQuery({
     name: 'cursor',
@@ -181,6 +181,7 @@ export class BillingReportController {
     description: 'Page size (default 30).',
     schema: { type: 'integer', minimum: 1, maximum: 50, default: 30 },
   })
+  @ApiQuery({ name: 'asOf', required: false, schema: { type: 'string', format: 'date' } })
   @ApiQuery({
     name: 'branchIds',
     required: false,
@@ -190,7 +191,7 @@ export class BillingReportController {
   @ApiOkResponse({ type: CustomerDebtReportDto })
   @ApiProblemResponse(
     400,
-    `Unknown key, malformed cursor or limit (${API_ERROR_CODES.BAD_REQUEST}), or malformed branchIds (${INVALID_BRANCH_FILTER}).`,
+    `Unknown key, malformed cursor, limit or asOf (${API_ERROR_CODES.BAD_REQUEST}), or malformed branchIds (${INVALID_BRANCH_FILTER}).`,
   )
   @ApiProblemResponse(401, 'Not signed in (AUTH_UNAUTHENTICATED).')
   @ApiProblemResponse(403, 'Missing report.view or customer.view (PERMISSION_DENIED).')

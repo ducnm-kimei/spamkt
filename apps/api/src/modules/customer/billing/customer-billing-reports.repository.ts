@@ -326,6 +326,8 @@ export interface DebtorCursor {
 export interface DebtorsQuery {
   readonly after?: DebtorCursor | undefined;
   readonly limit: number;
+  /** Exclusive UTC bound (ms) of the ledger; undefined means now. */
+  readonly asOfEndMs?: number | undefined;
 }
 
 const DEBT_CURSOR = /^(\d{1,16})\|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
@@ -341,7 +343,20 @@ export function decodeDebtCursor(cursor: string): DebtorCursor | undefined {
   return { debtVnd, customerId: m[2]!.toLowerCase() };
 }
 
-function scopedDebtorsCte(access: CustomerAccess): SQL {
+/**
+ * V4: debt = active orders - net payments - grant balance spent on active orders. A `credit` without
+ * a grant is not subtracted: that cash is already in the net payments.
+ * With `asOfEndMs`, a cancelled order still counts when it was cancelled at or after the bound. Its
+ * cancel time is `updated_at`, because cancelling is the only UPDATE on customer_orders; whoever adds
+ * another UPDATE must add a `cancelled_at` column and use it here.
+ */
+function scopedDebtorsCte(access: CustomerAccess, asOfEndMs: number | undefined): SQL {
+  const end = sql`to_timestamp((${asOfEndMs}::double precision) / 1000)`;
+  const orderActive =
+    asOfEndMs === undefined
+      ? sql`o.status = 'active'`
+      : sql`o.created_at < ${end} AND (o.status = 'active' OR o.updated_at >= ${end})`;
+  const rowBefore = asOfEndMs === undefined ? sql`true` : sql`p.created_at < ${end}`;
   return sql`WITH entries AS (
       SELECT o.customer_id, i.unit_price_vnd * i.quantity AS vnd
         FROM customer_order_items i
@@ -349,13 +364,23 @@ function scopedDebtorsCte(access: CustomerAccess): SQL {
           ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = i.order_id
        WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
          AND o.tenant_id = current_setting('app.tenant_id')::uuid
-         AND o.status = 'active'
+         AND (${orderActive})
       UNION ALL
       SELECT p.customer_id,
              CASE WHEN p.kind = 'payment' THEN -p.amount_vnd ELSE p.amount_vnd END AS vnd
         FROM customer_payments p
        WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
          AND p.kind IN ('payment', 'reversal')
+         AND ${rowBefore}
+      UNION ALL
+      SELECT p.customer_id, -p.amount_vnd AS vnd
+        FROM customer_payments p
+        JOIN customer_orders o
+          ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = p.order_id
+       WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+         AND p.kind = 'credit' AND p.grant_id IS NOT NULL
+         AND (${orderActive})
+         AND ${rowBefore}
     ),
     per_customer AS (
       SELECT coalesce(c.merged_into_id, c.id) AS customer_id, sum(e.vnd) AS debt
@@ -379,7 +404,7 @@ function scopedDebtorsCte(access: CustomerAccess): SQL {
  * pages that order and count/totalDebtVnd cover every scoped debtor regardless of the cursor. */
 export async function debtorsPage(tx: Tx, access: CustomerAccess, query: DebtorsQuery) {
   const stats = await tx.execute<{ count: number; totalDebtVnd: string }>(sql`
-    ${scopedDebtorsCte(access)}
+    ${scopedDebtorsCte(access, query.asOfEndMs)}
     SELECT count(*)::int AS "count", coalesce(sum(debt), 0)::text AS "totalDebtVnd"
       FROM scoped`);
   const after = query.after
@@ -387,7 +412,7 @@ export async function debtorsPage(tx: Tx, access: CustomerAccess, query: Debtors
         OR (debt = ${query.after.debtVnd}::bigint AND customer_id > ${query.after.customerId}::uuid)`
     : sql``;
   const { rows } = await tx.execute<{ customerId: string; debtVnd: string }>(sql`
-    ${scopedDebtorsCte(access)}
+    ${scopedDebtorsCte(access, query.asOfEndMs)}
     SELECT customer_id::text AS "customerId", debt::text AS "debtVnd"
       FROM scoped
       ${after}

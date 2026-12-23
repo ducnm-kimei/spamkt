@@ -4618,7 +4618,7 @@ export interface paths {
     };
     /**
      * Customers with a positive current balance, largest debt first.
-     * @description Current debt: active orders minus net payments, no date range. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.
+     * @description Active orders minus net payments minus grant balance spent on them. asOf: end of that Vietnam day; default, today or later means now. Branch membership is always current. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.
      */
     get: operations['getCustomerDebtReport'];
     put?: never;
@@ -38701,6 +38701,7 @@ export interface operations {
       query?: {
         /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
         branchIds?: string;
+        asOf?: string;
         /** @description Page size (default 30). */
         limit?: number;
         cursor?: string;
@@ -38719,7 +38720,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerDebtReportDto'];
         };
       };
-      /** @description Unknown key, malformed cursor or limit (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      /** @description Unknown key, malformed cursor, limit or asOf (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
       400: {
         headers: {
           [name: string]: unknown;
