@@ -200,6 +200,33 @@ describe('createBody / updateBody (S13-02b)', () => {
   });
 });
 
+describe('custom time package (S31-05b)', () => {
+  const A = '01900000-0000-7000-8000-00000000000a';
+  const timeForm = (validDays: string): PackageForm => ({
+    title: 'Gói tháng',
+    branchId: '',
+    expiresOn: '',
+    price: '',
+    note: '',
+    unlimited: true,
+    validDays,
+    items: [{ serviceId: A, sessions: '' }],
+  });
+
+  it.each(['1', '3650'])('builds a custom time package valid %s days', (days) => {
+    expect(createBody(timeForm(days))).toMatchObject({
+      kind: 'time',
+      validDays: Number(days),
+      expiresOn: null,
+      items: [{ serviceId: A, sessionsIncluded: null }],
+    });
+  });
+
+  it.each(['0', '3651', '', 'abc'])('is null for a time package with %j days', (days) => {
+    expect(createBody(timeForm(days))).toBeNull();
+  });
+});
+
 describe('session actions (S13-02c)', () => {
   it.each([
     ['active', true],
