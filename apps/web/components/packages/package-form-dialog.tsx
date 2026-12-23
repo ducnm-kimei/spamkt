@@ -97,17 +97,24 @@ function PackageDialog<TBody>({
   const [lines, setLines] = useState<Line[]>(start.lines);
   const locked = (pkg?.usedSessions ?? 0) > 0;
   const soldPerLine = pkg !== undefined && isPricedPackage(pkg);
-  const linesLocked = locked || soldPerLine;
+  // The server refuses a change of expiry or lines on an expired package.
+  const expired = pkg?.status === 'expired';
+  const linesLocked = locked || soldPerLine || expired;
   const [discount, setDiscount] = useState('');
   const templates = useCustomerPackageTemplates(!pkg);
   const [catalogId, setCatalogId] = useState<string | null>(null);
   const fromTemplate = catalogId !== null;
+  const template = templates.data?.find((x) => x.id === catalogId);
+  const [kind, setKind] = useState<'sessions' | 'time'>(() =>
+    initial?.items.some((item) => item.sessionsIncluded === null) ? 'time' : 'sessions',
+  );
+  const [validDays, setValidDays] = useState('');
   // S31-03: a time package (edited, prefilled or picked) has no session counts to type.
   const unlimited = pkg
     ? pkg.kind === 'time'
     : fromTemplate
-      ? templates.data?.find((x) => x.id === catalogId)?.kind === 'time'
-      : (initial?.items.some((item) => item.sessionsIncluded === null) ?? false);
+      ? template?.kind === 'time'
+      : kind === 'time';
   const discountVnd = discount.trim() === '' ? 0 : parseVnd(discount);
   const linePrices = lines.map((line) => parseVnd(line.price ?? ''));
   const totalVnd =
@@ -187,6 +194,7 @@ function PackageDialog<TBody>({
             items: lines.map(({ serviceId, sessions, price }) => ({ serviceId, sessions, price })),
             catalogPackageId: catalogId,
             unlimited,
+            validDays: !pkg && !fromTemplate && kind === 'time' ? validDays : undefined,
           },
           locked,
           saleBody,
@@ -216,6 +224,15 @@ function PackageDialog<TBody>({
             ))}
           </SelectField>
           {fromTemplate ? <Notice tone="info">{t('fromTemplate')}</Notice> : null}
+          <SelectField
+            label={t('kind')}
+            value={unlimited ? 'time' : 'sessions'}
+            disabled={fromTemplate}
+            onChange={(e) => setKind(e.target.value === 'time' ? 'time' : 'sessions')}
+          >
+            <option value="sessions">{t('kindSessions')}</option>
+            <option value="time">{t('kindTime')}</option>
+          </SelectField>
         </>
       ) : null}
       <div className="flex min-w-0 flex-col gap-1">
@@ -305,18 +322,33 @@ function PackageDialog<TBody>({
           </p>
         </>
       ) : null}
-      <div className="flex min-w-0 flex-col gap-1">
-        <label htmlFor={`${ids}-expires`} className="text-sm font-medium">
-          {t('expires')}
-        </label>
-        <Input
-          id={`${ids}-expires`}
-          type="date"
-          value={unlimited && !pkg ? '' : expiresOn}
-          disabled={unlimited}
-          onChange={(e) => setExpiresOn(e.target.value)}
-        />
-      </div>
+      {!pkg && unlimited ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor={`${ids}-days`} className="text-sm font-medium">
+            {t('validDays')}
+          </label>
+          <Input
+            id={`${ids}-days`}
+            inputMode="numeric"
+            value={fromTemplate ? String(template?.validDays ?? '') : validDays}
+            disabled={fromTemplate}
+            onChange={(e) => setValidDays(e.target.value)}
+          />
+        </div>
+      ) : (
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor={`${ids}-expires`} className="text-sm font-medium">
+            {t('expires')}
+          </label>
+          <Input
+            id={`${ids}-expires`}
+            type="date"
+            value={expiresOn}
+            disabled={unlimited || expired}
+            onChange={(e) => setExpiresOn(e.target.value)}
+          />
+        </div>
+      )}
       <SelectField
         label={t('branch')}
         value={branchId}

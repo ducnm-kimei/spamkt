@@ -35,18 +35,22 @@ export const canEditPackage = (pkg: Pick<CustomerPackage, 'status'>) => pkg.stat
 export const canUseSession = (pkg: Pick<CustomerPackage, 'displayStatus'>) =>
   pkg.displayStatus === 'active' || pkg.displayStatus === 'near_empty';
 
-/** "Hoàn 1 buổi" needs a session that was used and a package that is not cancelled. */
+/** "Hoàn 1 buổi" needs a session that was used and a package that is not cancelled or expired. */
 export const canReversePackage = (pkg: Pick<CustomerPackage, 'status' | 'usedSessions'>) =>
-  pkg.status !== 'cancelled' && pkg.usedSessions > 0;
+  pkg.status !== 'cancelled' && pkg.status !== 'expired' && pkg.usedSessions > 0;
 
-/** Usages that can still be reversed: not a reversal row, not reversed, not a reversal itself. */
+/** Usages that can still be reversed: a use (not a reversal or expiry row) not yet reversed. */
 export const reversibleUsages = <
   T extends Pick<PackageUsage, 'kind' | 'reversed' | 'reversesUsageId'>,
 >(
   list: T[],
 ): T[] =>
   list.filter(
-    (u) => u.kind !== 'manual_reversal' && !u.reversed && (u.reversesUsageId ?? null) === null,
+    (u) =>
+      u.kind !== 'manual_reversal' &&
+      u.kind !== 'expiry' &&
+      !u.reversed &&
+      (u.reversesUsageId ?? null) === null,
   );
 
 /** The form as typed: every field is text, `branchId` `''` is every branch. */
@@ -62,6 +66,8 @@ export interface PackageForm {
   catalogPackageId?: string | null;
   /** A time package (S31-03): its lines have no session count. */
   unlimited?: boolean;
+  /** Days as typed; set only for a new custom time package (S31-05b). */
+  validDays?: string;
 }
 
 /** The typed fields as a body, not yet validated; null when a number is not one. */
@@ -69,6 +75,8 @@ function rawBody(form: PackageForm, priced: boolean) {
   const typed = priced ? '' : form.price.trim();
   const referencePriceVnd = typed === '' ? null : parseVnd(typed);
   if (typed !== '' && referencePriceVnd === null) return null;
+  const validDays = form.validDays?.trim();
+  if (validDays !== undefined && !/^\d+$/.test(validDays)) return null;
   const items: { serviceId: string; sessionsIncluded: number | null; priceVnd?: number }[] = [];
   for (const line of form.items) {
     if (!form.unlimited && !/^\d+$/.test(line.sessions.trim())) return null;
@@ -88,6 +96,9 @@ function rawBody(form: PackageForm, priced: boolean) {
     title: form.title,
     branchId: form.branchId || null,
     expiresOn: form.expiresOn || null,
+    ...(validDays === undefined
+      ? {}
+      : { kind: 'time' as const, validDays: Number(validDays), expiresOn: null }),
     ...(priced ? {} : { referencePriceVnd }),
     internalNote: form.note || null,
     items,

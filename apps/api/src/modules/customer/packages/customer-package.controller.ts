@@ -227,6 +227,14 @@ export class CustomerPackageUsageDto implements shared.CustomerPackageUsage {
   @ApiProperty() serviceName!: string;
   @ApiProperty({ enum: [...shared.CUSTOMER_PACKAGE_USAGE_KINDS] })
   kind!: shared.CustomerPackageUsage['kind'];
+  @ApiProperty({
+    type: 'integer',
+    nullable: true,
+    minimum: 0,
+    maximum: shared.PACKAGE_SESSIONS_MAX,
+    description: "Sessions forfeited by an 'expiry' row; null on every other kind.",
+  })
+  sessions!: number | null;
   @ApiProperty({ ...UUID, type: String, nullable: true }) appointmentId!: string | null;
   @ApiProperty({ ...UUID, type: String, nullable: true }) reversesUsageId!: string | null;
   @ApiProperty({ description: 'A reversal row gives this session back.' }) reversed!: boolean;
@@ -510,7 +518,7 @@ export class CustomerPackageController {
   @ApiOperation({
     operationId: 'reverseCustomerPackageUsage',
     description:
-      'Gives back the session of one use with a reversal row and a reason; a reversal itself cannot be reversed; allowed on an expired or completed package.',
+      'Gives back the session of one use with a reversal row and a reason; a reversal itself cannot be reversed; allowed on a completed package and on an overdue one not yet closed, 409 PACKAGE_NOT_ACTIVE once the status is expired or cancelled.',
   })
   @ApiParam(ID_PARAM)
   @ApiParam(PID_PARAM)

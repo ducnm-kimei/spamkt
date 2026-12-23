@@ -930,6 +930,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'reverses_usage_id',
           'reason',
           'actor_user_id',
+          'sessions',
         ],
       },
     },

@@ -6550,7 +6550,7 @@
             "type": "integer"
           },
           "status": {
-            "enum": ["active", "completed", "cancelled"],
+            "enum": ["active", "completed", "cancelled", "expired"],
             "type": "string"
           },
           "title": {
@@ -6797,7 +6797,7 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["auto", "manual_use", "manual_reversal"],
+            "enum": ["auto", "manual_use", "manual_reversal", "expiry"],
             "type": "string"
           },
           "reason": {
@@ -6816,6 +6816,13 @@
           },
           "serviceName": {
             "type": "string"
+          },
+          "sessions": {
+            "description": "Sessions forfeited by an 'expiry' row; null on every other kind.",
+            "maximum": 100,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
           }
         },
         "required": [
@@ -6823,6 +6830,7 @@
           "itemId",
           "serviceName",
           "kind",
+          "sessions",
           "appointmentId",
           "reversesUsageId",
           "reversed",
@@ -33651,7 +33659,7 @@
     },
     "/customers/{id}/packages/{pid}/usages/{uid}/reverse": {
       "post": {
-        "description": "Gives back the session of one use with a reversal row and a reason; a reversal itself cannot be reversed; allowed on an expired or completed package.",
+        "description": "Gives back the session of one use with a reversal row and a reason; a reversal itself cannot be reversed; allowed on a completed package and on an overdue one not yet closed, 409 PACKAGE_NOT_ACTIVE once the status is expired or cancelled.",
         "operationId": "reverseCustomerPackageUsage",
         "parameters": [
           {
@@ -57882,7 +57890,7 @@
                             "type": "integer"
                           },
                           "status": {
-                            "enum": ["active", "cancelled", "completed"],
+                            "enum": ["active", "cancelled", "completed", "expired"],
                             "type": "string"
                           }
                         },

@@ -237,7 +237,10 @@ const packages = [
   customerPackage('ea02', {
     title: 'Liệu trình triệt lông mẫu',
     status: 'active',
-    expiresOn: null,
+    // Five Vietnam days ahead of the real clock, so the shot shows the expiry warning.
+    expiresOn: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(
+      new Date(Date.now() + 5 * 86_400_000),
+    ),
     referencePriceVnd: null,
     branch: true,
     items: [
@@ -269,6 +272,7 @@ const usage = (suffix, itemId, serviceName, kind, extra = {}) => ({
   itemId: id(itemId),
   serviceName,
   kind,
+  sessions: null,
   appointmentId: null,
   reversesUsageId: extra.reversesUsageId ?? null,
   reversed: extra.reversed ?? false,

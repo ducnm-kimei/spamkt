@@ -1,4 +1,4 @@
--- S32-07 owner-side regression suite (0134, V12, permissions.md §2), run as spa_migrator from the
+-- S32-07 owner-side regression suite (0135, V12, permissions.md §2), run as spa_migrator from the
 -- repository root in one transaction that is always rolled back. Replays the actual backfill block of
 -- the migration (read from the file, so the test cannot drift from it):
 --   1. owner and Quản lý system roles get customer.refund at all in every tenant with a domain row;
@@ -11,7 +11,7 @@
 -- provisioned tenant: test/db/platform-provisioning.test.sql.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
-\set backfill `sed -n '/^DO \$\$/,/^END \$\$;/p' apps/api/db/migrations/0134_s32_customer_refund_grant.sql`
+\set backfill `sed -n '/^DO \$\$/,/^END \$\$;/p' apps/api/db/migrations/0135_s32_customer_refund_grant.sql`
 BEGIN;
 
 DO $setup$

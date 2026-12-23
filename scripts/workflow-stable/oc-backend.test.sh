@@ -230,6 +230,12 @@ rm -f "$T/hold/openai"; WFC_FLOW=""; echo "$(( $(date +%s) + 3600 ))" > "$T/hold
 check "outside the wfcoc flow there is no quota_alt route (ocfull/wfoc unchanged)" '! orch_quota_alt_route'
 WFC_FLOW=1; rm -f "$T/hold/opencode-go"
 check "primary not held: no quota_alt route" '! orch_quota_alt_route'
+WFC_FLOW=1; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"
+check "fast reviewer: OpenCode Go held -> quota_alt (GPT Luna)" '[ "$(fast_quota_alt_route opencode-go)" = "openai gpt-6-luna" ]'
+echo "$(( $(date +%s) + 3600 ))" > "$T/hold/openai"
+check "fast reviewer: quota_alt also held -> model unchanged" '! fast_quota_alt_route opencode-go'
+rm -f "$T/hold/openai" "$T/hold/opencode-go"
+check "fast reviewer: OpenCode Go not held -> model unchanged" '! fast_quota_alt_route opencode-go'
 rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; ORCH=opencode; WFC_FLOW=""; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh
 check "outside the wfcoc flow the leader is not moved (ocfull stays OpenCode-only)" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ]'
 rm -f "$T/hold/opencode-go"; ORCH=opencode IMPL=opencode

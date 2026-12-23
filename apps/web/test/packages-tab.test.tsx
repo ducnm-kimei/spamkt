@@ -26,7 +26,7 @@ const ID = uid(70);
 let seq = 0;
 interface Spec {
   title?: string;
-  status?: 'active' | 'completed' | 'cancelled';
+  status?: 'active' | 'completed' | 'cancelled' | 'expired';
   expiresOn?: string | null;
   lines: [string, number, number][];
   cancelReason?: string | null;
@@ -81,6 +81,7 @@ const usage = (n: number, over: Record<string, unknown> = {}) => ({
   reversesUsageId: null,
   reversed: false,
   reason: null,
+  sessions: null,
   actorUserId: uid(1),
   actorName: 'Lan',
   createdAt: '2026-12-10T03:00:00.000Z',
@@ -183,6 +184,125 @@ describe('packages tab: near empty is the server verdict', () => {
     expect(screen.getByText('Đã hủy', { selector: 'span' })).toBeTruthy();
     expect(screen.getByText('Lý do hủy: Khách đổi ý')).toBeTruthy();
     expect(text()).not.toContain('Sắp hết');
+  });
+});
+
+describe('packages tab: a package closed by the expiry job (S31-04)', () => {
+  const closed = () => {
+    const base = pkg({
+      status: 'expired',
+      expiresOn: '2026-12-01',
+      lines: [['Peel da', 6, 2]],
+    });
+    return {
+      ...base,
+      remainingSessions: 0,
+      items: base.items.map((item) => ({ ...item, remaining: 0 })),
+    };
+  };
+  const writer = { 'customer.package': ownerMe.permissions['tenant.settings'] };
+
+  it('offers no use, reversal or cancel', async () => {
+    setup({ list: () => page([closed()]), permissions: writer });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tất cả' }));
+    expect(screen.getByText('Tổng còn 0/6 buổi')).toBeTruthy();
+    for (const name of ['Trừ 1 buổi', 'Hoàn 1 buổi', 'Hủy gói'])
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sửa' })).toBeTruthy();
+  });
+
+  it('names the expiry row "Hết hạn" in the history', async () => {
+    setup({
+      list: () => page([closed()]),
+      usages: () => page([usage(43, { kind: 'expiry', sessions: 4, actorName: null })]),
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tất cả' }));
+    await userEvent.click(screen.getByRole('button', { name: /Lượt dùng/ }));
+    // The package badge and the history row.
+    await waitFor(() => expect(screen.getAllByText('Hết hạn')).toHaveLength(2));
+  });
+});
+
+describe('packages tab: expiry countdown (S31-05a)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Only Date is faked, so queries and userEvent keep their real timers.
+  const at = (instant: string) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(instant));
+  };
+  const expiring = (expiresOn: string, over: Partial<Spec> = {}) =>
+    pkg({ expiresOn, lines: [['Peel da', 6, 1]], ...over });
+  const show = async (item: unknown) => {
+    setup({ list: () => page([item]) });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tất cả' }));
+  };
+
+  it('counts one day left at 23:59 in Vietnam', async () => {
+    at('2026-12-16T16:59:00Z');
+    await show(expiring('2026-12-17'));
+    expect(screen.getByText('Hạn 17/12/2026 · còn 1 ngày')).toBeTruthy();
+    expect(screen.getByText('Sắp hết hạn')).toBeTruthy();
+  });
+
+  it('says today from 00:00 in Vietnam', async () => {
+    at('2026-12-16T17:00:00Z');
+    await show(expiring('2026-12-17'));
+    expect(screen.getByText('Hạn 17/12/2026 · hết hạn hôm nay')).toBeTruthy();
+    expect(screen.getByText('Sắp hết hạn')).toBeTruthy();
+  });
+
+  it('counts eight days without the badge', async () => {
+    at('2026-12-16T03:00:00Z');
+    await show(expiring('2026-12-24'));
+    expect(screen.getByText('Hạn 24/12/2026 · còn 8 ngày')).toBeTruthy();
+    expect(text()).not.toContain('Sắp hết hạn');
+  });
+
+  it.each(['completed', 'cancelled'] as const)(
+    'shows only the date on a %s package',
+    async (status) => {
+      at('2026-12-16T03:00:00Z');
+      await show(expiring('2026-12-18', { status }));
+      expect(screen.getByText('Hạn 18/12/2026')).toBeTruthy();
+      expect(text()).not.toContain('Sắp hết hạn');
+    },
+  );
+
+  it('shows only the date when a live package is already past it', async () => {
+    at('2026-12-20T03:00:00Z');
+    await show(expiring('2026-12-18'));
+    expect(screen.getByText('Hạn 18/12/2026')).toBeTruthy();
+    expect(text()).not.toContain('Sắp hết hạn');
+  });
+
+  it('names a time package and its validity', async () => {
+    const base = expiring('2027-01-31');
+    await show({
+      ...base,
+      kind: 'time',
+      validDays: 30,
+      totalSessions: null,
+      remainingSessions: null,
+      items: base.items.map((item) => ({ ...item, sessionsIncluded: null, remaining: null })),
+    });
+    expect(screen.getByText('Gói theo thời gian · hiệu lực 30 ngày')).toBeTruthy();
+  });
+
+  it.each([
+    [4, 'Hủy 4 buổi'],
+    [0, null],
+  ])('shows %i forfeited sessions on the expiry row', async (sessions, label) => {
+    setup({
+      list: () => page([expiring('2027-01-31')]),
+      usages: () => page([usage(44, { kind: 'expiry', sessions, actorName: null })]),
+    });
+    await userEvent.click(await screen.findByRole('button', { name: /Lượt dùng/ }));
+    await screen.findByText('Hết hạn');
+    if (label) expect(screen.getByText(label)).toBeTruthy();
+    else expect(text()).not.toContain('Hủy 0');
   });
 });
 

@@ -2861,7 +2861,7 @@ export interface components {
       referencePriceVnd: number | null;
       remainingSessions: number | null;
       /** @enum {string} */
-      status: 'active' | 'completed' | 'cancelled';
+      status: 'active' | 'completed' | 'cancelled' | 'expired';
       /** @description Raw title stored; phones masked in the answer. */
       title: string;
       totalSessions: number | null;
@@ -2932,7 +2932,7 @@ export interface components {
       /** Format: uuid */
       itemId: string;
       /** @enum {string} */
-      kind: 'auto' | 'manual_use' | 'manual_reversal';
+      kind: 'auto' | 'manual_use' | 'manual_reversal' | 'expiry';
       /** @description Raw reason stored; phones masked in the answer. */
       reason: string | null;
       /** @description A reversal row gives this session back. */
@@ -2940,6 +2940,8 @@ export interface components {
       /** Format: uuid */
       reversesUsageId: string | null;
       serviceName: string;
+      /** @description Sessions forfeited by an 'expiry' row; null on every other kind. */
+      sessions: number | null;
     };
     CustomerPackageUsageListDto: {
       items: components['schemas']['CustomerPackageUsageDto'][];
@@ -7435,7 +7437,7 @@ export interface operations {
               packageId: string | null;
               priceVnd: number | null;
               /** @enum {string} */
-              status: 'active' | 'cancelled' | 'completed';
+              status: 'active' | 'cancelled' | 'completed' | 'expired';
             }[];
             nextCursor: string | null;
             totalSpentVnd: number;

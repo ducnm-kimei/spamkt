@@ -87,6 +87,7 @@ const usage = (n: number, over: Record<string, unknown> = {}) => ({
   reversesUsageId: null,
   reversed: false,
   reason: null,
+  sessions: null,
   actorName: 'Lan',
   createdAt: '2026-12-10T03:00:00.000Z',
   ...over,

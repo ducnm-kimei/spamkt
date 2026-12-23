@@ -2287,7 +2287,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description Gives back the session of one use with a reversal row and a reason; a reversal itself cannot be reversed; allowed on an expired or completed package. */
+    /** @description Gives back the session of one use with a reversal row and a reason; a reversal itself cannot be reversed; allowed on a completed package and on an overdue one not yet closed, 409 PACKAGE_NOT_ACTIVE once the status is expired or cancelled. */
     post: operations['reverseCustomerPackageUsage'];
     delete?: never;
     options?: never;
@@ -7649,7 +7649,7 @@ export interface components {
       referencePriceVnd: number | null;
       remainingSessions: number | null;
       /** @enum {string} */
-      status: 'active' | 'completed' | 'cancelled';
+      status: 'active' | 'completed' | 'cancelled' | 'expired';
       /** @description Raw title stored; phones masked in the answer. */
       title: string;
       totalSessions: number | null;
@@ -7720,7 +7720,7 @@ export interface components {
       /** Format: uuid */
       itemId: string;
       /** @enum {string} */
-      kind: 'auto' | 'manual_use' | 'manual_reversal';
+      kind: 'auto' | 'manual_use' | 'manual_reversal' | 'expiry';
       /** @description Raw reason stored; phones masked in the answer. */
       reason: string | null;
       /** @description A reversal row gives this session back. */
@@ -7728,6 +7728,8 @@ export interface components {
       /** Format: uuid */
       reversesUsageId: string | null;
       serviceName: string;
+      /** @description Sessions forfeited by an 'expiry' row; null on every other kind. */
+      sessions: number | null;
     };
     CustomerPackageUsageListDto: {
       items: components['schemas']['CustomerPackageUsageDto'][];
@@ -36377,7 +36379,7 @@ export interface operations {
               packageId: string | null;
               priceVnd: number | null;
               /** @enum {string} */
-              status: 'active' | 'cancelled' | 'completed';
+              status: 'active' | 'cancelled' | 'completed' | 'expired';
             }[];
             nextCursor: string | null;
             totalSpentVnd: number;

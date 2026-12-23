@@ -31,7 +31,7 @@ const services = [
   { id: S2, name: 'Tư vấn', priceVnd: null },
 ];
 
-function pkg(over: { used?: number; status?: 'active' | 'cancelled' } = {}) {
+function pkg(over: { used?: number; status?: 'active' | 'cancelled' | 'expired' } = {}) {
   const used = over.used ?? 0;
   const status = over.status ?? 'active';
   const items = [
@@ -76,6 +76,7 @@ interface Options {
   permissions?: string[];
   packages?: unknown[];
   write?: () => Response | Promise<Response>;
+  templates?: unknown[];
 }
 function setup(options: Options = {}) {
   const permissions = Object.fromEntries(
@@ -85,6 +86,7 @@ function setup(options: Options = {}) {
     if (c.method === 'POST' || c.method === 'PATCH') return options.write?.() ?? json({}, 201);
     if (c.path === '/me') return json({ ...ownerMe, permissions });
     if (c.path === '/services') return json({ items: services });
+    if (c.path === '/customer-package-templates') return json({ items: options.templates ?? [] });
     if (c.path === `/customers/${ID}/packages`)
       return json({ items: options.packages ?? [], nextCursor: null });
     return undefined;
@@ -198,6 +200,79 @@ describe('create', () => {
     expect(await dialog().findByText(text)).toBeTruthy();
     expect(writes(calls)).toHaveLength(1);
     expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+});
+
+describe('package kind (S31-05b)', () => {
+  const timeTemplate = {
+    id: uid(151),
+    name: 'Gói tháng',
+    referencePriceVnd: null,
+    kind: 'time',
+    validDays: 30,
+    items: [{ serviceId: S1, serviceName: 'Peel da', sessionsIncluded: null }],
+  };
+  const fillTime = () => {
+    fill('Tiêu đề', 'Gói tháng riêng');
+    pick('Loại gói', 'time');
+    pick('Dịch vụ dòng 1', S1);
+    fill('Số ngày hiệu lực', '30');
+  };
+
+  it('creates a custom time package', async () => {
+    const calls = setup();
+    await openCreate();
+    fillTime();
+    expect((dialog().getByLabelText('Số buổi dòng 1') as HTMLInputElement).disabled).toBe(true);
+    await submit('Tạo gói');
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]!.body).toMatchObject({
+      kind: 'time',
+      validDays: 30,
+      expiresOn: null,
+      items: [{ serviceId: S1, sessionsIncluded: null }],
+    });
+  });
+
+  it('locks the kind of a time template and sends no kind or validity', async () => {
+    const calls = setup({ templates: [timeTemplate] });
+    await openCreate();
+    await dialog().findByRole('option', { name: 'Gói tháng' });
+    pick('Chọn gói mẫu', timeTemplate.id);
+    const kind = dialog().getByLabelText('Loại gói') as HTMLSelectElement;
+    expect(kind.disabled).toBe(true);
+    expect(kind.value).toBe('time');
+    const days = dialog().getByLabelText('Số ngày hiệu lực') as HTMLInputElement;
+    expect(days.disabled).toBe(true);
+    expect(days.value).toBe('30');
+    await submit('Tạo gói');
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]!.body).not.toHaveProperty('kind');
+    expect(writes(calls)[0]!.body).not.toHaveProperty('validDays');
+  });
+
+  it('sends no kind or validity after switching back to sessions', async () => {
+    const calls = setup();
+    await openCreate();
+    fillTime();
+    pick('Loại gói', 'sessions');
+    fill('Số buổi dòng 1', '4');
+    await submit('Tạo gói');
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]!.body).not.toHaveProperty('kind');
+    expect(writes(calls)[0]!.body).not.toHaveProperty('validDays');
+  });
+
+  it('locks expiry and lines of an expired package, the title stays editable', async () => {
+    const calls = setup({ packages: [pkg({ status: 'expired' })] });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tất cả' }));
+    await openEdit();
+    for (const label of ['Hạn dùng', 'Dịch vụ dòng 1', 'Số buổi dòng 1'])
+      expect((dialog().getByLabelText(label) as HTMLInputElement).disabled).toBe(true);
+    fill('Tiêu đề', 'Tên mới');
+    await submit('Lưu thay đổi');
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]!.body).toEqual({ version: 3, title: 'Tên mới' });
   });
 });
 

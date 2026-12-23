@@ -806,6 +806,12 @@ export const AUDIT_ACTIONS = Object.freeze({
     kind: z.enum(['manual_use', 'manual_reversal']),
     reversesUsageId: uuid.nullable(),
   }),
+  // S31-04: the daily job closed an overdue package; counts only.
+  'customer.package_expired': define('customer_package', [systemActor], REQUIRED, {
+    customerId: uuid,
+    itemCount: count,
+    expiredSessions: count,
+  }),
   'customer.package_auto_used': define('customer_package', [systemActor], REQUIRED, {
     appointmentId: uuid,
     customerId: uuid,

@@ -92,7 +92,7 @@ Ngày 11/12/2026 (S15-06a, ADR 0003 M6 / A12 / M19): Quản lý giữ 7 quyền 
 
 Ngày 16/12/2026 (S19-01, T5): thêm `customer.order` và `customer.payment` (Chủ sở hữu `all`, Quản lý `all`, Sale `assigned`, Bác sỹ/KTV tắt; phạm vi `assigned`/`branch`/`all`); tenant đã có nhận grant qua migration 0106; custom role, kể cả bản nhân bản, không đổi.
 
-Ngày 23/12/2026 (S32-07, V12): thêm `customer.refund` (hủy voucher / đóng số dư cấp; Chủ sở hữu `all`, Quản lý `all`, role khác tắt; quyền nhạy cảm, không system-only; phạm vi `branch`/`all`); tenant đã có nhận grant qua migration 0134; custom role, kể cả bản nhân bản, không đổi. S33-01 dùng lại quyền này.
+Ngày 23/12/2026 (S32-07, V12): thêm `customer.refund` (hủy voucher / đóng số dư cấp; Chủ sở hữu `all`, Quản lý `all`, role khác tắt; quyền nhạy cảm, không system-only; phạm vi `branch`/`all`); tenant đã có nhận grant qua migration 0135; custom role, kể cả bản nhân bản, không đổi. S33-01 dùng lại quyền này.
 
 Ngày 19/12/2026 (S25-01a, Q-89/Q-92): thêm `inventory.cost_view` (Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; quyền nhạy cảm, không system-only; phạm vi `branch`/`all`); tenant đã có nhận grant qua migration 0114; custom role, kể cả bản nhân bản, không đổi.
 

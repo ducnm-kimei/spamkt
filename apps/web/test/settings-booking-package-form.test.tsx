@@ -158,6 +158,45 @@ describe('package form edit', () => {
     expect(pkgPatches(calls)[0]!.body).toEqual({ version: 2, name: 'Gói đổi tên' });
   });
 
+  const timePkg = () =>
+    pkgOf(50, {
+      kind: 'time',
+      validDays: 90,
+      items: [
+        {
+          serviceId: uid(40),
+          serviceName: 'Chăm sóc da',
+          serviceStatus: 'active',
+          sessionsIncluded: null,
+        },
+      ],
+    });
+
+  it('renames a time package with one PATCH of the name only', async () => {
+    const calls = setup({ items: [timePkg()] });
+    const dialog = await openEdit();
+    expect((within(dialog).getByLabelText('Loại gói') as HTMLSelectElement).disabled).toBe(true);
+    expect((within(dialog).getByLabelText('Số buổi 1') as HTMLInputElement).disabled).toBe(true);
+    type('Tên gói', 'Gói đổi tên');
+    save(dialog);
+    await waitFor(() => expect(pkgPatches(calls)).toHaveLength(1));
+    expect(pkgPatches(calls)[0]!.body).toEqual({ version: 2, name: 'Gói đổi tên' });
+  });
+
+  it.each(['', '3651'])('blocks a time package with %j days at the field', async (days) => {
+    const calls = setup();
+    const dialog = await openNew();
+    type('Tên gói', 'A');
+    type('Loại gói', 'time');
+    type('Dịch vụ 1', uid(40));
+    type(/^Số ngày hiệu lực/, days);
+    save(dialog);
+    const control = within(dialog).getByLabelText(/^Số ngày hiệu lực/);
+    await waitFor(() => expect(control.getAttribute('aria-invalid')).toBe('true'));
+    expect(document.activeElement).toBe(control);
+    expect(pkgPosts(calls)).toHaveLength(0);
+  });
+
   it('closes without a request when nothing changed', async () => {
     const calls = setup();
     const dialog = await openEdit();

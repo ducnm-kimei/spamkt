@@ -15,6 +15,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { expirePackage } from '../../src/modules/customer/packages/customer-package-ledger.repository.js';
 import { saleExpirySql } from '../../src/modules/customer/packages/customer-package.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
@@ -835,6 +836,78 @@ describe('customer package list and usage routes', () => {
       usedSessions: 1,
       version: 2,
     });
+  });
+});
+
+describe('an expired package is closed (S31-04)', () => {
+  /** A package with one of five sessions used, then closed by the expiry core. */
+  async function closed(over: Record<string, unknown> = {}) {
+    const pkg = await made(w.k.kB, over);
+    parsed(await useSession('owner', w.k.kB, pkg), 201);
+    await inTenant(
+      sql`UPDATE customer_packages SET expires_on = ${PAST}::date WHERE id = ${pkg.id}::uuid`,
+    );
+    const result = await withTenant(w.ta, (tx) => expirePackage(tx, pkg.id, '2020-01-02'));
+    expect(result.status).toBe('expired');
+    return parsed(await get('owner', w.k.kB, pkg.id));
+  }
+  const usagesBody = async (packageId: string) =>
+    customerPackageUsageListSchema.parse(json((await listUsages('owner', w.k.kB, packageId)).text))
+      .items;
+
+  it('reads nothing left, the used count and the sessions of the expiry row', async () => {
+    const pkg = await closed();
+    expect(pkg).toMatchObject({
+      status: 'expired',
+      displayStatus: 'expired',
+      usedSessions: 1,
+      remainingSessions: 0,
+      nearEmpty: false,
+    });
+    expect(pkg.items[0]).toMatchObject({ used: 1, remaining: 0 });
+    const usages = await usagesBody(pkg.id);
+    expect(usages.map((u) => [u.kind, u.sessions])).toEqual(
+      expect.arrayContaining([
+        ['expiry', 4],
+        ['manual_use', null],
+      ]),
+    );
+    expect(usages).toHaveLength(2);
+  });
+
+  it('refuses use, reversal, a new expiry and cancel: 403, 404, 404 and then 409', async () => {
+    const pkg = await closed({ branchId: w.C });
+    const usageId = (await usagesBody(pkg.id)).find((u) => u.kind === 'manual_use')!.id;
+    const writes: ((key: Key) => ReturnType<typeof request>)[] = [
+      (key) => useSession(key, w.k.kB, pkg),
+      (key) => reverseUsage(key, w.k.kB, pkg.id, usageId),
+      (key) => patch(key, w.k.kB, pkg.id, { version: pkg.version, expiresOn: '2999-01-01' }),
+      (key) => cancel(key, w.k.kB, pkg.id, { reason: 'Huy', version: pkg.version }),
+    ];
+    for (const write of writes) {
+      expect(codeOf(await write('ktvB'))).toBe('403 PERMISSION_DENIED');
+      // editB covers branch B only; this package belongs to branch C.
+      expect(codeOf(await write('editB'))).toBe('404 NOT_FOUND');
+      expect(codeOf(await write('ownerT2'))).toBe('404 NOT_FOUND');
+      expect(codeOf(await write('owner'))).toBe('409 PACKAGE_NOT_ACTIVE');
+    }
+    expect(parsed(await get('owner', w.k.kB, pkg.id))).toEqual(pkg);
+  });
+
+  it('refuses new lines (409) but takes a new title', async () => {
+    const pkg = await closed();
+    expect(
+      codeOf(
+        await patch('owner', w.k.kB, pkg.id, {
+          version: pkg.version,
+          items: [line(services[1], 2)],
+        }),
+      ),
+    ).toBe('409 PACKAGE_NOT_ACTIVE');
+    const renamed = parsed(
+      await patch('owner', w.k.kB, pkg.id, { version: pkg.version, title: 'Ten moi' }),
+    );
+    expect(renamed).toMatchObject({ title: 'Ten moi', status: 'expired', remainingSessions: 0 });
   });
 });
 

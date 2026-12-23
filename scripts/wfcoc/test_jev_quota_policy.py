@@ -43,6 +43,14 @@ class QuotaPolicy(unittest.TestCase):
                 store.event('later', {**base, 'failure_class': later, 'observed_at': 101})
                 self.assertIsNone(failure(tmp, 'S1:write', 'r1'))
 
+    def test_low_and_medium_code_offer_gpt_luna_as_the_opencode_go_quota_backup(self):
+        for cx in ('low', 'medium'):
+            state = {'manifest': {'phases': [{'id': 'p', 'complexity': cx, 'risk': 'R1'}]}, 'jobs': {}}
+            job = {'phase': 'p', 'attempts': 0, 'status': 'pending'}
+            offered = candidates(router.load(), state, job, 'code')
+            self.assertEqual(offered['openai_luna']['model'], 'gpt-6-luna')
+            self.assertIn('claude_sonnet55', offered)
+
     def test_a_lower_ship_receipt_cannot_lower_the_approved_r3_floor(self):
         state = {'manifest': {'phases': [{'id': 'p', 'complexity': 'high', 'risk': 'R3'}]},
                  'jobs': {'p:ship': {'receipt': {'risk': 'R0'}}}}

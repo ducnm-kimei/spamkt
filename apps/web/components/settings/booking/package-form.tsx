@@ -93,11 +93,14 @@ export function PackageForm({
         if (!activeIds.has(item.serviceId)) issues.push({ path: ['items', index, 'serviceId'] });
       });
     }
+    // The create schema reports a missing validity on no path, the update one not at all.
+    if (draft.kind === 'time' && !draft.validDays?.trim()) issues.push({ path: ['validDays'] });
     if (issues.length) {
       const keys: Record<string, boolean> = {};
       for (const issue of issues) keys[issueKey(issue.path)] = true;
       setInvalid(keys);
-      document.getElementById(`${id}-${issueKey(issues[0]!.path)}`)?.focus();
+      const first = issues.find((issue) => issue.path.length > 0) ?? issues[0]!;
+      document.getElementById(`${id}-${issueKey(first.path)}`)?.focus();
       return;
     }
     setInvalid({});
@@ -196,6 +199,35 @@ export function PackageForm({
             {fieldError('description', t('descriptionInvalid'))}
           </div>
           <div className="flex min-w-0 flex-col gap-1">
+            <label htmlFor={`${id}-kind`} className="text-sm font-medium">
+              {t('kind')}
+            </label>
+            <select
+              {...props('kind')}
+              className={controlClass}
+              value={draft.kind}
+              disabled={!!original}
+              onChange={(event) =>
+                setDraft({ ...draft, kind: event.target.value === 'time' ? 'time' : 'sessions' })
+              }
+            >
+              <option value="sessions">{t('kindSessions')}</option>
+              <option value="time">{t('kindTime')}</option>
+            </select>
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <label htmlFor={`${id}-validDays`} className="text-sm font-medium">
+              {t(draft.kind === 'time' ? 'validDays' : 'validDaysOptional')}
+            </label>
+            <Input
+              {...props('validDays')}
+              inputMode="numeric"
+              value={draft.validDays}
+              onChange={(event) => setDraft({ ...draft, validDays: event.target.value })}
+            />
+            {fieldError('validDays', t('validDaysInvalid'))}
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
             <label htmlFor={`${id}-referencePriceVnd`} className="text-sm font-medium">
               {t('price')}
             </label>
@@ -256,7 +288,8 @@ export function PackageForm({
                       type="number"
                       min={1}
                       max={100}
-                      value={item.sessions}
+                      value={draft.kind === 'time' ? '' : item.sessions}
+                      disabled={draft.kind === 'time'}
                       onChange={(event) => setItem(index, { sessions: event.target.value })}
                     />
                   </div>

@@ -5,6 +5,10 @@ import {
   createCustomerPackageBodySchema,
   customerPackageListQuerySchema,
   customerPackageTemplateListSchema,
+  customerPackageUsageSchema,
+  daysUntilExpiry,
+  isExpiringSoon,
+  PACKAGE_EXPIRING_SOON_DAYS,
   priceCustomPackage,
   summarizeCustomerPackage,
   updateCustomerPackageBodySchema,
@@ -281,6 +285,60 @@ describe('customer package bodies', () => {
   });
 });
 
+describe('an expired package (S31-04)', () => {
+  const summary = (
+    kind: 'sessions' | 'time',
+    status: CustomerPackageStatus,
+    items: { sessionsIncluded: number | null; used: number; expired?: number }[],
+  ) => summarizeCustomerPackage({ kind, status, expiresOn: '2026-12-01', vnToday: TODAY, items });
+
+  it('has nothing left once the rest is forfeited, and keeps the used count', () => {
+    expect(summary('sessions', 'expired', [{ sessionsIncluded: 10, used: 3, expired: 7 }])).toEqual(
+      {
+        totalSessions: 10,
+        usedSessions: 3,
+        remainingSessions: 0,
+        nearEmpty: false,
+        displayStatus: 'expired',
+      },
+    );
+  });
+
+  it('a time package stays without a remaining count', () => {
+    expect(
+      summary('time', 'expired', [{ sessionsIncluded: null, used: 3, expired: 0 }]),
+    ).toMatchObject({ remainingSessions: null, nearEmpty: false, displayStatus: 'expired' });
+  });
+
+  it('a line without a forfeit counts as 0', () => {
+    expect(summary('sessions', 'active', [item(10, 3)]).remainingSessions).toBe(7);
+  });
+
+  it.each<[number | null, boolean]>([
+    [0, true],
+    [100, true],
+    [null, true],
+    [-1, false],
+    [101, false],
+  ])('an expiry usage takes sessions %s: %s', (sessions, ok) => {
+    const usage = {
+      id: A,
+      itemId: B,
+      serviceName: 'Massage',
+      kind: 'expiry',
+      sessions,
+      appointmentId: null,
+      reversesUsageId: null,
+      reversed: false,
+      reason: null,
+      actorUserId: null,
+      actorName: null,
+      createdAt: '2026-12-17T00:00:00.000Z',
+    };
+    expect(customerPackageUsageSchema.safeParse(usage).success).toBe(ok);
+  });
+});
+
 describe('priceCustomPackage', () => {
   const max = MAX_UNIT_PRICE_VND;
   const lines = (n: number) => Array.from({ length: n }, () => 1);
@@ -301,5 +359,40 @@ describe('priceCustomPackage', () => {
     ['rejects a subtotal above the largest', [max, 1], 0, null],
   ])('%s', (_name, prices, discount, expected) => {
     expect(priceCustomPackage(prices, discount)).toEqual(expected);
+  });
+});
+
+describe('daysUntilExpiry (S31-05a)', () => {
+  it.each([
+    ['today', '2026-12-17', '2026-12-17', 0],
+    ['tomorrow', '2026-12-18', '2026-12-17', 1],
+    ['a week out', '2026-12-24', '2026-12-17', 7],
+    ['eight days out', '2026-12-25', '2026-12-17', 8],
+    ['yesterday', '2026-12-16', '2026-12-17', -1],
+    ['across a month', '2027-03-01', '2027-02-27', 2],
+    ['across a year', '2027-01-02', '2026-12-30', 3],
+  ])('%s', (_name, expiresOn, vnToday, days) => {
+    expect(daysUntilExpiry(expiresOn, vnToday)).toBe(days);
+  });
+});
+
+describe('isExpiringSoon (S31-05a)', () => {
+  it('warns within a week', () => {
+    expect(PACKAGE_EXPIRING_SOON_DAYS).toBe(7);
+  });
+
+  it.each<[string, string | null, CustomerPackageDisplayStatus, boolean]>([
+    ['active, 8 days', '2026-12-25', 'active', false],
+    ['active, 7 days', '2026-12-24', 'active', true],
+    ['active, 1 day', '2026-12-18', 'active', true],
+    ['active, today', '2026-12-17', 'active', true],
+    ['active, past', '2026-12-16', 'active', false],
+    ['near empty, 3 days', '2026-12-20', 'near_empty', true],
+    ['completed, 3 days', '2026-12-20', 'completed', false],
+    ['cancelled, 3 days', '2026-12-20', 'cancelled', false],
+    ['expired, 3 days', '2026-12-20', 'expired', false],
+    ['no expiry', null, 'active', false],
+  ])('%s', (_name, expiresOn, displayStatus, soon) => {
+    expect(isExpiringSoon({ expiresOn, displayStatus }, TODAY)).toBe(soon);
   });
 });
