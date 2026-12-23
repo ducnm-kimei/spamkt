@@ -173,6 +173,7 @@ const packageItem = (suffix, serviceName, sessionsIncluded, used) => ({
   sessionsIncluded,
   used,
   remaining: sessionsIncluded - used,
+  priceVnd: null,
 });
 /**
  * Totals and displayStatus follow `summarizeCustomerPackage` (vnToday 2026-11-03).
