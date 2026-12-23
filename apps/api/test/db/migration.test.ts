@@ -1296,6 +1296,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'product_id',
           'quantity',
           'cost_total_vnd',
+          'voucher_id',
+          'voucher_name',
+          'face_value_vnd',
+          'valid_days',
         ]),
         ...insert('customer_payments', [
           'id',
@@ -1360,6 +1364,20 @@ describe('migrations 0000-0003: tenant tables', () => {
         })),
         ...['image_key', 'status', 'archived_at', 'version', 'updated_at'].map((c) => ({
           col: `service_packages.${c}`,
+          privileges: 'UPDATE',
+        })),
+        // S32-04, migration 0131: the voucher catalogue (no DELETE, as service_packages).
+        ...insert('vouchers', ['id', 'tenant_id', 'created_by']),
+        ...[
+          'name',
+          'face_value_vnd',
+          'sale_price_vnd',
+          'valid_days',
+          'sort_order',
+          'updated_by',
+        ].map((c) => ({ col: `vouchers.${c}`, privileges: 'INSERT,UPDATE' })),
+        ...['status', 'archived_at', 'version', 'updated_at'].map((c) => ({
+          col: `vouchers.${c}`,
           privileges: 'UPDATE',
         })),
         ...insert('service_package_items', ['id', 'tenant_id', 'package_id', 'service_id']),
@@ -3730,6 +3748,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
     'customer_payments_grant_fk',
     'customer_payments_order_item_fk',
   ],
+  // S32-04: FK of the new nullable customer_order_items.voucher_id (NULL on every row) to the new
+  // vouchers; SELECT revoked/restored around validation, as in 0115.
+  '0131_s32_vouchers.sql': ['customer_order_items_voucher_fk'],
   // S25-02a: FK of the new nullable customer_order_items.product_id (NULL on every row) to products;
   // SELECT revoked/restored around validation, as in 0108.
   '0115_s25_order_item_product.sql': ['customer_order_items_product_fk'],

@@ -126,8 +126,8 @@ describe('orderItemsSchema', () => {
 });
 
 describe('order item kinds and quantity bound (S25-02a)', () => {
-  it('lists service, package and product kinds', () => {
-    expect([...CUSTOMER_ORDER_ITEM_KINDS]).toEqual(['service', 'package', 'product']);
+  it('lists service, package, product and voucher kinds', () => {
+    expect([...CUSTOMER_ORDER_ITEM_KINDS]).toEqual(['service', 'package', 'product', 'voucher']);
   });
 
   it('caps a product line quantity at 999', () => {

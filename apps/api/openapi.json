@@ -4805,7 +4805,7 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["service", "package", "product"],
+            "enum": ["service", "package", "product", "voucher"],
             "type": "string"
           },
           "productId": {
@@ -6295,7 +6295,7 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["service", "package", "product"],
+            "enum": ["service", "package", "product", "voucher"],
             "type": "string"
           },
           "packageTitle": {
@@ -56071,7 +56071,7 @@
                                   "type": "string"
                                 },
                                 "kind": {
-                                  "enum": ["service", "package", "product"],
+                                  "enum": ["service", "package", "product", "voucher"],
                                   "type": "string"
                                 },
                                 "name": {
@@ -56140,7 +56140,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "kind": {
-                                        "enum": ["service", "package", "product"],
+                                        "enum": ["service", "package", "product", "voucher"],
                                         "type": "string"
                                       },
                                       "name": {
@@ -57123,7 +57123,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "kind": {
-                                  "enum": ["service", "package", "product"],
+                                  "enum": ["service", "package", "product", "voucher"],
                                   "type": "string"
                                 },
                                 "name": {

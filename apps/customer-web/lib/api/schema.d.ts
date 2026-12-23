@@ -2258,7 +2258,7 @@ export interface components {
        */
       customerPackageId?: string;
       /** @enum {string} */
-      kind: 'service' | 'package' | 'product';
+      kind: 'service' | 'package' | 'product' | 'voucher';
       /**
        * Format: uuid
        * @description Required for a product line.
@@ -2776,7 +2776,7 @@ export interface components {
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'service' | 'package' | 'product';
+      kind: 'service' | 'package' | 'product' | 'voucher';
       packageTitle: string | null;
       /** Format: uuid */
       productId: string | null;
@@ -6594,7 +6594,7 @@ export interface operations {
                 /** Format: uuid */
                 id: string;
                 /** @enum {string} */
-                kind: 'service' | 'package' | 'product';
+                kind: 'service' | 'package' | 'product' | 'voucher';
                 name: string | null;
                 quantity: number;
                 unitPriceVnd: number;
@@ -6615,7 +6615,7 @@ export interface operations {
                 orderId: string | null;
                 orderItems: {
                   /** @enum {string} */
-                  kind: 'service' | 'package' | 'product';
+                  kind: 'service' | 'package' | 'product' | 'voucher';
                   name: string | null;
                   quantity: number;
                 }[];
@@ -7051,7 +7051,7 @@ export interface operations {
               orderId: string | null;
               orderItems: {
                 /** @enum {string} */
-                kind: 'service' | 'package' | 'product';
+                kind: 'service' | 'package' | 'product' | 'voucher';
                 name: string | null;
                 quantity: number;
               }[];

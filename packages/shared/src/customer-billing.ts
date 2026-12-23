@@ -5,7 +5,7 @@ import { isWellFormedText } from './auth.ts';
 import { localDayUtcRange } from './booking-time.ts';
 
 export const CUSTOMER_ORDER_STATUSES = ['active', 'cancelled'] as const;
-export const CUSTOMER_ORDER_ITEM_KINDS = ['service', 'package', 'product'] as const;
+export const CUSTOMER_ORDER_ITEM_KINDS = ['service', 'package', 'product', 'voucher'] as const;
 export const CUSTOMER_PAYMENT_KINDS = ['payment', 'reversal', 'credit'] as const;
 /** Cash methods: money really collected at the counter. */
 export const CUSTOMER_PAYMENT_METHODS = ['cash', 'transfer', 'card'] as const;
