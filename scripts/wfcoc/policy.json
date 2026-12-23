@@ -8,7 +8,7 @@
     "codex": "codex"
   },
   "jev_profiles": {
-    "go_flash": {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "roles": ["brainstorm", "plan", "code"], "enabled": true, "cost_tier": 1, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
+    "go_flash": {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "roles": ["brainstorm", "plan", "code"], "enabled": true, "cost_tier": 1, "fallback": [["openai", "gpt-6-luna"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
     "go_glm53": {"provider": "opencode-go", "model": "glm-5.3", "roles": ["brainstorm", "plan", "code"], "enabled": true, "cost_tier": 1, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
     "openai_sol": {"provider": "openai", "model": "gpt-6.1-sol", "roles": ["brainstorm", "plan", "code"], "enabled": true, "cost_tier": 2, "fallback": [["opencode-go", "glm-5.3"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
     "openai_astra": {"provider": "openai", "model": "gpt-6.3-astra", "roles": ["review", "review_pinned"], "enabled": true, "cost_tier": 3, "fallback": [], "quota_rescue_roles": ["brainstorm", "plan", "code"]},
@@ -48,9 +48,9 @@
       "high": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
     },
     "code": {
-      "ui": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
-      "low": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
-      "medium": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
+      "ui": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["openai", "gpt-6-luna"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
+      "low": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["openai", "gpt-6-luna"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
+      "medium": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["openai", "gpt-6-luna"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
       "high": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
     },
     "review": {
