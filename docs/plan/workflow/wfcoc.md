@@ -98,7 +98,7 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 
 Chỉ target `make wfcoc-jev` (config Jev `active`). Phase commit lên nhánh task `cook2/<task>`, một PR cho cả task, review một lần
 (Sonnet trên diff gộp; reviewer Opus ghim chỉ đọc file vùng nhạy cảm), cổng task nhẹ chạy trên nhánh **trước khi merge**
-(`task-gate.sh --pre-merge <task>`, 23/12/2026); cổng đỏ/review không đạt sửa bằng commit mới trên cùng nhánh và chỉ
+(`task-gate.sh --pre-merge <task>`, 23/12/2026; cổng sau merge bỏ qua CI khi `dev` có đúng cây mã đã xanh); cổng đỏ/review không đạt sửa bằng commit mới trên cùng nhánh và chỉ
 review phần delta. Không áp dụng trần 8 file/400 dòng (phase) và 15 file/600 dòng (PR); ngưỡng mềm 1500 dòng chỉ chia lượt review. Luật cụ thể:
 `scripts/wfcoc/orchestrator-addendum.md` §J; helper và test: `scripts/wfcoc/jev/task-pr.sh`, `scripts/wfcoc/test_task_pr.sh`.
 Chưa chạy thật: thử trên một task nhỏ trước khi dùng cho sprint.
