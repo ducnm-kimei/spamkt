@@ -276,6 +276,13 @@ export class CustomerOrderService {
           ...(result.reversalDocumentId === null
             ? {}
             : { reversalDocumentId: result.reversalDocumentId }),
+          ...(result.release.cashCreditReleasedVnd > 0
+            ? { creditReleasedVnd: result.release.cashCreditReleasedVnd }
+            : {}),
+          ...(result.release.grantReturnedVnd > 0
+            ? { grantReturnedVnd: result.release.grantReturnedVnd }
+            : {}),
+          ...(result.release.grantLostVnd > 0 ? { grantLostVnd: result.release.grantLostVnd } : {}),
         },
         ...withContext(context),
       });

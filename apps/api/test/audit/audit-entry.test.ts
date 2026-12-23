@@ -1571,6 +1571,29 @@ describe('sale ledger audit fields (S25-03b)', () => {
     rejection({ ...entry, after: { ...after, reversalDocumentId: 'nope' } });
   });
 
+  it('accepts the balance release amounts on a cancelled order, never a negative one (S32-02c)', () => {
+    const after = {
+      status: 'cancelled',
+      customerId: uuidv7(),
+      itemCount: 1,
+      totalVnd: 8_000_000,
+      creditReleasedVnd: 2_000_000,
+      grantReturnedVnd: 6_000_000,
+      grantLostVnd: 0,
+    };
+    const entry = {
+      action: 'customer.order_cancelled' as const,
+      actor: user(),
+      objectId: uuidv7(),
+      after,
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ after });
+    for (const key of ['creditReleasedVnd', 'grantReturnedVnd', 'grantLostVnd']) {
+      rejection({ ...entry, after: { ...after, [key]: -1 } });
+      rejection({ ...entry, after: { ...after, [key]: 1.5 } });
+    }
+  });
+
   it('accepts customerOrderId on a sale_issue document and rejects a non-uuid', () => {
     const after = {
       documentId: uuidv7(),

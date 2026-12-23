@@ -717,6 +717,10 @@ export const AUDIT_ACTIONS = Object.freeze({
     itemCount: count,
     totalVnd: z.int().min(0),
     reversalDocumentId: uuid.optional(),
+    // S32-02c: what the cancel released from the balance ledger (VND, only when above 0).
+    creditReleasedVnd: z.int().min(0).optional(),
+    grantReturnedVnd: z.int().min(0).optional(),
+    grantLostVnd: z.int().min(0).optional(),
   }),
   // S19-04a: customer payments; ids, method and VND amount only, never a reason or phone.
   'customer.payment_recorded': define('customer_payment', BY_USER, REQUIRED, {

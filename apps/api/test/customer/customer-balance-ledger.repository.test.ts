@@ -5,11 +5,7 @@ import * as shared from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
-import {
-  billingCreditState,
-  cancelOrder,
-  creditAvailableFromState,
-} from '../../src/modules/customer/billing/customer-billing.repository.js';
+import { cancelOrder } from '../../src/modules/customer/billing/customer-billing.repository.js';
 import {
   closeGrant,
   findGrant,
@@ -114,7 +110,7 @@ const remainingOf = (s: shared.BalanceSummary, id: string) =>
   s.grants.find((g) => g.id === id)!.remainingVnd;
 
 describe('readBalanceState', () => {
-  it('matches the legacy cash-only credit when there are no grants', async () => {
+  it('gives the cash-only credit when there are no grants', async () => {
     const w = await balanceWorld();
     await cash(w, null, 5 * M);
     const order = await makeOrder(w, 3 * M);
@@ -126,10 +122,7 @@ describe('readBalanceState', () => {
     const s = await state(w);
     expect(s.cashNetVnd).toBe(6 * M);
     expect(shared.cashCreditVnd(s)).toBe(3 * M);
-    const legacy = await inTenant(w, async (tx) =>
-      creditAvailableFromState(await billingCreditState(tx, w.kept)),
-    );
-    expect(legacy).toBe(3 * M);
+    expect(shared.balanceAvailableVnd(s)).toBe(3 * M);
     expect(s.grants).toEqual([]);
     expect(s.grantSpends).toEqual([]);
   });
