@@ -118,7 +118,7 @@ describe('billing blocks on ReportPage', () => {
     expect(within(staffTable).getByText('Thu ngân Minh')).toBeTruthy();
     expect(await screen.findByText('4.200.000đ')).toBeTruthy();
     expect(screen.getByText('2 khách đang nợ')).toBeTruthy();
-    expect(screen.getByText('Tính đến hiện tại, không theo khoảng ngày.')).toBeTruthy();
+    expect(screen.getByText('Tính đến hiện tại.')).toBeTruthy();
     expect(container.querySelector('section#doanh-thu')).toBeTruthy();
   });
 
@@ -185,7 +185,12 @@ describe('billing blocks on ReportPage', () => {
       to: '2026-11-07',
       branchIds: B1,
     });
-    expect(query(calls, '/reports/customer-debt')).toEqual({ limit: '1', branchIds: B1 });
+    expect(query(calls, '/reports/customer-debt')).toEqual({
+      limit: '1',
+      branchIds: B1,
+      asOf: '2026-11-07',
+    });
+    expect(screen.getByText('Tính đến hết ngày 07/11/2026.')).toBeTruthy();
     expect(screen.getByText('Bộ lọc “Người làm” không áp dụng cho doanh thu.')).toBeTruthy();
   });
 

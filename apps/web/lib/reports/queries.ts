@@ -1,7 +1,11 @@
 'use client';
 
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { customerDebtReportSchema, revenueReportSchema } from '@spamkt/shared';
+import {
+  customerBalanceReportSchema,
+  customerDebtReportSchema,
+  revenueReportSchema,
+} from '@spamkt/shared';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { campaignTotalsParams, validateRange, type ReportFilters } from './model';
@@ -66,12 +70,48 @@ export function useRevenueReport(filters: ReportFilters, enabled: boolean, permi
   });
 }
 
+export function useCustomerBalanceReport(
+  filters: ReportFilters,
+  enabled: boolean,
+  permissionsKey: string,
+) {
+  const session = useAuthSession();
+  const { from, to, branch } = filters;
+  return useQuery({
+    queryKey: [
+      'reports',
+      'customer-balance',
+      from ?? null,
+      to ?? null,
+      branch ?? null,
+      permissionsKey,
+    ],
+    enabled: enabled && validateRange(from, to) === 'ok',
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () =>
+      customerBalanceReportSchema.parse(
+        await unwrap(
+          session.api().GET('/reports/customer-balance', {
+            params: {
+              query: {
+                ...(from ? { from } : {}),
+                ...(to ? { to } : {}),
+                ...(branch ? { branchIds: branch } : {}),
+              },
+            },
+          }),
+        ),
+      ),
+  });
+}
+
 /** Totals only: one row is requested and the screen never reads it. */
 export function useCustomerDebt(filters: ReportFilters, enabled: boolean, permissionsKey: string) {
   const session = useAuthSession();
   const { from, to, branch } = filters;
   return useQuery({
-    queryKey: ['reports', 'debt', branch ?? null, permissionsKey],
+    queryKey: ['reports', 'debt', to ?? null, branch ?? null, permissionsKey],
     enabled: enabled && validateRange(from, to) === 'ok',
     staleTime: 30_000,
     retry: false,
@@ -79,7 +119,13 @@ export function useCustomerDebt(filters: ReportFilters, enabled: boolean, permis
       customerDebtReportSchema.parse(
         await unwrap(
           session.api().GET('/reports/customer-debt', {
-            params: { query: { limit: 1, ...(branch ? { branchIds: branch } : {}) } },
+            params: {
+              query: {
+                limit: 1,
+                ...(to ? { asOf: to } : {}),
+                ...(branch ? { branchIds: branch } : {}),
+              },
+            },
           }),
         ),
       ),
