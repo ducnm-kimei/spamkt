@@ -18,10 +18,16 @@ const list = async <T extends Record<string, unknown>>(tx: Tx, q: SQL) =>
 
 /** Sessions used of one item: uses minus reversals. `itemId` must not reference an alias `u`. */
 export const usedSessionsSql = (itemId: SQL) => sql`(SELECT (
-    count(*) FILTER (WHERE u.kind <> 'manual_reversal')
+    count(*) FILTER (WHERE u.kind IN ('auto', 'manual_use'))
     - count(*) FILTER (WHERE u.kind = 'manual_reversal'))::int
   FROM customer_package_usages u
   WHERE u.tenant_id = ${tenant} AND u.package_item_id = ${itemId})`;
+
+/** Sessions forfeited by the expiry of one item (0 while not expired). `itemId` must not
+ * reference an alias `u`. */
+export const expiredSessionsSql = (itemId: SQL) => sql`(SELECT coalesce(sum(u.sessions), 0)::int
+  FROM customer_package_usages u
+  WHERE u.tenant_id = ${tenant} AND u.package_item_id = ${itemId} AND u.kind = 'expiry')`;
 
 export type LockedPackage = {
   id: string;
@@ -69,7 +75,8 @@ export async function lockItems(tx: Tx, packageId: string): Promise<LockedItem[]
 const hasSessionSql = sql`(i.sessions_included IS NULL
   OR ${usedSessionsSql(sql`i.id`)} < i.sessions_included)`;
 
-/** completed when every item is used up, else active; version + 1. A cancelled package is left. */
+/** completed when every item is used up, else active; version + 1. A cancelled or expired package
+ * is left. */
 export async function settleStatus(
   tx: Tx,
   packageId: string,
@@ -81,7 +88,7 @@ export async function settleStatus(
             AND ${hasSessionSql})
         THEN 'active' ELSE 'completed' END,
         version = p.version + 1, updated_at = now()
-      WHERE p.id = ${packageId} AND p.status <> 'cancelled' RETURNING p.status`,
+      WHERE p.id = ${packageId} AND p.status NOT IN ('cancelled', 'expired') RETURNING p.status`,
   );
   return row?.status;
 }
@@ -98,6 +105,8 @@ export type LedgerResult<Code> =
   { ok: true; usageId: string; itemId: string } | { ok: false; code: Code };
 
 const refuse = <Code>(code: Code) => ({ ok: false as const, code });
+/** Cancelled and expired are final: no use, no reversal. */
+const isClosed = (status: CustomerPackageStatus) => status === 'cancelled' || status === 'expired';
 
 export async function useSession(
   tx: Tx,
@@ -105,7 +114,7 @@ export async function useSession(
 ): Promise<LedgerResult<UseRefusal>> {
   const pkg = await lockPackage(tx, input.packageId);
   if (!pkg) return refuse('PACKAGE_NOT_FOUND');
-  if (pkg.status === 'cancelled') return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
+  if (isClosed(pkg.status)) return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
   const wanted = input.itemId.toLowerCase();
   const item = (await lockItems(tx, pkg.id)).find((i) => i.id === wanted);
   if (!item) return refuse('ITEM_NOT_FOUND');
@@ -122,14 +131,15 @@ export async function useSession(
   return { ok: true, usageId, itemId: item.id };
 }
 
-/** Allowed on an expired or completed package: it only gives a session back. */
+/** Allowed on a completed package, and on an overdue one the expiry job has not closed yet: it only
+ * gives a session back. */
 export async function reverseUsage(
   tx: Tx,
   input: { packageId: string; usageId: string; reason: string; actorUserId: string },
 ): Promise<LedgerResult<ReverseRefusal>> {
   const pkg = await lockPackage(tx, input.packageId);
   if (!pkg) return refuse('PACKAGE_NOT_FOUND');
-  if (pkg.status === 'cancelled') return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
+  if (isClosed(pkg.status)) return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
   if (!uuid.safeParse(input.usageId).success) return refuse('USAGE_NOT_FOUND');
   await lockItems(tx, pkg.id);
   const [original] = await list<{ itemId: string; kind: string; reversed: boolean }>(
@@ -139,7 +149,7 @@ export async function reverseUsage(
       FROM customer_package_usages o WHERE o.id = ${input.usageId} AND o.package_id = ${pkg.id}`,
   );
   if (!original) return refuse('USAGE_NOT_FOUND');
-  if (original.kind === 'manual_reversal') {
+  if (original.kind === 'manual_reversal' || original.kind === 'expiry') {
     return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_USAGE_NOT_REVERSIBLE);
   }
   if (original.reversed) {
@@ -260,4 +270,68 @@ export async function applyAutoUsage(tx: Tx, appointmentId: string): Promise<Aut
   }
   // A concurrent run of the same completion may have taken the last session before the search.
   return { status: (await alreadyUsed()) ? 'already' : 'no_match' };
+}
+
+/** Completed appointments that still owe their automatic use to a package overdue on `today`
+ * (of `packageId` only, when given). Any age, unlike the 48 h catch-up: the expiry waits for them.
+ * Returns a SELECT of `appointmentId`, with appointments as `a`, its completion as `done.at`. */
+export function pendingAutoUseSql(today: string, packageId?: string): SQL {
+  const match = packageMatchSql({
+    customerId: sql`coalesce(cu.merged_into_id, cu.id)`,
+    serviceId: sql`a.service_id`,
+    branchId: sql`a.branch_id`,
+    completedAt: sql`done.at`,
+  });
+  const only = packageId === undefined ? sql`` : sql`AND p.id = ${packageId}`;
+  return sql`SELECT a.id::text AS "appointmentId"
+    FROM appointments a
+    JOIN customers cu ON cu.tenant_id = a.tenant_id AND cu.id = a.customer_id
+    CROSS JOIN LATERAL (SELECT min(h.created_at) AS at FROM appointment_status_history h
+      WHERE h.appointment_id = a.id AND h.to_status = 'completed') done
+    WHERE a.status = 'completed'
+      AND NOT EXISTS (SELECT 1 FROM customer_package_usages x
+        WHERE x.appointment_id = a.id AND x.kind = 'auto')
+      AND EXISTS (SELECT 1 ${match} AND p.expires_on < ${today}::date ${only})`;
+}
+
+export type ExpireResult =
+  | { status: 'skipped' | 'pending' }
+  | { status: 'expired'; customerId: string; itemCount: number; expiredSessions: number };
+
+/** Closes an active package whose last day is before `today` (a Vietnam day): one 'expiry' row per
+ * line with what it forfeits, then status 'expired' (final). 'pending' and 'skipped' write nothing.
+ * Safe to replay; audit entries are the caller's, in the same transaction. */
+export async function expirePackage(
+  tx: Tx,
+  packageId: string,
+  today: string,
+): Promise<ExpireResult> {
+  if (!uuid.safeParse(packageId).success) return { status: 'skipped' };
+  const [pkg] = await list<{ id: string; customerId: string }>(
+    tx,
+    sql`SELECT id, customer_id AS "customerId" FROM customer_packages
+      WHERE id = ${packageId} AND status = 'active' AND expires_on < ${today}::date FOR UPDATE`,
+  );
+  if (!pkg) return { status: 'skipped' };
+  const items = await lockItems(tx, pkg.id);
+  if ((await list(tx, pendingAutoUseSql(today, pkg.id))).length > 0) return { status: 'pending' };
+
+  let expiredSessions = 0;
+  for (const item of items) {
+    const sessions = item.sessionsIncluded === null ? 0 : item.sessionsIncluded - item.used;
+    await tx.execute(sql`INSERT INTO customer_package_usages
+      (id, tenant_id, package_id, package_item_id, kind, sessions)
+      VALUES (${uuidv7()}, ${tenant}, ${pkg.id}, ${item.id}, 'expiry', ${sessions})
+      ON CONFLICT (tenant_id, package_item_id) WHERE kind = 'expiry' DO NOTHING`);
+    expiredSessions += sessions;
+  }
+  // After the rows: the database takes an expiry row only while the package is active.
+  await tx.execute(sql`UPDATE customer_packages
+    SET status = 'expired', version = version + 1, updated_at = now() WHERE id = ${pkg.id}`);
+  return {
+    status: 'expired',
+    customerId: pkg.customerId,
+    itemCount: items.length,
+    expiredSessions,
+  };
 }

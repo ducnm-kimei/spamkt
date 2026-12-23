@@ -5155,7 +5155,8 @@
         "kind": {
           "auto": "Tự động",
           "manual_use": "Trừ tay",
-          "manual_reversal": "Hoàn"
+          "manual_reversal": "Hoàn",
+          "expiry": "Hết hạn"
         }
       },
       "actions": {

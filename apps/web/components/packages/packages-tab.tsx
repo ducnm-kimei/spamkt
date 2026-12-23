@@ -131,7 +131,9 @@ export function PackagesTab({ customerId }: Readonly<{ customerId: string }>) {
                   {canUseSession(pkg) ? button('use', t('actions.use')) : null}
                   {canReversePackage(pkg) ? button('reverse', t('actions.reverse')) : null}
                   {canEditPackage(pkg) ? button('edit', t('form.edit')) : null}
-                  {canEditPackage(pkg) ? button('cancel', t('actions.cancel')) : null}
+                  {canEditPackage(pkg) && pkg.status !== 'expired'
+                    ? button('cancel', t('actions.cancel'))
+                    : null}
                 </>
               );
             }}

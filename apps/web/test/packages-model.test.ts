@@ -215,6 +215,7 @@ describe('session actions (S13-02c)', () => {
     expect(canReversePackage({ status: 'active', usedSessions: 1 })).toBe(true);
     expect(canReversePackage({ status: 'active', usedSessions: 0 })).toBe(false);
     expect(canReversePackage({ status: 'cancelled', usedSessions: 3 })).toBe(false);
+    expect(canReversePackage({ status: 'expired', usedSessions: 3 })).toBe(false);
   });
 
   it('reversibleUsages keeps only unreversed original usages', () => {
@@ -226,6 +227,7 @@ describe('session actions (S13-02c)', () => {
       row('manual_reversal'),
       row('auto', true),
       row('manual_use', false, 'x'),
+      row('expiry'),
     ];
     expect(reversibleUsages(list)).toEqual([list[0], list[1]]);
   });

@@ -5,6 +5,7 @@ import {
   createCustomerPackageBodySchema,
   customerPackageListQuerySchema,
   customerPackageTemplateListSchema,
+  customerPackageUsageSchema,
   priceCustomPackage,
   summarizeCustomerPackage,
   updateCustomerPackageBodySchema,
@@ -278,6 +279,60 @@ describe('customer package bodies', () => {
     expect(cancelCustomerPackageBodySchema.safeParse({ reason: 'x' }).success).toBe(false);
     expect(customerPackageListQuerySchema.parse({})).toEqual({ limit: 30 });
     expect(customerPackageListQuerySchema.safeParse({ limit: '51' }).success).toBe(false);
+  });
+});
+
+describe('an expired package (S31-04)', () => {
+  const summary = (
+    kind: 'sessions' | 'time',
+    status: CustomerPackageStatus,
+    items: { sessionsIncluded: number | null; used: number; expired?: number }[],
+  ) => summarizeCustomerPackage({ kind, status, expiresOn: '2026-12-01', vnToday: TODAY, items });
+
+  it('has nothing left once the rest is forfeited, and keeps the used count', () => {
+    expect(summary('sessions', 'expired', [{ sessionsIncluded: 10, used: 3, expired: 7 }])).toEqual(
+      {
+        totalSessions: 10,
+        usedSessions: 3,
+        remainingSessions: 0,
+        nearEmpty: false,
+        displayStatus: 'expired',
+      },
+    );
+  });
+
+  it('a time package stays without a remaining count', () => {
+    expect(
+      summary('time', 'expired', [{ sessionsIncluded: null, used: 3, expired: 0 }]),
+    ).toMatchObject({ remainingSessions: null, nearEmpty: false, displayStatus: 'expired' });
+  });
+
+  it('a line without a forfeit counts as 0', () => {
+    expect(summary('sessions', 'active', [item(10, 3)]).remainingSessions).toBe(7);
+  });
+
+  it.each<[number | null, boolean]>([
+    [0, true],
+    [100, true],
+    [null, true],
+    [-1, false],
+    [101, false],
+  ])('an expiry usage takes sessions %s: %s', (sessions, ok) => {
+    const usage = {
+      id: A,
+      itemId: B,
+      serviceName: 'Massage',
+      kind: 'expiry',
+      sessions,
+      appointmentId: null,
+      reversesUsageId: null,
+      reversed: false,
+      reason: null,
+      actorUserId: null,
+      actorName: null,
+      createdAt: '2026-12-17T00:00:00.000Z',
+    };
+    expect(customerPackageUsageSchema.safeParse(usage).success).toBe(ok);
   });
 });
 
