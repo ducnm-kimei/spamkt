@@ -10,6 +10,7 @@ import {
   CHAT_SEND_ERROR_CODES,
   type InboxMessage,
   MAX_SEND_ATTEMPTS,
+  needsReconnect,
   RETRYABLE_SEND_ERRORS,
 } from '@spamkt/shared';
 import { eq, sql } from 'drizzle-orm';
@@ -56,7 +57,8 @@ const sendJob = (
   version: 1,
   data: { messageId, priority },
 });
-type RetryText = 'sentAt' | 'conversationId' | 'accountId' | 'origin' | 'lifecycle';
+type RetryText =
+  'sentAt' | 'conversationId' | 'accountId' | 'origin' | 'lifecycle' | 'sessionState';
 type RetryRow = Record<RetryText, string> & {
   sendStatus: string | null;
   sendError: string | null;
@@ -173,6 +175,7 @@ async function ownReplay(
 type SendConversation = {
   accountId: string;
   lifecycle: string;
+  sessionState: string;
   customerId: string | null;
   branchIds: string[];
   threadType: string;
@@ -192,6 +195,7 @@ async function findSendConversation(
 ): Promise<SendConversation | undefined> {
   const found = await tx.execute<SendConversation>(sql`SELECT
       conversations.channel_account_id::text AS "accountId", ca.lifecycle,
+      ca.session_state AS "sessionState",
       conversations.customer_id::text AS "customerId",
       ${accountBranchIdsSql(conversations.channelAccountId)} AS "branchIds",
       conversations.thread_type AS "threadType",
@@ -200,6 +204,13 @@ async function findSendConversation(
       ON ca.tenant_id = conversations.tenant_id AND ca.id = conversations.channel_account_id
     WHERE ${eq(conversations.id, conversationId)} AND ${sendScopeWhere(access)}`);
   return found.rows[0];
+}
+
+/** A new staff message only: a replay of a stored one is answered before this check. System and
+ * campaign messages do not pass here. */
+function assertCanSend(account: { lifecycle: string; sessionState: string }): void {
+  if (account.lifecycle === 'removed') throw conflict('CHANNEL_ACCOUNT_REMOVED');
+  if (needsReconnect(account.sessionState)) throw conflict('CHANNEL_ACCOUNT_DISCONNECTED');
 }
 
 type ImageFingerprint = Pick<
@@ -257,7 +268,7 @@ export async function preflightOutboundImage(
   );
   if (check.kind === 'replay') return { replay: check.row };
   if (check.kind === 'conflict') throw conflict('IDEMPOTENCY_KEY_REUSED');
-  if (conversation.lifecycle === 'removed') throw conflict('CHANNEL_ACCOUNT_REMOVED');
+  assertCanSend(conversation);
   return { proceed: true };
 }
 
@@ -308,7 +319,7 @@ async function queueOutbound(
   const check = await replayCheck(tx, accountId, conversationId, userId, key, matches);
   if (check.kind === 'replay') return { replayed: true, row: check.row };
   if (check.kind === 'conflict') throw conflict('IDEMPOTENCY_KEY_REUSED');
-  if (conversation.lifecycle === 'removed') throw conflict('CHANNEL_ACCOUNT_REMOVED');
+  assertCanSend(conversation);
 
   const { id, sentAt } = await writeQueued(tx, {
     ...input,
@@ -552,7 +563,7 @@ export async function retryFailedMessage(
   const locked = await tx.execute<RetryRow>(sql`SELECT m.sent_at::text AS "sentAt",
       m.conversation_id::text AS "conversationId", m.channel_account_id::text AS "accountId",
       m.origin, m.send_status AS "sendStatus", m.send_error AS "sendError",
-      m.send_attempts AS "sendAttempts", ca.lifecycle,
+      m.send_attempts AS "sendAttempts", ca.lifecycle, ca.session_state AS "sessionState",
       (m.zalo_msg_id IS NULL AND m.cli_msg_id IS NULL) AS "undelivered"
     FROM messages m
     JOIN conversations
@@ -568,7 +579,7 @@ export async function retryFailedMessage(
     (RETRYABLE_SEND_ERRORS as readonly (string | null)[]).includes(found.sendError) &&
     Number(found.sendAttempts) < MAX_SEND_ATTEMPTS;
   if (!retryable) throw conflict('MESSAGE_NOT_RETRYABLE');
-  if (found.lifecycle === 'removed') throw conflict('CHANNEL_ACCOUNT_REMOVED');
+  assertCanSend(found);
 
   const updated = await tx.execute(sql`UPDATE messages
     SET send_status = 'queued', send_error = NULL, updated_at = now()

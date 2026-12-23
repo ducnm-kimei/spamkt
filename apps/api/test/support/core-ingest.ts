@@ -67,6 +67,11 @@ export function harness() {
       createChannelAccount(tx, { tenantId, branchId, createdBy, kind }, 1),
     );
     if (!account.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+    await withTenant(tenantId, (tx) =>
+      tx.execute(
+        sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${account.id}`,
+      ),
+    );
     const scope = { tenantId, channelAccountId: account.id, kind };
     const streams = createTestStreams(redis);
     await streams.register(account.id);

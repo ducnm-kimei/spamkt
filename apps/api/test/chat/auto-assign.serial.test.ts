@@ -181,6 +181,9 @@ beforeAll(async () => {
       10,
     );
     if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+    await tx.execute(
+      sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${made.id}`,
+    );
     return made.id;
   });
   outcomes = ingest.consume(f);

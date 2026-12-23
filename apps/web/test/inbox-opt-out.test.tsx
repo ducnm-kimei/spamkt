@@ -62,7 +62,12 @@ const detailOf = (over: Record<string, unknown> = {}) =>
     statusAt: '2026-11-02T02:30:00.000Z',
     canSend: true,
     canViewRecalled: false,
-    channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false },
+    channelAccount: {
+      id: uid(40),
+      displayName: 'Hoa Mai Q1',
+      removed: false,
+      needsReconnect: false,
+    },
     customer: customerOf(false),
     ...over,
   }) as never;

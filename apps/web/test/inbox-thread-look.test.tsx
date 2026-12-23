@@ -156,7 +156,7 @@ const detailOf = (over: Record<string, unknown> = {}) => ({
   unreadCount: 0,
   statusAt: at(30),
   canSend: true,
-  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false },
+  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false, needsReconnect: false },
   customer: CUSTOMER,
   ...over,
 });
@@ -324,7 +324,14 @@ describe('Conversation presentation', () => {
 
   it('omits the queue hint when the Zalo account was removed', async () => {
     openThread({
-      detail: { channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: true } },
+      detail: {
+        channelAccount: {
+          id: uid(40),
+          displayName: 'Hoa Mai Q1',
+          removed: true,
+          needsReconnect: false,
+        },
+      },
     });
     await headerOf();
     expect(screen.queryByText(HINT)).toBeNull();

@@ -9,13 +9,20 @@ import { useTenantBooking } from '@/lib/booking/tenant-booking';
 import { refreshNewestMessages } from './queries';
 
 export type BookingLinkError =
-  'disabled' | 'notAllowed' | 'branchRequired' | 'forbidden' | 'notFound' | 'generic';
+  | 'disabled'
+  | 'disconnected'
+  | 'notAllowed'
+  | 'branchRequired'
+  | 'forbidden'
+  | 'notFound'
+  | 'generic';
 
 export function bookingLinkErrorOf(error: unknown): BookingLinkError {
   if (!(error instanceof ApiError)) return 'generic';
   if (error.status === 403) return 'forbidden';
   if (error.status === 404) return 'notFound';
   if (error.status === 409 && error.code === 'BOOKING_DISABLED') return 'disabled';
+  if (error.status === 409 && error.code === 'CHANNEL_ACCOUNT_DISCONNECTED') return 'disconnected';
   if (error.status === 422 && error.code === 'BOOKING_LINK_NOT_ALLOWED') return 'notAllowed';
   if (error.status === 422 && error.code === 'BOOKING_LINK_BRANCH_REQUIRED')
     return 'branchRequired';

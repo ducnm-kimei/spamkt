@@ -7,6 +7,7 @@ import {
   INBOX_PAGE_MAX_LIMIT,
   type Scope,
   UNREAD_COUNT_CAP,
+  needsReconnect,
 } from '@spamkt/shared';
 import { and, desc, eq, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -327,6 +328,7 @@ export async function findConversationDetail(
       canViewRecalled: canViewRecalled.mapWith(Boolean),
       channelAccountDisplayName: channelAccounts.displayName,
       channelAccountRemoved: accountRemoved.mapWith(Boolean),
+      channelAccountState: channelAccounts.sessionState,
       // S6-06d: boolean only; opt-out is per customer lineage, tenant-wide.
       customerOptedOut: sql<boolean>`EXISTS (SELECT 1 FROM opt_outs o
         WHERE o.tenant_id = ${conversations.tenantId} AND o.status = 'opted_out'
@@ -357,6 +359,7 @@ export async function findConversationDetail(
     canSend: r.canSend,
     canViewRecalled: r.canViewRecalled,
     channelAccountRemoved: r.channelAccountRemoved,
+    channelAccountNeedsReconnect: needsReconnect(r.channelAccountState),
   };
   return { ...rowOf(r), ...extra, ...flags, statusAt: r.statusAt.toISOString(), phone: r.phone };
 }

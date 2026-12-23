@@ -267,7 +267,7 @@ const detailOf = (id: string) => ({
   ...conv(id, 'Chị Thu Hà'),
   statusAt: at(30),
   canSend: true,
-  channelAccount: { id: ACCOUNT, displayName: 'Hoa Mai Q1', removed: false },
+  channelAccount: { id: ACCOUNT, displayName: 'Hoa Mai Q1', removed: false, needsReconnect: false },
   customer: null,
 });
 const msg = (n: number, over: Record<string, unknown> = {}) => ({
@@ -945,5 +945,23 @@ describe('Inbox alerts: channel banner', () => {
     await waitFor(() => expect(statusCalls(calls).length).toBeGreaterThan(0));
     await settle(100);
     expect(screen.queryByText(/Zalo cơ sở đang mất kết nối/)).toBeNull();
+  });
+});
+
+describe('Inbox realtime: a Zalo account changes state', () => {
+  it('reads the open conversation again, so the composer can say it needs a reconnect', async () => {
+    nav.go(`/hop-chat/${A}?tab=all`);
+    const calls = mockApi(routes);
+    renderInbox();
+    await messageLog();
+    await settle(100);
+    const before = detailReads(calls, A).length;
+    act(() =>
+      rt.emit('channel.status_changed', {
+        channelAccountId: ACCOUNT,
+        status: 'degraded',
+      }),
+    );
+    await waitFor(() => expect(detailReads(calls, A).length).toBeGreaterThan(before));
   });
 });

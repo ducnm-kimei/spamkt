@@ -171,7 +171,7 @@ const detailOf = (over: Record<string, unknown> = {}) => ({
   ...listRow,
   statusAt: at(30),
   canSend: true,
-  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false },
+  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false, needsReconnect: false },
   customer: {
     id: uid(70),
     displayName: 'Thu Hà',
@@ -781,7 +781,14 @@ describe('Composer: who may send', () => {
       routes({
         detail: () =>
           json(
-            detailOf({ channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: true } }),
+            detailOf({
+              channelAccount: {
+                id: uid(40),
+                displayName: 'Hoa Mai Q1',
+                removed: true,
+                needsReconnect: false,
+              },
+            }),
           ),
         messages: () =>
           json(
@@ -913,5 +920,32 @@ describe('Composer: the text stays out of the console', () => {
     } finally {
       for (const spy of spies) spy.mockRestore();
     }
+  });
+});
+
+describe('Composer: the Zalo account needs a new QR scan', () => {
+  const down = () =>
+    json(
+      detailOf({
+        channelAccount: {
+          id: uid(40),
+          displayName: 'Hoa Mai Q1',
+          removed: false,
+          needsReconnect: true,
+        },
+      }),
+    );
+
+  it('says so, keeps the draft and posts nothing when "Gửi" or Enter is pressed', async () => {
+    const calls = mockApi(routes({ detail: down, messages: () => json(pageOf([msg(1)])) }));
+    renderScreen(<ConversationView id={ID} />);
+    const box = await field();
+    const sentence = /Hoa Mai Q1 đang mất kết nối/;
+    expect(screen.getByText(sentence)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Gửi' }));
+    await userEvent.type(box, 'Chào chị{Enter}');
+    expect(screen.getAllByText(sentence).length).toBeGreaterThan(1);
+    expect((box as HTMLTextAreaElement).value).toBe('Chào chị');
+    expect(sends(calls)).toHaveLength(0);
   });
 });

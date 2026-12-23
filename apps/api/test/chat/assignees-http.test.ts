@@ -83,6 +83,9 @@ async function account(tenantId: string, branchId: string, userId: string) {
     createChannelAccount(tx, { tenantId, branchId, kind: 'zalo_personal', createdBy: userId }, 10),
   );
   if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+  await withTenant(tenantId, (tx) =>
+    tx.execute(sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${made.id}`),
+  );
   return made.id;
 }
 /** A 1-1 conversation (a new customer unless `customerId`) or a group of `branchId`. */

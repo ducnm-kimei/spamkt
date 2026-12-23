@@ -1966,6 +1966,8 @@ export interface components {
       displayName: string | null;
       /** Format: uuid */
       id: string;
+      /** @description The Zalo session needs a new QR scan: sending answers 409 CHANNEL_ACCOUNT_DISCONNECTED. */
+      needsReconnect: boolean;
       /** @description The Zalo account was removed: sending answers 409 CHANNEL_ACCOUNT_REMOVED. */
       removed: boolean;
     };

@@ -58,6 +58,9 @@ export async function pushTenant(label: string): Promise<PushTenant> {
       1,
     );
     if (!account.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+    await tx.execute(
+      sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${account.id}`,
+    );
     return {
       tenantId,
       host: `push-${label}.spa.localhost`,

@@ -4080,12 +4080,16 @@
             "format": "uuid",
             "type": "string"
           },
+          "needsReconnect": {
+            "description": "The Zalo session needs a new QR scan: sending answers 409 CHANNEL_ACCOUNT_DISCONNECTED.",
+            "type": "boolean"
+          },
           "removed": {
             "description": "The Zalo account was removed: sending answers 409 CHANNEL_ACCOUNT_REMOVED.",
             "type": "boolean"
           }
         },
-        "required": ["id", "displayName", "removed"],
+        "required": ["id", "displayName", "removed", "needsReconnect"],
         "type": "object"
       },
       "ConversationCountsDto": {
@@ -26335,7 +26339,7 @@
                 }
               }
             },
-            "description": "Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or key used for another message (IDEMPOTENCY_KEY_REUSED)."
+            "description": "Zalo account removed (CHANNEL_ACCOUNT_REMOVED), disconnected (CHANNEL_ACCOUNT_DISCONNECTED) or key used for another message (IDEMPOTENCY_KEY_REUSED)."
           },
           "413": {
             "content": {
@@ -26715,7 +26719,7 @@
                 }
               }
             },
-            "description": "Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or key used for another message (IDEMPOTENCY_KEY_REUSED)."
+            "description": "Zalo account removed (CHANNEL_ACCOUNT_REMOVED), disconnected (CHANNEL_ACCOUNT_DISCONNECTED) or key used for another message (IDEMPOTENCY_KEY_REUSED)."
           },
           "415": {
             "content": {
@@ -48198,7 +48202,7 @@
                 }
               }
             },
-            "description": "Not retryable (MESSAGE_NOT_RETRYABLE) or Zalo account removed (CHANNEL_ACCOUNT_REMOVED)."
+            "description": "Not retryable (MESSAGE_NOT_RETRYABLE) Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or disconnected (CHANNEL_ACCOUNT_DISCONNECTED)."
           },
           "415": {
             "content": {

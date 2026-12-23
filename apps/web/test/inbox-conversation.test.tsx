@@ -173,7 +173,7 @@ const detailOf = (over: Record<string, unknown> = {}) => ({
   statusAt: at(30),
   canSend: true,
   canViewRecalled: false,
-  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false },
+  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false, needsReconnect: false },
   customer: CUSTOMER,
   ...over,
 });

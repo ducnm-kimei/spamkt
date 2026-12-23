@@ -49,6 +49,9 @@ async function account(tenantId: string, branchId: string, userId: string) {
     createChannelAccount(tx, { tenantId, branchId, kind: 'zalo_personal', createdBy: userId }, 10),
   );
   if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+  await withTenant(tenantId, (tx) =>
+    tx.execute(sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${made.id}`),
+  );
   return made.id;
 }
 async function conversation(tenantId: string, branchId: string, accountId: string) {
@@ -381,5 +384,44 @@ describe('leaks', () => {
     const rows = await auditRows();
     expect(rows.length).toBeGreaterThanOrEqual(auditBefore);
     for (const row of rows) expect(row).not.toContain(TEXT);
+  });
+});
+
+// A session only a person can restore: nothing new is queued; `disconnected` recovers by itself.
+describe('account that needs a new QR scan', () => {
+  it('409 CHANNEL_ACCOUNT_DISCONNECTED on send and retry; a replay still answers', async () => {
+    const q = await branch(ta, 'Send reconnect');
+    const down = await account(ta, q, actors.owner!.userId);
+    const conv = (await conversation(ta, q, down)).id;
+    const stuck = await failed(ta, conv, down, actors.owner!.userId);
+    const earlier = body();
+    expect((await call(`/conversations/${conv}/messages`, actors.owner!, earlier)).status).toBe(
+      202,
+    );
+    const state = (value: string) =>
+      withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE channel_accounts SET session_state = ${value} WHERE id = ${down}`),
+      );
+    const count = () =>
+      withTenant(ta, async (tx) => {
+        const { rows } = await tx.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS "n" FROM messages WHERE conversation_id = ${conv}`,
+        );
+        return rows[0]!.n;
+      });
+    const before = await count();
+    for (const value of ['qr_required', 'taken_over', 'blocked']) {
+      await state(value);
+      const sent = await call(`/conversations/${conv}/messages`, actors.owner!, body());
+      expect(codeOf(sent)).toBe('409 CHANNEL_ACCOUNT_DISCONNECTED');
+      const retried = await call(`/messages/${stuck}/retry`, actors.owner!);
+      expect(codeOf(retried)).toBe('409 CHANNEL_ACCOUNT_DISCONNECTED');
+    }
+    expect(await count()).toBe(before);
+    expect((await call(`/conversations/${conv}/messages`, actors.owner!, earlier)).status).toBe(
+      202,
+    );
+    await state('disconnected');
+    expect((await call(`/conversations/${conv}/messages`, actors.owner!, body())).status).toBe(202);
   });
 });

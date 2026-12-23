@@ -45,8 +45,12 @@ export const OUTBOUND_MODELS = { SendMessageBodyDto };
 
 const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
 const NOT_FOUND = `Missing, out of scope or another tenant's (${API_ERROR_CODES.NOT_FOUND}, same body).`;
-const { CHANNEL_ACCOUNT_REMOVED, IDEMPOTENCY_KEY_REUSED, MESSAGE_NOT_RETRYABLE } =
-  CHAT_SEND_ERROR_CODES;
+const {
+  CHANNEL_ACCOUNT_DISCONNECTED,
+  CHANNEL_ACCOUNT_REMOVED,
+  IDEMPOTENCY_KEY_REUSED,
+  MESSAGE_NOT_RETRYABLE,
+} = CHAT_SEND_ERROR_CODES;
 
 @ApiTags('conversations')
 @Controller()
@@ -75,7 +79,7 @@ export class OutboundController {
   )
   @ApiProblemResponse(
     409,
-    `Zalo account removed (${CHANNEL_ACCOUNT_REMOVED}) or key used for another message (${IDEMPOTENCY_KEY_REUSED}).`,
+    `Zalo account removed (${CHANNEL_ACCOUNT_REMOVED}), disconnected (${CHANNEL_ACCOUNT_DISCONNECTED}) or key used for another message (${IDEMPOTENCY_KEY_REUSED}).`,
   )
   async send(@Req() req: Request, @Param('id') id: string): Promise<InboxMessage> {
     scopeAccessOf(req, 'chat.send');
@@ -112,7 +116,7 @@ export class OutboundController {
   @ApiProblemResponse(404, `${NOT_FOUND} Outside the chat.send scope and queue reach too.`)
   @ApiProblemResponse(
     409,
-    `Zalo account removed (${CHANNEL_ACCOUNT_REMOVED}) or key used for another message (${IDEMPOTENCY_KEY_REUSED}).`,
+    `Zalo account removed (${CHANNEL_ACCOUNT_REMOVED}), disconnected (${CHANNEL_ACCOUNT_DISCONNECTED}) or key used for another message (${IDEMPOTENCY_KEY_REUSED}).`,
   )
   @ApiProblemResponse(413, `Image over 25 MiB (${CHAT_IMAGE_ERROR_CODES.IMAGE_TOO_LARGE}).`)
   @ApiProblemResponse(
@@ -151,7 +155,7 @@ export class OutboundController {
   @ApiProblemResponse(404, `${NOT_FOUND} Outside the chat.send scope too.`)
   @ApiProblemResponse(
     409,
-    `Not retryable (${MESSAGE_NOT_RETRYABLE}) or Zalo account removed (${CHANNEL_ACCOUNT_REMOVED}).`,
+    `Not retryable (${MESSAGE_NOT_RETRYABLE}) Zalo account removed (${CHANNEL_ACCOUNT_REMOVED}) or disconnected (${CHANNEL_ACCOUNT_DISCONNECTED}).`,
   )
   async retry(@Req() req: Request, @Param('id') id: string): Promise<InboxMessage> {
     scopeAccessOf(req, 'chat.send');

@@ -47,6 +47,9 @@ beforeAll(async () => {
   await withTenant(f.tenant, async (tx) => {
     await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
       VALUES (${account},${f.tenant},${f.branch},'zalo_personal',${f.actors.owner.userId})`);
+    await tx.execute(
+      sql`UPDATE channel_accounts SET session_state='connected' WHERE id=${account}`,
+    );
     for (const [id, customer, type] of [
       [conversation, f.customer, 'user'],
       [outside, f.unassigned, 'user'],
@@ -66,6 +69,7 @@ beforeAll(async () => {
     );
     await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
       VALUES (${shared},${f.tenant},${f.other},'zalo_personal',${f.actors.owner.userId})`);
+    await tx.execute(sql`UPDATE channel_accounts SET session_state='connected' WHERE id=${shared}`);
     await tx.execute(sql`INSERT INTO channel_account_branches(tenant_id,channel_account_id,branch_id)
       VALUES (${f.tenant},${shared},${f.branch})`);
     await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)

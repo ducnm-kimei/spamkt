@@ -75,6 +75,11 @@ export class ConversationChannelAccountDto implements ChannelAccountView {
     description: 'The Zalo account was removed: sending answers 409 CHANNEL_ACCOUNT_REMOVED.',
   })
   removed!: boolean;
+  @ApiProperty({
+    description:
+      'The Zalo session needs a new QR scan: sending answers 409 CHANNEL_ACCOUNT_DISCONNECTED.',
+  })
+  needsReconnect!: boolean;
 }
 export class ConversationCustomerDto implements CustomerView {
   @ApiProperty({ format: 'uuid' }) id!: string;
