@@ -2721,7 +2721,8 @@
       "portal_code_view": "Xem mã app khách",
       "package": "Quản lý gói liệu trình",
       "order": "Tạo / hủy đơn dịch vụ",
-      "payment": "Ghi thu / đảo thu"
+      "payment": "Ghi thu / đảo thu",
+      "refund": "Hủy voucher / đóng số dư cấp"
     },
     "conversation": {
       "delete": "Xóa hội thoại"

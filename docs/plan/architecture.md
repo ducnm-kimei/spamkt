@@ -83,6 +83,8 @@ Nhân viên tạo `booking_links` (token ngẫu nhiên, gắn khách + cơ sở,
 
 Tự đóng lịch quá ngày (S28-06, Q-97): tiến trình `api` có bộ lập lịch, mỗi 60 giây đưa job `booking.appointment_past_due` của từng tenant vào hàng đợi `maintenance` (mã job theo tenant + khung 15 phút nên không trùng; `spa_platform` chỉ đọc id tenant). Worker đóng theo lô các lịch đã qua ngày hẹn (giờ Việt Nam) với actor `system`, không gửi tin cho khách.
 
+Đóng số dư cấp quá hạn (S32-07): tiến trình `api` có bộ lập lịch, mỗi 60 giây và từ 00:05 giờ Việt Nam đưa job `customer_balance.expire` của từng tenant vào hàng đợi `maintenance` (mã job theo tenant + ngày nên không trùng; `spa_platform` chỉ đọc id tenant). Worker ghi `grant_close`/`expired` cho phần còn lại của từng khoản cấp quá hạn, mỗi khoản một transaction kèm audit, actor `system`; tenant tạm ngưng và cơ sở lưu trữ vẫn đóng vì đây chỉ là ghi sổ. Số dư đã đúng khi job chưa chạy.
+
 ## 3. Cấu trúc thư mục
 
 ```

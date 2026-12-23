@@ -47,7 +47,7 @@ export interface BillingWriteAccess {
 export function billingWriteAccessOf(
   effective: shared.EffectivePermissions,
   userId: string,
-  permission: 'customer.order' | 'customer.package' | 'customer.payment',
+  permission: 'customer.order' | 'customer.package' | 'customer.payment' | 'customer.refund',
 ): BillingWriteAccess {
   const customer = customerAccessOf(effective, userId);
   const write = shared.scopeOf(effective, permission);

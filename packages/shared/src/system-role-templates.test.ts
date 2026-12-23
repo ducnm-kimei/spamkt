@@ -36,6 +36,7 @@ customer.portal_code_view all all  -      -        -
 customer.package        all all    -      assigned -
 customer.order          all all    -      assigned -
 customer.payment        all all    -      assigned -
+customer.refund         all all    -      -        -
 conversation.delete     all -      -      -        -
 appointment.approve     all branch -      -        -
 appointment.create      all branch -      assigned -

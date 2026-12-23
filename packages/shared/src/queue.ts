@@ -94,6 +94,11 @@ export const JOB_CATALOGUE = {
     queue: 'maintenance',
     data: { 1: z.strictObject({ day: z.iso.date() }) },
   },
+  // S32-07: one tenant-scoped daily expiry of overdue granted balance (from 00:05 in Vietnam).
+  'customer_balance.expire': {
+    queue: 'maintenance',
+    data: { 1: z.strictObject({ day: z.iso.date() }) },
+  },
   // S5-08b: v1 had no producer/handler or in-flight jobs before adding startsAt.
   'reminder.appointment': {
     queue: 'reminder',
