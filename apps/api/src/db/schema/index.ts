@@ -27,8 +27,10 @@ import {
   OTP_MAX_RESENDS,
   CUSTOMER_ORDER_STATUSES,
   CUSTOMER_ORDER_ITEM_KINDS,
-  CUSTOMER_PAYMENT_KINDS,
-  CUSTOMER_PAYMENT_RECORD_METHODS,
+  CUSTOMER_GRANT_CLOSE_REASONS,
+  CUSTOMER_GRANT_SOURCES,
+  CUSTOMER_LEDGER_KINDS,
+  CUSTOMER_LEDGER_METHODS,
 } from '@spamkt/shared';
 import {
   bigint,
@@ -6985,14 +6987,19 @@ export const customerPayments = pgTable(
     orderId: uuid('order_id'),
     branchId: uuid('branch_id').notNull(),
     amountVnd: bigint('amount_vnd', { mode: 'number' }).notNull(),
-    method: text('method', { enum: CUSTOMER_PAYMENT_RECORD_METHODS }).notNull(),
-    kind: text('kind', { enum: CUSTOMER_PAYMENT_KINDS }).notNull(),
+    method: text('method', { enum: CUSTOMER_LEDGER_METHODS }).notNull(),
+    kind: text('kind', { enum: CUSTOMER_LEDGER_KINDS }).notNull(),
     reversesPaymentId: uuid('reverses_payment_id'),
     reason: text('reason'),
-    actorUserId: uuid('actor_user_id').notNull(),
+    actorUserId: uuid('actor_user_id'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .default(sql`clock_timestamp()`),
+    grantSource: text('grant_source', { enum: CUSTOMER_GRANT_SOURCES }),
+    expiresOn: date('expires_on'),
+    grantId: uuid('grant_id'),
+    orderItemId: uuid('order_item_id'),
+    closeReason: text('close_reason', { enum: CUSTOMER_GRANT_CLOSE_REASONS }),
   },
   (t) => [
     unique('customer_payments_tenant_id_id_key').on(t.tenantId, t.id),
@@ -7022,23 +7029,50 @@ export const customerPayments = pgTable(
       columns: [t.tenantId, t.actorUserId],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_payments_grant_fk',
+      columns: [t.tenantId, t.grantId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_payments_order_item_fk',
+      columns: [t.tenantId, t.orderItemId],
+      foreignColumns: [customerOrderItems.tenantId, customerOrderItems.id],
+    }).onDelete('restrict'),
     check('customer_payments_amount_positive', sql`${t.amountVnd} > 0`),
+    check('customer_payments_method', sql`${t.method} IN (${inList(CUSTOMER_LEDGER_METHODS)})`),
+    check('customer_payments_kind', sql`${t.kind} IN (${inList(CUSTOMER_LEDGER_KINDS)})`),
     check(
-      'customer_payments_method',
-      sql`${t.method} IN (${inList(CUSTOMER_PAYMENT_RECORD_METHODS)})`,
+      'customer_payments_grant_source',
+      sql`${t.grantSource} IN (${inList(CUSTOMER_GRANT_SOURCES)})`,
     ),
-    check('customer_payments_kind', sql`${t.kind} IN (${inList(CUSTOMER_PAYMENT_KINDS)})`),
+    check(
+      'customer_payments_close_reason',
+      sql`${t.closeReason} IN (${inList(CUSTOMER_GRANT_CLOSE_REASONS)})`,
+    ),
     check(
       'customer_payments_payment_shape',
-      sql`(${t.kind} = 'payment') = (${t.method} <> 'credit' AND ${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL)`,
+      sql`(${t.kind} = 'payment') = (${t.method} IN ('cash', 'transfer', 'card') AND ${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL AND ${t.grantSource} IS NULL AND ${t.expiresOn} IS NULL AND ${t.grantId} IS NULL AND ${t.orderItemId} IS NULL AND ${t.closeReason} IS NULL)`,
     ),
     check(
       'customer_payments_reversal_shape',
-      sql`(${t.kind} = 'reversal') = (${t.method} <> 'credit' AND ${t.reversesPaymentId} IS NOT NULL AND ${t.reason} IS NOT NULL)`,
+      sql`(${t.kind} = 'reversal') = (${t.method} IN ('cash', 'transfer', 'card') AND ${t.reversesPaymentId} IS NOT NULL AND ${t.reason} IS NOT NULL AND ${t.grantSource} IS NULL AND ${t.expiresOn} IS NULL AND ${t.grantId} IS NULL AND ${t.orderItemId} IS NULL AND ${t.closeReason} IS NULL)`,
     ),
     check(
       'customer_payments_credit_shape',
-      sql`(${t.kind} = 'credit') = (${t.method} = 'credit' AND ${t.orderId} IS NOT NULL AND ${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL)`,
+      sql`(${t.kind} = 'credit') = (${t.method} = 'credit' AND ${t.orderId} IS NOT NULL AND ${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL AND ${t.grantSource} IS NULL AND ${t.expiresOn} IS NULL AND ${t.orderItemId} IS NULL AND ${t.closeReason} IS NULL)`,
+    ),
+    check(
+      'customer_payments_grant_shape',
+      sql`(${t.kind} = 'grant') = (${t.method} = 'grant' AND ${t.orderId} IS NULL AND ${t.reversesPaymentId} IS NULL AND ${t.reason} IS NOT NULL AND ${t.grantSource} IS NOT NULL AND ${t.grantId} IS NULL AND ((${t.grantSource} IS NOT DISTINCT FROM 'voucher') = (${t.orderItemId} IS NOT NULL)) AND ${t.closeReason} IS NULL)`,
+    ),
+    check(
+      'customer_payments_grant_close_shape',
+      sql`(${t.kind} = 'grant_close') = (${t.method} = 'grant' AND ${t.orderId} IS NULL AND ${t.reversesPaymentId} IS NULL AND ${t.grantSource} IS NULL AND ${t.expiresOn} IS NULL AND ${t.orderItemId} IS NULL AND ${t.grantId} IS NOT NULL AND ${t.closeReason} IS NOT NULL)`,
+    ),
+    check(
+      'customer_payments_actor_required',
+      sql`${t.actorUserId} IS NOT NULL OR (${t.kind} = 'grant_close' AND ${t.closeReason} IS NOT DISTINCT FROM 'expired')`,
     ),
     check(
       'customer_payments_reason_text',
@@ -7054,6 +7088,15 @@ export const customerPayments = pgTable(
     uniqueIndex('customer_payments_reverses_key')
       .on(t.tenantId, t.reversesPaymentId)
       .where(sql`${t.reversesPaymentId} IS NOT NULL`),
+    uniqueIndex('customer_payments_grant_close_key')
+      .on(t.tenantId, t.grantId)
+      .where(sql`${t.kind} = 'grant_close'`),
+    uniqueIndex('customer_payments_grant_item_key')
+      .on(t.tenantId, t.orderItemId)
+      .where(sql`${t.orderItemId} IS NOT NULL`),
+    index('customer_payments_grant_idx')
+      .on(t.tenantId, t.grantId)
+      .where(sql`${t.grantId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();

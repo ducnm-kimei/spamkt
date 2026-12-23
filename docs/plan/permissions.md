@@ -779,6 +779,8 @@ Xem đơn/thu/nợ trong hồ sơ theo `customer.view`; báo cáo doanh thu/côn
 
 **3. Audit.** Outbox cùng transaction, append-only: `customer.order_created|cancelled` (id, số dòng, tổng tính từ sổ), `customer.payment_recorded|payment_reversed` (id, `amountVnd`, `method`, `orderId` nullable; không SĐT/tên). Công nợ/doanh thu **không có cột ghi tay** (T3, T4): nợ = đơn `active` − net thu; doanh thu kỳ = thu − đảo.
 
+**4. Số dư cấp ([V1–V4, V12](decisions/2026-12-23-balance-voucher-walkin.md), S32-01).** Migration 0130 thêm hai kind `grant`, `grant_close` vào sổ thu; **chưa thêm quyền hay route**. Khoản cấp hết hạn do job đóng, audit actor `system` (writer ở S32-07). Quyền `customer.refund` thuộc V12, chưa có trong danh mục.
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:
