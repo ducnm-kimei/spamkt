@@ -14,9 +14,9 @@ import {
   type CustomerPaymentKind,
   type CustomerPaymentRecordMethod,
   DISPLAY_TIME_ZONE,
-  balanceAvailableVnd,
+  balanceSummary,
+  billingBalanceView,
   debtFromTotals,
-  grantAppliedVnd,
   vndFromText,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
@@ -396,13 +396,14 @@ export async function customerBalance(
           AND p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})
       ), 0)::text AS "collectedVnd"`);
   const row = rows[0]!;
-  const state = await readBalanceState(tx, kept);
+  const summary = balanceSummary(await readBalanceState(tx, kept));
   return {
     ...debtFromTotals(
       vndFromText(row.orderedVnd),
       vndFromText(row.collectedVnd),
-      grantAppliedVnd(state),
+      summary.grantAppliedVnd,
     ),
-    creditAvailableVnd: balanceAvailableVnd(state),
+    creditAvailableVnd: summary.availableVnd,
+    ...billingBalanceView(summary),
   };
 }

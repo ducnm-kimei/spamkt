@@ -1909,6 +1909,7 @@ it('documents the customer payment routes (S19-04b)', async () => {
   expect(record?.operationId).toBe('recordCustomerPayment');
   expect(record).toHaveProperty('x-permission', 'customer.payment');
   expect(record?.description).toMatch(/not idempotent/);
+  expect(JSON.stringify(record?.responses?.['201'])).toContain('RecordedCustomerPaymentDto');
   expect(Object.keys(record?.responses ?? {})).toEqual(
     expect.arrayContaining(['201', '400', '401', '403', '404', '409', '422']),
   );

@@ -185,6 +185,7 @@ describe('ui-shots portal me fixture', () => {
       const orders = portalOrderListSchema.parse(call('homePhase2', `${me}/orders?limit=20`).body);
       expect(orders.totalSpentVnd).toBe(350000);
       expect(orders.creditAvailableVnd).toBe(100000);
+      expect([orders.cashCreditVnd, orders.grantCreditVnd]).toEqual([60000, 40000]);
       expect(orders.items.map((o) => o.status)).toEqual(['active', 'cancelled']);
       const payments = portalPaymentListSchema.parse(
         call('homePhase2', `${me}/payments?limit=20`).body,
@@ -196,6 +197,7 @@ describe('ui-shots portal me fixture', () => {
       expect(history.items.map((item) => item.kind)).toEqual(['package', 'appointment']);
       expect(history.totalSpentVnd).toBe(350000);
       expect(history.creditAvailableVnd).toBe(100000);
+      expect([history.cashCreditVnd, history.grantCreditVnd]).toEqual([60000, 40000]);
       expect(call('homePhase2', `${me}/orders`).status).toBe(200);
       expect(call('homePhase2', `${me}/payments`).status).toBe(200);
       expect(call('homePhase2', `${me}/treatment-history`).status).toBe(200);

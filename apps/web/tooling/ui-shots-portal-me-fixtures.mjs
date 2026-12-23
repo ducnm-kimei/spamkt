@@ -331,6 +331,8 @@ export function portalMeFixture(variant, path, method, body) {
           nextCursor: null,
           totalSpentVnd: 350000,
           creditAvailableVnd: 100000,
+          cashCreditVnd: 60000,
+          grantCreditVnd: 40000,
         },
       };
     }
@@ -427,6 +429,8 @@ export function portalMeFixture(variant, path, method, body) {
           nextCursor: null,
           totalSpentVnd: 350000,
           creditAvailableVnd: 100000,
+          cashCreditVnd: 60000,
+          grantCreditVnd: 40000,
         },
       };
     }

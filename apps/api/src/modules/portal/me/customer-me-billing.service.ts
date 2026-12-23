@@ -18,7 +18,7 @@ import {
   listOwnOrders,
   listOwnPayments,
   listOwnTreatmentHistory,
-  ownCreditAvailableVnd,
+  ownBalanceView,
   ownTotalSpentVnd,
 } from '../../customer/billing/customer-billing-portal.repository.js';
 import { resolveSessionById } from '../auth/customer-session.repository.js';
@@ -43,8 +43,8 @@ export class CustomerMeBillingService {
       const query = { after, limit: parsed.data.limit, tab: parsed.data.tab };
       const page = await listOwnOrders(tx, principal.customerId, query);
       const totalSpentVnd = await ownTotalSpentVnd(tx, principal.customerId);
-      const creditAvailableVnd = await ownCreditAvailableVnd(tx, principal.customerId);
-      return portalOrderListSchema.parse({ ...page, totalSpentVnd, creditAvailableVnd });
+      const balance = await ownBalanceView(tx, principal.customerId);
+      return portalOrderListSchema.parse({ ...page, totalSpentVnd, ...balance });
     });
   }
 
@@ -64,8 +64,8 @@ export class CustomerMeBillingService {
       const query = { after, limit: parsed.data.limit };
       const page = await listOwnTreatmentHistory(tx, principal.customerId, query);
       const totalSpentVnd = await ownTotalSpentVnd(tx, principal.customerId);
-      const creditAvailableVnd = await ownCreditAvailableVnd(tx, principal.customerId);
-      return portalTreatmentHistorySchema.parse({ ...page, totalSpentVnd, creditAvailableVnd });
+      const balance = await ownBalanceView(tx, principal.customerId);
+      return portalTreatmentHistorySchema.parse({ ...page, totalSpentVnd, ...balance });
     });
   }
 

@@ -23,9 +23,12 @@ import {
   cancelCustomerOrderBodySchema,
   createCustomerOrderBodySchema,
   availableCreditVnd,
+  billingGrantSchema,
   billingSummarySchema,
+  recordedCustomerPaymentSchema,
   customerDebt,
   customerPaymentListSchema,
+  customerPaymentSchema,
   debtSummarySchema,
   customerOrderListQuerySchema,
   debtFromTotals,
@@ -802,13 +805,115 @@ describe('read schemas (S20-01a)', () => {
     expect(debtSummarySchema.safeParse({ ...summary, note: 'x' }).success).toBe(false);
   });
 
+  const grantRow = {
+    id: '0192f3a0-0000-7000-8000-0000000000a1',
+    amountVnd: 10_000_000,
+    remainingVnd: 7_000_000,
+    expiresOn: '2027-06-30',
+    open: true,
+  };
+  const split = {
+    cashCreditVnd: 0,
+    grantCreditVnd: 7_000_000,
+    grantAppliedVnd: 3_000_000,
+    grants: [grantRow],
+  };
+
   it('billingSummarySchema adds the non-negative available credit pool', () => {
-    const billing = { ...summary, creditAvailableVnd: 50_000 };
+    const billing = { ...summary, creditAvailableVnd: 50_000, ...split };
     expect(billingSummarySchema.parse(billing)).toEqual(billing);
     expect(billingSummarySchema.safeParse({ ...billing, creditAvailableVnd: -1 }).success).toBe(
       false,
     );
     expect(billingSummarySchema.safeParse(summary).success).toBe(false);
+  });
+
+  it('billingSummarySchema requires the cash/grant split and refuses negatives', () => {
+    const billing = { ...summary, creditAvailableVnd: 50_000, ...split };
+    for (const key of ['cashCreditVnd', 'grantCreditVnd', 'grantAppliedVnd', 'grants'] as const) {
+      const rest: Record<string, unknown> = { ...billing };
+      delete rest[key];
+      expect(billingSummarySchema.safeParse(rest).success, key).toBe(false);
+    }
+    for (const key of ['cashCreditVnd', 'grantCreditVnd', 'grantAppliedVnd'] as const) {
+      expect(billingSummarySchema.safeParse({ ...billing, [key]: -1 }).success, key).toBe(false);
+    }
+    expect(billingSummarySchema.safeParse({ ...billing, grants: [] }).success).toBe(true);
+  });
+
+  it('billingGrantSchema is strict: no reason, actor or source key, bad expiry refused', () => {
+    expect(billingGrantSchema.parse(grantRow)).toEqual(grantRow);
+    expect(billingGrantSchema.parse({ ...grantRow, expiresOn: null }).expiresOn).toBeNull();
+    for (const extra of ['reason', 'actorUserId', 'orderItemId', 'source', 'closed']) {
+      expect(billingGrantSchema.safeParse({ ...grantRow, [extra]: 'x' }).success, extra).toBe(
+        false,
+      );
+    }
+    for (const bad of [
+      { amountVnd: 0 },
+      { remainingVnd: -1 },
+      { id: 'nope' },
+      { open: 'yes' },
+      { expiresOn: '2027-02-31' },
+      { expiresOn: '30/06/2027' },
+      { expiresOn: '2027-06-30T00:00:00Z' },
+    ]) {
+      expect(
+        billingGrantSchema.safeParse({ ...grantRow, ...bad }).success,
+        JSON.stringify(bad),
+      ).toBe(false);
+    }
+  });
+
+  it('billingSummarySchema keeps every grant (no cap) and refuses a leaked reason key inside a grant', () => {
+    const billing = { ...summary, creditAvailableVnd: 50_000, ...split };
+    const many = (n: number) => Array.from({ length: n }, () => grantRow);
+    expect(billingSummarySchema.safeParse({ ...billing, grants: many(100) }).success).toBe(true);
+    expect(billingSummarySchema.safeParse({ ...billing, grants: many(101) }).success).toBe(true);
+    expect(
+      billingSummarySchema.safeParse({ ...billing, grants: [{ ...grantRow, reason: 'x' }] })
+        .success,
+    ).toBe(false);
+  });
+
+  it('recordedCustomerPaymentSchema adds optional credit allocations only', () => {
+    const payment = {
+      id: '0192f3a0-0000-7000-8000-0000000000b1',
+      orderId: '0192f3a0-0000-7000-8000-0000000000b2',
+      branchId: '0192f3a0-0000-7000-8000-0000000000b3',
+      branchName: 'Cơ sở 1',
+      amountVnd: 5_000_000,
+      method: 'credit',
+      kind: 'credit',
+      reversesPaymentId: null,
+      reason: null,
+      actorUserId: '0192f3a0-0000-7000-8000-0000000000b4',
+      actorName: null,
+      createdAt: '2026-12-23T03:00:00.000Z',
+      reversed: false,
+    };
+    expect(recordedCustomerPaymentSchema.parse(payment)).toEqual(payment);
+    const allocations = [
+      { grantId: '0192f3a0-0000-7000-8000-0000000000a1', amountVnd: 4_000_000 },
+      { grantId: null, amountVnd: 1_000_000 },
+    ];
+    expect(recordedCustomerPaymentSchema.parse({ ...payment, allocations }).allocations).toEqual(
+      allocations,
+    );
+    for (const bad of [
+      [],
+      [{ grantId: null, amountVnd: 0 }],
+      [{ grantId: 'nope', amountVnd: 1 }],
+      [{ grantId: null, amountVnd: 1, reason: 'x' }],
+    ]) {
+      expect(
+        recordedCustomerPaymentSchema.safeParse({ ...payment, allocations: bad }).success,
+        JSON.stringify(bad),
+      ).toBe(false);
+    }
+    expect(recordedCustomerPaymentSchema.safeParse({ ...payment, extra: 1 }).success).toBe(false);
+    // The base schema stays strict: the package sale reply must not grow `allocations`.
+    expect(customerPaymentSchema.safeParse({ ...payment, allocations }).success).toBe(false);
   });
 
   it('customerPaymentListSchema refuses 51 items', () => {

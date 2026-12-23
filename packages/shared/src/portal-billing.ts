@@ -77,6 +77,9 @@ export const portalOrderListSchema = z.strictObject({
   nextCursor: z.string().nullable(),
   totalSpentVnd: z.int().min(0),
   creditAvailableVnd: z.int().min(0),
+  /** S32-03: the two sources of `creditAvailableVnd`; the grant list itself is never sent. */
+  cashCreditVnd: z.int().min(0),
+  grantCreditVnd: z.int().min(0),
 });
 
 export type PortalOrder = z.infer<typeof portalOrderSchema>;
@@ -110,6 +113,9 @@ export const portalTreatmentHistorySchema = z.strictObject({
   nextCursor: z.string().nullable(),
   totalSpentVnd: z.int().min(0),
   creditAvailableVnd: z.int().min(0),
+  /** S32-03: the two sources of `creditAvailableVnd`; the grant list itself is never sent. */
+  cashCreditVnd: z.int().min(0),
+  grantCreditVnd: z.int().min(0),
 });
 
 export type PortalTreatmentHistoryEntry = z.infer<typeof portalTreatmentHistoryEntrySchema>;

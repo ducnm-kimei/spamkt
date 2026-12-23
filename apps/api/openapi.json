@@ -1059,6 +1059,35 @@
         "required": ["items", "nextCursor"],
         "type": "object"
       },
+      "BillingGrantDto": {
+        "properties": {
+          "amountVnd": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expiresOn": {
+            "description": "Last day the grant can be spent (inclusive, Vietnam time); null: never expires.",
+            "nullable": true,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "open": {
+            "description": "Server-computed: not closed and not past expiresOn.",
+            "type": "boolean"
+          },
+          "remainingVnd": {
+            "description": "Still spendable; 0 once the grant is closed or past its last day.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["id", "amountVnd", "remainingVnd", "expiresOn", "open"],
+        "type": "object"
+      },
       "BookingLinkBranchDto": {
         "properties": {
           "id": {
@@ -5183,6 +5212,22 @@
         "required": ["link", "expiresAt"],
         "type": "object"
       },
+      "CreditAllocationDto": {
+        "properties": {
+          "amountVnd": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "grantId": {
+            "description": "The grant this slice was taken from; null: cash credit.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": ["grantId", "amountVnd"],
+        "type": "object"
+      },
       "CustomerAppointmentsPageDto": {
         "properties": {
           "items": {
@@ -5395,11 +5440,16 @@
       },
       "CustomerDebtSummaryDto": {
         "properties": {
+          "cashCreditVnd": {
+            "description": "Cash collected but not yet allocated to active orders.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "collectedVnd": {
             "type": "integer"
           },
           "creditAvailableVnd": {
-            "description": "Cash collected but not yet allocated to active orders (can be applied as credit).",
+            "description": "The whole spendable balance: cashCreditVnd + grantCreditVnd (can be applied as credit).",
             "minimum": 0,
             "type": "integer"
           },
@@ -5408,15 +5458,42 @@
             "type": "integer"
           },
           "debtVnd": {
-            "description": "Ordered minus collected; negative: prepaid.",
+            "description": "Ordered minus collected minus grantAppliedVnd; negative: prepaid.",
             "type": "integer"
+          },
+          "grantAppliedVnd": {
+            "description": "Grant balance spent on active orders; lowers debt, is not revenue.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "grantCreditVnd": {
+            "description": "Open grants minus what active orders spent from them; not collected cash.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "grants": {
+            "description": "Every grant: open ones first in spend order (earliest expiry, oldest, id).",
+            "items": {
+              "$ref": "#/components/schemas/BillingGrantDto"
+            },
+            "type": "array"
           },
           "orderedVnd": {
             "minimum": 0,
             "type": "integer"
           }
         },
-        "required": ["orderedVnd", "collectedVnd", "debtVnd", "creditVnd", "creditAvailableVnd"],
+        "required": [
+          "orderedVnd",
+          "collectedVnd",
+          "debtVnd",
+          "creditVnd",
+          "creditAvailableVnd",
+          "cashCreditVnd",
+          "grantCreditVnd",
+          "grantAppliedVnd",
+          "grants"
+        ],
         "type": "object"
       },
       "CustomerDetailDto": {
@@ -10197,6 +10274,87 @@
           }
         },
         "required": ["branchId", "amountVnd", "method"],
+        "type": "object"
+      },
+      "RecordedCustomerPaymentDto": {
+        "properties": {
+          "actorName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "actorUserId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "allocations": {
+            "description": "Only for method credit: how the amount was spent (grants first, then cash), matching the ledger rows. amountVnd is the whole amount; id is the first row.",
+            "items": {
+              "$ref": "#/components/schemas/CreditAllocationDto"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "amountVnd": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "branchId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "branchName": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["payment", "reversal", "credit"],
+            "type": "string"
+          },
+          "method": {
+            "enum": ["cash", "transfer", "card", "credit"],
+            "type": "string"
+          },
+          "orderId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "reason": {
+            "description": "Raw reason stored; phones masked in the answer.",
+            "nullable": true,
+            "type": "string"
+          },
+          "reversed": {
+            "type": "boolean"
+          },
+          "reversesPaymentId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "orderId",
+          "branchId",
+          "branchName",
+          "amountVnd",
+          "method",
+          "kind",
+          "reversesPaymentId",
+          "reason",
+          "actorUserId",
+          "actorName",
+          "createdAt",
+          "reversed"
+        ],
         "type": "object"
       },
       "RejectAppointmentDto": {
@@ -29963,7 +30121,7 @@
     },
     "/customers/{id}/billing": {
       "get": {
-        "description": "Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND, plus creditAvailableVnd (unallocated cash over active orders); a merged id is followed one step.",
+        "description": "Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND, plus creditAvailableVnd (the whole balance: unallocated cash and open grants), its two sources cashCreditVnd and grantCreditVnd, grantAppliedVnd (grant balance spent on active orders) and every grant; a merged id is followed one step.",
         "operationId": "getCustomerBilling",
         "parameters": [
           {
@@ -33767,7 +33925,7 @@
         "x-route-access": "permission"
       },
       "post": {
-        "description": "Records a cash payment for the customer (order-linked or general), or with method credit applies existing unallocated credit to one active order without collecting cash or counting revenue; not idempotent.",
+        "description": "Records a cash payment for the customer (order-linked or general), or with method credit applies the balance to one active order (open grants first, then cash credit) without collecting cash or counting revenue, and answers with allocations; not idempotent.",
         "operationId": "recordCustomerPayment",
         "parameters": [
           {
@@ -33795,7 +33953,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CustomerPaymentDto"
+                  "$ref": "#/components/schemas/RecordedCustomerPaymentDto"
                 }
               }
             },
@@ -56143,7 +56301,17 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "cashCreditVnd": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "creditAvailableVnd": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "grantCreditVnd": {
                       "maximum": 9007199254740991,
                       "minimum": 0,
                       "type": "integer"
@@ -56323,7 +56491,14 @@
                       "type": "integer"
                     }
                   },
-                  "required": ["items", "nextCursor", "totalSpentVnd", "creditAvailableVnd"],
+                  "required": [
+                    "items",
+                    "nextCursor",
+                    "totalSpentVnd",
+                    "creditAvailableVnd",
+                    "cashCreditVnd",
+                    "grantCreditVnd"
+                  ],
                   "type": "object"
                 }
               }
@@ -57652,7 +57827,17 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "cashCreditVnd": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "creditAvailableVnd": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "grantCreditVnd": {
                       "maximum": 9007199254740991,
                       "minimum": 0,
                       "type": "integer"
@@ -57724,7 +57909,14 @@
                       "type": "integer"
                     }
                   },
-                  "required": ["items", "nextCursor", "totalSpentVnd", "creditAvailableVnd"],
+                  "required": [
+                    "items",
+                    "nextCursor",
+                    "totalSpentVnd",
+                    "creditAvailableVnd",
+                    "cashCreditVnd",
+                    "grantCreditVnd"
+                  ],
                   "type": "object"
                 }
               }

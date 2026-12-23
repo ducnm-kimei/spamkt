@@ -6,6 +6,7 @@ import {
   customerOrderSchema,
   customerPaymentListSchema,
   customerPaymentSchema,
+  recordedCustomerPaymentSchema,
   revenueReportSchema,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -112,6 +113,10 @@ describe('applying customer credit to an order', () => {
       debtVnd: -300_000,
       creditVnd: 300_000,
       creditAvailableVnd: 300_000,
+      cashCreditVnd: 300_000,
+      grantCreditVnd: 0,
+      grantAppliedVnd: 0,
+      grants: [],
     });
 
     const second = await createOrder(customerId, 300_000);
@@ -121,6 +126,10 @@ describe('applying customer credit to an order', () => {
       debtVnd: 0,
       creditVnd: 0,
       creditAvailableVnd: 300_000,
+      cashCreditVnd: 300_000,
+      grantCreditVnd: 0,
+      grantAppliedVnd: 0,
+      grants: [],
     });
 
     const revenue = async () => {
@@ -133,7 +142,8 @@ describe('applying customer credit to an order', () => {
     expect(applied.status, applied.text).toBe(201);
     expect(await revenue()).toBe(revenueBefore);
     expect(applied.headers['cache-control']).toBe('no-store');
-    const credit = customerPaymentSchema.parse(json(applied.text));
+    const credit = recordedCustomerPaymentSchema.parse(json(applied.text));
+    expect(credit.allocations).toEqual([{ grantId: null, amountVnd: 300_000 }]);
     expect(credit).toMatchObject({
       orderId: second.id,
       branchId: w.B,
@@ -150,6 +160,10 @@ describe('applying customer credit to an order', () => {
       debtVnd: 0,
       creditVnd: 0,
       creditAvailableVnd: 0,
+      cashCreditVnd: 0,
+      grantCreditVnd: 0,
+      grantAppliedVnd: 0,
+      grants: [],
     });
     expect((await payments(customerId)).find((row) => row.id === credit.id)?.kind).toBe('credit');
     const audit = await withTenant(
@@ -289,9 +303,15 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
     ),
   });
   const ledgerRows = (customerId: string) =>
-    rows<{ kind: string; grantId: string | null; amount: string; orderId: string | null }>(
+    rows<{
+      id: string;
+      kind: string;
+      grantId: string | null;
+      amount: string;
+      orderId: string | null;
+    }>(
       ledgerOf(customerId),
-      sql`SELECT kind, grant_id::text AS "grantId", amount_vnd::text AS amount,
+      sql`SELECT id::text AS id, kind, grant_id::text AS "grantId", amount_vnd::text AS amount,
           order_id::text AS "orderId"
         FROM customer_payments WHERE customer_id = ${customerId}::uuid ORDER BY created_at, id`,
     );
@@ -304,21 +324,34 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
   it('spends a voucher grant on a later order: no revenue, debt 0, balance left', async () => {
     const customerId = await freshCustomer();
     const ledger = ledgerOf(customerId);
-    await rawGrant(ledger, { expiresOn: null, amountVnd: 10_000_000 });
+    const grantId = await rawGrant(ledger, { expiresOn: null, amountVnd: 10_000_000 });
     const paidOrder = await createOrder(customerId, 7_000_000);
     await recordCash(customerId, 7_000_000, paidOrder.id);
     const order = await createOrder(customerId, 3_000_000);
     const revenueBefore = await revenueTotal();
     const reply = await applyCredit('owner', customerId, order.id, 3_000_000);
     expect(reply.status, reply.text).toBe(201);
-    const credit = customerPaymentSchema.parse(json(reply.text));
+    const credit = recordedCustomerPaymentSchema.parse(json(reply.text));
     expect(credit).toMatchObject({ amountVnd: 3_000_000, kind: 'credit', method: 'credit' });
+    expect(credit.allocations).toEqual([{ grantId, amountVnd: 3_000_000 }]);
     expect(await billing(customerId)).toEqual({
       orderedVnd: 10_000_000,
       collectedVnd: 7_000_000,
       debtVnd: 0,
       creditVnd: 0,
       creditAvailableVnd: 7_000_000,
+      cashCreditVnd: 0,
+      grantCreditVnd: 7_000_000,
+      grantAppliedVnd: 3_000_000,
+      grants: [
+        {
+          id: grantId,
+          amountVnd: 10_000_000,
+          remainingVnd: 7_000_000,
+          expiresOn: null,
+          open: true,
+        },
+      ],
     });
     expect(await revenueTotal()).toBe(revenueBefore);
   });
@@ -331,7 +364,7 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
     const order = await createOrder(customerId, 10_000_000);
     const reply = await applyCredit('owner', customerId, order.id, 10_000_000);
     expect(reply.status, reply.text).toBe(201);
-    expect(customerPaymentSchema.parse(json(reply.text)).amountVnd).toBe(10_000_000);
+    expect(recordedCustomerPaymentSchema.parse(json(reply.text)).amountVnd).toBe(10_000_000);
     const credits = (await ledgerRows(customerId)).filter((row) => row.kind === 'credit');
     expect(credits).toHaveLength(2);
     expect(credits.map((row) => [row.grantId, row.amount]).sort()).toEqual(
@@ -401,7 +434,8 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
   it('gives back an open grant on cancel and loses an expired one, with the amounts in the audit', async () => {
     const customerId = await freshCustomer();
     const ledger = ledgerOf(customerId);
-    await rawGrant(ledger, { expiresOn: await todayPlus(ledger, 30), amountVnd: 6_000_000 });
+    const openExpiry = await todayPlus(ledger, 30);
+    const openGrant = await rawGrant(ledger, { expiresOn: openExpiry, amountVnd: 6_000_000 });
     const openOrder = await createOrder(customerId, 6_000_000);
     expect((await applyCredit('owner', customerId, openOrder.id, 6_000_000)).status).toBe(201);
     expect((await billing(customerId)).creditAvailableVnd).toBe(0);
@@ -419,6 +453,18 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
       debtVnd: 0,
       creditVnd: 0,
       creditAvailableVnd: 6_000_000,
+      cashCreditVnd: 0,
+      grantCreditVnd: 6_000_000,
+      grantAppliedVnd: 0,
+      grants: [
+        {
+          id: openGrant,
+          amountVnd: 6_000_000,
+          remainingVnd: 6_000_000,
+          expiresOn: openExpiry,
+          open: true,
+        },
+      ],
     });
 
     const expiredCustomer = await freshCustomer();
@@ -526,5 +572,133 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
     const items = customerPaymentListSchema.parse(json(reply.text)).items;
     expect(items.map((row) => row.kind)).toEqual(['payment']);
     expect(reply.text).not.toContain('grant');
+  });
+
+  // S32-03: the billing summary splits the balance and lists the grants; the credit reply carries
+  // the allocations. Same ledger, no new write path.
+  it('splits the balance in the billing summary and leaks no reason, actor or label', async () => {
+    const customerId = await freshCustomer();
+    const grantId = await rawGrant(ledgerOf(customerId), {
+      expiresOn: null,
+      amountVnd: 10_000_000,
+    });
+    const paidOrder = await createOrder(customerId, 7_000_000);
+    await recordCash(customerId, 7_000_000, paidOrder.id);
+    const order = await createOrder(customerId, 3_000_000);
+    expect((await applyCredit('owner', customerId, order.id, 3_000_000)).status).toBe(201);
+
+    const reply = await request(w, 'owner', 'GET', `/customers/${customerId}/billing`);
+    expect(reply.status, reply.text).toBe(200);
+    const body = billingSummarySchema.parse(json(reply.text));
+    expect(body).toMatchObject({
+      creditAvailableVnd: 7_000_000,
+      cashCreditVnd: 0,
+      grantCreditVnd: 7_000_000,
+      grantAppliedVnd: 3_000_000,
+      debtVnd: 0,
+    });
+    expect(body.grants).toHaveLength(1);
+    expect(Object.keys(body.grants[0]!).sort()).toEqual([
+      'amountVnd',
+      'expiresOn',
+      'id',
+      'open',
+      'remainingVnd',
+    ]);
+    expect(body.grants[0]).toEqual({
+      id: grantId,
+      amountVnd: 10_000_000,
+      remainingVnd: 7_000_000,
+      expiresOn: null,
+      open: true,
+    });
+    for (const leaked of ['raw test grant', 'reason', 'actor', 'orderItem', w.actors.owner.userId])
+      expect(reply.text, leaked).not.toContain(leaked);
+  });
+
+  it('answers a credit with the allocations that match the ledger and the audit', async () => {
+    const customerId = await freshCustomer();
+    const grantId = await rawGrant(ledgerOf(customerId), { expiresOn: null, amountVnd: 4_000_000 });
+    await recordCash(customerId, 2_000_000);
+    const order = await createOrder(customerId, 5_000_000);
+    const reply = await applyCredit('owner', customerId, order.id, 5_000_000);
+    expect(reply.status, reply.text).toBe(201);
+    const credit = recordedCustomerPaymentSchema.parse(json(reply.text));
+    expect(credit.amountVnd).toBe(5_000_000);
+    expect(credit.allocations).toEqual([
+      { grantId, amountVnd: 4_000_000 },
+      { grantId: null, amountVnd: 1_000_000 },
+    ]);
+
+    const credits = (await ledgerRows(customerId)).filter((row) => row.kind === 'credit');
+    expect(credits).toHaveLength(2);
+    // the reply id is the first ledger row: the grant slice (grants are spent before cash)
+    expect(credits.find((row) => row.grantId === grantId)!.id).toBe(credit.id);
+    expect(credits.map((row) => ({ grantId: row.grantId, amountVnd: Number(row.amount) }))).toEqual(
+      expect.arrayContaining(credit.allocations!),
+    );
+    const audit = await rows<{ after: { allocations?: unknown; method: string } }>(
+      ledgerOf(customerId),
+      sql`SELECT after FROM audit_logs
+        WHERE action = 'customer.payment_recorded' AND object_id = ${credit.id}`,
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.after.allocations).toEqual(credit.allocations);
+
+    // 1M of cash left: a 2M credit is over the balance, refused, nothing written
+    const next = await createOrder(customerId, 2_000_000);
+    const before = (await ledgerRows(customerId)).length;
+    const refused = await applyCredit('owner', customerId, next.id, 2_000_000);
+    expect(codeOf(refused)).toBe('422 CREDIT_INSUFFICIENT');
+    expect((await ledgerRows(customerId)).length).toBe(before);
+    const auditCount = await rows<{ n: string }>(
+      ledgerOf(customerId),
+      sql`SELECT count(*)::text AS n FROM audit_logs
+        WHERE action = 'customer.payment_recorded' AND after ->> 'orderId' = ${next.id}`,
+    );
+    expect(auditCount).toEqual([{ n: '0' }]);
+  });
+
+  it('does not add allocations to a cash payment reply', async () => {
+    const customerId = await freshCustomer();
+    const reply = await record('owner', customerId, {
+      branchId: w.B,
+      amountVnd: 100_000,
+      method: 'cash',
+    });
+    expect(reply.status, reply.text).toBe(201);
+    expect(json(reply.text)).not.toHaveProperty('allocations');
+    expect(recordedCustomerPaymentSchema.parse(json(reply.text)).allocations).toBeUndefined();
+  });
+
+  it('keeps the four permission outcomes for the billing summary of a customer with grants', async () => {
+    await rawGrant(ledgerOf(w.k.kB), { expiresOn: null, amountVnd: 1_000_000 });
+    const get = (key: Key, id: string) => request(w, key, 'GET', `/customers/${id}/billing`);
+    // chatOnly holds no customer.view; saleB is not assigned to kB; ownerT2 is another tenant
+    expect(codeOf(await get('chatOnly', w.k.kB))).toBe('403 PERMISSION_DENIED');
+    const misses = [await get('saleB', w.k.kB), await get('ownerT2', w.k.kB)];
+    for (const reply of misses) expect(reply.status, reply.text).toBe(404);
+    expect(problemOf(misses[1]!.text)).toEqual(problemOf(misses[0]!.text));
+    for (const reply of misses) expect(reply.text).not.toContain('grant');
+    const allowed = await get('owner', w.k.kB);
+    expect(allowed.status, allowed.text).toBe(200);
+    expect(billingSummarySchema.parse(json(allowed.text)).grants.length).toBeGreaterThan(0);
+  });
+
+  it('still lists the grants of a merged profile under the kept customer', async () => {
+    const kept = await freshCustomer();
+    const merged = await freshCustomer();
+    const grantId = await rawGrant(ledgerOf(kept), {
+      expiresOn: null,
+      amountVnd: 2_000_000,
+      customerId: merged,
+    });
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`UPDATE customers SET merged_into_id = ${kept}::uuid, merged_at = now()
+        WHERE id = ${merged}::uuid`),
+    );
+    const body = await billing(kept);
+    expect(body.grants.map((g) => g.id)).toEqual([grantId]);
+    expect(body).toMatchObject({ grantCreditVnd: 2_000_000, cashCreditVnd: 0 });
   });
 });

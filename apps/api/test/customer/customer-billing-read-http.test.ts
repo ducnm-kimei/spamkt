@@ -63,6 +63,10 @@ const totals = (orderedVnd: number, collectedVnd: number, creditAvailableVnd = 0
   debtVnd: orderedVnd - collectedVnd,
   creditVnd: Math.max(0, collectedVnd - orderedVnd),
   creditAvailableVnd,
+  cashCreditVnd: creditAvailableVnd,
+  grantCreditVnd: 0,
+  grantAppliedVnd: 0,
+  grants: [],
 });
 
 beforeAll(async () => {

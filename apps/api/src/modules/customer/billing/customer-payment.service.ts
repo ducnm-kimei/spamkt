@@ -14,7 +14,9 @@ import {
   type BillingWriteAccess,
   billingWriteAccessOf,
   applyCredit,
+  type ApplyCreditResult,
   recordPayment,
+  type RecordPaymentResult,
   reversePayment,
   type ReversePaymentResult,
 } from './customer-billing.repository.js';
@@ -84,10 +86,20 @@ export class CustomerPaymentService {
     customerId: string,
     rawBody: unknown,
     context?: AuditContext,
-  ): Promise<shared.CustomerPayment> {
-    return withTenant(actor.tenantId, (tx) =>
-      this.recordInTx(tx, actor, customerId, rawBody, context),
-    );
+  ): Promise<shared.RecordedCustomerPayment> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const { payment, allocations } = await this.recordDetailed(
+        tx,
+        actor,
+        customerId,
+        rawBody,
+        context,
+      );
+      // `allocations` only for `credit`: the first ledger row plus how the whole amount was spent.
+      return shared.recordedCustomerPaymentSchema.parse(
+        allocations ? { ...payment, allocations } : payment,
+      );
+    });
   }
 
   /** S20-03b: the whole record inside the caller's transaction; every failure throws. */
@@ -98,13 +110,26 @@ export class CustomerPaymentService {
     rawBody: unknown,
     context?: AuditContext,
   ): Promise<shared.CustomerPayment> {
+    return (await this.recordDetailed(tx, actor, customerId, rawBody, context)).payment;
+  }
+
+  private async recordDetailed(
+    tx: Tx,
+    actor: Actor,
+    customerId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<{
+    payment: shared.CustomerPayment;
+    allocations: shared.CreditAllocation[] | null;
+  }> {
     const effective = await permissionsOf(tx, actor.userId);
     const access = billingWriteAccessOf(effective, actor.userId, 'customer.payment');
     const parsed = shared.recordCustomerPaymentBodySchema.safeParse(rawBody ?? {});
     if (!parsed.success) throw badRequest();
     const { branchId, amountVnd, method } = parsed.data;
     const orderId = parsed.data.orderId ?? null;
-    const result =
+    const result: ApplyCreditResult | RecordPaymentResult =
       method === 'credit'
         ? await applyCredit(tx, access, { customerId, branchId, amountVnd, orderId: orderId! })
         : await recordPayment(tx, access, {
@@ -120,6 +145,12 @@ export class CustomerPaymentService {
       }
       throw orderRefusal(result.code);
     }
+    const allocations: shared.CreditAllocation[] | null =
+      'allocations' in result
+        ? (result as Extract<ApplyCreditResult, { ok: true }>).allocations.map(
+            ({ grantId, amountVnd: sliceVnd }) => ({ grantId, amountVnd: sliceVnd }),
+          )
+        : null;
     await this.audit.record(tx, {
       action: 'customer.payment_recorded',
       actor: { kind: 'user', id: actor.userId },
@@ -130,15 +161,19 @@ export class CustomerPaymentService {
         orderId,
         amountVnd,
         method,
+        ...(allocations ? { allocations } : {}),
       },
       ...withContext(context),
     });
     const stored = present(await readPayment(tx, result.paymentId));
-    // A credit may be several ledger rows (grants first, then cash); the response carries the first
-    // row with the whole amount applied (S32-03 replaces this with the allocations).
-    return shared.customerPaymentSchema.parse(
-      method === 'credit' ? { ...stored, amountVnd } : stored,
-    );
+    // A credit may be several ledger rows (grants first, then cash): the payment is the first row
+    // carrying the whole amount applied, and `allocations` lists the slices that match the ledger.
+    return {
+      payment: shared.customerPaymentSchema.parse(
+        method === 'credit' ? { ...stored, amountVnd } : stored,
+      ),
+      allocations,
+    };
   }
 
   async reverse(

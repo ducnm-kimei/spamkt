@@ -1829,6 +1829,20 @@ describe('customer payment audit actions (S19-04a)', () => {
         after: { customerId, branchId, orderId: null, amountVnd: 1, method: 'transfer' },
       },
       {
+        action: 'customer.payment_recorded' as const,
+        after: {
+          customerId,
+          branchId,
+          orderId: uuidv7(),
+          amountVnd: 5_000_000,
+          method: 'credit',
+          allocations: [
+            { grantId: uuidv7(), amountVnd: 4_000_000 },
+            { grantId: null, amountVnd: 1_000_000 },
+          ],
+        },
+      },
+      {
         action: 'customer.payment_reversed' as const,
         after: {
           customerId,
@@ -1861,6 +1875,32 @@ describe('customer payment audit actions (S19-04a)', () => {
       rejection({ ...entry, actor: { kind: 'system' } });
       rejection({ ...entry, after: { ...after, amountVnd: 0 } });
     }
+  });
+
+  it('accepts credit allocations of ids and amounts only (S32-03)', () => {
+    const after = {
+      customerId: uuidv7(),
+      branchId: uuidv7(),
+      orderId: uuidv7(),
+      amountVnd: 5,
+      method: 'credit',
+    };
+    const entry = {
+      action: 'customer.payment_recorded' as const,
+      actor: user(),
+      objectId: uuidv7(),
+    };
+    const slice = { grantId: uuidv7(), amountVnd: 5 };
+    expect(
+      sanitizeAuditEntry({ ...entry, after: { ...after, allocations: [slice] } }),
+    ).toBeTruthy();
+    for (const allocations of [
+      [],
+      [{ ...slice, amountVnd: 0 }],
+      [{ ...slice, reason: 'Goi 0912345678' }],
+      [{ ...slice, grantId: 'not-an-id' }],
+    ])
+      rejection({ ...entry, after: { ...after, allocations } });
   });
 });
 
