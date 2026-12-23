@@ -6934,6 +6934,12 @@ export const customerOrderItems = pgTable(
     productId: uuid('product_id'),
     quantity: integer('quantity').notNull().default(1),
     costTotalVnd: bigint('cost_total_vnd', { mode: 'number' }),
+    // S32-04 (migration 0131): a voucher line. voucher_id references vouchers (composite FK in the
+    // migration, hand-written like service_packages); the three snapshot columns freeze the sale.
+    voucherId: uuid('voucher_id'),
+    voucherName: text('voucher_name'),
+    faceValueVnd: bigint('face_value_vnd', { mode: 'number' }),
+    validDays: integer('valid_days'),
   },
   (t) => [
     unique('customer_order_items_tenant_id_id_key').on(t.tenantId, t.id),
@@ -6956,7 +6962,15 @@ export const customerOrderItems = pgTable(
     check('customer_order_items_unit_price_nonneg', sql`${t.unitPriceVnd} >= 0`),
     check(
       'customer_order_items_kind_shape',
-      sql`num_nonnulls(${t.serviceId}, ${t.customerPackageId}, ${t.productId}) = 1 AND (${t.kind} = 'service') = (${t.serviceId} IS NOT NULL) AND (${t.kind} = 'package') = (${t.customerPackageId} IS NOT NULL) AND (${t.kind} = 'product') = (${t.productId} IS NOT NULL)`,
+      sql`num_nonnulls(${t.serviceId}, ${t.customerPackageId}, ${t.productId}, ${t.voucherId}) = 1 AND (${t.kind} = 'service') = (${t.serviceId} IS NOT NULL) AND (${t.kind} = 'package') = (${t.customerPackageId} IS NOT NULL) AND (${t.kind} = 'product') = (${t.productId} IS NOT NULL) AND (${t.kind} = 'voucher') = (${t.voucherId} IS NOT NULL)`,
+    ),
+    check(
+      'customer_order_items_voucher_snapshot',
+      sql`(${t.kind} = 'voucher') = (${t.voucherName} IS NOT NULL AND ${t.faceValueVnd} IS NOT NULL) AND (${t.voucherName} IS NULL OR char_length(${t.voucherName}) BETWEEN 1 AND 120) AND (${t.faceValueVnd} IS NULL OR ${t.faceValueVnd} BETWEEN 1 AND 2147483647) AND (${t.kind} = 'voucher' OR (${t.voucherName} IS NULL AND ${t.faceValueVnd} IS NULL AND ${t.validDays} IS NULL)) AND (${t.validDays} IS NULL OR ${t.validDays} BETWEEN 1 AND 3650)`,
+    ),
+    check(
+      'customer_order_items_voucher_price',
+      sql`${t.kind} <> 'voucher' OR ${t.unitPriceVnd} >= 1`,
     ),
     check(
       'customer_order_items_quantity',
@@ -6974,6 +6988,9 @@ export const customerOrderItems = pgTable(
     index('customer_order_items_product_idx')
       .on(t.tenantId, t.productId)
       .where(sql`${t.productId} IS NOT NULL`),
+    index('customer_order_items_voucher_idx')
+      .on(t.tenantId, t.voucherId)
+      .where(sql`${t.voucherId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();

@@ -89,7 +89,12 @@ export interface CostCoverage {
 }
 
 export interface RevenueByLineKind {
-  readonly kinds: { readonly service: number; readonly package: number; readonly product: number };
+  readonly kinds: {
+    readonly service: number;
+    readonly package: number;
+    readonly product: number;
+    readonly voucher: number;
+  };
   readonly unallocatedVnd: number;
   readonly profit?: {
     readonly revenueWithCostVnd: number;
@@ -110,7 +115,7 @@ export async function revenueByLineKind(
   range: RevenueRange,
   options: { coverage: CostCoverage | null },
 ): Promise<RevenueByLineKind> {
-  const zero = { service: 0, package: 0, product: 0 };
+  const zero = { service: 0, package: 0, product: 0, voucher: 0 };
   const window = revenueWindow(access, range);
   const emptyProfit = {
     revenueWithCostVnd: 0,
@@ -144,6 +149,7 @@ export async function revenueByLineKind(
       (SELECT coalesce(sum(a) FILTER (WHERE kind = 'service'), 0)::text FROM alloc) AS "service",
       (SELECT coalesce(sum(a) FILTER (WHERE kind = 'package'), 0)::text FROM alloc) AS "package",
       (SELECT coalesce(sum(a) FILTER (WHERE kind = 'product'), 0)::text FROM alloc) AS "product",
+      (SELECT coalesce(sum(a) FILTER (WHERE kind = 'voucher'), 0)::text FROM alloc) AS "voucher",
       (SELECT coalesce(sum(amt), 0)::text FROM pay
         WHERE order_id IS NULL
            OR NOT EXISTS (SELECT 1 FROM lines l WHERE l.order_id = pay.order_id AND l.tw > 0))
@@ -156,6 +162,7 @@ export async function revenueByLineKind(
       service: vndFromText(row.service!),
       package: vndFromText(row.package!),
       product: vndFromText(row.product!),
+      voucher: vndFromText(row.voucher!),
     },
     unallocatedVnd: vndFromText(row.unallocated!),
     ...(options.coverage !== null

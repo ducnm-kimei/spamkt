@@ -102,6 +102,7 @@ const KIND_KEYS = {
   service: 'kindService',
   package: 'kindPackage',
   product: 'kindProduct',
+  voucher: 'kindVoucher',
 } as const;
 
 function BestSellersTable({ rows }: Readonly<{ rows: RevenueReport['bestSellers'] }>) {

@@ -81,6 +81,8 @@ export function itemSummary(
   order: Pick<BranchOrder, 'items'>,
   max = 2,
 ): { names: string[]; more: number } {
-  const names = order.items.map((i) => i.productName ?? i.serviceName ?? i.packageTitle ?? '');
+  const names = order.items.map(
+    (i) => i.productName ?? i.serviceName ?? i.packageTitle ?? i.voucherName ?? '',
+  );
   return { names: names.slice(0, max), more: Math.max(0, names.length - max) };
 }

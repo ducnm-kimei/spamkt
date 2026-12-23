@@ -31,6 +31,8 @@ import { PackageImportService } from './service-packages/package-import.service.
 import { ImportStorage } from '../../platform/storage/import-storage.js';
 import { ServicePackagesController } from './service-packages/service-packages.controller.js';
 import { ServicePackagesService } from './service-packages/service-packages.service.js';
+import { VouchersController } from './vouchers/vouchers.controller.js';
+import { VouchersService } from './vouchers/vouchers.service.js';
 import { ServicesController } from './services.controller.js';
 import { ServicesService } from './services.service.js';
 import { TenantBookingController } from './tenant-booking.controller.js';
@@ -56,6 +58,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     ServicesController,
     PackageImportController,
     ServicePackagesController,
+    VouchersController,
     ResourcesController,
     BranchSettingsController,
     StaffSkillsController,
@@ -94,6 +97,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     TenantBookingService,
     ServicesService,
     ServicePackagesService,
+    VouchersService,
     PackageImportService,
     ImportStorage,
     ResourcesService,

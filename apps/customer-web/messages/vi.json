@@ -447,6 +447,7 @@
     "packageLine": "Gói liệu trình",
     "serviceLine": "Dịch vụ",
     "productLine": "Sản phẩm",
+    "voucherLine": "Voucher",
     "treatmentEmpty": "Chưa có lịch sử liệu trình.",
     "appointmentDone": "Đã làm",
     "forItems": "Cho: {items}",

@@ -47,9 +47,13 @@ t_post_merge_same_tree_skips_ci_and_marks_done() { rm -rf .cook2/done .cook/task
   git -C "$R/origin.git" update-ref refs/heads/dev "$head"   # a squash merge of exactly the tested tree
   [ "$(FAKE_RC=1 post)" = 0 ] && ! grep -q '^sha=' "$FAKE_LOG" && grep -q '^marked S9-01' "$FAKE_LOG" && [ -e .cook2/done/S9-01 ] \
     && [ ! -e .cook/premerge-green/S9-01 ]; }
-t_post_merge_other_tree_runs_ci() { rm -rf .cook2/done .cook/task-gate-green; resetdev; FAKE_RC=0 gate >/dev/null; [ -s .cook/premerge-green/S9-01 ] || return 1
-  git switch -q -c later cook2/S9-01; echo more > more.ts; git add more.ts; git commit -qm 'feat(other): later change'; later=$(git rev-parse HEAD); git switch -q work
+t_post_merge_unrelated_pr_landed_still_skips() { rm -rf .cook2/done .cook/task-gate-green; resetdev; FAKE_RC=0 gate >/dev/null; [ -s .cook/premerge-green/S9-01 ] || return 1
+  git switch -q -c later cook2/S9-01; echo more > more.ts; git add more.ts; git commit -qm 'feat(S10-01): unrelated PR'; git switch -q work
   git -C "$R/origin.git" fetch -q "$R/w" "+refs/heads/later:refs/heads/dev"
+  [ "$(FAKE_RC=1 post)" = 0 ] && ! grep -q '^sha=' "$FAKE_LOG" && grep -q '^marked S9-01' "$FAKE_LOG"; }
+t_post_merge_task_file_changed_runs_ci() { rm -rf .cook2/done .cook/task-gate-green; resetdev; FAKE_RC=0 gate >/dev/null; [ -s .cook/premerge-green/S9-01 ] || return 1
+  git switch -q -c later2 cook2/S9-01; echo changed > code.ts; git add code.ts; git commit -qm 'feat(S10-02): touches the same file'; git switch -q work
+  git -C "$R/origin.git" fetch -q "$R/w" "+refs/heads/later2:refs/heads/dev"
   [ "$(FAKE_RC=0 post)" = 0 ] && grep -q '^sha=' "$FAKE_LOG" && grep -q '^marked S9-01' "$FAKE_LOG"; }
 t_post_merge_without_record_runs_ci() { rm -rf .cook2/done .cook/task-gate-green .cook/premerge-green; [ "$(FAKE_RC=0 post)" = 0 ] && grep -q '^sha=' "$FAKE_LOG"; }
 t_post_merge_with_red_mark_runs_ci() { rm -rf .cook2/done .cook/task-gate-green .cook/ci-red; resetdev; FAKE_RC=0 gate >/dev/null; [ -s .cook/premerge-green/S9-01 ] || return 1
@@ -64,6 +68,6 @@ t_post_merge_wider_file_set_runs_ci() { rm -rf .cook2/done .cook/task-gate-green
   [ "$(FAKE_RC=0 post)" = 0 ] && grep -q '^sha=' "$FAKE_LOG" && grep -q 'earlier.ts' "$FAKE_LOG"; }
 for t in t_green_tests_the_branch_head_and_marks_nothing t_red_exits_1_and_marks_nothing t_broken_ci_exits_2 t_unpushed_branch_exits_2 \
   t_green_records_sha_and_tree t_red_or_infra_clears_the_record t_post_merge_same_tree_skips_ci_and_marks_done \
-  t_post_merge_other_tree_runs_ci t_post_merge_without_record_runs_ci \
+  t_post_merge_unrelated_pr_landed_still_skips t_post_merge_task_file_changed_runs_ci t_post_merge_without_record_runs_ci \
   t_post_merge_with_red_mark_runs_ci t_post_merge_wider_file_set_runs_ci; do check "$t"; done
 exit $fail

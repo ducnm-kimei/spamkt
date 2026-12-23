@@ -95,12 +95,20 @@ SKIP=0
 # (the pre-merge set is only the branch's diff, so an earlier PR of the same task can add test files it never ran).
 if [ "$PRE" = 0 ] && [ -s "$PREM" ] && [ -s "$PREM.files" ] && [ ! -f "$RED/$T" ] && [ -n "$FILES" ]; then
   read -r psha ptree < "$PREM"
-  if [ -n "${ptree:-}" ] && [ "$ptree" = "$(git rev-parse "$sha^{tree}")" ] \
-     && [ -z "$(comm -13 <(sort -u "$PREM.files") <(sort -u <<< "$FILES"))" ]; then SKIP=1; fi
+  if [ -n "${ptree:-}" ] && [ -z "$(comm -13 <(sort -u "$PREM.files") <(sort -u <<< "$FILES"))" ]; then
+    if [ "$ptree" = "$(git rev-parse "$sha^{tree}")" ]; then SKIP=1
+    elif [ -n "${psha:-}" ] && ! grep -q '^"' <<< "$FILES"; then
+      # Owner decision 23/12/2026 (parallel sprints): other PRs landed on the base meanwhile, but the task's own files are
+      # byte-identical to the tested head: skip too. What those PRs do to this task is caught by the sprint gate.
+      # A file name git printed quoted cannot be used as a pathspec here: then no skip.
+      pspec=(); while IFS= read -r f; do [ -n "$f" ] && pspec+=(":(literal)$f"); done <<< "$FILES"
+      [ "${#pspec[@]}" -gt 0 ] && git diff --quiet "$psha" "$sha" -- "${pspec[@]}" 2>/dev/null && SKIP=1
+    fi
+  fi
 fi
 if [ "$SKIP" = 1 ]; then
   # origin/$COOK2_BASE has exactly the tree the pre-merge gate passed (${psha:0:7}): the same CI would test the same bytes
-  echo "task gate $T: pre-merge gate was green on ${psha:0:7} and $COOK2_BASE ${sha:0:7} has the same tree: CI skipped"
+  echo "task gate $T: pre-merge gate was green on ${psha:0:7} and the task's files on $COOK2_BASE ${sha:0:7} are identical to the tested ones: CI skipped"
   : > "$W/task-gate.log"; rc=0
 else
   echo "task gate $T: light local CI on $COOK2_BASE ${sha:0:7} ($(wc -l <<< "${FILES:-}" | tr -d ' ') files of the task's commits)…"

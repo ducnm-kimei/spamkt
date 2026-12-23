@@ -132,10 +132,10 @@ afterAll(async () => {
 describe('retail flow: import -> sell -> pay -> report -> cancel -> reverse', () => {
   const f = {} as { orderId: string; paymentId: string };
 
-  it('0: an empty tenant reports three zero kinds and no best sellers', async () => {
+  it('0: an empty tenant reports four zero kinds and no best sellers', async () => {
     const r = await report();
     expect(r.totalVnd).toBe(0);
-    expect(r.byKind.map((k) => k.netVnd)).toEqual([0, 0, 0]);
+    expect(r.byKind.map((k) => k.netVnd)).toEqual([0, 0, 0, 0]);
     expect(r.bestSellers).toEqual([]);
   });
 
@@ -276,7 +276,7 @@ describe('retail flow: import -> sell -> pay -> report -> cancel -> reverse', ()
     expect(reply.status, reply.text).toBe(201);
     const r = await report();
     expect(r.totalVnd).toBe(0);
-    expect(r.byKind.map((k) => k.netVnd)).toEqual([0, 0, 0]);
+    expect(r.byKind.map((k) => k.netVnd)).toEqual([0, 0, 0, 0]);
     expect(r.unallocatedVnd).toBe(0);
     expect(r.bestSellers.every((b) => b.collectedVnd === 0 && b.soldQuantity === 0)).toBe(true);
     expect(await ledgerMismatches()).toBe(0);

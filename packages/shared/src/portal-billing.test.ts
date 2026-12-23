@@ -115,12 +115,19 @@ describe('portalOrderListSchema', () => {
       expect(accepts(line)).toBe(false);
     });
 
-    it.each(['productId', 'productName', 'serviceId', 'customerPackageId', 'packageTitle'])(
-      'rejects the leaked line key %s',
-      (key) => {
-        expect(accepts({ ...okLine, [key]: key === 'productName' ? 'x' : id })).toBe(false);
-      },
-    );
+    it.each([
+      'productId',
+      'productName',
+      'serviceId',
+      'customerPackageId',
+      'packageTitle',
+      'voucherId',
+      'voucherName',
+      'faceValueVnd',
+      'validDays',
+    ])('rejects the leaked line key %s', (key) => {
+      expect(accepts({ ...okLine, [key]: key === 'productName' ? 'x' : id })).toBe(false);
+    });
   });
 
   it('rejects a negative totalSpentVnd', () => {

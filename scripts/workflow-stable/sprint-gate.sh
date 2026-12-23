@@ -9,7 +9,7 @@
 # that builds images and runs the full suite and the E2E. Exit codes and infra rules are the same as task-gate.sh.
 #   scripts/workflow-stable/sprint-gate.sh <sprint>   # e.g. S3
 # Green: removes the red mark, records .cook2/<sprint>/sprint-gate.json, exit 0.
-# Red:   (CI exit 1 = a real failure) writes <main checkout>/.cook/sprint-red, first line = the failing sha, exit 1.
+# Red:   (CI exit 1 = a real failure) writes <main checkout>/.cook/sprint-red-<sprint>, first line = the failing sha, exit 1.
 #        NO dev freeze (owner decision 07/12/2026, replaces the one of 12/11/2026): merges into dev go on through
 #        the normal PR gate, so the fix merges like any PR (no full CI per PR); then run this gate again. The sprint
 #        stays open (not closed, no task of the next sprint starts) until a green run whose head contains the failing
@@ -37,9 +37,12 @@ T=${1:?usage: sprint-gate.sh <sprint>}
 W=.cook2/$T
 mkdir -p "$W"
 main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
-red="$main/.cook/sprint-red"
+# One red mark and one "last green" per SPRINT (23/12/2026, parallel sprints): a red or green of sprint A must not close, block
+# or clear sprint B. The pre-23/12 single files are adopted by the sprint their message names.
+red="$main/.cook/sprint-red-$T"
+[ -f "$main/.cook/sprint-red" ] && [ ! -f "$red" ] && sed -n 2p "$main/.cook/sprint-red" | grep -q "^sprint $T:" && mv "$main/.cook/sprint-red" "$red"
 # The old dev freeze file (before 07/12/2026) becomes the red mark; it no longer blocks merges.
-[ -f "$main/.cook/ci-freeze" ] && [ ! -f "$red" ] && mv "$main/.cook/ci-freeze" "$red"
+[ -f "$main/.cook/ci-freeze" ] && [ ! -f "$red" ] && [ ! -f "$main/.cook/sprint-red" ] && mv "$main/.cook/ci-freeze" "$red"
 # ONE RUN PER SPRINT GATE AT A TIME, machine-wide (owner rule 11/12/2026; S15-03 ran two task gates on the same sha at once,
 # 12:53 and 13:19, both writing one output file): a second call exits 75 at once, before any work; the caller waits for the
 # running one (pid printed) and reads its result.
@@ -52,7 +55,7 @@ git show "origin/$COOK2_BASE:scripts/cook-local-ci.sh" > "$GATES/cook-local-ci.s
 # (.claude/, .github/, the cook/merge scripts) since the last green sprint gate, and the sprint is not red, there is no
 # code to test: record it and skip the run. Without a recorded green gate (first run) the suite runs.
 PROCESS_ONLY='^(docs/|\.claude/|\.github/|scripts/(cook[^/]*|workflow-stable/.*|merge-pr\.sh|release-digest\.sh)$)|\.md$'
-last=$(cat "$main/.cook/sprint-gate-green" 2>/dev/null)
+last=$(cat "$main/.cook/sprint-gate-green-$T" 2>/dev/null)
 if [ ! -f "$red" ] && [ -n "$last" ] && git merge-base --is-ancestor "$last" "$sha" 2>/dev/null; then
   changed=$(git diff --name-only "$last" "$sha")
   if ! grep -qvE "$PROCESS_ONLY" <<< "$changed"; then
@@ -105,7 +108,7 @@ if [ $rc -eq 0 ]; then
     echo "GREEN sprint gate $T ${sha:0:7}, but the red mark stays: $why"; exit 3
   fi
   rm -f "$red" "$units"
-  echo "$sha" > "$main/.cook/sprint-gate-green"
+  echo "$sha" > "$main/.cook/sprint-gate-green-$T"
   carried=$(awk -v s="$sha" '$2 != s {printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, substr($2,1,12)}' "$units_out" 2>/dev/null)
   printf '{"task":"%s","sha":"%s","ok":true,"carried":{%s},"at":"%s"}\n' "$T" "$sha" "$carried" "$(date -u +%FT%TZ)" > "$W/sprint-gate.json"
   rm -f "$units_out"
@@ -136,7 +139,7 @@ fi
 # often as on code: a first red there is not a result; run the gate again, and treat a repeat as a real failure.
 if grep -qE '^make (build-images|smoke-zalo|e2e-zalo|e2e-khach): [1-9][0-9]*$' "$W/sprint-gate.log"; then
   # First red on this head: possibly infra, no red mark. A second red on the same head is a real failure.
-  mkdir -p "$main/.cook"; seen="$main/.cook/sprint-gate-red-${sha:0:12}"
+  mkdir -p "$main/.cook"; seen="$main/.cook/sprint-gate-red-$T-${sha:0:12}"
   if [ ! -f "$seen" ]; then
     : > "$seen"; tail -15 "$W/sprint-gate.log"
     echo "sprint gate $T: build-images/smoke-zalo/e2e red (possible infra): no red mark, run it again; a second red on this head marks the sprint red"; exit 2

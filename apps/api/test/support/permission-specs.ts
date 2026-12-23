@@ -1466,6 +1466,23 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  // S32-04: the voucher catalogue (booking.settings `all`, no route for the seller yet: S32-06).
+  'GET /vouchers': { kind: 'none', scopeAll: true },
+  'POST /vouchers': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({}),
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+  },
+  'PATCH /vouchers/:id': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ version: 1, sortOrder: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :id is no voucher (404 after the gates); success: test/booking/vouchers-http.test.ts',
+  },
   // S13-08c: the package catalogue import (booking.settings `all`, but the template). The matrix
   // sends no file, so a holder of the preview gets 422 content_type; real files, creator-only,
   // expiry and the apply: test/booking/package-import-http.test.ts. The template needs scope `all`
