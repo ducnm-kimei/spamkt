@@ -238,8 +238,8 @@ t_rec_all_candidates_exhausted_reports_xingchi_last() {
   rm -f "$MARK"; mkjev "$T/js10"
   JEV_STATE="$T/js10" FAKE_O=quota FAKE_C=quota_json disp code --complexity low --area logic --prompt x --log "$T/rlog10" --jev-state "$T/js10" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && [ "$(ev_count "$T/js10")" = 4 ] \
-    && ev_has "$T/js10" 'sorted((x.get("provider"), x.get("attempt")) for x in p) == [("claude", 2), ("openai", 3), ("opencode-go", 1), ("xingchi", 4)]' \
-    && grep -q '^opencode .*provider=openai seen=2$' "$MARK" && grep -q '^claude seen=1 ' "$MARK" || return 1
+    && ev_has "$T/js10" 'sorted((x.get("provider"), x.get("attempt")) for x in p) == [("claude", 3), ("openai", 2), ("opencode-go", 1), ("xingchi", 4)]' \
+    && grep -q '^opencode .*provider=openai seen=1$' "$MARK" && grep -q '^claude seen=2 ' "$MARK" || return 1
 }
 t_rec_xingchi_uses_its_own_key_after_other_candidates_exhaust() {
   rm -f "$MARK"
@@ -272,7 +272,7 @@ t_rec_report_failure_blocks_the_switch_when_enabled() {   # fail closed: a durab
 t_rec_all_unavailable_reported_route_is_not_reattempted() {   # facts already recorded for every ordinary candidate: no model starts
   rm -f "$MARK"; mkjev "$T/js15"
   python3 -I -c 'import sys,time; sys.path.insert(0, sys.argv[1]); from jev import availability as a
-for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6.1-sol"),("xingchi","opencode","gpt-6.1-sol")),1):
+for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6-luna"),("xingchi","opencode","gpt-6.1-sol")),1):
     a.record(sys.argv[2], "pre", i, {"provider":p,"backend":b,"model":m,"role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/js15" || return 1
   disp code --complexity low --area logic --prompt x --log "$T/rlog15" --jev-state "$T/js15" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && [ ! -e "$MARK" ] && grep -q 'reported out of usage' "$T/rlog15"
@@ -282,7 +282,7 @@ t_rec_exhausted_primary_is_skipped_without_trying_it() {
   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from jev import availability as a
 a.record(sys.argv[2], "pre", 1, {"provider":"opencode-go","backend":"opencode","model":"deepseek-v4.1-flash","role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/js16" || return 1
   disp code --complexity low --area logic --prompt x --log "$T/rlog16" --jev-state "$T/js16" >/dev/null 2>&1; local rc=$?
-  [ $rc -eq 0 ] && no_oc && [ "$(n_claude)" = 1 ]
+  [ $rc -eq 0 ] && grep -q '^opencode .*provider=openai ' "$MARK" && ! grep -q 'provider=opencode-go' "$MARK" && [ "$(n_claude)" = 0 ]
 }
 t_rec_alive_terminal_error_with_the_real_wrapper() {   # real opencode.sh + a bounded fake CLI that prints its quota error and stays alive
   rm -f "$MARK" "$RPIDS"; rm -rf "$T/rr12" "$T/alivebin" "$T/hold12"; mkdir -p "$T/alivebin"; mkjev "$T/js12"; : > "$RPIDS"
@@ -295,14 +295,14 @@ echo '{"type":"step_finish","sessionID":"ses_alive12345","part":{"id":"stp1","co
 echo '{"type":"error","error":{"data":{"message":"You have hit your weekly usage limit"}}}'
 wait "$kid"
 SH
-  chmod +x "$T/alivebin/opencode"; printf '{"opencode-go":{"type":"api","key":"fixture-key"}}' > "$T/auth12.json"
+  chmod +x "$T/alivebin/opencode"; printf '{"opencode-go":{"type":"api","key":"fixture-key"},"openai":{"type":"api","key":"fixture-key"}}' > "$T/auth12.json"
   local t0 rc; t0=$(date +%s); rm -f "$T/partial.txt"
   PATH="$T/alivebin:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold12" COOK2_OC_KILL_GRACE=2 COOK2_OC_ENV_PASS="RPIDS" WFC_OC_AUTH="$T/auth12.json" WFC_TIMEOUT=25 \
     WFC_CLAUDE_BIN="$RC" bound 45 env -u WFC_OPENCODE_SH "$DISPATCH" code --complexity low --area logic --prompt PRIVATE_PROMPT_DO_NOT_COPY \
     --log "$T/rlog12" --receipts "$T/rr12" --jev-state "$T/js12" >/dev/null 2>&1; rc=$?
   local el=$(( $(date +%s) - t0 )) leaked=0 p
   sleep 1; for p in $(cat "$RPIDS"); do kill -0 "$p" 2>/dev/null && { leaked=1; kill -KILL "$p" 2>/dev/null; }; done   # fixture-owned pids only
-  [ $rc -eq 0 ] && [ "$el" -lt 15 ] && [ "$leaked" = 0 ] && [ "$(n_claude)" = 1 ] && [ "$(rcls "$T/rr12")" = "quota success" ] \
+  [ $rc -eq 0 ] && [ "$el" -lt 15 ] && [ "$leaked" = 0 ] && [ "$(n_claude)" = 1 ] && [ "$(rcls "$T/rr12")" = "quota quota success" ] \
     && grep -q '^session id: ses_alive12345$' "$T/rlog12" && [ -e "$T/partial.txt" ] \
     && python3 -I -c 'import json,glob,sys
 r=sorted((json.load(open(f)) for f in glob.glob(sys.argv[1]+"/*.json")), key=lambda x:x["attempt"])
