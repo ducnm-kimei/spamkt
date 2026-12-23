@@ -5960,6 +5960,12 @@
       "emptyPackages": "Chưa có gói mẫu phù hợp.",
       "packageExclusive": "Gói liệu trình được bán thành một đơn riêng, không chung giỏ với sản phẩm hoặc dịch vụ lẻ.",
       "packagesUnavailable": "Gói cước hiện tại chưa dùng được gói liệu trình.",
+      "vouchers": "Voucher",
+      "searchVouchers": "Tìm voucher",
+      "emptyVouchers": "Chưa có voucher phù hợp.",
+      "faceValue": "Mệnh giá {amount}",
+      "validDays": "Hạn {days} ngày kể từ lúc mua",
+      "noExpiry": "Không hạn",
       "count": "{count} kết quả",
       "stock": "Còn {count}",
       "soldOut": "Hết hàng",
@@ -6019,7 +6025,9 @@
       "created": "Đã tạo đơn {no}",
       "packageOnly": "Giỏ đang có gói liệu trình. Hãy tạo đơn hoặc xóa gói trước khi thêm món khác.",
       "itemsBlockPackage": "Hãy xóa các món trong giỏ trước khi chọn gói liệu trình.",
-      "customReplaced": "Gói mẫu đã thay gói tuỳ chọn trong giỏ."
+      "customReplaced": "Gói mẫu đã thay gói tuỳ chọn trong giỏ.",
+      "voucherOnly": "Giỏ đang có voucher. Hãy tạo đơn hoặc xóa voucher trước khi thêm món khác.",
+      "itemsBlockVoucher": "Hãy xóa các món trong giỏ trước khi chọn voucher."
     },
     "custom": {
       "toggle": "Gói tuỳ chọn",
@@ -6058,9 +6066,13 @@
       "payConfirm": "Tôi đã kiểm tra và đơn chưa được thu",
       "retryPay": "Thu tiền",
       "openProfile": "Mở hồ sơ để thu tiền",
+      "voucherPending": "Số dư voucher chỉ được cộng khi đơn được trả đủ.",
       "again": "Bán tiếp"
     },
     "error": {
+      "voucherPriceChanged": "Giá voucher vừa thay đổi nên đơn chưa tạo. Hãy kiểm tra giá trong giỏ rồi tạo đơn lại.",
+      "voucherUnavailable": "Có voucher đã ngừng bán nên đơn chưa tạo. Hãy kiểm tra lại giỏ.",
+      "voucherMixed": "Voucher phải được bán thành đơn riêng. Đơn chưa tạo.",
       "forbidden": "Bạn không có quyền thao tác này.",
       "notFound": "Không tìm thấy khách hoặc dữ liệu.",
       "invalid": "Dữ liệu đơn chưa hợp lệ.",
