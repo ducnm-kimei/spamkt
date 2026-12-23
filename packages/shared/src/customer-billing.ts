@@ -5,7 +5,7 @@ import { isWellFormedText } from './auth.ts';
 import { localDayUtcRange } from './booking-time.ts';
 
 export const CUSTOMER_ORDER_STATUSES = ['active', 'cancelled'] as const;
-export const CUSTOMER_ORDER_ITEM_KINDS = ['service', 'package', 'product'] as const;
+export const CUSTOMER_ORDER_ITEM_KINDS = ['service', 'package', 'product', 'voucher'] as const;
 export const CUSTOMER_PAYMENT_KINDS = ['payment', 'reversal', 'credit'] as const;
 /** Cash methods: money really collected at the counter. */
 export const CUSTOMER_PAYMENT_METHODS = ['cash', 'transfer', 'card'] as const;
@@ -49,6 +49,8 @@ export const CUSTOMER_ORDER_ERROR_CODES = {
   ORDER_WAREHOUSE_UNAVAILABLE: 'ORDER_WAREHOUSE_UNAVAILABLE',
   ORDER_INSUFFICIENT_STOCK: 'ORDER_INSUFFICIENT_STOCK',
   ORDER_TOO_MANY_LOTS: 'ORDER_TOO_MANY_LOTS',
+  ORDER_VOUCHER_UNAVAILABLE: 'ORDER_VOUCHER_UNAVAILABLE',
+  ORDER_VOUCHER_PRICE_CHANGED: 'ORDER_VOUCHER_PRICE_CHANGED',
 } as const;
 
 /** Idempotency-Key header of order creation: 1..100 printable ASCII characters, no space
@@ -89,14 +91,23 @@ const productOrderItemSchema = z
     'line total above the maximum',
   );
 
-/** Order lines: 1..20 items, each a service, a package or a retail product (quantity 1..999) with an
- * integer VND unit price; a product appears at most once. */
+/** S32-04: a voucher line carries only the id and the price the cashier saw; the server copies the
+ * name, face value and validity from the catalogue into the line (immutable snapshot). */
+const voucherOrderItemSchema = z.strictObject({
+  kind: z.literal('voucher'),
+  voucherId: uuid,
+  unitPriceVnd: z.int().min(1).max(MAX_UNIT_PRICE_VND),
+});
+
+/** Order lines: 1..20 items, each a service, a package, a voucher or a retail product (quantity
+ * 1..999) with an integer VND unit price; a product appears at most once (a voucher may repeat). */
 export const orderItemsSchema = z
   .array(
     z.discriminatedUnion('kind', [
       serviceOrderItemSchema,
       packageOrderItemSchema,
       productOrderItemSchema,
+      voucherOrderItemSchema,
     ]),
   )
   .min(ORDER_ITEMS_MIN)
@@ -216,6 +227,10 @@ export const customerOrderItemSchema = z.strictObject({
   quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
   productId: z.uuid().nullable(),
   productName: z.string().nullable(),
+  voucherId: z.uuid().nullable(),
+  voucherName: z.string().nullable(),
+  faceValueVnd: z.int().min(1).nullable(),
+  validDays: z.int().min(1).max(3650).nullable(),
 });
 export const customerOrderSchema = z.strictObject({
   id: z.uuid(),

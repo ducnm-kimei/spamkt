@@ -80,6 +80,7 @@ export * from './customer-balance.ts';
 export * from './customer-package.ts';
 export * from './customer-package-sale.ts';
 export * from './service-package.ts';
+export * from './voucher.ts';
 export * from './booking-setup.ts';
 export * from './inventory.ts';
 export * from './inventory-import.ts';

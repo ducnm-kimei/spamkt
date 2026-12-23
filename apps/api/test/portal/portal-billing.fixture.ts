@@ -208,6 +208,32 @@ export async function seedPackageOrder(
   return { orderId, packageId, itemId: packageItemId, orderItemId };
 }
 
+/**
+ * S32-04: one order of tenant A with a single voucher line, sold through the real insertOrder (the
+ * snapshot is copied from the locked catalogue row). Returns the order and voucher ids.
+ */
+export async function seedVoucherOrder(
+  w: BillingWorld,
+  customerId: string,
+  voucher: { name: string; faceValueVnd: number; salePriceVnd: number },
+): Promise<{ orderId: string; voucherId: string }> {
+  const voucherId = uuid();
+  const orderId = await withTenant(w.ta, async (tx) => {
+    await tx.execute(sql`INSERT INTO vouchers
+        (id, tenant_id, name, face_value_vnd, sale_price_vnd, valid_days, created_by, updated_by)
+      VALUES (${voucherId}, ${w.ta}, ${voucher.name}, ${voucher.faceValueVnd},
+        ${voucher.salePriceVnd}, 90, ${w.userA}, ${w.userA})`);
+    const r = await insertOrder(tx, access(w), {
+      customerId,
+      branchId: w.branchA,
+      items: [{ kind: 'voucher' as const, voucherId, unitPriceVnd: voucher.salePriceVnd }],
+    });
+    if (!r.ok) throw new Error(`seed voucher order failed: ${r.code}`);
+    return r.orderId;
+  });
+  return { orderId, voucherId };
+}
+
 /** One order of tenant A with a service line and a retail product line (raw INSERT, as spa_app). */
 export async function seedMixedOrder(
   w: BillingWorld,

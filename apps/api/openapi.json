@@ -4805,7 +4805,7 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["service", "package", "product"],
+            "enum": ["service", "package", "product", "voucher"],
             "type": "string"
           },
           "productId": {
@@ -4814,7 +4814,7 @@
             "type": "string"
           },
           "quantity": {
-            "description": "Required for a product line; not allowed on service/package lines.",
+            "description": "Required for a product line; not allowed on service/package/voucher lines.",
             "maximum": 999,
             "minimum": 1,
             "type": "integer"
@@ -4828,6 +4828,11 @@
             "maximum": 2147483647,
             "minimum": 0,
             "type": "integer"
+          },
+          "voucherId": {
+            "description": "Required for a voucher line; the server copies name, face value and validity from the catalogue.",
+            "format": "uuid",
+            "type": "string"
           }
         },
         "required": ["kind", "unitPriceVnd"],
@@ -6290,12 +6295,17 @@
             "nullable": true,
             "type": "string"
           },
+          "faceValueVnd": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
           },
           "kind": {
-            "enum": ["service", "package", "product"],
+            "enum": ["service", "package", "product", "voucher"],
             "type": "string"
           },
           "packageTitle": {
@@ -6328,6 +6338,21 @@
           "unitPriceVnd": {
             "minimum": 0,
             "type": "integer"
+          },
+          "validDays": {
+            "maximum": 3650,
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "voucherId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "voucherName": {
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -6339,6 +6364,10 @@
           "packageTitle",
           "productId",
           "productName",
+          "voucherId",
+          "voucherName",
+          "faceValueVnd",
+          "validDays",
           "unitPriceVnd",
           "quantity"
         ],
@@ -10483,12 +10512,12 @@
             "type": "array"
           },
           "byKind": {
-            "description": "Always service, package, product in this order.",
+            "description": "Always service, package, product, voucher in this order.",
             "items": {
               "$ref": "#/components/schemas/RevenueReportKindDto"
             },
-            "maxItems": 3,
-            "minItems": 3,
+            "maxItems": 4,
+            "minItems": 4,
             "type": "array"
           },
           "byStaff": {
@@ -10543,7 +10572,7 @@
       "RevenueReportKindDto": {
         "properties": {
           "kind": {
-            "enum": ["service", "package", "product"],
+            "enum": ["service", "package", "product", "voucher"],
             "type": "string"
           },
           "netVnd": {
@@ -32051,7 +32080,7 @@
                 }
               }
             },
-            "description": "Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII."
+            "description": "Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647 (a voucher line: 1..2147483647), a repeated productId, a quantity outside 1..999, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII."
           },
           "401": {
             "content": {
@@ -32099,7 +32128,7 @@
                 }
               }
             },
-            "description": "ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. IDEMPOTENCY_KEY_REUSED: the key was used with another body."
+            "description": "ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. ORDER_VOUCHER_PRICE_CHANGED: a voucher line's unitPriceVnd differs from the catalogue sale price (the server copies the name, face value and validity into the line). Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. IDEMPOTENCY_KEY_REUSED: the key was used with another body."
           },
           "415": {
             "content": {
@@ -32119,7 +32148,7 @@
                 }
               }
             },
-            "description": "BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE, ORDER_WAREHOUSE_REQUIRED, ORDER_WAREHOUSE_UNAVAILABLE, ORDER_INSUFFICIENT_STOCK (details.shortages lists other in-scope warehouses), ORDER_TOO_MANY_LOTS"
+            "description": "BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE, ORDER_VOUCHER_UNAVAILABLE, ORDER_WAREHOUSE_REQUIRED, ORDER_WAREHOUSE_UNAVAILABLE, ORDER_INSUFFICIENT_STOCK (details.shortages lists other in-scope warehouses), ORDER_TOO_MANY_LOTS"
           },
           "503": {
             "content": {
@@ -56071,7 +56100,7 @@
                                   "type": "string"
                                 },
                                 "kind": {
-                                  "enum": ["service", "package", "product"],
+                                  "enum": ["service", "package", "product", "voucher"],
                                   "type": "string"
                                 },
                                 "name": {
@@ -56140,7 +56169,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "kind": {
-                                        "enum": ["service", "package", "product"],
+                                        "enum": ["service", "package", "product", "voucher"],
                                         "type": "string"
                                       },
                                       "name": {
@@ -57123,7 +57152,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "kind": {
-                                  "enum": ["service", "package", "product"],
+                                  "enum": ["service", "package", "product", "voucher"],
                                   "type": "string"
                                 },
                                 "name": {
@@ -68932,6 +68961,637 @@
         "summary": "Clear the login lock and failed-attempt counters; status and sessions are untouched.",
         "tags": ["users"],
         "x-permission": "user.manage",
+        "x-route-access": "permission"
+      }
+    },
+    "/vouchers": {
+      "get": {
+        "operationId": "listVouchers",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "includeArchived",
+            "required": false,
+            "schema": {
+              "enum": ["true", "false"],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "faceValueVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "salePriceVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "sortOrder": {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          },
+                          "status": {
+                            "enum": ["active", "archived"],
+                            "type": "string"
+                          },
+                          "updatedAt": {
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                            "type": "string"
+                          },
+                          "validDays": {
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "nullable": true,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "warnings": {
+                            "items": {
+                              "enum": ["SALE_PRICE_ABOVE_FACE_VALUE"],
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "faceValueVnd",
+                          "salePriceVnd",
+                          "validDays",
+                          "sortOrder",
+                          "status",
+                          "version",
+                          "updatedAt",
+                          "warnings"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 300,
+                      "type": "array"
+                    }
+                  },
+                  "required": ["items"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "includeArchived not true/false (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Active first, then archived.",
+        "tags": ["vouchers"],
+        "x-permission": "booking.settings",
+        "x-route-access": "permission"
+      },
+      "post": {
+        "operationId": "createVoucher",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "faceValueVnd": {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "salePriceVnd": {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "sortOrder": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "validDays": {
+                    "maximum": 3650,
+                    "minimum": 1,
+                    "nullable": true,
+                    "type": "integer"
+                  }
+                },
+                "required": ["name", "faceValueVnd", "salePriceVnd"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "faceValueVnd": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "salePriceVnd": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "sortOrder": {
+                      "maximum": 9007199254740991,
+                      "minimum": -9007199254740991,
+                      "type": "integer"
+                    },
+                    "status": {
+                      "enum": ["active", "archived"],
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    "validDays": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "nullable": true,
+                      "type": "integer"
+                    },
+                    "version": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "warnings": {
+                      "items": {
+                        "enum": ["SALE_PRICE_ABOVE_FACE_VALUE"],
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "faceValueVnd",
+                    "salePriceVnd",
+                    "validDays",
+                    "sortOrder",
+                    "status",
+                    "version",
+                    "updatedAt",
+                    "warnings"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "100 active vouchers (VOUCHER_LIMIT_REACHED), or the name is taken (VOUCHER_NAME_TAKEN)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["vouchers"],
+        "x-permission": "booking.settings",
+        "x-route-access": "permission"
+      }
+    },
+    "/vouchers/{id}": {
+      "patch": {
+        "operationId": "updateVoucher",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "faceValueVnd": {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "salePriceVnd": {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "sortOrder": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "status": {
+                    "enum": ["active", "archived"],
+                    "type": "string"
+                  },
+                  "validDays": {
+                    "maximum": 3650,
+                    "minimum": 1,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "version": {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": ["version"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "faceValueVnd": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "salePriceVnd": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "sortOrder": {
+                      "maximum": 9007199254740991,
+                      "minimum": -9007199254740991,
+                      "type": "integer"
+                    },
+                    "status": {
+                      "enum": ["active", "archived"],
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    "validDays": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "nullable": true,
+                      "type": "integer"
+                    },
+                    "version": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "warnings": {
+                      "items": {
+                        "enum": ["SALE_PRICE_ABOVE_FACE_VALUE"],
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "faceValueVnd",
+                    "salePriceVnd",
+                    "validDays",
+                    "sortOrder",
+                    "status",
+                    "version",
+                    "updatedAt",
+                    "warnings"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Stale version (VERSION_CONFLICT). The voucher is archived (VOUCHER_ARCHIVED). Restore: VOUCHER_LIMIT_REACHED or VOUCHER_NAME_TAKEN."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Edit, archive or restore.",
+        "tags": ["vouchers"],
+        "x-permission": "booking.settings",
         "x-route-access": "permission"
       }
     }

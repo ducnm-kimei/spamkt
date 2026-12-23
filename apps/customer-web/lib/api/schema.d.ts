@@ -2258,13 +2258,13 @@ export interface components {
        */
       customerPackageId?: string;
       /** @enum {string} */
-      kind: 'service' | 'package' | 'product';
+      kind: 'service' | 'package' | 'product' | 'voucher';
       /**
        * Format: uuid
        * @description Required for a product line.
        */
       productId?: string;
-      /** @description Required for a product line; not allowed on service/package lines. */
+      /** @description Required for a product line; not allowed on service/package/voucher lines. */
       quantity?: number;
       /**
        * Format: uuid
@@ -2272,6 +2272,11 @@ export interface components {
        */
       serviceId?: string;
       unitPriceVnd: number;
+      /**
+       * Format: uuid
+       * @description Required for a voucher line; the server copies name, face value and validity from the catalogue.
+       */
+      voucherId?: string;
     };
     CreateCustomerPackageBodyDto: {
       /** Format: uuid */
@@ -2773,10 +2778,11 @@ export interface components {
     CustomerOrderItemDto: {
       /** Format: uuid */
       customerPackageId: string | null;
+      faceValueVnd: number | null;
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'service' | 'package' | 'product';
+      kind: 'service' | 'package' | 'product' | 'voucher';
       packageTitle: string | null;
       /** Format: uuid */
       productId: string | null;
@@ -2786,6 +2792,10 @@ export interface components {
       serviceId: string | null;
       serviceName: string | null;
       unitPriceVnd: number;
+      validDays: number | null;
+      /** Format: uuid */
+      voucherId: string | null;
+      voucherName: string | null;
     };
     CustomerOrderListDto: {
       items: components['schemas']['CustomerOrderDto'][];
@@ -4264,7 +4274,7 @@ export interface components {
     RevenueReportDto: {
       bestSellers: components['schemas']['RevenueReportBestSellerDto'][];
       byBranch: components['schemas']['RevenueReportBranchDto'][];
-      /** @description Always service, package, product in this order. */
+      /** @description Always service, package, product, voucher in this order. */
       byKind: components['schemas']['RevenueReportKindDto'][];
       byStaff: components['schemas']['RevenueReportStaffDto'][];
       /** Format: date */
@@ -4282,7 +4292,7 @@ export interface components {
     };
     RevenueReportKindDto: {
       /** @enum {string} */
-      kind: 'service' | 'package' | 'product';
+      kind: 'service' | 'package' | 'product' | 'voucher';
       /** @description VND; may be negative (reversals). */
       netVnd: number;
     };
@@ -6594,7 +6604,7 @@ export interface operations {
                 /** Format: uuid */
                 id: string;
                 /** @enum {string} */
-                kind: 'service' | 'package' | 'product';
+                kind: 'service' | 'package' | 'product' | 'voucher';
                 name: string | null;
                 quantity: number;
                 unitPriceVnd: number;
@@ -6615,7 +6625,7 @@ export interface operations {
                 orderId: string | null;
                 orderItems: {
                   /** @enum {string} */
-                  kind: 'service' | 'package' | 'product';
+                  kind: 'service' | 'package' | 'product' | 'voucher';
                   name: string | null;
                   quantity: number;
                 }[];
@@ -7051,7 +7061,7 @@ export interface operations {
               orderId: string | null;
               orderItems: {
                 /** @enum {string} */
-                kind: 'service' | 'package' | 'product';
+                kind: 'service' | 'package' | 'product' | 'voucher';
                 name: string | null;
                 quantity: number;
               }[];

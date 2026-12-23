@@ -54,6 +54,7 @@ const revenue = (patch: Record<string, unknown> = {}) => ({
     { kind: 'service', netVnd: 7_000_000 },
     { kind: 'package', netVnd: 3_000_000 },
     { kind: 'product', netVnd: 2_500_000 },
+    { kind: 'voucher', netVnd: 0 },
   ],
   unallocatedVnd: 0,
   bestSellers: [],
@@ -270,6 +271,7 @@ describe('billing blocks on ReportPage', () => {
             { kind: 'service', netVnd: 0 },
             { kind: 'package', netVnd: 0 },
             { kind: 'product', netVnd: 0 },
+            { kind: 'voucher', netVnd: 0 },
           ],
         }),
       ),
@@ -383,6 +385,36 @@ describe('revenue by line kind, best sellers and product profit', () => {
     expect(within(table).queryByText('Thu chưa gắn đơn')).toBeNull();
   });
 
+  it('shows the voucher row, and the four cells plus unallocated match the total', async () => {
+    await show({
+      totalVnd: 14_500_000,
+      byKind: [
+        { kind: 'service', netVnd: 7_000_000 },
+        { kind: 'package', netVnd: 3_000_000 },
+        { kind: 'product', netVnd: 2_500_000 },
+        { kind: 'voucher', netVnd: 1_500_000 },
+      ],
+      unallocatedVnd: 500_000,
+    });
+    const table = screen.getByRole('table', { name: 'Theo loại dòng' });
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(rows).toHaveLength(5);
+    expect(rows[3]?.textContent).toContain('Voucher');
+    expect(rows[3]?.textContent).toContain('1.500.000đ');
+    const sum = rows.reduce(
+      (total, row) =>
+        total +
+        Number(
+          within(row)
+            .getByRole('cell')
+            .textContent!.replace(/[^\d-]/g, ''),
+        ),
+      0,
+    );
+    expect(sum).toBe(14_500_000);
+    expect(screen.getByText('14.500.000đ')).toBeTruthy();
+  });
+
   it('adds the unallocated row only when not zero', async () => {
     await show({ unallocatedVnd: 500_000 });
     const table = screen.getByRole('table', { name: 'Theo loại dòng' });
@@ -443,6 +475,7 @@ describe('revenue by line kind, best sellers and product profit', () => {
         { kind: 'service', netVnd: -250_000 },
         { kind: 'package', netVnd: 0 },
         { kind: 'product', netVnd: 0 },
+        { kind: 'voucher', netVnd: 0 },
       ],
     });
     const table = screen.getByRole('table', { name: 'Theo loại dòng' });

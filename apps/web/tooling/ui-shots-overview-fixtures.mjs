@@ -269,6 +269,7 @@ function revenueReport(url) {
       { kind: 'service', netVnd: 7_000_000 },
       { kind: 'package', netVnd: 3_000_000 },
       { kind: 'product', netVnd: 2_500_000 },
+      { kind: 'voucher', netVnd: 0 },
     ],
     unallocatedVnd: 0,
     bestSellers: [

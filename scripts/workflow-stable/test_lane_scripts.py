@@ -55,6 +55,14 @@ class Sandbox:
             f'if [ "$1" = stop ]; then echo "$2 $acc" >> {self.stopped}; exit 0; fi\n',
         )
         write_exec(os.path.join(self.bin, "docker"), "#!/usr/bin/env bash\nexit 1\n")  # `docker info` fails: no Docker steps
+        self.gh("echo '[]'")  # no open PR on the lane branch (the real gh would query GitHub)
+
+    def gh(self, body):
+        write_exec(os.path.join(self.bin, "gh"), "#!/usr/bin/env bash\n" + body + "\n")
+
+    def state(self, text):
+        with open(os.path.join(self.wt, ".cook2", "S9-01", "state.json"), "w") as f:
+            f.write(text)
 
     def run(self, script, *args, **env):
         e = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR" and not k.startswith("COOK2_")}
@@ -96,6 +104,66 @@ class ReapSpawnMark(unittest.TestCase):
         self.addCleanup(sb.tmp.cleanup)
         self.mark(sb, 3600)
         self.assertIn("reap: lane S9-01", self.reap(sb))
+
+
+class ReapKeepsWaitingLanes(unittest.TestCase):
+    """A lane waiting for the owner (blocked/needs_owner, or with an open PR) is not a dead lane (23/12/2026, S32-01/S32-02)."""
+
+    def reap(self, sb):
+        r = sb.run(LANES, "reap", COOK2_REAP_DRY="1")
+        return r.stdout + r.stderr
+
+    def assertKept(self, out, why=None):
+        self.assertNotIn("reap: lane S9-01 has no runner", out)
+        self.assertIn("reap: lane S9-01 kept (", out)
+        if why:
+            self.assertIn(why, out)
+
+    def test_state_step_blocked_is_kept(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state('{"step": "blocked"}')
+        self.assertKept(self.reap(sb), "blocked")
+
+    def test_state_step_needs_owner_is_kept(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state('{"step": "needs_owner"}')
+        self.assertKept(self.reap(sb), "needs_owner")
+
+    def test_open_pr_is_kept(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state('{"step": "verifying"}')
+        sb.gh("echo '[{\"number\": 7}]'")
+        self.assertKept(self.reap(sb), "PR")
+
+    def test_gh_failure_fails_closed(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.gh("exit 1")
+        self.assertKept(self.reap(sb), "gh")
+
+    def test_unreadable_state_fails_closed(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state("{not json")
+        self.assertKept(self.reap(sb), "state.json")
+
+    def test_other_step_without_pr_is_still_reaped(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state('{"step": "verifying"}')
+        out = self.reap(sb)
+        self.assertIn("reap: lane S9-01 has no runner", out)
+        self.assertNotIn("kept (", out)
+
+    def test_kept_reason_is_printed_once(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state('{"step": "blocked"}')
+        self.assertKept(self.reap(sb))
+        self.assertNotIn("kept (", self.reap(sb))
 
 
 class LaneCloseSessions(unittest.TestCase):

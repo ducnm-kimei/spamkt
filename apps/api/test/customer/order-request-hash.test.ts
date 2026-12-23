@@ -10,6 +10,7 @@ const WAREHOUSE = '0195f000-0000-7000-8000-000000000004';
 const SERVICE = '0195f000-0000-7000-8000-000000000005';
 const PRODUCT = '0195f000-0000-7000-8000-000000000006';
 const PACKAGE = '0195f000-0000-7000-8000-000000000007';
+const VOUCHER = '0195f000-0000-7000-8000-000000000008';
 const OTHER = '0195f000-0000-7000-8000-0000000000aa';
 
 type Body = {
@@ -84,5 +85,38 @@ describe('orderRequestHash', () => {
     ).not.toBe(
       hash(body({ items: [{ kind: 'package', customerPackageId: OTHER, unitPriceVnd: 300_000 }] })),
     );
+  });
+
+  describe('voucher lines (S32-04)', () => {
+    const voucher = (
+      over: Partial<{ voucherId: string; unitPriceVnd: number }> = {},
+    ): shared.OrderItemInput => ({
+      kind: 'voucher',
+      voucherId: VOUCHER,
+      unitPriceVnd: 7_000_000,
+      ...over,
+    });
+    const only = (...items: shared.OrderItemInput[]) => hash(body({ items }));
+
+    it('changes with the voucher id and the price', () => {
+      const base = only(voucher());
+      expect(only(voucher({ voucherId: OTHER }))).not.toBe(base);
+      expect(only(voucher({ unitPriceVnd: 7_000_001 }))).not.toBe(base);
+    });
+
+    it('tells one line from two lines of the same voucher', () => {
+      expect(only(voucher(), voucher())).not.toBe(only(voucher()));
+    });
+
+    it('ignores the line order and the id case', () => {
+      expect(hash(body({ items: [voucher(), service, product()] }))).toBe(
+        hash(body({ items: [product(), voucher(), service] })),
+      );
+      expect(only(voucher({ voucherId: VOUCHER.toUpperCase() }))).toBe(only(voucher()));
+    });
+
+    it('differs from a service line carrying the same id and price', () => {
+      expect(only(voucher({ voucherId: SERVICE, unitPriceVnd: 300_000 }))).not.toBe(only(service));
+    });
   });
 });

@@ -136,6 +136,7 @@ describe('revenue report contracts', () => {
         { kind: 'service', netVnd: 0 },
         { kind: 'package', netVnd: 0 },
         { kind: 'product', netVnd: 0 },
+        { kind: 'voucher', netVnd: 0 },
       ],
       unallocatedVnd: 0,
       bestSellers: [],
@@ -216,12 +217,13 @@ describe('revenueReportSchema by kind', () => {
     { kind: 'service', netVnd: 7_000 },
     { kind: 'package', netVnd: 3_000 },
     { kind: 'product', netVnd: 2_000 },
+    { kind: 'voucher', netVnd: 4_000 },
   ];
   const base = {
     from: '2026-12-01',
     to: '2026-12-07',
     timeZone: 'Asia/Ho_Chi_Minh',
-    totalVnd: 12_000,
+    totalVnd: 16_000,
     byBranch: [],
     byStaff: [],
     byKind: kinds,
@@ -258,7 +260,9 @@ describe('revenueReportSchema by kind', () => {
   it.each([
     ['missing byKind', { byKind: undefined }],
     ['two rows', { byKind: kinds.slice(0, 2) }],
-    ['wrong order', { byKind: [kinds[1], kinds[0], kinds[2]] }],
+    ['three rows', { byKind: kinds.slice(0, 3) }],
+    ['wrong order', { byKind: [kinds[0], kinds[1], kinds[3], kinds[2]] }],
+    ['extra kind row', { byKind: [...kinds, { kind: 'voucher', netVnd: 0 }] }],
     ['extra key in a kind', { byKind: kinds.map((k) => ({ ...k, extra: 1 })) }],
     ['11 best sellers', { bestSellers: Array.from({ length: 11 }, (_, n) => seller(n)) }],
     ['null profit', { productProfit: null }],
@@ -278,10 +282,30 @@ describe('revenueReportSchema by kind', () => {
           { kind: 'service', netVnd: 100 },
           { kind: 'package', netVnd: 0 },
           { kind: 'product', netVnd: 0 },
+          { kind: 'voucher', netVnd: 0 },
         ],
         unallocatedVnd: -40,
         totalVnd: 60,
       }),
     ).toBe(true);
+  });
+
+  it.each([
+    [1_050, true],
+    [1_049, false],
+    [650, false], // the total without the voucher cell
+  ])('counts the voucher cell: total %i balances = %s', (totalVnd, expected) => {
+    const report = revenueReportSchema.parse({
+      ...base,
+      totalVnd,
+      byKind: [
+        { kind: 'service', netVnd: 100 },
+        { kind: 'package', netVnd: 200 },
+        { kind: 'product', netVnd: 300 },
+        { kind: 'voucher', netVnd: 400 },
+      ],
+      unallocatedVnd: 50,
+    });
+    expect(revenueKindsBalanced(report)).toBe(expected);
   });
 });

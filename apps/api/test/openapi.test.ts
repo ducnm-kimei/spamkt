@@ -550,6 +550,8 @@ describe('OpenAPI generation', () => {
       '/users/{id}/sessions', // S1-09f
       '/users/{id}/sessions/{sessionId}',
       '/users/{id}/unlock',
+      '/vouchers', // S32-04
+      '/vouchers/{id}',
     ]);
     expect(calls()).toBe(0);
     // The database pool attaches its 'error' listener when created: none was created.

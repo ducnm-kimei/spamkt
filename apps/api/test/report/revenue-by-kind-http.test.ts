@@ -32,6 +32,7 @@ const NOON = '2026-12-11T05:00:00.000000Z';
 type ItemInput =
   | { kind: 'service'; price: number }
   | { kind: 'package'; price: number }
+  | { kind: 'voucher'; price: number }
   | {
       kind: 'product';
       price: number;
@@ -129,6 +130,17 @@ async function fixture() {
           await tx.execute(sql`INSERT INTO customer_order_items
             (id, tenant_id, order_id, kind, customer_package_id, unit_price_vnd)
             VALUES (${id}, ${tenantId}, ${orderId}, 'package', ${packageId}, ${item.price})`);
+        } else if (item.kind === 'voucher') {
+          const voucherId = uuidv7();
+          await tx.execute(sql`INSERT INTO vouchers
+            (id, tenant_id, name, face_value_vnd, sale_price_vnd, created_by, updated_by)
+            VALUES (${voucherId}, ${tenantId}, ${`Voucher ${voucherId}`}, ${item.price},
+              ${item.price}, ${owner!.userId}, ${owner!.userId})`);
+          await tx.execute(sql`INSERT INTO customer_order_items
+            (id, tenant_id, order_id, kind, voucher_id, voucher_name, face_value_vnd,
+             unit_price_vnd)
+            VALUES (${id}, ${tenantId}, ${orderId}, 'voucher', ${voucherId}, 'Voucher line',
+              ${item.price}, ${item.price})`);
         } else {
           await tx.execute(sql`INSERT INTO customer_order_items
             (id, tenant_id, order_id, kind, product_id, quantity, unit_price_vnd, cost_total_vnd)
@@ -172,6 +184,18 @@ async function fixture() {
     );
     return id;
   };
+  /** A balance grant row (S32-01): money given to the customer, not money collected. */
+  const grant = (branchId: string, amountVnd: number) =>
+    asOwnerTenant(tenantId, (client) =>
+      client.query(
+        `INSERT INTO customer_payments
+          (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, reason, grant_source,
+           actor_user_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, 'grant', 'grant', 'Synthetic grant', 'adjustment', $6,
+           $7::timestamptz)`,
+        [uuidv7(), tenantId, customerId, branchId, amountVnd, owner!.userId, NOON],
+      ),
+    );
   const get = (token: string, query = DAY) =>
     call(server, 'GET', host, `/reports/revenue?${query}`, token);
   const parsed = async (token: string, query = DAY): Promise<RevenueReport> => {
@@ -191,6 +215,7 @@ async function fixture() {
     product,
     order,
     payment,
+    grant,
     get,
     parsed,
   };
@@ -216,7 +241,7 @@ describe('revenue report by line kind', () => {
     expect(report.unallocatedVnd).toBe(0);
     expect(kindsOf(report).reduce((x, y) => x + y, 0)).toBe(333_333);
     expect(revenueKindsBalanced(report)).toBe(true);
-    expect(report.byKind.map((k) => k.kind)).toEqual(['service', 'package', 'product']);
+    expect(report.byKind.map((k) => k.kind)).toEqual(['service', 'package', 'product', 'voucher']);
   });
 
   it('keeps kinds balanced with two payments, a partial reversal and a full reversal of the second payment', async () => {
@@ -274,7 +299,7 @@ describe('revenue report by line kind', () => {
       reversesPaymentId: original,
     });
     const report = await f.parsed(f.owner.token);
-    expect(kindsOf(report)).toEqual([0, 0, 0]);
+    expect(kindsOf(report)).toEqual([0, 0, 0, 0]);
     expect(report.unallocatedVnd).toBe(0);
     expect(report.totalVnd).toBe(0);
   });
@@ -288,7 +313,7 @@ describe('revenue report by line kind', () => {
     });
     await f.payment({ branchId: f.a, amountVnd: 200_000, orderId });
     const report = await f.parsed(f.owner.token);
-    expect(kindsOf(report)).toEqual([200_000, 0, 0]);
+    expect(kindsOf(report)).toEqual([200_000, 0, 0, 0]);
     expect(report.totalVnd).toBe(200_000);
   });
 
@@ -298,7 +323,7 @@ describe('revenue report by line kind', () => {
     await f.payment({ branchId: f.a, amountVnd: 40_000 });
     await f.payment({ branchId: f.a, amountVnd: 10_000, orderId: free.orderId });
     const report = await f.parsed(f.owner.token);
-    expect(kindsOf(report)).toEqual([0, 0, 0]);
+    expect(kindsOf(report)).toEqual([0, 0, 0, 0]);
     expect(report.unallocatedVnd).toBe(50_000);
     expect(report.totalVnd).toBe(50_000);
     expect(revenueKindsBalanced(report)).toBe(true);
@@ -324,10 +349,98 @@ describe('revenue report by line kind', () => {
     });
     const day = await f.parsed(f.owner.token);
     expect(day.totalVnd).toBe(1_000);
-    expect(kindsOf(day)).toEqual([1_000, 0, 0]);
+    expect(kindsOf(day)).toEqual([1_000, 0, 0, 0]);
     const next = await f.parsed(f.owner.token, 'from=2026-12-12&to=2026-12-12');
     expect(next.totalVnd).toBe(2_000);
-    expect(kindsOf(next)).toEqual([2_000, 0, 0]);
+    expect(kindsOf(next)).toEqual([2_000, 0, 0, 0]);
+  });
+});
+
+describe('voucher order lines', () => {
+  it('counts the cash of a voucher order in the voucher cell, part paid then paid in full', async () => {
+    const f = await fixture();
+    const { orderId } = await f.order({
+      branchId: f.a,
+      items: [{ kind: 'voucher', price: 7_000_000 }],
+    });
+    await f.payment({ branchId: f.a, amountVnd: 3_000_000, orderId });
+    const part = await f.parsed(f.owner.token);
+    expect(kindsOf(part)).toEqual([0, 0, 0, 3_000_000]);
+    expect(part.totalVnd).toBe(3_000_000);
+    expect(revenueKindsBalanced(part)).toBe(true);
+    await f.payment({ branchId: f.a, amountVnd: 4_000_000, orderId });
+    const full = await f.parsed(f.owner.token);
+    expect(kindsOf(full)).toEqual([0, 0, 0, 7_000_000]);
+    expect(full.totalVnd).toBe(7_000_000);
+    expect(full.unallocatedVnd).toBe(0);
+    expect(revenueKindsBalanced(full)).toBe(true);
+  });
+
+  it('a reversal brings the voucher cell back to 0', async () => {
+    const f = await fixture();
+    const { orderId } = await f.order({
+      branchId: f.a,
+      items: [{ kind: 'voucher', price: 7_000_000 }],
+    });
+    const original = await f.payment({ branchId: f.a, amountVnd: 7_000_000, orderId });
+    await f.payment({
+      branchId: f.a,
+      amountVnd: 7_000_000,
+      orderId,
+      kind: 'reversal',
+      reversesPaymentId: original,
+    });
+    const report = await f.parsed(f.owner.token);
+    expect(kindsOf(report)).toEqual([0, 0, 0, 0]);
+    expect(report.totalVnd).toBe(0);
+    expect(revenueKindsBalanced(report)).toBe(true);
+  });
+
+  it('splits a mixed service and voucher order by weight with no rounding drift', async () => {
+    const f = await fixture();
+    const { orderId } = await f.order({
+      branchId: f.a,
+      items: [
+        { kind: 'service', price: 1_000_000 },
+        { kind: 'voucher', price: 7_000_000 },
+      ],
+    });
+    await f.payment({ branchId: f.a, amountVnd: 8_000_000, orderId });
+    const report = await f.parsed(f.owner.token);
+    expect(kindsOf(report)).toEqual([1_000_000, 0, 0, 7_000_000]);
+    expect(report.totalVnd).toBe(8_000_000);
+    expect(revenueKindsBalanced(report)).toBe(true);
+  });
+
+  it('a balance grant changes neither the total nor any cell', async () => {
+    const f = await fixture();
+    const { orderId } = await f.order({
+      branchId: f.a,
+      items: [{ kind: 'voucher', price: 7_000_000 }],
+    });
+    await f.payment({ branchId: f.a, amountVnd: 7_000_000, orderId });
+    await f.grant(f.a, 9_000_000);
+    const report = await f.parsed(f.owner.token);
+    expect(report.totalVnd).toBe(7_000_000);
+    expect(kindsOf(report)).toEqual([0, 0, 0, 7_000_000]);
+    expect(report.unallocatedVnd).toBe(0);
+  });
+
+  it('keeps voucher cash inside its tenant and its report scope', async () => {
+    const f = await fixture();
+    const g = await fixture();
+    const { orderId } = await g.order({
+      branchId: g.a,
+      items: [{ kind: 'voucher', price: 7_000_000 }],
+    });
+    await g.payment({ branchId: g.a, amountVnd: 7_000_000, orderId });
+    const mine = await f.parsed(f.owner.token);
+    expect(mine.totalVnd).toBe(0);
+    expect(kindsOf(mine)).toEqual([0, 0, 0, 0]);
+    const other = await g.order({ branchId: g.b, items: [{ kind: 'voucher', price: 5_000 }] });
+    await g.payment({ branchId: g.b, amountVnd: 5_000, orderId: other.orderId });
+    expect(kindsOf(await g.parsed(g.manager.token))).toEqual([0, 0, 0, 7_000_000]);
+    expect(codeOf(await g.get(g.denied.token))).toBe('403 PERMISSION_DENIED');
   });
 });
 
@@ -455,7 +568,7 @@ describe('access and tenant isolation', () => {
     for (const token of [f.manager.token, f.sale.token]) {
       const report = await f.parsed(token);
       expect(report.totalVnd).toBe(0);
-      expect(kindsOf(report)).toEqual([0, 0, 0]);
+      expect(kindsOf(report)).toEqual([0, 0, 0, 0]);
       expect(report.bestSellers).toEqual([]);
     }
     const foreign = await f.parsed(f.owner.token, `${DAY}&branchIds=${uuidv7()}`);
@@ -479,13 +592,14 @@ describe('access and tenant isolation', () => {
     expect(report.bestSellers).toEqual([]);
   });
 
-  it('an empty tenant gives three zero kinds, no sellers and a zero profit for the owner', async () => {
+  it('an empty tenant gives four zero kinds, no sellers and a zero profit for the owner', async () => {
     const f = await fixture();
     const report = await f.parsed(f.owner.token);
     expect(report.byKind).toEqual([
       { kind: 'service', netVnd: 0 },
       { kind: 'package', netVnd: 0 },
       { kind: 'product', netVnd: 0 },
+      { kind: 'voucher', netVnd: 0 },
     ]);
     expect(report.bestSellers).toEqual([]);
     expect(report.productProfit).toEqual({

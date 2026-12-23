@@ -25,7 +25,7 @@ const isoMicros = (column: SQL) =>
 type OrderLineRow = {
   orderId: string;
   id: string;
-  kind: 'service' | 'package' | 'product';
+  kind: 'service' | 'package' | 'product' | 'voucher';
   name: string | null;
   unitPriceVnd: string;
   quantity: number;
@@ -40,7 +40,7 @@ async function orderLinesByOrder(
   if (orderIds.length === 0) return linesByOrder;
   const { rows } = await tx.execute<OrderLineRow>(sql`
     SELECT i.order_id::text AS "orderId", i.id::text AS "id", i.kind AS "kind",
-           coalesce(s.name, pr.name, cp.title) AS "name",
+           coalesce(s.name, pr.name, cp.title, i.voucher_name) AS "name",
            i.unit_price_vnd::text AS "unitPriceVnd", i.quantity AS "quantity"
       FROM customer_order_items i
       LEFT JOIN services s

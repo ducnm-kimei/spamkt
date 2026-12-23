@@ -14,6 +14,10 @@ const line = (over: Partial<BranchOrder['items'][number]>): BranchOrder['items']
   serviceName: null,
   customerPackageId: null,
   packageTitle: null,
+  voucherId: null,
+  voucherName: null,
+  faceValueVnd: null,
+  validDays: null,
   ...over,
 });
 

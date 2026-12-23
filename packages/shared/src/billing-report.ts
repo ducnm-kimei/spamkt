@@ -8,7 +8,7 @@ export const REVENUE_REPORT_MAX_DAYS = 92;
 export const REVENUE_REPORT_MAX_ROWS = 200; // rows of byBranch, of byStaff
 export const REVENUE_REPORT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
-export const REVENUE_LINE_KINDS = ['service', 'package', 'product'] as const;
+export const REVENUE_LINE_KINDS = ['service', 'package', 'product', 'voucher'] as const;
 export const REVENUE_BEST_SELLERS_MAX = 10;
 
 const isoDate = z.iso.date();
@@ -49,8 +49,8 @@ export const revenueReportSchema = z.strictObject({
       }),
     )
     .max(REVENUE_REPORT_MAX_ROWS),
-  /** Net cash by order line kind (always the three kinds, in this order; zeros allowed). */
-  byKind: z.tuple([kindRow('service'), kindRow('package'), kindRow('product')]),
+  /** Net cash by order line kind (always the four kinds, in this order; zeros allowed). */
+  byKind: z.tuple([kindRow('service'), kindRow('package'), kindRow('product'), kindRow('voucher')]),
   /** Net cash of payments without an order (or whose order has no priced line). */
   unallocatedVnd: z.int(),
   bestSellers: z
