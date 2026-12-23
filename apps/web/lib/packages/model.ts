@@ -66,6 +66,8 @@ export interface PackageForm {
   catalogPackageId?: string | null;
   /** A time package (S31-03): its lines have no session count. */
   unlimited?: boolean;
+  /** Days as typed; set only for a new custom time package (S31-05b). */
+  validDays?: string;
 }
 
 /** The typed fields as a body, not yet validated; null when a number is not one. */
@@ -73,6 +75,8 @@ function rawBody(form: PackageForm, priced: boolean) {
   const typed = priced ? '' : form.price.trim();
   const referencePriceVnd = typed === '' ? null : parseVnd(typed);
   if (typed !== '' && referencePriceVnd === null) return null;
+  const validDays = form.validDays?.trim();
+  if (validDays !== undefined && !/^\d+$/.test(validDays)) return null;
   const items: { serviceId: string; sessionsIncluded: number | null; priceVnd?: number }[] = [];
   for (const line of form.items) {
     if (!form.unlimited && !/^\d+$/.test(line.sessions.trim())) return null;
@@ -92,6 +96,9 @@ function rawBody(form: PackageForm, priced: boolean) {
     title: form.title,
     branchId: form.branchId || null,
     expiresOn: form.expiresOn || null,
+    ...(validDays === undefined
+      ? {}
+      : { kind: 'time' as const, validDays: Number(validDays), expiresOn: null }),
     ...(priced ? {} : { referencePriceVnd }),
     internalNote: form.note || null,
     items,

@@ -24,6 +24,8 @@ export type CustomDraft = {
   lines: DraftLine[];
   discount: string;
   expiresOn: string;
+  kind: 'sessions' | 'time';
+  validDays: string;
 };
 
 export const EMPTY_CUSTOM_DRAFT: CustomDraft = {
@@ -32,6 +34,8 @@ export const EMPTY_CUSTOM_DRAFT: CustomDraft = {
   lines: [{ key: 0, serviceId: '', sessions: '', price: '' }],
   discount: '',
   expiresOn: '',
+  kind: 'sessions',
+  validDays: '',
 };
 
 export type CustomPackagePayload = Pick<CustomPackageLine, 'name' | 'itemsSummary'> &
@@ -45,11 +49,14 @@ function evaluate(draft: CustomDraft) {
     discountVnd !== null && prices.every((value): value is number => value !== null)
       ? (priceCustomPackage(prices, discountVnd)?.totalVnd ?? null)
       : null;
+  const time = draft.kind === 'time';
   const body = createBody(
     {
       title: draft.title,
       branchId: '',
-      expiresOn: draft.expiresOn,
+      expiresOn: time ? '' : draft.expiresOn,
+      unlimited: time,
+      validDays: time ? draft.validDays : undefined,
       price: '',
       note: '',
       items: draft.lines.map(({ serviceId, sessions, price }) => ({ serviceId, sessions, price })),
@@ -143,7 +150,10 @@ function Fields({ draft, onDraft, inCart, onSubmit }: Readonly<Props>) {
   const submit = () => {
     const names = body?.items?.map((item) => {
       const service = options.find((option) => option.id.toLowerCase() === item.serviceId);
-      return service ? `${service.name} × ${item.sessionsIncluded}` : null;
+      if (!service) return null;
+      return item.sessionsIncluded === null
+        ? t('unlimited', { service: service.name })
+        : `${service.name} × ${item.sessionsIncluded}`;
     });
     if (
       !body?.title ||
@@ -175,6 +185,16 @@ function Fields({ draft, onDraft, inCart, onSubmit }: Readonly<Props>) {
         maxLength: 120,
         onChange: (e) => onDraft({ ...draft, title: e.target.value }),
       })}
+      <SelectField
+        label={t('kind')}
+        value={draft.kind}
+        onChange={(e) =>
+          onDraft({ ...draft, kind: e.target.value === 'time' ? 'time' : 'sessions' })
+        }
+      >
+        <option value="sessions">{t('kindSessions')}</option>
+        <option value="time">{t('kindTime')}</option>
+      </SelectField>
       <ul className="flex flex-col gap-3">
         {draft.lines.map((line, index) => (
           <li key={line.key} className="flex flex-col gap-2 border-b border-line pb-3">
@@ -193,7 +213,8 @@ function Fields({ draft, onDraft, inCart, onSubmit }: Readonly<Props>) {
             <div className="grid gap-2 sm:grid-cols-2">
               {field(`n-${line.key}`, t('sessions', { no: index + 1 }), {
                 inputMode: 'numeric',
-                value: line.sessions,
+                value: draft.kind === 'time' ? '' : line.sessions,
+                disabled: draft.kind === 'time',
                 onChange: (e) => patch(line.key, { sessions: e.target.value }),
               })}
               {field(`p-${line.key}`, t('linePrice', { no: index + 1 }), {
@@ -227,11 +248,17 @@ function Fields({ draft, onDraft, inCart, onSubmit }: Readonly<Props>) {
         value: draft.discount,
         onChange: (e) => onDraft({ ...draft, discount: e.target.value }),
       })}
-      {field('expires', t('expires'), {
-        type: 'date',
-        value: draft.expiresOn,
-        onChange: (e) => onDraft({ ...draft, expiresOn: e.target.value }),
-      })}
+      {draft.kind === 'time'
+        ? field('days', t('validDays'), {
+            inputMode: 'numeric',
+            value: draft.validDays,
+            onChange: (e) => onDraft({ ...draft, validDays: e.target.value }),
+          })
+        : field('expires', t('expires'), {
+            type: 'date',
+            value: draft.expiresOn,
+            onChange: (e) => onDraft({ ...draft, expiresOn: e.target.value }),
+          })}
       <p aria-live="polite" className="text-sm font-medium">
         {t('total', { amount: totalVnd === null ? '—' : formatVnd(totalVnd) })}
       </p>

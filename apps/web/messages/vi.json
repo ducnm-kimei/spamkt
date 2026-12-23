@@ -2274,7 +2274,13 @@
           "addItem": "Thêm dòng dịch vụ",
           "count": "{count}/{max} dòng",
           "itemsInvalid": "Cần 1–5 dịch vụ khác nhau, mỗi dịch vụ 1–100 buổi.",
-          "submit": "Lưu"
+          "submit": "Lưu",
+          "kind": "Loại gói",
+          "kindSessions": "Theo số buổi",
+          "kindTime": "Theo thời gian",
+          "validDays": "Số ngày hiệu lực",
+          "validDaysOptional": "Số ngày hiệu lực (không bắt buộc)",
+          "validDaysInvalid": "Số ngày hiệu lực từ 1 đến 3650."
         },
         "errors": {
           "conflict": "Gói vừa được người khác sửa. Hãy tải lại.",
@@ -5236,7 +5242,11 @@
         "savedCreate": "Đã tạo gói",
         "savedEdit": "Đã lưu gói",
         "invalid": "Kiểm tra tiêu đề, dịch vụ (không trùng), số buổi 1–100 và có thay đổi.",
-        "catalogError": "Không tải được danh mục dịch vụ."
+        "catalogError": "Không tải được danh mục dịch vụ.",
+        "kind": "Loại gói",
+        "kindSessions": "Theo số buổi",
+        "kindTime": "Theo thời gian",
+        "validDays": "Số ngày hiệu lực"
       },
       "errors": {
         "forbidden": "Bạn không có quyền làm việc này.",
@@ -5980,7 +5990,12 @@
       "loading": "Đang tải danh sách dịch vụ…",
       "servicesForbidden": "Bạn chưa có quyền xem danh sách dịch vụ nên chưa soạn được gói tuỳ chọn. Hãy nhờ quản lý cấp quyền.",
       "servicesError": "Chưa tải được danh sách dịch vụ.",
-      "retry": "Thử lại"
+      "retry": "Thử lại",
+      "kind": "Loại gói",
+      "kindSessions": "Theo số buổi",
+      "kindTime": "Theo thời gian",
+      "validDays": "Số ngày hiệu lực",
+      "unlimited": "{service} (không giới hạn)"
     },
     "sale": {
       "noInventory": "Bạn chưa có quyền xem kho; chỉ bán được dịch vụ.",
