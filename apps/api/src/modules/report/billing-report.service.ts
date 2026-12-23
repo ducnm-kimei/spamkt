@@ -86,6 +86,7 @@ export class BillingReportService {
           { kind: 'service', netVnd: kinds.kinds.service },
           { kind: 'package', netVnd: kinds.kinds.package },
           { kind: 'product', netVnd: kinds.kinds.product },
+          { kind: 'voucher', netVnd: kinds.kinds.voucher },
         ],
         unallocatedVnd: kinds.unallocatedVnd,
         bestSellers,

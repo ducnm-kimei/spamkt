@@ -46,6 +46,7 @@ function fakeIo(override?: (host: string, method: string, path: string) => Reply
             { kind: 'service', netVnd: 0 },
             { kind: 'package', netVnd: 0 },
             { kind: 'product', netVnd: cash },
+            { kind: 'voucher', netVnd: 0 },
           ],
           bestSellers:
             mine && (phase === 'paid' || phase === 'cancelled')
@@ -114,6 +115,7 @@ describe('runS25Scenarios', () => {
               { kind: 'service', netVnd: 0 },
               { kind: 'package', netVnd: 0 },
               { kind: 'product', netVnd: 0 },
+              { kind: 'voucher', netVnd: 0 },
             ],
             bestSellers: [],
           })

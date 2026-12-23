@@ -9062,7 +9062,7 @@ export interface components {
     RevenueReportDto: {
       bestSellers: components['schemas']['RevenueReportBestSellerDto'][];
       byBranch: components['schemas']['RevenueReportBranchDto'][];
-      /** @description Always service, package, product in this order. */
+      /** @description Always service, package, product, voucher in this order. */
       byKind: components['schemas']['RevenueReportKindDto'][];
       byStaff: components['schemas']['RevenueReportStaffDto'][];
       /** Format: date */
@@ -9080,7 +9080,7 @@ export interface components {
     };
     RevenueReportKindDto: {
       /** @enum {string} */
-      kind: 'service' | 'package' | 'product';
+      kind: 'service' | 'package' | 'product' | 'voucher';
       /** @description VND; may be negative (reversals). */
       netVnd: number;
     };

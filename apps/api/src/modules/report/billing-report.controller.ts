@@ -72,9 +72,9 @@ export class RevenueReportDto implements RevenueReport {
   byStaff!: RevenueReportStaffDto[];
   @ApiProperty({
     type: [RevenueReportKindDto],
-    minItems: 3,
-    maxItems: 3,
-    description: 'Always service, package, product in this order.',
+    minItems: 4,
+    maxItems: 4,
+    description: 'Always service, package, product, voucher in this order.',
   })
   byKind!: RevenueReport['byKind'];
   @ApiProperty({ ...VND, description: 'Net cash of payments without an order or priced line.' })

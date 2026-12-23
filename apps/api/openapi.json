@@ -10512,12 +10512,12 @@
             "type": "array"
           },
           "byKind": {
-            "description": "Always service, package, product in this order.",
+            "description": "Always service, package, product, voucher in this order.",
             "items": {
               "$ref": "#/components/schemas/RevenueReportKindDto"
             },
-            "maxItems": 3,
-            "minItems": 3,
+            "maxItems": 4,
+            "minItems": 4,
             "type": "array"
           },
           "byStaff": {
@@ -10572,7 +10572,7 @@
       "RevenueReportKindDto": {
         "properties": {
           "kind": {
-            "enum": ["service", "package", "product"],
+            "enum": ["service", "package", "product", "voucher"],
             "type": "string"
           },
           "netVnd": {
