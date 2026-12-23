@@ -8,8 +8,11 @@
 #   scripts/workflow-stable/task-gate.sh <task>             # run the gate, e.g. S3-07
 #   scripts/workflow-stable/task-gate.sh --pre-merge <task> [branch]   # the same light CI on the task branch
 #     (default cook2/<task>, one PR per task) BEFORE its PR merges: red = one more commit on that branch, never a second PR.
-#     Files = the branch's diff against origin/$COOK2_BASE. Marks nothing (no red mark, no done): the gate after the merge
-#     still does that. Exit 0 green, 1 red, 2 did not run.
+#     Files = the branch's diff against origin/$COOK2_BASE. Marks nothing (no red mark, no done). A green run records the tested
+#     sha and its tree (<main>/.cook/premerge-green/<task>): the run after the merge then skips CI when origin/$COOK2_BASE
+#     has exactly that tree (nothing else landed in between), the task has no red mark and every file of the task's commits was in
+#     the pre-merge set: then it only marks the task done; anything else runs the CI again.
+#     Exit 0 green, 1 red, 2 did not run.
 #   scripts/workflow-stable/task-gate.sh --status [<task>…] # list red tasks (all, or only the given ones); exit 1 if any
 # Soft freeze: a red gate does NOT stop merges. It marks the task red (<main checkout>/.cook/ci-red/<task>, first line =
 # the failing sha), so the task cannot be marked done and no task depending on it may start. The agent opens a FIX PR
@@ -84,18 +87,38 @@ if [ -n "$FILES" ] && ! grep -qvE "$PROCESS_ONLY" <<< "$FILES" && [ ! -f "$RED/$
   echo "OK task gate $T ${sha:0:7} (the task changed docs/process only: no CI)"; exit 0
 fi
 last=$(cat "$main/.cook/task-gate-green" 2>/dev/null)
-echo "task gate $T: light local CI on $COOK2_BASE ${sha:0:7} ($(wc -l <<< "${FILES:-}" | tr -d ' ') files of the task's commits)…"
-COOK_HEAVY_LABEL="task-gate-$T" COOK_CI_LOGTAG="$T" COOK_CI_TIER=task COOK_CI_FILES="$FILES" COOK_CI_SINCE="$last" \
-  bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
+PREM="$main/.cook/premerge-green/$T"
+[ "$PRE" = 0 ] || rm -f "$PREM" "$PREM.files"   # a new pre-merge run invalidates an older green until it is green itself
+SKIP=0
+# Skip only when (1) the task has no red mark (a red task must see its failing tests run again), (2) the tree is exactly the tested
+# one, and (3) every file the post-merge run would test (all of the task's commits on the base) was already in the pre-merge set
+# (the pre-merge set is only the branch's diff, so an earlier PR of the same task can add test files it never ran).
+if [ "$PRE" = 0 ] && [ -s "$PREM" ] && [ -s "$PREM.files" ] && [ ! -f "$RED/$T" ] && [ -n "$FILES" ]; then
+  read -r psha ptree < "$PREM"
+  if [ -n "${ptree:-}" ] && [ "$ptree" = "$(git rev-parse "$sha^{tree}")" ] \
+     && [ -z "$(comm -13 <(sort -u "$PREM.files") <(sort -u <<< "$FILES"))" ]; then SKIP=1; fi
+fi
+if [ "$SKIP" = 1 ]; then
+  # origin/$COOK2_BASE has exactly the tree the pre-merge gate passed (${psha:0:7}): the same CI would test the same bytes
+  echo "task gate $T: pre-merge gate was green on ${psha:0:7} and $COOK2_BASE ${sha:0:7} has the same tree: CI skipped"
+  : > "$W/task-gate.log"; rc=0
+else
+  echo "task gate $T: light local CI on $COOK2_BASE ${sha:0:7} ($(wc -l <<< "${FILES:-}" | tr -d ' ') files of the task's commits)…"
+  COOK_HEAVY_LABEL="task-gate-$T" COOK_CI_LOGTAG="$T" COOK_CI_TIER=task COOK_CI_FILES="$FILES" COOK_CI_SINCE="$last" \
+    bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
+fi
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
 # to a verdict: treat as infrastructure.
 if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
   tail -15 "$W/task-gate.log"; echo "task gate $T did not run (infrastructure error, not marked): run it again"; exit 2
 fi
 if [ $rc -eq 0 ] && [ "$PRE" = 1 ]; then
+  mkdir -p "$main/.cook/premerge-green" && printf '%s %s\n' "$sha" "$(git rev-parse "$sha^{tree}")" > "$PREM" \
+    && printf '%s\n' "$FILES" > "$PREM.files"
   echo "OK pre-merge task gate $T ${sha:0:7}"; exit 0
 fi
 if [ $rc -eq 0 ]; then
+  rm -f "$PREM" "$PREM.files"
   # Only THIS task's red mark: the light gate tests only this task's files, so a green run says nothing about another task.
   # Cleared only when the green head contains the failing commit (the fix is in); an unknown sha stays red.
   if [ -f "$RED/$T" ] && git merge-base --is-ancestor "$(head -1 "$RED/$T")" "$sha" 2>/dev/null; then rm -f "$RED/$T"; fi
