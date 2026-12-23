@@ -15,7 +15,17 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
-const PATTERN = /CURRENT_DATE|now\(\)\s*::\s*date|toISOString\(\)\s*\.slice\(\s*0\s*,\s*10\s*\)/gi;
+const NOW = String.raw`(?:now\(\)|clock_timestamp\(\)|current_timestamp)`;
+const PATTERN = new RegExp(
+  [
+    'CURRENT_DATE',
+    String.raw`${NOW}\s*::\s*date`,
+    String.raw`CAST\(\s*${NOW}\s+AS\s+date\s*\)`,
+    String.raw`toISOString\(\)\s*\.slice\(\s*0\s*,\s*10\s*\)`,
+    String.raw`toISOString\(\)\s*\.split\(\s*['"]T['"]\s*\)\s*\[\s*0\s*\]`,
+  ].join('|'),
+  'gi',
+);
 const ROOTS = ['apps/api/src/modules/customer/packages', 'apps/api/src/modules/portal/packages'];
 
 /** Matches per repo-relative `.ts` file under `dir`; throws when the directory does not exist. */
@@ -55,7 +65,7 @@ describe('package code never takes the UTC date as today', () => {
     expect(Object.assign({}, ...ROOTS.map((root) => scanRoot(REPO, root)))).toEqual({});
   });
 
-  it('counts each of the three forbidden forms', () => {
+  it('counts each forbidden form and allows the Vietnam-day conversion', () => {
     withTempRepo((repo) => {
       mkdirSync(join(repo, 'src'));
       writeFileSync(
@@ -64,9 +74,16 @@ describe('package code never takes the UTC date as today', () => {
           'sql`SELECT CURRENT_DATE`;',
           'sql`SELECT now() :: date`;',
           'new Date().toISOString().slice(0, 10);',
+          'sql`SELECT clock_timestamp()::date`;',
+          'sql`SELECT current_timestamp::date`;',
+          'sql`SELECT CAST(now() AS date)`;',
+          'sql`SELECT CAST(clock_timestamp() AS date)`;',
+          'sql`SELECT CAST(current_timestamp AS date)`;',
+          "new Date().toISOString().split('T')[0];",
+          "sql`SELECT (clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`;",
         ].join('\n'),
       );
-      expect(scanRoot(repo, 'src')).toEqual({ 'src/fake.ts': 3 });
+      expect(scanRoot(repo, 'src')).toEqual({ 'src/fake.ts': 9 });
     });
   });
 

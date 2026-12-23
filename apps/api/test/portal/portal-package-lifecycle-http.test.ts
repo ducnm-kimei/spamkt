@@ -277,6 +277,13 @@ describe('package lifecycle: sale, use, last day, expiry', () => {
       await w.f.call('ownerB', 'GET', `${base}/packages/${s.id}`),
       await w.f.call('ownerB', 'GET', `${base}/packages/${s.id}/usages`),
       await use('ownerB', s.id, itemOf(s, w.f.svc)),
+      // B's own customer in the path, so the request reaches the package lookup
+      await w.f.call('ownerB', 'GET', `/customers/${ub.customerId}/packages/${s.id}`),
+      await w.f.call('ownerB', 'GET', `/customers/${ub.customerId}/packages/${s.id}/usages`),
+      await w.f.call('ownerB', 'POST', `/customers/${ub.customerId}/packages/${s.id}/usages`, {
+        itemId: itemOf(s, w.f.svc),
+        reason: 'test',
+      }),
     ]) {
       expect(reply.status, reply.text).toBe(404);
     }
