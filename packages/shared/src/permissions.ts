@@ -97,6 +97,8 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'customer.order': p('customer', ASSIGNED),
   /** Record or reverse customer payments at the counter (T5, permissions.md §7.14). */
   'customer.payment': p('customer', ASSIGNED),
+  /** Void a voucher or otherwise close granted balance (V12, S32-07); off for Sale/KTV. */
+  'customer.refund': p('customer', BRANCH, SENSITIVE),
   'conversation.delete': p('conversation', BRANCH, SENSITIVE),
   'appointment.approve': p('appointment', BRANCH),
   'appointment.create': p('appointment', ASSIGNED),

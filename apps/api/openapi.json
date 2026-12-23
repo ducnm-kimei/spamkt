@@ -8662,7 +8662,7 @@
             "items": {
               "$ref": "#/components/schemas/PermissionCatalogueEntryDto"
             },
-            "maxItems": 40,
+            "maxItems": 41,
             "type": "array"
           }
         },
@@ -8708,6 +8708,7 @@
               "customer.package",
               "customer.order",
               "customer.payment",
+              "customer.refund",
               "conversation.delete",
               "appointment.approve",
               "appointment.create",
@@ -10883,7 +10884,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 40,
+            "maxItems": 41,
             "type": "array"
           },
           "name": {
@@ -10911,7 +10912,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 40,
+            "maxItems": 41,
             "type": "array"
           },
           "id": {
@@ -10980,6 +10981,7 @@
               "customer.package",
               "customer.order",
               "customer.payment",
+              "customer.refund",
               "conversation.delete",
               "appointment.approve",
               "appointment.create",
@@ -11087,7 +11089,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 40,
+            "maxItems": 41,
             "type": "array"
           },
           "name": {
