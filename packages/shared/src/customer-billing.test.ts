@@ -594,6 +594,24 @@ describe('totals', () => {
       creditVnd: 200_000,
     });
   });
+
+  it('debtFromTotals subtracts grant-applied spend and keeps collected as net cash (S32-02a)', () => {
+    expect(debtFromTotals(10_000_000, 0, 10_000_000)).toEqual({
+      orderedVnd: 10_000_000,
+      collectedVnd: 0,
+      debtVnd: 0,
+      creditVnd: 0,
+    });
+    expect(debtFromTotals(10_000_000, 8_000_000, 4_000_000)).toEqual({
+      orderedVnd: 10_000_000,
+      collectedVnd: 8_000_000,
+      debtVnd: -2_000_000,
+      creditVnd: 2_000_000,
+    });
+    expect(debtFromTotals(300_000, 100_000, 0)).toEqual(debtFromTotals(300_000, 100_000));
+    expect(() => debtFromTotals(1, 0, 1.5)).toThrow(RangeError);
+    expect(() => debtFromTotals(1, 0, Number.MAX_SAFE_INTEGER + 2)).toThrow(RangeError);
+  });
 });
 
 describe('price times quantity totals (S25-02b)', () => {
