@@ -70,6 +70,7 @@ describe('audit action catalogue', () => {
       'auth.login_succeeded',
       'auth.logout',
       'auth.session_revoked',
+      'billing.voucher_catalog_changed', // S32-04
       'booking.package_catalog_changed', // S13-08a
       'booking.package_catalog_imported', // S13-08a
       'booking_link.created', // S4-09a
@@ -1718,6 +1719,46 @@ describe('service package catalogue audit actions (S13-08a)', () => {
       actor: user(),
       objectId: uuidv7(),
       after: { status: 'running', created: 0, updated: 0, invalid: 0 },
+    });
+  });
+});
+
+describe('voucher catalogue audit action (S32-04)', () => {
+  const changed = {
+    action: 'billing.voucher_catalog_changed' as const,
+    actor: user(),
+    objectId: uuidv7(),
+  };
+
+  it('records an action and column codes only', () => {
+    const after = { action: 'updated', fieldCodes: ['name', 'sale_price_vnd', 'valid_days'] };
+    expect(sanitizeAuditEntry({ ...changed, after })).toMatchObject({
+      objectType: 'voucher',
+      after,
+    });
+    for (const action of ['created', 'archived', 'restored']) {
+      expect(
+        sanitizeAuditEntry({ ...changed, after: { action, fieldCodes: ['status'] } }),
+      ).toMatchObject({ after: { action } });
+    }
+  });
+
+  it('rejects an unknown action or code, a duplicate, an empty list and a name or price key', () => {
+    for (const after of [
+      { action: 'deleted', fieldCodes: ['name'] },
+      { action: 'updated', fieldCodes: [] },
+      { action: 'updated', fieldCodes: ['name', 'name'] },
+      { action: 'updated', fieldCodes: ['price_vnd'] },
+      { action: 'updated', fieldCodes: ['name'], name: 'Voucher 1 trieu' },
+      { action: 'updated', fieldCodes: ['name'], faceValueVnd: 1_000_000 },
+      { action: 'updated', fieldCodes: ['name'], salePriceVnd: 900_000 },
+    ]) {
+      rejection({ ...changed, after });
+    }
+    rejection({
+      ...changed,
+      actor: { kind: 'system' },
+      after: { action: 'created', fieldCodes: ['name'] },
     });
   });
 });

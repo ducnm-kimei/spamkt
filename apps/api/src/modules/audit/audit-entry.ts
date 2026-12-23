@@ -161,6 +161,15 @@ export const SERVICE_PACKAGE_CHANGED_FIELDS = [
   'status',
   'items',
 ] as const;
+// S32-04: voucher catalogue columns (billing.voucher_catalog_changed); names only.
+export const VOUCHER_CHANGED_FIELDS = [
+  'name',
+  'face_value_vnd',
+  'sale_price_vnd',
+  'valid_days',
+  'sort_order',
+  'status',
+] as const;
 export const PRODUCT_CHANGED_FIELDS = [
   'code',
   'name',
@@ -538,6 +547,12 @@ export const AUDIT_ACTIONS = Object.freeze({
   'booking.package_catalog_changed': define('service_package', BY_USER, REQUIRED, {
     action: z.enum(['created', 'updated', 'archived', 'restored', 'image_changed']),
     fieldCodes: z.array(z.enum(SERVICE_PACKAGE_CHANGED_FIELDS)).min(1).max(7).refine(distinct),
+  }),
+  // S32-04: the voucher catalogue; objectId the voucher. Column codes only, never a name, face
+  // value or price.
+  'billing.voucher_catalog_changed': define('voucher', BY_USER, REQUIRED, {
+    action: z.enum(['created', 'updated', 'archived', 'restored']),
+    fieldCodes: z.array(z.enum(VOUCHER_CHANGED_FIELDS)).min(1).max(6).refine(distinct),
   }),
   // objectId the import; counts by outcome only, no row, name or file key.
   'booking.package_catalog_imported': define('service_package_import', BY_USER, REQUIRED, {

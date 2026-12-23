@@ -726,12 +726,14 @@ describe('route access metadata', () => {
           'GET /branches/:branchId/time-off': 'authenticated',
           'GET /branches/:branchId/time-off/:id': 'permission:shift.manage',
           'GET /service-packages': 'permission:booking.settings',
+          'GET /vouchers': 'permission:booking.settings', // S32-04
           'GET /service-packages/imports/template': 'permission:booking.settings', // S13-08c
           'GET /service-packages/imports/:id': 'permission:booking.settings',
           'GET /services': 'authenticated',
           'GET /tenant/booking': 'permission:booking.settings',
           'PATCH /branches/:branchId/resources/:resourceId': 'permission:booking.settings',
           'PATCH /service-packages/:id': 'permission:booking.settings',
+          'PATCH /vouchers/:id': 'permission:booking.settings',
           'PATCH /services/:id': 'permission:booking.settings',
           'PATCH /tenant/booking': 'permission:booking.settings',
           'POST /branches/:branchId/resources': 'permission:booking.settings',
@@ -748,6 +750,7 @@ describe('route access metadata', () => {
           'POST /branches/:branchId/time-off/:id/cancel': 'authenticated',
           'POST /branches/:branchId/time-off/:id/reject': 'permission:shift.manage',
           'POST /service-packages': 'permission:booking.settings',
+          'POST /vouchers': 'permission:booking.settings',
           'POST /service-packages/imports': 'permission:booking.settings', // S13-08c
           'POST /service-packages/imports/:id/confirm': 'permission:booking.settings',
           'POST /service-packages/:id/image': 'permission:booking.settings',
