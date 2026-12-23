@@ -247,6 +247,39 @@ export async function spendBalance(
   return { ok: true, rows };
 }
 
+/**
+ * S32-07: ids of the grants past their last day that are not closed and still have something left
+ * (spends on cancelled orders do not count), after `after` in id order. Read only, no lock:
+ * closeGrant decides again under the billing lock.
+ */
+export async function expiredOpenGrantIds(
+  tx: Tx,
+  today: string,
+  after: string | undefined,
+  limit: number,
+): Promise<string[]> {
+  const keyset = after === undefined ? sql`` : sql`AND g.id > ${after}::uuid`;
+  const found = await list<{ id: string }>(
+    tx,
+    sql`SELECT g.id::text AS "id"
+      FROM customer_payments g
+      WHERE g.tenant_id = ${TENANT}
+        AND g.kind = 'grant'
+        AND g.expires_on < ${today}::date
+        AND NOT EXISTS (SELECT 1 FROM customer_payments c
+          WHERE c.tenant_id = g.tenant_id AND c.kind = 'grant_close' AND c.grant_id = g.id)
+        AND g.amount_vnd > coalesce((SELECT sum(p.amount_vnd)
+          FROM customer_payments p
+          JOIN customer_orders o ON o.tenant_id = p.tenant_id AND o.id = p.order_id
+          WHERE p.tenant_id = g.tenant_id AND p.kind = 'credit' AND p.grant_id = g.id
+            AND o.status = 'active'), 0)
+        ${keyset}
+      ORDER BY g.id
+      LIMIT ${limit}`,
+  );
+  return found.map((row) => row.id);
+}
+
 export type PostGrantResult =
   | { ok: true; grantId: string; created: boolean }
   | { ok: false; code: 'GRANT_EXPIRY_IN_PAST' | 'GRANT_NOT_FOUND' | 'GRANT_ITEM_NOT_VOUCHER' };
