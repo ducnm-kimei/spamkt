@@ -21,6 +21,7 @@ export function triggerView(raw: unknown) {
         delayValue: saved.delayValue,
         delayUnit: saved.delayUnit,
         inactiveDays: Number(saved.inactiveDays),
+        ...(saved.daysBefore === undefined ? {} : { daysBefore: saved.daysBefore }),
       }
     : null;
 }

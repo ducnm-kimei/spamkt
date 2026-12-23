@@ -51,6 +51,7 @@ const TRIGGER_TYPES = [
   'new_customer',
   'segment_entry',
   'reactivation',
+  'package_expiring',
 ];
 /** S7-06c: one object per trigger type; each type accepts only its own parameters. */
 export class CampaignTriggerInputDto {
@@ -78,6 +79,8 @@ export class CampaignTriggerInputDto {
     description: 'reactivation only; 60 when omitted.',
   })
   inactiveDays?: number;
+  @ApiPropertyOptional({ type: 'integer', enum: [7, 1], description: 'package_expiring only.' })
+  daysBefore?: number;
 }
 export class CampaignStepInputDto {
   @ApiProperty({ type: 'integer', minimum: 0, maximum: 60 }) delayDays!: number;

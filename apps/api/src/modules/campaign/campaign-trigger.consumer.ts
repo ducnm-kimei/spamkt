@@ -10,7 +10,17 @@ import {
   CUSTOMER_EVENT_VERSION,
   customerCreatedEventSchema,
 } from '../customer/customer-events.js';
-import { enrollAppointment, enrollNewCustomer } from './campaign-enroll.repository.js';
+import {
+  PACKAGE_EXPIRING_EVENT,
+  PACKAGE_EXPIRING_VERSION,
+  packageExpiringEventSchema,
+  type PackageExpiringEvent,
+} from '../customer/packages/customer-package-events.js';
+import {
+  enrollAppointment,
+  enrollNewCustomer,
+  enrollPackageExpiring,
+} from './campaign-enroll.repository.js';
 
 const appointmentCompletedSchema = z.strictObject({
   appointmentId: z.uuid(),
@@ -82,3 +92,32 @@ export function createCustomerCreatedSubscription(
 }
 
 export const customerCreatedSubscription = createCustomerCreatedSubscription();
+
+export function createPackageExpiringSubscription(
+  now: () => number = Date.now,
+): EventSubscription<PackageExpiringEvent> {
+  return {
+    type: PACKAGE_EXPIRING_EVENT,
+    version: PACKAGE_EXPIRING_VERSION,
+    schema: packageExpiringEventSchema,
+    handle: async ({ tenantId, data }) => {
+      const campaigns = await withTenant(tenantId, async (tx) => {
+        const { rows } = await tx.execute<{ id: string }>(sql`SELECT id::text AS id FROM campaigns
+          WHERE status = 'running' AND kind = 'event'
+            AND trigger->>'type' = 'package_expiring'
+            AND trigger->>'daysBefore' = ${String(data.daysBefore)}`);
+        return rows.map(({ id }) => id);
+      });
+      const results = await Promise.allSettled(
+        campaigns.map((campaignId) =>
+          withTenant(tenantId, (tx) =>
+            enrollPackageExpiring(tx, campaignId, data.packageId, now()),
+          ),
+        ),
+      );
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    },
+  };
+}
+
+export const packageExpiringSubscription = createPackageExpiringSubscription();

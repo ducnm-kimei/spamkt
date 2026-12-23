@@ -43,6 +43,7 @@ const STOP_REASONS = [
   'campaign_ended',
   'campaign_cancelled',
   'steps_changed',
+  'package_changed',
 ];
 
 beforeAll(async () => {

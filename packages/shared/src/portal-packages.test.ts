@@ -14,6 +14,7 @@ const pack = {
   title: 'Liệu trình',
   displayStatus: 'active' as const,
   expiresOn: '2027-01-01',
+  daysLeft: null,
   branchName: null,
   totalSessions: 5,
   usedSessions: 2,
@@ -47,6 +48,14 @@ describe('portal package schemas', () => {
     const session = { id, at: '2026-12-01T00:00:00.000Z', serviceName: 'Facial', source: 'auto' };
     expect(portalPackageSessionSchema.safeParse(session).success).toBe(true);
     expect(portalPackageSessionSchema.safeParse({ ...session, [key]: 'x' }).success).toBe(false);
+  });
+
+  it.each([0, 7, null])('accepts daysLeft %s', (daysLeft) => {
+    expect(portalPackageSchema.safeParse({ ...pack, daysLeft }).success).toBe(true);
+  });
+
+  it.each([-1, 8, 1.5, undefined])('rejects daysLeft %s', (daysLeft) => {
+    expect(portalPackageSchema.safeParse({ ...pack, daysLeft }).success).toBe(false);
   });
 
   it('validates the list query', () => {

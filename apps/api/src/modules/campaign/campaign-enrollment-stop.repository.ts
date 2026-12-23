@@ -3,7 +3,10 @@
 import {
   buildSegmentWhere,
   decideEnrollmentStop,
+  packageStillDue,
+  parsePackageSourceKey,
   parseSegmentFilter,
+  utcMsToLocal,
   type EnrollmentStopReason,
   type EnrollmentTriggerType,
 } from '@spamkt/shared';
@@ -91,7 +94,8 @@ export async function evaluateEnrollmentStop(
     endsAt: number | null;
     filterSnapshot: unknown;
     filterVersion: number | null;
-  }>(sql`SELECT kind, ${milliseconds('ends_at')} AS "endsAt",
+    trigger: { type: string; daysBefore?: number } | null;
+  }>(sql`SELECT kind, trigger, ${milliseconds('ends_at')} AS "endsAt",
       filter_snapshot AS "filterSnapshot", filter_version AS "filterVersion"
     FROM campaigns WHERE id = ${input.campaignId}::uuid`);
   const campaign = campaignResult.rows[0];
@@ -167,6 +171,29 @@ export async function evaluateEnrollmentStop(
     sourceAppointmentStatus = result.rows[0]?.status ?? null;
   }
 
+  let packageDue: boolean | null = null;
+  if (enrollment.triggerType === 'package_expiring') {
+    const source = parsePackageSourceKey(enrollment.sourceKey);
+    if (source !== null) {
+      const result = await tx.execute<{ status: string; expiresOn: string | null }>(sql`
+        SELECT status, expires_on::text AS "expiresOn" FROM customer_packages
+        WHERE id = ${source.packageId}::uuid`);
+      const found = result.rows[0];
+      packageDue =
+        found !== undefined &&
+        packageStillDue({
+          ...found,
+          vnToday: utcMsToLocal(input.now).date,
+          daysBefore: source.daysBefore,
+          // An edited and re-approved campaign keeps its enrollments: the old mark's copy is stale.
+          currentMark:
+            campaign.trigger?.type === 'package_expiring'
+              ? (campaign.trigger.daysBefore ?? null)
+              : null,
+        });
+    }
+  }
+
   let newAppointmentAts: number[] = [];
   if (enrollment.triggerType === 'reactivation') {
     const result = await tx.execute<{ at: number }>(sql`
@@ -201,6 +228,7 @@ export async function evaluateEnrollmentStop(
     sourceAppointmentStatus,
     newAppointmentAts,
     matchesFilter,
+    packageDue,
   });
   if (reason !== null) await stopEnrollment(tx, input.enrollmentId, reason, input.campaignId);
   return reason;

@@ -27,12 +27,17 @@ const reactivationTrigger = z.strictObject({
   type: z.literal('reactivation'),
   inactiveDays: z.number().int().min(30).max(365).default(60),
 });
+const packageExpiringTrigger = z.strictObject({
+  type: z.literal('package_expiring'),
+  daysBefore: z.union([z.literal(7), z.literal(1)]),
+});
 export const campaignTriggerSchema = z.discriminatedUnion('type', [
   appointmentTrigger,
   birthdayTrigger,
   newCustomerTrigger,
   segmentEntryTrigger,
   reactivationTrigger,
+  packageExpiringTrigger,
 ]);
 export type CampaignTrigger = z.infer<typeof campaignTriggerSchema>;
 export type CampaignTriggerType = CampaignTrigger['type'];
@@ -40,7 +45,12 @@ export type CampaignContinuousKind = 'event' | 'drip' | 'reactivation';
 
 const triggersByKind: Readonly<Record<CampaignContinuousKind, readonly CampaignTriggerType[]>> =
   Object.freeze({
-    event: Object.freeze(['appointment_completed', 'birthday', 'new_customer'] as const),
+    event: Object.freeze([
+      'appointment_completed',
+      'birthday',
+      'new_customer',
+      'package_expiring',
+    ] as const),
     drip: Object.freeze([
       'appointment_completed',
       'birthday',
@@ -58,6 +68,7 @@ export const ENABLED_CONTINUOUS_TRIGGERS: readonly CampaignTriggerType[] = Objec
   'birthday',
   'segment_entry',
   'reactivation',
+  'package_expiring',
 ]);
 export function isCampaignTriggerAvailable(type: string): boolean {
   return ENABLED_CONTINUOUS_TRIGGERS.some((enabled) => enabled === type);
@@ -320,6 +331,7 @@ export const campaignEnrollmentDtoSchema = z
       'new_customer',
       'segment_entry',
       'reactivation',
+      'package_expiring',
     ]),
     currentStep: z.number().int().min(1).max(5),
     status: z.enum(CAMPAIGN_ENROLLMENT_STATUSES),

@@ -1,11 +1,20 @@
 // S31-04: once a Vietnam day, from 00:05, each tenant closes its overdue customer packages. A
 // session done in time is taken first (any age), then each package is closed in its own tenant
 // transaction: ledger rows, status, audit entry and `package.expired` commit together. Safe to
-// replay; a run that comes late closes everything overdue by then. No subscriber yet (S31-06).
-// Payloads and audit carry ids and counts only; logs carry no customer data.
+// replay; a run that comes late closes everything overdue by then. No subscriber for
+// `package.expired`.
+// S31-06: first, the same run marks each active package once 7 and once 1 days before its last day
+// and records `package.expiring` with the mark, in one transaction per package.
+// Payloads and audit carry ids, numbers and dates only; logs carry no customer data.
 import { createLogger, LOG, type AppLogger } from '@spamkt/logger';
-import { localDateTimeToUtcMs, utcMsToLocal } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import {
+  localDateTimeToUtcMs,
+  PACKAGE_EXPIRING_MARKS,
+  PACKAGE_EXPIRING_WINDOWS,
+  type PackageExpiringMark,
+  utcMsToLocal,
+} from '@spamkt/shared';
+import { sql, type SQL } from 'drizzle-orm';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
 import { type Tx, withTenant } from '../../../platform/db/index.js';
 import {
@@ -16,6 +25,11 @@ import {
 } from '../../../platform/queue/index.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
 import { autoUseAndAudit } from './customer-package-auto-use.js';
+import {
+  PACKAGE_EXPIRING_EVENT,
+  PACKAGE_EXPIRING_VERSION,
+  type PackageExpiringEvent,
+} from './customer-package-events.js';
 import {
   expirePackage,
   type ExpireResult,
@@ -89,6 +103,62 @@ async function pendingAppointmentIds(
   return rows.map((row) => row.appointmentId);
 }
 
+const MARK_COLUMNS: Record<PackageExpiringMark, SQL> = {
+  7: sql`expiring_7_at`,
+  1: sql`expiring_1_at`,
+};
+
+/** The package is in the window of `mark` on the Vietnam day `today` and not yet marked. */
+function owesMark(mark: PackageExpiringMark, today: string): SQL {
+  const { min, max } = PACKAGE_EXPIRING_WINDOWS[mark];
+  return sql`${MARK_COLUMNS[mark]} IS NULL
+    AND expires_on BETWEEN ${today}::date + ${min}::int AND ${today}::date + ${max}::int`;
+}
+
+/** Active packages owing a reminder mark on `today`, by id, after `after`. */
+async function expiringPackageIds(
+  tx: Tx,
+  today: string,
+  after: string | undefined,
+  limit: number,
+): Promise<string[]> {
+  const next = after === undefined ? sql`` : sql`AND id > ${after}::uuid`;
+  const owes = sql.join(
+    PACKAGE_EXPIRING_MARKS.map((mark) => sql`(${owesMark(mark, today)})`),
+    sql` OR `,
+  );
+  const { rows } = await tx.execute<{ id: string }>(sql`SELECT id::text AS id
+    FROM customer_packages WHERE status = 'active' AND (${owes}) ${next}
+    ORDER BY id LIMIT ${limit}`);
+  return rows.map((row) => row.id);
+}
+
+/** Sets each mark the package owes and records its event, all in the caller's transaction. The
+ * conditional UPDATE is what makes a replay or a concurrent run write nothing. `version` stays:
+ * a reminder mark is not an edit of the package. */
+async function markExpiring(tx: Tx, packageId: string, today: string): Promise<void> {
+  for (const mark of PACKAGE_EXPIRING_MARKS) {
+    const { rows } = await tx.execute<{ customerId: string; expiresOn: string }>(
+      sql`UPDATE customer_packages
+        SET ${MARK_COLUMNS[mark]} = clock_timestamp(), updated_at = now()
+        WHERE id = ${packageId} AND status = 'active' AND ${owesMark(mark, today)}
+        RETURNING customer_id::text AS "customerId", expires_on::text AS "expiresOn"`,
+    );
+    const row = rows[0];
+    if (!row) continue;
+    const payload: PackageExpiringEvent = {
+      packageId,
+      customerId: row.customerId,
+      daysBefore: mark,
+      expiresOn: row.expiresOn,
+    };
+    await tx.execute(sql`INSERT INTO outbox_events
+        (id, tenant_id, event_type, payload_version, payload)
+      VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${PACKAGE_EXPIRING_EVENT},
+        ${PACKAGE_EXPIRING_VERSION}, ${JSON.stringify(payload)}::jsonb)`);
+  }
+}
+
 /** Closes one package and records it, all in the caller's transaction. No automatic use here: it
  * locks packages in expiry order and would deadlock with the lock held on this one. */
 async function expireAndRecord(tx: Tx, packageId: string, today: string): Promise<ExpireResult> {
@@ -113,7 +183,7 @@ export function createPackageExpiryHandlers(
   const now = deps.now ?? Date.now;
   const logger = deps.logger ?? createLogger('warn');
 
-  /** A failing item never stops the rest; its package stays active for the next day's run. */
+  /** A failing item never stops the rest; the next day's run takes it up again. */
   const isolated = async (job: ExpiryJob, work: () => Promise<void>) => {
     try {
       await work();
@@ -139,6 +209,18 @@ export function createPackageExpiryHandlers(
     }
   };
 
+  const remind = async (job: ExpiryJob, today: string) => {
+    let after: string | undefined;
+    for (;;) {
+      const ids = await job.inTenant((tx) => expiringPackageIds(tx, today, after, BATCH));
+      for (const id of ids) {
+        await isolated(job, () => job.inTenant((tx) => markExpiring(tx, id, today)));
+      }
+      if (ids.length < BATCH) return;
+      after = ids.at(-1);
+    }
+  };
+
   const close = async (job: ExpiryJob, packageId: string, today: string) => {
     const expire = () => job.inTenant((tx) => expireAndRecord(tx, packageId, today));
     if ((await expire()).status !== 'pending') return;
@@ -154,6 +236,8 @@ export function createPackageExpiryHandlers(
       if (at < start) return job.delay(start - at);
       // The day of the run, not of the job: a late job closes what is overdue now.
       const today = utcMsToLocal(at).date;
+
+      await remind(job, today);
 
       const due = await job.inTenant((tx) => overduePackageIds(tx, today, undefined, 1));
       if (due.length === 0) return;

@@ -953,6 +953,20 @@
       "when": 1798272000000,
       "tag": "0135_s32_customer_refund_grant",
       "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1798358400000,
+      "tag": "0136_s31_package_expiring",
+      "breakpoints": true
+    },
+    {
+      "idx": 137,
+      "version": "7",
+      "when": 1798444800000,
+      "tag": "0137_s31_campaign_package_trigger",
+      "breakpoints": true
     }
   ]
 }

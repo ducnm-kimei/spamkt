@@ -34,6 +34,7 @@ const detail = (over: Record<string, unknown> = {}) => ({
   displayStatus: 'active',
   branchName: 'Cơ sở mẫu 1',
   expiresOn: '2027-03-31',
+  daysLeft: null,
   nextSessionAt: null,
   totalSessions: 10,
   usedSessions: 6,
@@ -125,6 +126,20 @@ it('shows the title, per-item progress, expiry and the back link', async () => {
   expect(
     screen.getByRole('link', { name: 'Quay lại danh sách liệu trình' }).getAttribute('href'),
   ).toBe('/lieu-trinh');
+});
+
+it('shows the days-left badge only when the package is about to expire (S31-06)', async () => {
+  world.detail = () => json(detail({ daysLeft: 3 }));
+  mount();
+  expect(await screen.findByText('Còn 3 ngày')).toBeTruthy();
+  expect(screen.getByText('Đang dùng')).toBeTruthy();
+  expect(screen.getByText('Hạn 31/03/2027')).toBeTruthy();
+});
+
+it('shows no days-left badge for a package that is not about to expire (S31-06)', async () => {
+  mount();
+  expect(await screen.findByText('Hạn 31/03/2027')).toBeTruthy();
+  expect(screen.queryByText(/Còn \d+ ngày|Hết hạn hôm nay/)).toBeNull();
 });
 
 it('lists the timeline in the returned order with the source and nothing internal', async () => {

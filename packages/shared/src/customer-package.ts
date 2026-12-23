@@ -293,6 +293,14 @@ export function summarizeCustomerPackage(input: {
 
 export const PACKAGE_EXPIRING_SOON_DAYS = 7;
 
+/** Days before the last usable day at which a package is marked for a reminder (S31-06). */
+export const PACKAGE_EXPIRING_MARKS = [7, 1] as const;
+export type PackageExpiringMark = (typeof PACKAGE_EXPIRING_MARKS)[number];
+/** Days before the last usable day in which each reminder may be recorded (one day of grace). */
+export const PACKAGE_EXPIRING_WINDOWS: Readonly<
+  Record<PackageExpiringMark, { min: number; max: number }>
+> = { 7: { min: 6, max: 7 }, 1: { min: 0, max: 1 } };
+
 /** Calendar days from `vnToday` to `expiresOn` (both YYYY-MM-DD); negative once past. */
 export function daysUntilExpiry(expiresOn: string, vnToday: string): number {
   const utc = (day: string) => {

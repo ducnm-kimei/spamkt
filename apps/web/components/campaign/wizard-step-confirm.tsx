@@ -63,6 +63,9 @@ export function WizardStepConfirm({
         c.triggerType === 'reactivation'
           ? t('wizard.summary.inactive', { days: c.inactiveDays })
           : null,
+        c.triggerType === 'package_expiring'
+          ? t('wizard.summary.beforeExpiry', { days: c.daysBefore ?? 7 })
+          : null,
       ]
         .filter((part) => part !== null)
         .join(' · ')
