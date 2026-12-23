@@ -31,5 +31,12 @@ t_green_tests_the_branch_head_and_marks_nothing() { [ "$(FAKE_RC=0 gate)" = 0 ] 
 t_red_exits_1_and_marks_nothing() { [ "$(FAKE_RC=1 gate)" = 1 ] && unmarked; }
 t_broken_ci_exits_2() { [ "$(FAKE_RC=2 gate)" = 2 ] && unmarked; }
 t_unpushed_branch_exits_2() { : > "$FAKE_LOG"; bash scripts/workflow-stable/task-gate.sh --pre-merge S9-02 > "$R/out.txt" 2>&1; [ $? = 2 ] && [ ! -s "$FAKE_LOG" ]; }
-for t in t_green_tests_the_branch_head_and_marks_nothing t_red_exits_1_and_marks_nothing t_broken_ci_exits_2 t_unpushed_branch_exits_2; do check "$t"; done
+post() { : > "$FAKE_LOG"; bash scripts/workflow-stable/task-gate.sh S9-01 > "$R/out.txt" 2>&1; echo $?; }
+# squash-merge the branch onto dev, as finish.sh does (task id in the title)
+merge_task() { git switch -q -c m dev 2>/dev/null || git switch -q m; git -C "$R/w" fetch -q origin; git merge -q --squash origin/cook2/S9-01 2>/dev/null; git commit -qm 'feat(S9-01): code (#1)'; push dev; git switch -q work; }
+t_post_merge_skips_when_pre_merge_green_on_same_files() {
+  FAKE_RC=0 gate >/dev/null; git switch -q -c other dev; echo x > other.ts; git add -A; git commit -qm 'feat(S10-01): other (#2)'; push dev; git switch -q work
+  merge_task; [ "$(FAKE_RC=1 post)" = 0 ] && [ ! -s "$FAKE_LOG" ] && grep -q "not rerun" "$R/out.txt"; }
+t_post_merge_runs_without_pre_merge_record() { rm -f .cook/task-gate-pre/S9-01; [ "$(FAKE_RC=0 post)" = 0 ] && grep -q "tier=task" "$FAKE_LOG"; }
+for t in t_green_tests_the_branch_head_and_marks_nothing t_red_exits_1_and_marks_nothing t_broken_ci_exits_2 t_unpushed_branch_exits_2 t_post_merge_skips_when_pre_merge_green_on_same_files t_post_merge_runs_without_pre_merge_record; do check "$t"; done
 exit $fail

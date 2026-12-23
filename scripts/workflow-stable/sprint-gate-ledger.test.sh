@@ -57,6 +57,9 @@ t_fresh_red_drops_old_ledger() { commit f8; export FAKE_RED="build-images"; gate
 t_copied_greens_are_consumed() { commit f9; export FAKE_RED="test-shard-2"; gate >/dev/null; [ ! -e .cook2/S9/sprint-gate-units.out ]; local rc=$?; export FAKE_RED=""; gate >/dev/null; return $rc; }
 t_new_sql_test_reruns_tail() { commit f10; export FAKE_RED="build-images"; gate >/dev/null; commit sql new.test.sql; export FAKE_RED=""
   [ "$(gate)" = 0 ] && [ "$(ran)" = "test-tail build-images " ]; }
-for f in t_fresh_red_drops_old_ledger t_copied_greens_are_consumed t_new_sql_test_reruns_tail t_new_test_file_reruns_shards t_nested_vitest_config_is_shared t_killed_gate_keeps_greens t_red_at_shard2 t_resume_from_shard2 t_red_then_other_red t_shared_change_reruns_all t_fresh_flag; do check $f; done
+t_red_of_another_sprint_does_not_block() { commit f11; export FAKE_RED="test-shard-2"; gate >/dev/null; export FAKE_RED=""
+  : > "$FAKE_LOG"; COOK2_SPRINT=S10 bash scripts/workflow-stable/sprint-gate.sh S10 > "$R/out.txt" 2>&1; local rc=$?
+  [ $rc = 0 ] && [ -f .cook/sprint-red-S9 ] && [ ! -e .cook/sprint-red-S10 ] && [ -f .cook/sprint-gate-green-S10 ]; }
+for f in t_red_of_another_sprint_does_not_block t_fresh_red_drops_old_ledger t_copied_greens_are_consumed t_new_sql_test_reruns_tail t_new_test_file_reruns_shards t_nested_vitest_config_is_shared t_killed_gate_keeps_greens t_red_at_shard2 t_resume_from_shard2 t_red_then_other_red t_shared_change_reruns_all t_fresh_flag; do check $f; done
 [ $fail = 0 ] || { echo "--- last gate output"; tail -15 "$R/out.txt"; }
 exit $fail

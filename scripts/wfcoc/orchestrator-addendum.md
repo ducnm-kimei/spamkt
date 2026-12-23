@@ -170,6 +170,6 @@ Helper duy nhất: `scripts/wfcoc/jev/task-pr.sh` (không sửa `phase.sh`, `fin
    `task-pr.sh commit <task> <code>f<n> "fix: ..."`), push bằng `task-pr.sh open` (dùng lại PR), review lại **chỉ**
    `task-pr.sh delta <reviewed_sha>`, chạy lại cổng ở mục 5 trên SHA mới. Không mở PR mới. Merge qua `finish.sh` như cũ với
    `COOK2_REVIEWED` = SHA đã review (squash: một commit trên `dev`).
-7. **Sau khi PR merge**, chạy `task-gate.sh <task>` như cũ để đánh dấu done; xanh mới mở task kế. Nó đỏ (tương tác với thay đổi
+7. **Sau khi PR merge**, chạy `task-gate.sh <task>` như cũ để đánh dấu done; xanh mới mở task kế. Nếu cổng `--pre-merge` đã xanh và các file merged đúng bằng các file đã kiểm, cổng này **không chạy lại CI** mà đánh dấu done ngay (PR khác vào `dev` trong lúc chờ không bị kiểm lại; tương tác giữa các sprint do cổng sprint bắt; `COOK2_TASK_GATE_FULL=1` ép chạy đủ). Nó đỏ (tương tác với thay đổi
    khác vừa vào `dev`) thì theo luật chung: PR sửa. Jev (nếu bật scope `phase`/`leader`) chọn hành động hợp lệ kế tiếp; không có thì làm theo luật.
 

@@ -83,6 +83,18 @@ if [ -n "$FILES" ] && ! grep -qvE "$PROCESS_ONLY" <<< "$FILES" && [ ! -f "$RED/$
   bash "$COOK2_HELPERS/mark-done.sh" "$T" "$sha" 2>&1 | tail -3 || echo "task-gate: mark-done failed (done mark kept); mark the row by hand"
   echo "OK task gate $T ${sha:0:7} (the task changed docs/process only: no CI)"; exit 0
 fi
+# Pre-merge verdict (owner decision 23/12/2026, parallel sprints): the --pre-merge gate recorded the branch files it tested green.
+# After the merge, when the merged files are EXACTLY those and the task has no red mark, the post-merge run is skipped: other
+# PRs that landed on the base meanwhile are NOT retested here (interactions are caught by the sprint gate). Changed file list
+# (a fix commit, a conflict resolution) or COOK2_TASK_GATE_FULL=1 runs the full light gate as before.
+PRE_REC="$main/.cook/task-gate-pre/$T"
+if [ "$PRE" = 0 ] && [ -z "${COOK2_TASK_GATE_FULL:-}" ] && [ -f "$PRE_REC" ] && [ ! -f "$RED/$T" ] \
+   && [ "$(sed 1d "$PRE_REC")" = "$FILES" ]; then
+  record "$T" true "pre-merge gate green on $(head -1 "$PRE_REC" | cut -c1-7); merged files identical" "$W/task-gate.json"
+  rm -f "$PRE_REC"
+  bash "$COOK2_HELPERS/mark-done.sh" "$T" "$sha" 2>&1 | tail -3 || echo "task-gate: mark-done failed (done mark kept); mark the row by hand"
+  echo "OK task gate $T ${sha:0:7} (pre-merge gate was green on the same files: not rerun; the sprint gate covers interactions)"; exit 0
+fi
 last=$(cat "$main/.cook/task-gate-green" 2>/dev/null)
 echo "task gate $T: light local CI on $COOK2_BASE ${sha:0:7} ($(wc -l <<< "${FILES:-}" | tr -d ' ') files of the task's commits)…"
 COOK_HEAVY_LABEL="task-gate-$T" COOK_CI_LOGTAG="$T" COOK_CI_TIER=task COOK_CI_FILES="$FILES" COOK_CI_SINCE="$last" \
@@ -93,6 +105,7 @@ if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
   tail -15 "$W/task-gate.log"; echo "task gate $T did not run (infrastructure error, not marked): run it again"; exit 2
 fi
 if [ $rc -eq 0 ] && [ "$PRE" = 1 ]; then
+  mkdir -p "$main/.cook/task-gate-pre"; { echo "$sha"; echo "$FILES"; } > "$main/.cook/task-gate-pre/$T"
   echo "OK pre-merge task gate $T ${sha:0:7}"; exit 0
 fi
 if [ $rc -eq 0 ]; then
