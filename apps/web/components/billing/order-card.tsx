@@ -91,11 +91,15 @@ export function OrderCard({
   onReverse?: (payment: CustomerPayment) => void;
 }>) {
   const t = useTranslations('customers.billing.order');
+  const terms = useTranslations('customers.billing.voucherTerms');
   const titleId = useId();
   const loadingId = useId();
   const active = order.status === 'active';
   const remaining = complete ? orderMoney(order, linked).remainingVnd : null;
   const payable = remaining === null || remaining > 0;
+  // Display only: the server grants the balance once a voucher order is paid in full.
+  const awaitingGrant =
+    active && remaining !== null && remaining > 0 && order.items.some((i) => i.kind === 'voucher');
   return (
     <Card role="group" aria-labelledby={titleId}>
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
@@ -112,19 +116,31 @@ export function OrderCard({
         <ul className="flex flex-col gap-1">
           {order.items.map((item) => (
             <li key={item.id} className="flex items-start justify-between gap-3">
-              <span className="flex min-w-0 flex-wrap items-center gap-2 break-words">
-                {item.kind === 'package'
-                  ? (item.packageTitle ?? t('package'))
-                  : item.kind === 'voucher'
-                    ? (item.voucherName ?? t('voucher'))
-                    : (item.serviceName ?? t('service'))}
-                {item.kind === 'package' ? <Badge tone="brand">{t('package')}</Badge> : null}
-                {item.kind === 'voucher' ? <Badge tone="brand">{t('voucher')}</Badge> : null}
-              </span>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="flex min-w-0 flex-wrap items-center gap-2 break-words">
+                  {item.kind === 'package'
+                    ? (item.packageTitle ?? t('package'))
+                    : item.kind === 'voucher'
+                      ? (item.voucherName ?? t('voucher'))
+                      : (item.serviceName ?? t('service'))}
+                  {item.kind === 'package' ? <Badge tone="brand">{t('package')}</Badge> : null}
+                  {item.kind === 'voucher' ? <Badge tone="brand">{t('voucher')}</Badge> : null}
+                </span>
+                {item.kind === 'voucher' && item.faceValueVnd !== null ? (
+                  <span className="text-xs text-ink-muted">
+                    {terms('faceValue', { amount: formatVnd(item.faceValueVnd) })}
+                    {' · '}
+                    {item.validDays === null
+                      ? terms('noExpiry')
+                      : terms('validDays', { days: item.validDays })}
+                  </span>
+                ) : null}
+              </div>
               <span className="shrink-0">{formatVnd(item.unitPriceVnd)}</span>
             </li>
           ))}
         </ul>
+        {awaitingGrant ? <p className="text-sm text-ink-muted">{t('awaitingGrant')}</p> : null}
         {!active && order.cancelReason ? (
           <p className="text-sm break-words text-ink-muted">
             {t('cancelReason', { reason: order.cancelReason })}

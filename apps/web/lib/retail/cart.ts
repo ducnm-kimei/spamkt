@@ -5,6 +5,7 @@ import {
   ORDER_ITEM_QUANTITY_MAX,
   type CustomerPaymentMethod,
   type OrderItemInput,
+  type VoucherOption,
 } from '@spamkt/shared';
 import { parseVnd } from '@/lib/billing/mutations';
 import type { CreateCustomerPackageBodyDto } from '@/lib/packages/model';
@@ -60,7 +61,21 @@ export type CustomPackageLine = {
 
 export type PackageLine = TemplatePackageLine | CustomPackageLine;
 
-export type CartLine = ProductLine | ServiceLine | PackageLine;
+// S32-06c: a prepaid voucher from the catalogue. Price and terms are the catalogue's (never typed)
+// and vouchers never share a cart with another line kind.
+export type VoucherLine = {
+  kind: 'voucher';
+  key: string;
+  voucherId: string;
+  name: string;
+  faceValueVnd: number;
+  validDays: number | null;
+  priceText: string;
+  priceDirty: false;
+  suggestedVnd: null;
+};
+
+export type CartLine = ProductLine | ServiceLine | PackageLine | VoucherLine;
 export type Cart = readonly CartLine[];
 export const EMPTY_CART: Cart = [];
 
@@ -83,11 +98,15 @@ export function hasPackage(cart: Cart): boolean {
   return cart.some((line) => line.kind === 'package');
 }
 
+export function hasVoucher(cart: Cart): boolean {
+  return cart.some((line) => line.kind === 'voucher');
+}
+
 export function addProduct(
   cart: Cart,
   p: { id: string; code: string; name: string; baseUnit: string; salePriceVnd?: number | null },
 ): Cart {
-  if (hasPackage(cart)) return cart;
+  if (hasPackage(cart) || hasVoucher(cart)) return cart;
   const key = lineKey('product', p.id);
   const existing = cart.find((line) => line.key === key);
   if (existing) {
@@ -120,7 +139,7 @@ export function addService(
   s: { id: string; name: string; priceVnd?: number | null },
 ): { cart: Cart; key: string; added: boolean } {
   const key = lineKey('service', s.id);
-  if (hasPackage(cart)) return { cart, key, added: false };
+  if (hasPackage(cart) || hasVoucher(cart)) return { cart, key, added: false };
   if (cart.some((line) => line.key === key) || cart.length >= ORDER_ITEMS_MAX) {
     return { cart, key, added: false };
   }
@@ -184,6 +203,50 @@ export function addCustomPackage(
   return { cart: [line], blocked: false };
 }
 
+/** Each sale of a voucher is its own line: the same voucher twice makes two lines. */
+export function addVoucher(
+  cart: Cart,
+  option: VoucherOption,
+): { cart: Cart; added: boolean; blocked: boolean } {
+  if (cart.some((line) => line.kind !== 'voucher')) return { cart, added: false, blocked: true };
+  if (cart.length >= ORDER_ITEMS_MAX) return { cart, added: false, blocked: false };
+  const base = lineKey('voucher', option.id);
+  let n = 1;
+  while (cart.some((line) => line.key === `${base}:${n}`)) n += 1;
+  const line: VoucherLine = {
+    kind: 'voucher',
+    key: `${base}:${n}`,
+    voucherId: option.id,
+    name: option.name,
+    faceValueVnd: option.faceValueVnd,
+    validDays: option.validDays,
+    priceText: String(option.salePriceVnd),
+    priceDirty: false,
+    suggestedVnd: null,
+  };
+  return { cart: [...cart, line], added: true, blocked: false };
+}
+
+/** Takes the catalogue's current values for voucher lines and drops the ones no longer on sale. */
+export function refreshVouchers(cart: Cart, options: readonly VoucherOption[]): Cart {
+  if (!hasVoucher(cart)) return cart;
+  const byId = new Map(options.map((option) => [option.id, option]));
+  return cart.flatMap((line): CartLine[] => {
+    if (line.kind !== 'voucher') return [line];
+    const option = byId.get(line.voucherId);
+    if (!option) return [];
+    return [
+      {
+        ...line,
+        name: option.name,
+        faceValueVnd: option.faceValueVnd,
+        validDays: option.validDays,
+        priceText: String(option.salePriceVnd),
+      },
+    ];
+  });
+}
+
 export function setQuantity(cart: Cart, key: string, n: number): Cart {
   if (!Number.isFinite(n)) return cart;
   const line = cart.find((item) => item.key === key);
@@ -196,7 +259,9 @@ export function setQuantity(cart: Cart, key: string, n: number): Cart {
 export function setPriceText(cart: Cart, key: string, text: string): Cart {
   if (!cart.some((line) => line.key === key)) return cart;
   return cart.map((line) => {
-    if (line.key !== key || (line.kind === 'package' && line.custom)) return line;
+    if (line.key !== key || line.kind === 'voucher' || (line.kind === 'package' && line.custom)) {
+      return line;
+    }
     return { ...line, priceText: text, priceDirty: true };
   });
 }
@@ -204,7 +269,7 @@ export function setPriceText(cart: Cart, key: string, text: string): Cart {
 export function applySuggested(cart: Cart, key: string, vnd: number | null): Cart {
   if (!cart.some((line) => line.key === key)) return cart;
   return cart.map((line) => {
-    if (line.key !== key || line.kind === 'package') return line;
+    if (line.key !== key || line.kind === 'package' || line.kind === 'voucher') return line;
     const priceText = line.priceDirty ? line.priceText : textOfSuggested(vnd);
     return { ...line, suggestedVnd: vnd, priceText };
   });
@@ -274,6 +339,9 @@ export function toOrderItems(cart: Cart): OrderItemInput[] | null {
         break;
       case 'package':
         return null;
+      case 'voucher':
+        items.push({ kind: 'voucher', voucherId: line.voucherId, unitPriceVnd });
+        break;
       default:
         throw new Error(`unreachable order line kind: ${String(line satisfies never)}`);
     }

@@ -290,13 +290,17 @@ export const debtSummarySchema = z.strictObject({
   debtVnd: z.int(),
   creditVnd: z.int().min(0),
 });
-/** S32-03: one grant of the balance. No reason, actor, order line or source label: clients use `open`. */
+/**
+ * S32-03: one grant of the balance. No reason, actor, order line or source label: clients use `open`.
+ * S32-06: `voucherName` is the voucher line's snapshot name; null for a grant from another source.
+ */
 export const billingGrantSchema = z.strictObject({
   id: z.uuid(),
   amountVnd: z.int().min(1),
   remainingVnd: z.int().min(0),
   expiresOn: localDateSchema.nullable(),
   open: z.boolean(),
+  voucherName: z.string().nullable(),
 });
 /**
  * Billing summary: `creditAvailableVnd` is the whole balance (cash credit + open grants). The split,

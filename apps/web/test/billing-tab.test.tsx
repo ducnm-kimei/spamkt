@@ -326,6 +326,7 @@ describe('billing tab', () => {
       remainingVnd: 7_000_000,
       expiresOn: '2026-12-31',
       open: true,
+      voucherName: null,
     };
     const CLOSED_GRANT = {
       id: uid(82),
@@ -333,6 +334,7 @@ describe('billing tab', () => {
       remainingVnd: 0,
       expiresOn: null,
       open: false,
+      voucherName: null,
     };
     const withGrants = {
       orderedVnd: 10_000_000,
@@ -364,6 +366,18 @@ describe('billing tab', () => {
       expect(region.getByText('Đã đóng hoặc hết hạn')).toBeTruthy();
       expect(region.queryByText('Đã dùng hết')).toBeNull();
       expect(text()).not.toMatch(/lý do|reason/i);
+    });
+
+    it('titles a voucher grant with the voucher name', async () => {
+      setup({
+        billing: {
+          ...withGrants,
+          grants: [{ ...OPEN_GRANT, voucherName: 'Voucher 7 triệu' }, CLOSED_GRANT],
+        },
+      });
+      await userEvent.click(await screen.findByRole('button', { name: 'Chi tiết số dư' }));
+      expect(screen.getByText('Voucher 7 triệu')).toBeTruthy();
+      expect(screen.getAllByText('Khoản cấp')).toHaveLength(1);
     });
 
     it('labels an open grant with nothing left as used up', async () => {

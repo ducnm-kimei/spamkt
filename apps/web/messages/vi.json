@@ -1540,12 +1540,59 @@
     }
   },
   "settings": {
+    "vouchers": {
+      "title": "Voucher ({active}/{max} đang bán)",
+      "description": "Khách trả giá bán và nhận số dư bằng mệnh giá khi đơn được trả đủ.",
+      "add": "Thêm voucher",
+      "edit": "Sửa",
+      "archive": "Lưu trữ",
+      "restore": "Khôi phục",
+      "limit": "Đã đủ {max} voucher đang bán.",
+      "status": "Trạng thái voucher",
+      "active": "Đang bán",
+      "archived": "Lưu trữ",
+      "empty": "Chưa có voucher nào.",
+      "emptyArchived": "Chưa có voucher nào được lưu trữ.",
+      "terms": "Mệnh giá {face} · Giá bán {sale}",
+      "validDays": "Hạn {days} ngày kể từ lúc mua",
+      "noExpiry": "Không hạn",
+      "priceWarning": "Giá bán cao hơn mệnh giá: khách trả nhiều hơn số dư nhận được.",
+      "archiveTitle": "Lưu trữ voucher?",
+      "archiveBody": "Voucher lưu trữ không còn bán; số dư khách đã mua không đổi.",
+      "loading": "Đang tải voucher",
+      "retry": "Thử lại",
+      "reload": "Tải lại",
+      "saved": "Đã lưu voucher",
+      "form": {
+        "addTitle": "Thêm voucher",
+        "editTitle": "Sửa voucher",
+        "name": "Tên voucher",
+        "nameInvalid": "Tên voucher từ 1 đến 120 ký tự.",
+        "faceValue": "Mệnh giá (đ)",
+        "salePrice": "Giá bán (đ)",
+        "amountInvalid": "Nhập số nguyên từ 1 đến 2.147.483.647.",
+        "validDays": "Số ngày dùng (để trống nếu không hạn)",
+        "validDaysInvalid": "Số ngày từ 1 đến 3650, hoặc để trống.",
+        "submit": "Lưu"
+      },
+      "errors": {
+        "conflict": "Voucher vừa được người khác sửa. Hãy tải lại.",
+        "nameTaken": "Tên voucher này đang được dùng.",
+        "limit": "Đã đạt tối đa 100 voucher đang bán.",
+        "archived": "Voucher đã lưu trữ, hãy khôi phục trước khi sửa.",
+        "forbidden": "Bạn không có quyền quản lý voucher.",
+        "gone": "Voucher không còn tồn tại.",
+        "invalid": "Thông tin voucher chưa hợp lệ.",
+        "generic": "Không xử lý được voucher. Thử lại sau."
+      }
+    },
     "frame": {
       "eyebrow": "Không gian của riêng {name}",
       "description": "Thiết lập trải nghiệm phù hợp với spa của bạn.",
       "tabs": "Mục cài đặt"
     },
     "tabs": {
+      "voucher": "Voucher",
       "info": "Thông tin spa",
       "branches": "Cơ sở",
       "channel": "Kết nối Zalo",
@@ -5269,6 +5316,12 @@
       }
     },
     "billing": {
+      "voucherTerms": {
+        "faceValue": "Mệnh giá {amount}",
+        "salePrice": "Giá bán {amount}",
+        "validDays": "Hạn {days} ngày kể từ lúc mua",
+        "noExpiry": "Không hạn"
+      },
       "loading": "Đang tải đơn và khoản thu",
       "loadError": "Không tải được đơn và khoản thu.",
       "retry": "Thử lại",
@@ -5300,6 +5353,7 @@
         "hint": "Đã thanh toán và còn nợ tính theo từng đơn hiệu lực; số dư khách có thể dùng là tiền đã thu chưa gắn đơn."
       },
       "order": {
+        "awaitingGrant": "Chờ thu đủ để cộng số dư",
         "title": "Đơn {no} · {date} · {branch}",
         "status": {
           "active": "Hiệu lực",
@@ -5338,6 +5392,17 @@
         }
       },
       "form": {
+        "voucher": {
+          "title": "Bán voucher",
+          "line": "Voucher dòng {no}",
+          "pick": "Chọn voucher",
+          "submit": "Tạo đơn voucher",
+          "invalid": "Mỗi dòng cần chọn một voucher.",
+          "loading": "Đang tải voucher đang bán…",
+          "loadError": "Không tải được danh sách voucher nên chưa bán được.",
+          "empty": "Chưa có voucher đang bán.",
+          "grantNotice": "Số dư chỉ cộng khi đơn được trả đủ."
+        },
         "branch": "Cơ sở",
         "noBranch": "Bạn chưa được gán cơ sở nào nên không ghi được.",
         "order": {
@@ -5397,6 +5462,8 @@
         "invalid": "Nhập lý do trước khi tiếp tục."
       },
       "errors": {
+        "ORDER_VOUCHER_UNAVAILABLE": "Có voucher không còn bán.",
+        "ORDER_VOUCHER_PRICE_CHANGED": "Giá voucher vừa thay đổi. Kiểm tra giá mới rồi gửi lại.",
         "forbidden": "Bạn không có quyền làm việc này.",
         "notFound": "Không tìm thấy dữ liệu. Tải lại trang rồi thử lại.",
         "invalid": "Dữ liệu chưa hợp lệ.",
@@ -5911,6 +5978,12 @@
       "emptyPackages": "Chưa có gói mẫu phù hợp.",
       "packageExclusive": "Gói liệu trình được bán thành một đơn riêng, không chung giỏ với sản phẩm hoặc dịch vụ lẻ.",
       "packagesUnavailable": "Gói cước hiện tại chưa dùng được gói liệu trình.",
+      "vouchers": "Voucher",
+      "searchVouchers": "Tìm voucher",
+      "emptyVouchers": "Chưa có voucher phù hợp.",
+      "faceValue": "Mệnh giá {amount}",
+      "validDays": "Hạn {days} ngày kể từ lúc mua",
+      "noExpiry": "Không hạn",
       "count": "{count} kết quả",
       "stock": "Còn {count}",
       "soldOut": "Hết hàng",
@@ -5970,7 +6043,9 @@
       "created": "Đã tạo đơn {no}",
       "packageOnly": "Giỏ đang có gói liệu trình. Hãy tạo đơn hoặc xóa gói trước khi thêm món khác.",
       "itemsBlockPackage": "Hãy xóa các món trong giỏ trước khi chọn gói liệu trình.",
-      "customReplaced": "Gói mẫu đã thay gói tuỳ chọn trong giỏ."
+      "customReplaced": "Gói mẫu đã thay gói tuỳ chọn trong giỏ.",
+      "voucherOnly": "Giỏ đang có voucher. Hãy tạo đơn hoặc xóa voucher trước khi thêm món khác.",
+      "itemsBlockVoucher": "Hãy xóa các món trong giỏ trước khi chọn voucher."
     },
     "custom": {
       "toggle": "Gói tuỳ chọn",
@@ -6014,9 +6089,13 @@
       "payConfirm": "Tôi đã kiểm tra và đơn chưa được thu",
       "retryPay": "Thu tiền",
       "openProfile": "Mở hồ sơ để thu tiền",
+      "voucherPending": "Số dư voucher chỉ được cộng khi đơn được trả đủ.",
       "again": "Bán tiếp"
     },
     "error": {
+      "voucherPriceChanged": "Giá voucher vừa thay đổi nên đơn chưa tạo. Hãy kiểm tra giá trong giỏ rồi tạo đơn lại.",
+      "voucherUnavailable": "Có voucher đã ngừng bán nên đơn chưa tạo. Hãy kiểm tra lại giỏ.",
+      "voucherMixed": "Voucher phải được bán thành đơn riêng. Đơn chưa tạo.",
       "forbidden": "Bạn không có quyền thao tác này.",
       "notFound": "Không tìm thấy khách hoặc dữ liệu.",
       "invalid": "Dữ liệu đơn chưa hợp lệ.",

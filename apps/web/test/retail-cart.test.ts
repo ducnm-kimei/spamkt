@@ -7,15 +7,18 @@ import {
   addPackage,
   addProduct,
   addService,
+  addVoucher,
   applySuggested,
   cartIssue,
   cartTotal,
   hasPackage,
+  hasVoucher,
   intentFingerprint,
   lineIssue,
   lineKey,
   linePrice,
   lineTotal,
+  refreshVouchers,
   removeLine,
   setPriceText,
   setQuantity,
@@ -53,6 +56,16 @@ const packageInput = (over: Partial<Parameters<typeof addPackage>[1]> = {}) => (
   itemsSummary: 'Peel da × 5',
   referencePriceVnd: 4_000_000 as number | null,
   ...over,
+});
+
+const customInput = () => ({
+  name: 'Gói riêng',
+  itemsSummary: 'Peel da × 2',
+  body: { title: 'Gói riêng', items: [] } as unknown as Parameters<
+    typeof addCustomPackage
+  >[1]['body'],
+  discountVnd: 0,
+  totalVnd: 500_000,
 });
 
 const productLine = (n: number): CartLine => ({
@@ -577,5 +590,125 @@ describe('custom package line', () => {
     const { cart } = addCustomPackage(EMPTY_CART, custom());
     expect(addProduct(cart, { id: P1_ID, code: 'P', name: 'P', baseUnit: 'chai' })).toBe(cart);
     expect(addService(cart, { id: S1_ID, name: 'S' }).added).toBe(false);
+  });
+});
+
+const V1_ID = '0190b2c0-0000-7000-8000-000000000005';
+const V2_ID = '0190b2c0-0000-7000-8000-000000000006';
+
+const voucherInput = (over: Partial<Parameters<typeof addVoucher>[1]> = {}) => ({
+  id: V1_ID,
+  name: 'Voucher 1 triệu',
+  faceValueVnd: 1_000_000,
+  salePriceVnd: 800_000,
+  validDays: 90 as number | null,
+  ...over,
+});
+
+const withVoucher = () => addVoucher(EMPTY_CART, voucherInput()).cart;
+
+describe('retail cart vouchers', () => {
+  it('adds a voucher to an empty cart with its sale price', () => {
+    const result = addVoucher(EMPTY_CART, voucherInput());
+    expect(result).toMatchObject({ added: true, blocked: false });
+    expect(result.cart).toEqual([
+      {
+        kind: 'voucher',
+        key: `voucher:${V1_ID}:1`,
+        voucherId: V1_ID,
+        name: 'Voucher 1 triệu',
+        faceValueVnd: 1_000_000,
+        validDays: 90,
+        priceText: '800000',
+        priceDirty: false,
+        suggestedVnd: null,
+      },
+    ]);
+    expect(hasVoucher(result.cart)).toBe(true);
+    expect(hasVoucher(EMPTY_CART)).toBe(false);
+  });
+
+  it('adds the same voucher as a new line and never reuses a key after a removal', () => {
+    let cart = addVoucher(withVoucher(), voucherInput()).cart;
+    expect(cart.map((line) => line.key)).toEqual([`voucher:${V1_ID}:1`, `voucher:${V1_ID}:2`]);
+    cart = removeLine(cart, `voucher:${V1_ID}:1`);
+    cart = addVoucher(cart, voucherInput()).cart;
+    cart = addVoucher(cart, voucherInput()).cart;
+    expect(new Set(cart.map((line) => line.key)).size).toBe(3);
+  });
+
+  it('is exclusive in both directions with every other line kind', () => {
+    const product = addProduct(EMPTY_CART, productInput());
+    const service = addService(EMPTY_CART, serviceInput()).cart;
+    const template = addPackage(EMPTY_CART, packageInput()).cart;
+    const custom = addCustomPackage(EMPTY_CART, customInput()).cart;
+    for (const other of [product, service, template, custom]) {
+      expect(addVoucher(other, voucherInput())).toEqual({
+        cart: other,
+        added: false,
+        blocked: true,
+      });
+    }
+    const vouchers = withVoucher();
+    expect(addProduct(vouchers, productInput())).toBe(vouchers);
+    expect(addService(vouchers, serviceInput())).toMatchObject({ cart: vouchers, added: false });
+    expect(addPackage(vouchers, packageInput())).toMatchObject({ cart: vouchers, blocked: true });
+    expect(addCustomPackage(vouchers, customInput())).toMatchObject({
+      cart: vouchers,
+      blocked: true,
+    });
+  });
+
+  it('stops at the order line limit', () => {
+    let cart: Cart = EMPTY_CART;
+    for (let n = 0; n < 20; n += 1) cart = addVoucher(cart, voucherInput()).cart;
+    expect(cart).toHaveLength(20);
+    expect(addVoucher(cart, voucherInput())).toEqual({ cart, added: false, blocked: false });
+  });
+
+  it('keeps the catalogue price and a single quantity', () => {
+    const cart = withVoucher();
+    const key = cart[0]!.key;
+    expect(setPriceText(cart, key, '1')).toEqual(cart);
+    expect(applySuggested(cart, key, 5)).toEqual(cart);
+    expect(setQuantity(cart, key, 4)).toEqual(cart);
+  });
+
+  it('builds a voucher order body and no package sale', () => {
+    const cart = addVoucher(withVoucher(), voucherInput({ id: V2_ID, salePriceVnd: 5 })).cart;
+    const items = toOrderItems(cart);
+    expect(items).toEqual([
+      { kind: 'voucher', voucherId: V1_ID, unitPriceVnd: 800_000 },
+      { kind: 'voucher', voucherId: V2_ID, unitPriceVnd: 5 },
+    ]);
+    expect(orderItemsSchema.safeParse(items).success).toBe(true);
+    expect(cartTotal(cart)).toBe(800_005);
+    expect(toPackageSaleBody(cart, uuid(9), null)).toBeNull();
+  });
+
+  it('refreshes voucher lines from the options and drops the missing ones', () => {
+    const cart = addVoucher(withVoucher(), voucherInput({ id: V2_ID })).cart;
+    const next = refreshVouchers(cart, [
+      voucherInput({
+        name: 'Tên mới',
+        salePriceVnd: 900_000,
+        faceValueVnd: 1_200_000,
+        validDays: null,
+      }),
+    ]);
+    expect(next).toEqual([
+      {
+        ...cart[0],
+        name: 'Tên mới',
+        priceText: '900000',
+        faceValueVnd: 1_200_000,
+        validDays: null,
+      },
+    ]);
+  });
+
+  it('leaves a cart without vouchers untouched on refresh', () => {
+    const cart = addProduct(EMPTY_CART, productInput());
+    expect(refreshVouchers(cart, [])).toBe(cart);
   });
 });

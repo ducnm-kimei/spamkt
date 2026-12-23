@@ -2,6 +2,8 @@
 // CustomerOrderService + CustomerPaymentService against real spa_app/RLS. Each test uses its own
 // customer so balances do not mix (the permission cases use kB, which no other test sells to).
 // rawGrant/rawCredit simulate time passing (an already expired voucher grant).
+// S32-06: the billing summary names each voucher grant after the order line's snapshot.
+import { maskPhonesInText } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -49,7 +51,7 @@ async function newCustomer(): Promise<string> {
   return id;
 }
 
-type VoucherSpec = { price: number; face: number; validDays?: number | null };
+type VoucherSpec = { price: number; face: number; validDays?: number | null; name?: string };
 const STANDARD: VoucherSpec = { price: 7 * M, face: 10 * M };
 
 /** One order with a voucher line per spec, sold from new catalogue rows. */
@@ -57,7 +59,7 @@ async function sell(customerId: string, specs: VoucherSpec[] = [STANDARD], branc
   const lines: { voucherId: string; name: string; unitPriceVnd: number }[] = [];
   for (const spec of specs) {
     const voucherId = uuidv7();
-    const name = `Voucher ${voucherId}`;
+    const name = spec.name ?? `Voucher ${voucherId}`;
     await query(sql`INSERT INTO vouchers
       (id, tenant_id, name, face_value_vnd, sale_price_vnd, valid_days, created_by, updated_by)
       VALUES (${voucherId}, ${w.ta}, ${name}, ${spec.face}, ${spec.price}, ${spec.validDays ?? null},
@@ -440,6 +442,58 @@ describe('snapshot, lineage and branch', () => {
       WHERE id = ${branchId}`);
     await pay(customerId, sold.orderId, 7 * M);
     expect((await grantsOf(customerId)).map((g) => g.branchId)).toEqual([branchId]);
+  });
+});
+
+describe('voucher names on the billing summary (S32-06)', () => {
+  const namesByAmount = async (customerId: string) =>
+    (await payments.balance(owner(), customerId)).grants
+      .map(({ amountVnd, voucherName }) => ({ amountVnd, voucherName }))
+      .sort((a, b) => a.amountVnd - b.amountVnd);
+
+  it('names each grant after its own line; nothing before the order is paid', async () => {
+    const customerId = await newCustomer();
+    const sold = await sell(customerId, [STANDARD, { price: 2 * M, face: 2_500_000 }]);
+    await pay(customerId, sold.orderId, 7 * M);
+    expect((await payments.balance(owner(), customerId)).grants).toEqual([]);
+    await pay(customerId, sold.orderId, 2 * M);
+    expect(await namesByAmount(customerId)).toEqual([
+      { amountVnd: 2_500_000, voucherName: maskPhonesInText(sold.lines[1]!.name) },
+      { amountVnd: 10 * M, voucherName: maskPhonesInText(sold.lines[0]!.name) },
+    ]);
+  });
+
+  it('keeps the name sold after the catalogue renames the voucher', async () => {
+    const customerId = await newCustomer();
+    const sold = await sell(customerId);
+    await query(sql`UPDATE vouchers SET name = ${`Renamed ${uuidv7()}`}, version = version + 1
+      WHERE id = ${sold.lines[0]!.voucherId}`);
+    await pay(customerId, sold.orderId, 7 * M);
+    expect(await namesByAmount(customerId)).toEqual([
+      { amountVnd: 10 * M, voucherName: maskPhonesInText(sold.lines[0]!.name) },
+    ]);
+  });
+
+  it('masks a phone number inside the name', async () => {
+    const customerId = await newCustomer();
+    const name = `Qua ${uuidv7().slice(-8)} sdt 0912345678`;
+    const sold = await sell(customerId, [{ ...STANDARD, name }]);
+    await pay(customerId, sold.orderId, 7 * M);
+    const [named] = await namesByAmount(customerId);
+    expect(named!.voucherName).toBe(maskPhonesInText(name));
+    expect(named!.voucherName).not.toContain('0912345678');
+  });
+
+  it('keeps the name after a merge into the kept profile', async () => {
+    const merged = await newCustomer();
+    const kept = await newCustomer();
+    const sold = await sell(merged);
+    await pay(merged, sold.orderId, 7 * M);
+    await query(sql`UPDATE customers SET merged_into_id = ${kept}, merged_at = now()
+      WHERE id = ${merged}`);
+    expect(await namesByAmount(kept)).toEqual([
+      { amountVnd: 10 * M, voucherName: maskPhonesInText(sold.lines[0]!.name) },
+    ]);
   });
 });
 

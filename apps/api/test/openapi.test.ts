@@ -550,6 +550,7 @@ describe('OpenAPI generation', () => {
       '/users/{id}/sessions', // S1-09f
       '/users/{id}/sessions/{sessionId}',
       '/users/{id}/unlock',
+      '/voucher-options', // S32-06
       '/vouchers', // S32-04
       '/vouchers/{id}',
     ]);

@@ -727,6 +727,7 @@ describe('route access metadata', () => {
           'GET /branches/:branchId/time-off/:id': 'permission:shift.manage',
           'GET /service-packages': 'permission:booking.settings',
           'GET /vouchers': 'permission:booking.settings', // S32-04
+          'GET /voucher-options': 'permission:customer.order', // S32-06
           'GET /service-packages/imports/template': 'permission:booking.settings', // S13-08c
           'GET /service-packages/imports/:id': 'permission:booking.settings',
           'GET /services': 'authenticated',
