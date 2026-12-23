@@ -96,7 +96,7 @@ async function openCreate() {
 async function openWithPicker(options: Options = {}) {
   const calls = setup(options);
   await openCreate();
-  await dialog().findByLabelText('Chọn gói mẫu');
+  await dialog().findByRole('option', { name: templateA.name });
   return calls;
 }
 const pickTemplate = (id: string) => fill('Chọn gói mẫu', id);
@@ -107,13 +107,15 @@ describe('picker visibility', () => {
     ['an empty list', { templates: [] }],
     ['a 204', { templatesEmpty204: true }],
   ] as [string, Options][])(
-    'is hidden on %s and manual create sends the old body',
+    'offers only "Gói tuỳ chọn" on %s and manual create sends the old body',
     async (_n, options) => {
       const calls = setup(options);
       await openCreate();
       await waitFor(() => expect(templateReads(calls).length).toBeGreaterThan(0));
       await settle();
-      expect(dialog().queryByLabelText('Chọn gói mẫu')).toBeNull();
+      const picker = select('Chọn gói mẫu');
+      expect(Array.from(picker.options, (o) => o.textContent)).toEqual(['Gói tuỳ chọn']);
+      expect(picker.value).toBe('');
       fill('Tiêu đề', 'Gói mới');
       fill('Dịch vụ dòng 1', S1);
       fill('Số buổi dòng 1', '4');

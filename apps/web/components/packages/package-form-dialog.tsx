@@ -190,7 +190,7 @@ function PackageDialog<TBody>({
       ) : null}
       {locked ? <Notice tone="warning">{t('lockedHint')}</Notice> : null}
       {soldPerLine ? <Notice tone="warning">{t('pricedHint')}</Notice> : null}
-      {!pkg && templates.data !== undefined && templates.data.length > 0 ? (
+      {!pkg ? (
         <>
           <SelectField
             label={t('template')}
@@ -198,7 +198,7 @@ function PackageDialog<TBody>({
             onChange={(e) => pickTemplate(e.target.value)}
           >
             <option value="">{t('templateNone')}</option>
-            {templates.data.map((tpl) => (
+            {(templates.data ?? []).map((tpl) => (
               <option key={tpl.id} value={tpl.id}>
                 {tpl.name}
               </option>

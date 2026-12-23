@@ -90,8 +90,18 @@ const packageOrder = {
   ],
 };
 
+const SERVICES = [
+  { id: S1, name: 'Peel da', priceVnd: 300_000 },
+  ...Array.from({ length: 9 }, (_, i) => ({
+    id: uid(160 + i),
+    name: `Dịch vụ ${i + 2}`,
+    priceVnd: null,
+  })),
+];
+
 interface Routes {
   templates?: () => Response;
+  services?: () => Response;
   sale?: (n: number, call: Call) => Response;
 }
 
@@ -116,7 +126,8 @@ function setup(me: Me, routes: Routes = {}, onShowRecent?: () => void) {
       return routes.templates?.() ?? json({ items: [template] });
     }
     if (call.path === '/services') {
-      return json({ items: [{ id: S1, name: 'Peel da', priceVnd: 300_000 }] });
+      if (routes.services) return routes.services();
+      return json({ items: SERVICES });
     }
     if (call.path === '/customers') return json({ items: [customerItem], nextCursor: null });
     return problem(500, 'UNEXPECTED');
@@ -350,5 +361,187 @@ describe('SalePanel package templates and errors', () => {
     await screen.findByText(/Chưa rõ đơn đã được tạo chưa/);
     fireEvent.click(button('Xem đơn gần đây'));
     expect(onShowRecent).toHaveBeenCalledTimes(1);
+  });
+});
+
+// S31-02: a custom package composed and sold on the package tab.
+const openTab = async () =>
+  fireEvent.click(await screen.findByRole('tab', { name: 'Gói liệu trình' }));
+const type = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+async function openCustom() {
+  await openTab();
+  fireEvent.click(await screen.findByRole('button', { name: 'Gói tuỳ chọn' }));
+  await screen.findByLabelText('Tiêu đề gói');
+}
+
+function fillLine(no: number, serviceId = SERVICES[no - 1]!.id, price = '900000') {
+  type(`Dịch vụ dòng ${no}`, serviceId);
+  type(`Số buổi dòng ${no}`, '3');
+  type(`Thành tiền dòng ${no} (đ)`, price);
+}
+
+async function compose(lines = 1) {
+  await openCustom();
+  type('Tiêu đề gói', 'Gói riêng');
+  for (let no = 1; no <= lines; no += 1) {
+    if (no > 1) fireEvent.click(button('Thêm dịch vụ'));
+    fillLine(no);
+  }
+}
+
+const body = (count: number) => ({
+  title: 'Gói riêng',
+  branchId: null,
+  expiresOn: null,
+  internalNote: null,
+  items: SERVICES.slice(0, count).map((s) => ({
+    serviceId: s.id,
+    sessionsIncluded: 3,
+    priceVnd: 900_000,
+  })),
+});
+
+async function sell(name = 'Tạo đơn') {
+  fireEvent.click(button(name));
+  await screen.findByRole('heading', { name: 'Đã tạo đơn' });
+}
+
+describe('SalePanel custom package', () => {
+  it('sells one line with a discount, unpaid', async () => {
+    const calls = setup(meWith(FULL));
+    await pickCustomer();
+    await compose();
+    type('Chiết khấu (đ)', '100000');
+    fireEvent.click(button('Thêm vào giỏ'));
+    expect(screen.queryByLabelText('Giá Gói riêng')).toBeNull();
+    expect(screen.getByText('Chiết khấu 100.000đ')).toBeTruthy();
+    await sell();
+    expect(sales(calls)).toHaveLength(1);
+    expect(sales(calls)[0]!.body).toEqual({
+      package: body(1),
+      sale: { branchId: BRANCH, discountVnd: 100_000 },
+      payment: null,
+    });
+  });
+
+  it('sells ten lines and collects the total; no eleventh line', async () => {
+    const calls = setup(meWith(FULL));
+    await pickCustomer();
+    await compose(10);
+    expect(screen.queryByRole('button', { name: 'Thêm dịch vụ' })).toBeNull();
+    fireEvent.click(button('Thêm vào giỏ'));
+    await sell('Tạo đơn + thu tiền');
+    expect(sales(calls)[0]!.body).toEqual({
+      package: body(10),
+      sale: { branchId: BRANCH, discountVnd: 0 },
+      payment: { amountVnd: 9_000_000, method: 'cash' },
+    });
+  });
+
+  it('sends payment null without customer.payment', async () => {
+    const calls = setup(meWith(FULL.filter((name) => name !== 'customer.payment')));
+    await pickCustomer();
+    await compose();
+    fireEvent.click(button('Thêm vào giỏ'));
+    expect(screen.queryByRole('button', { name: 'Tạo đơn + thu tiền' })).toBeNull();
+    await sell();
+    expect(sales(calls)[0]!.body).toMatchObject({ payment: null });
+  });
+
+  it.each([
+    ['a missing price', () => type('Thành tiền dòng 1 (đ)', '')],
+    [
+      'a duplicate service',
+      () => {
+        fireEvent.click(button('Thêm dịch vụ'));
+        fillLine(2, S1);
+      },
+    ],
+    ['a discount over the total', () => type('Chiết khấu (đ)', '999999999')],
+  ])('refuses %s', async (_name, breakIt) => {
+    const calls = setup(meWith(FULL));
+    await pickCustomer();
+    await compose();
+    breakIt();
+    fireEvent.click(button('Thêm vào giỏ'));
+    expect((await screen.findByRole('alert')).textContent).toContain('Hãy kiểm tra');
+    expect(screen.getByText(/Chưa có món nào/)).toBeTruthy();
+    expect(sales(calls)).toHaveLength(0);
+  });
+
+  it.each([
+    ['empty', () => json({ items: [] })],
+    ['failing', () => problem(500, 'INTERNAL_ERROR')],
+  ])('still sells when the templates are %s', async (_name, templates) => {
+    const calls = setup(meWith(FULL), { templates });
+    await pickCustomer();
+    await compose();
+    fireEvent.click(button('Thêm vào giỏ'));
+    await sell();
+    expect(sales(calls)).toHaveLength(1);
+  });
+
+  it('keeps the draft across tabs and flags a change not yet in the cart', async () => {
+    setup(meWith(FULL));
+    await compose();
+    fireEvent.click(button('Thêm vào giỏ'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Dịch vụ' }));
+    await openTab();
+    const title = (await screen.findByLabelText('Tiêu đề gói')) as HTMLInputElement;
+    expect(title.value).toBe('Gói riêng');
+    expect(screen.queryByText('Thay đổi chưa cập nhật vào giỏ.')).toBeNull();
+    type('Thành tiền dòng 1 (đ)', '800000');
+    expect(screen.getByText('Thay đổi chưa cập nhật vào giỏ.')).toBeTruthy();
+    fireEvent.click(button('Cập nhật giỏ'));
+    expect(screen.queryByText('Thay đổi chưa cập nhật vào giỏ.')).toBeNull();
+  });
+
+  it('clears the draft for the next sale', async () => {
+    setup(meWith(FULL));
+    await pickCustomer();
+    await compose();
+    fireEvent.click(button('Thêm vào giỏ'));
+    await sell();
+    fireEvent.click(button('Bán tiếp'));
+    await openCustom();
+    expect((screen.getByLabelText('Tiêu đề gói') as HTMLInputElement).value).toBe('');
+  });
+
+  it('announces when a template replaces the custom package', async () => {
+    setup(meWith(FULL));
+    await compose();
+    fireEvent.click(button('Thêm vào giỏ'));
+    fireEvent.click(await screen.findByRole('option', { name: /Gói peel da/ }));
+    await waitFor(() => expect(announced('Gói mẫu đã thay gói tuỳ chọn trong giỏ.')).toBe(true));
+    expect(screen.getByLabelText('Giá Gói peel da')).toBeTruthy();
+  });
+
+  it('has no custom button when the plan forbids packages', async () => {
+    setup(meWith(FULL), { templates: () => problem(403, 'PORTAL_DISABLED') });
+    await openTab();
+    await screen.findByText('Gói cước hiện tại chưa dùng được gói liệu trình.');
+    expect(screen.queryByRole('button', { name: 'Gói tuỳ chọn' })).toBeNull();
+  });
+
+  it('explains a missing service permission', async () => {
+    setup(meWith(FULL), { services: () => problem(403, 'FORBIDDEN') });
+    await openTab();
+    fireEvent.click(await screen.findByRole('button', { name: 'Gói tuỳ chọn' }));
+    expect(await screen.findByText(/Bạn chưa có quyền xem danh sách dịch vụ/)).toBeTruthy();
+    expect(button('Thử lại')).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'Dịch vụ dòng 1' })).toBeNull();
+  });
+
+  it('keeps the cart and sends one POST when the sale is forbidden', async () => {
+    const calls = setup(meWith(FULL), { sale: () => problem(403, 'FORBIDDEN') });
+    await pickCustomer();
+    await compose();
+    fireEvent.click(button('Thêm vào giỏ'));
+    fireEvent.click(button('Tạo đơn'));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Xóa Gói riêng' })).toBeTruthy();
+    expect(sales(calls)).toHaveLength(1);
   });
 });
