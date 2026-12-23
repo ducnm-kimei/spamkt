@@ -206,10 +206,16 @@ async function whileLocked(
   start: () => Promise<void>,
   meanwhile: (tx: Tx) => Promise<unknown>,
 ) {
-  let running: Promise<void> | undefined;
+  let release!: () => void;
+  const locked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  // Chained out here: a continuation keeps the async context it was registered in, and inside the
+  // lock holder's withTenant the job's own transactions would be refused as TX_NESTED.
+  const running = locked.then(start);
   await withTenant(w.tenantId, async (tx) => {
     await tx.execute(sql`SELECT 1 FROM customer_packages WHERE id = ${packageId} FOR UPDATE`);
-    running = start();
+    release();
     await vi.waitFor(
       async () => {
         const { rows: blocked } = await tx.execute(sql`SELECT 1 FROM pg_locks
