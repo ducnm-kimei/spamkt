@@ -316,6 +316,8 @@ const pkgRow = (over: Record<string, unknown> = {}) => ({
   status: 'active',
   referencePriceVnd: 4_000_000,
   version: 1,
+  kind: 'sessions',
+  validDays: null,
   items: [],
   ...over,
 });
@@ -412,7 +414,10 @@ describe('cancel warnings', () => {
           createdBy: uid(1),
           createdByName: 'Lan',
           createdAt: '2026-12-01T03:00:00.000Z',
+          kind: 'sessions' as const,
+          validDays: null,
           ...summarizeCustomerPackage({
+            kind: 'sessions',
             status: 'active',
             expiresOn: null,
             vnToday: '2026-12-17',
@@ -449,7 +454,10 @@ describe('editing a priced package', () => {
     createdByName: 'Lan',
     createdAt: '2026-12-01T03:00:00.000Z',
     items,
+    kind: 'sessions' as const,
+    validDays: null,
     ...summarizeCustomerPackage({
+      kind: 'sessions',
       status: 'active',
       expiresOn: null,
       vnToday: '2026-12-17',

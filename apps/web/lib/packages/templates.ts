@@ -5,4 +5,4 @@ export type PackageTemplate = CustomerPackageTemplate;
 
 /** "Peel da × 5, Tư vấn × 3". */
 export const templateSummary = (t: PackageTemplate) =>
-  t.items.map((i) => `${i.serviceName} × ${i.sessionsIncluded}`).join(', ');
+  t.items.map((i) => `${i.serviceName} × ${i.sessionsIncluded ?? '∞'}`).join(', ');

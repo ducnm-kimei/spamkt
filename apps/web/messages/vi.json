@@ -5128,7 +5128,9 @@
       },
       "nearEmpty": "Sắp hết",
       "line": "{service} {used}/{total}",
+      "lineUnlimited": "{service}: đã dùng {used} buổi (không giới hạn)",
       "summary": "Tổng còn {remaining}/{total} buổi",
+      "summaryUnlimited": "Đã dùng {used} buổi (không giới hạn)",
       "progress": "Đã dùng {used}/{total} buổi",
       "expires": "Hạn {date}",
       "noExpiry": "Không hạn",
@@ -5167,6 +5169,7 @@
         "title": "Trừ 1 buổi",
         "line": "Dịch vụ",
         "lineOption": "{service} (còn {remaining})",
+        "lineOptionUnlimited": "{service} (không giới hạn)",
         "confirm": "Xác nhận trừ",
         "saved": "Đã trừ 1 buổi"
       },

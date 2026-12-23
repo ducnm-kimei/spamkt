@@ -4851,7 +4851,7 @@
             "type": "string"
           },
           "expiresOn": {
-            "description": "Not before today in Asia/Ho_Chi_Minh.",
+            "description": "Not before today in Asia/Ho_Chi_Minh. Must be empty for a time package.",
             "format": "date",
             "nullable": true,
             "type": "string"
@@ -4870,6 +4870,11 @@
             "minItems": 1,
             "type": "array"
           },
+          "kind": {
+            "description": "Custom package only (default sessions); refused with catalogPackageId.",
+            "enum": ["sessions", "time"],
+            "type": "string"
+          },
           "referencePriceVnd": {
             "maximum": 42949672940,
             "minimum": 0,
@@ -4881,6 +4886,13 @@
             "maxLength": 120,
             "minLength": 1,
             "type": "string"
+          },
+          "validDays": {
+            "description": "Custom package only; refused with catalogPackageId. Required for kind time. Without expiresOn the package expires this many days after the sale date in Asia/Ho_Chi_Minh.",
+            "maximum": 3650,
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
           }
         },
         "type": "object"
@@ -6443,6 +6455,10 @@
             },
             "type": "array"
           },
+          "kind": {
+            "enum": ["sessions", "time"],
+            "type": "string"
+          },
           "nearEmpty": {
             "type": "boolean"
           },
@@ -6453,6 +6469,7 @@
           },
           "remainingSessions": {
             "minimum": 0,
+            "nullable": true,
             "type": "integer"
           },
           "status": {
@@ -6465,10 +6482,16 @@
           },
           "totalSessions": {
             "minimum": 0,
+            "nullable": true,
             "type": "integer"
           },
           "usedSessions": {
             "minimum": 0,
+            "type": "integer"
+          },
+          "validDays": {
+            "minimum": 1,
+            "nullable": true,
             "type": "integer"
           },
           "version": {
@@ -6479,6 +6502,8 @@
         "required": [
           "id",
           "title",
+          "kind",
+          "validDays",
           "branchId",
           "branchName",
           "expiresOn",
@@ -6512,6 +6537,7 @@
           },
           "remaining": {
             "minimum": 0,
+            "nullable": true,
             "type": "integer"
           },
           "serviceId": {
@@ -6522,7 +6548,9 @@
             "type": "string"
           },
           "sessionsIncluded": {
+            "description": "Null: a line of a time package (no session cap).",
             "minimum": 1,
+            "nullable": true,
             "type": "integer"
           },
           "used": {
@@ -6554,8 +6582,10 @@
             "type": "string"
           },
           "sessionsIncluded": {
+            "description": "Null only on a line of a time package.",
             "maximum": 100,
             "minimum": 1,
+            "nullable": true,
             "type": "integer"
           }
         },
@@ -12974,6 +13004,7 @@
             "type": "string"
           },
           "expiresOn": {
+            "description": "A time package refuses a change.",
             "format": "date",
             "nullable": true,
             "type": "string"
@@ -27854,6 +27885,7 @@
                                 "sessionsIncluded": {
                                   "maximum": 100,
                                   "minimum": 1,
+                                  "nullable": true,
                                   "type": "integer"
                                 }
                               },
@@ -27864,6 +27896,10 @@
                             "minItems": 1,
                             "type": "array"
                           },
+                          "kind": {
+                            "enum": ["sessions", "time"],
+                            "type": "string"
+                          },
                           "name": {
                             "type": "string"
                           },
@@ -27872,9 +27908,22 @@
                             "minimum": 0,
                             "nullable": true,
                             "type": "integer"
+                          },
+                          "validDays": {
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "nullable": true,
+                            "type": "integer"
                           }
                         },
-                        "required": ["id", "name", "referencePriceVnd", "items"],
+                        "required": [
+                          "id",
+                          "name",
+                          "referencePriceVnd",
+                          "kind",
+                          "validDays",
+                          "items"
+                        ],
                         "type": "object"
                       },
                       "maxItems": 300,
@@ -56399,6 +56448,7 @@
                                 "remaining": {
                                   "maximum": 9007199254740991,
                                   "minimum": 0,
+                                  "nullable": true,
                                   "type": "integer"
                                 },
                                 "serviceName": {
@@ -56407,6 +56457,7 @@
                                 "sessionsIncluded": {
                                   "maximum": 9007199254740991,
                                   "minimum": 1,
+                                  "nullable": true,
                                   "type": "integer"
                                 },
                                 "used": {
@@ -56436,6 +56487,7 @@
                           "remainingSessions": {
                             "maximum": 9007199254740991,
                             "minimum": 0,
+                            "nullable": true,
                             "type": "integer"
                           },
                           "title": {
@@ -56444,6 +56496,7 @@
                           "totalSessions": {
                             "maximum": 9007199254740991,
                             "minimum": 0,
+                            "nullable": true,
                             "type": "integer"
                           },
                           "usedSessions": {
@@ -56608,6 +56661,7 @@
                           "remaining": {
                             "maximum": 9007199254740991,
                             "minimum": 0,
+                            "nullable": true,
                             "type": "integer"
                           },
                           "serviceName": {
@@ -56616,6 +56670,7 @@
                           "sessionsIncluded": {
                             "maximum": 9007199254740991,
                             "minimum": 1,
+                            "nullable": true,
                             "type": "integer"
                           },
                           "used": {
@@ -56639,6 +56694,7 @@
                     "remainingSessions": {
                       "maximum": 9007199254740991,
                       "minimum": 0,
+                      "nullable": true,
                       "type": "integer"
                     },
                     "reminderText": {
@@ -56651,6 +56707,7 @@
                     "totalSessions": {
                       "maximum": 9007199254740991,
                       "minimum": 0,
+                      "nullable": true,
                       "type": "integer"
                     },
                     "upcoming": {

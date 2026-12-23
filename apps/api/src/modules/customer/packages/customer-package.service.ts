@@ -159,6 +159,8 @@ export class CustomerPackageService {
         totalSessions: result.totalSessions,
         ...(result.catalogPackageId !== null ? { catalogPackageId: result.catalogPackageId } : {}),
         ...(pricing !== undefined ? { discountVnd: pricing.discountVnd } : {}),
+        ...(result.kind === 'time' ? { kind: result.kind } : {}),
+        ...(result.validDays !== null ? { validDays: result.validDays } : {}),
       },
       ...withContext(context),
     });

@@ -97,39 +97,56 @@ function PackageList() {
                     {t(view.labelKey)}
                   </span>
                 </div>
-                <progress
-                  aria-label={t('treatments.progressLabel', {
-                    title: p.title,
-                    used: p.usedSessions,
-                    total: p.totalSessions,
-                  })}
-                  className="khach-progress"
-                  max={p.totalSessions}
-                  value={p.usedSessions}
-                />
-                <span>
-                  {t('treatments.progress', { used: p.usedSessions, total: p.totalSessions })}
-                </span>
+                {p.totalSessions === null ? (
+                  <span>{t('treatments.progressUnlimited', { used: p.usedSessions })}</span>
+                ) : (
+                  <>
+                    <progress
+                      aria-label={t('treatments.progressLabel', {
+                        title: p.title,
+                        used: p.usedSessions,
+                        total: p.totalSessions,
+                      })}
+                      className="khach-progress"
+                      max={p.totalSessions}
+                      value={p.usedSessions}
+                    />
+                    <span>
+                      {t('treatments.progress', { used: p.usedSessions, total: p.totalSessions })}
+                    </span>
+                  </>
+                )}
                 <ul className="khach-package-items">
                   {p.items.map((item) => (
                     <li key={item.id}>
-                      <span>
-                        {t('treatments.item', {
-                          name: item.serviceName,
-                          used: item.used,
-                          total: item.sessionsIncluded,
-                        })}
-                      </span>
-                      <progress
-                        aria-label={t('treatments.progressLabel', {
-                          title: item.serviceName,
-                          used: item.used,
-                          total: item.sessionsIncluded,
-                        })}
-                        className="khach-progress"
-                        max={item.sessionsIncluded}
-                        value={item.used}
-                      />
+                      {item.sessionsIncluded === null ? (
+                        <span>
+                          {t('treatments.itemUnlimited', {
+                            name: item.serviceName,
+                            used: item.used,
+                          })}
+                        </span>
+                      ) : (
+                        <>
+                          <span>
+                            {t('treatments.item', {
+                              name: item.serviceName,
+                              used: item.used,
+                              total: item.sessionsIncluded,
+                            })}
+                          </span>
+                          <progress
+                            aria-label={t('treatments.progressLabel', {
+                              title: item.serviceName,
+                              used: item.used,
+                              total: item.sessionsIncluded,
+                            })}
+                            className="khach-progress"
+                            max={item.sessionsIncluded}
+                            value={item.used}
+                          />
+                        </>
+                      )}
                     </li>
                   ))}
                 </ul>

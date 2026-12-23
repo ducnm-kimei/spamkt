@@ -33,7 +33,7 @@ import { useCustomerPackageTemplates } from '@/lib/packages/queries';
 export interface PackageInitial {
   title: string;
   referencePriceVnd: number | null;
-  items: { serviceId: string; sessionsIncluded: number }[];
+  items: { serviceId: string; sessionsIncluded: number | null }[];
 }
 
 type Line = PackageForm['items'][number] & { key: number };
@@ -51,7 +51,10 @@ function startForm(pkg?: CustomerPackage, initial?: PackageInitial) {
       (item, key): Line => ({
         key,
         serviceId: item.serviceId,
-        sessions: Number.isNaN(item.sessionsIncluded) ? '' : String(item.sessionsIncluded),
+        sessions:
+          item.sessionsIncluded === null || Number.isNaN(item.sessionsIncluded)
+            ? ''
+            : String(item.sessionsIncluded),
         price: '',
       }),
     ),
@@ -99,6 +102,12 @@ function PackageDialog<TBody>({
   const templates = useCustomerPackageTemplates(!pkg);
   const [catalogId, setCatalogId] = useState<string | null>(null);
   const fromTemplate = catalogId !== null;
+  // S31-03: a time package (edited, prefilled or picked) has no session counts to type.
+  const unlimited = pkg
+    ? pkg.kind === 'time'
+    : fromTemplate
+      ? templates.data?.find((x) => x.id === catalogId)?.kind === 'time'
+      : (initial?.items.some((item) => item.sessionsIncluded === null) ?? false);
   const discountVnd = discount.trim() === '' ? 0 : parseVnd(discount);
   const linePrices = lines.map((line) => parseVnd(line.price ?? ''));
   const totalVnd =
@@ -132,7 +141,7 @@ function PackageDialog<TBody>({
       tpl.items.map((item) => ({
         key: nextKey.current++,
         serviceId: item.serviceId,
-        sessions: String(item.sessionsIncluded),
+        sessions: item.sessionsIncluded === null ? '' : String(item.sessionsIncluded),
         price: '',
       })),
     );
@@ -171,11 +180,13 @@ function PackageDialog<TBody>({
           {
             title,
             branchId,
-            expiresOn,
+            // A new time package gets its expiry from the server (validity after the sale).
+            expiresOn: unlimited && !pkg ? '' : expiresOn,
             price,
             note,
             items: lines.map(({ serviceId, sessions, price }) => ({ serviceId, sessions, price })),
             catalogPackageId: catalogId,
+            unlimited,
           },
           locked,
           saleBody,
@@ -242,7 +253,7 @@ function PackageDialog<TBody>({
                 id={`${ids}-n-${line.key}`}
                 inputMode="numeric"
                 value={line.sessions}
-                disabled={linesLocked}
+                disabled={linesLocked || unlimited}
                 onChange={(e) => patch(line.key, { sessions: e.target.value })}
               />
               {!linesLocked && !fromTemplate && lines.length > 1 ? (
@@ -301,7 +312,8 @@ function PackageDialog<TBody>({
         <Input
           id={`${ids}-expires`}
           type="date"
-          value={expiresOn}
+          value={unlimited && !pkg ? '' : expiresOn}
+          disabled={unlimited}
           onChange={(e) => setExpiresOn(e.target.value)}
         />
       </div>

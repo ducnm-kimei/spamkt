@@ -288,3 +288,28 @@ it('shows an alert with retry on 500', async () => {
   expect(await screen.findByRole('alert', {}, { timeout: 8000 })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
 }, 15000);
+
+it('shows a time package without progress bars or sessions left to do (S31-03)', async () => {
+  world.detail = () =>
+    json(
+      detail({
+        totalSessions: null,
+        usedSessions: 7,
+        remainingSessions: null,
+        items: [
+          {
+            id: uid(11),
+            serviceName: 'Chăm sóc da',
+            sessionsIncluded: null,
+            used: 7,
+            remaining: null,
+          },
+        ],
+      }),
+    );
+  mount();
+  expect(await screen.findByText('Đã làm 7 buổi · Không giới hạn')).toBeTruthy();
+  expect(screen.getByText('Chăm sóc da: 7 buổi')).toBeTruthy();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Chưa làm' })).toBeNull();
+});

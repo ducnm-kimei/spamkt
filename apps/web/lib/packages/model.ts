@@ -1,6 +1,6 @@
 // S13-02a: pure helpers of the "Liệu trình" tab. "Sắp hết" is never recomputed here: the server
 // sends displayStatus.
-import { createCustomerPackageBodySchema } from '@spamkt/shared';
+import { createCustomerPackageBodySchema, updateCustomerPackageBodySchema } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
 import { parseVnd } from '@/lib/billing/mutations';
 
@@ -60,20 +60,22 @@ export interface PackageForm {
   items: { serviceId: string; sessions: string; price?: string }[];
   /** Set when the package comes from a catalogue template (create only; the server copies it). */
   catalogPackageId?: string | null;
+  /** A time package (S31-03): its lines have no session count. */
+  unlimited?: boolean;
 }
 
-/**
- * The create body, or null when the form is not valid (nothing is sent). `priced` (S31-01): every
- * line carries its `priceVnd` and there is no reference price.
- */
-export function createBody(form: PackageForm, priced = false): CreateCustomerPackageBodyDto | null {
+/** The typed fields as a body, not yet validated; null when a number is not one. */
+function rawBody(form: PackageForm, priced: boolean) {
   const typed = priced ? '' : form.price.trim();
   const referencePriceVnd = typed === '' ? null : parseVnd(typed);
   if (typed !== '' && referencePriceVnd === null) return null;
-  const items: { serviceId: string; sessionsIncluded: number; priceVnd?: number }[] = [];
+  const items: { serviceId: string; sessionsIncluded: number | null; priceVnd?: number }[] = [];
   for (const line of form.items) {
-    if (!/^\d+$/.test(line.sessions.trim())) return null;
-    const item = { serviceId: line.serviceId, sessionsIncluded: Number(line.sessions.trim()) };
+    if (!form.unlimited && !/^\d+$/.test(line.sessions.trim())) return null;
+    const item = {
+      serviceId: line.serviceId,
+      sessionsIncluded: form.unlimited ? null : Number(line.sessions.trim()),
+    };
     if (!priced) {
       items.push(item);
       continue;
@@ -82,7 +84,7 @@ export function createBody(form: PackageForm, priced = false): CreateCustomerPac
     if (priceVnd === null) return null;
     items.push({ ...item, priceVnd });
   }
-  const parsed = createCustomerPackageBodySchema.safeParse({
+  return {
     title: form.title,
     branchId: form.branchId || null,
     expiresOn: form.expiresOn || null,
@@ -90,8 +92,28 @@ export function createBody(form: PackageForm, priced = false): CreateCustomerPac
     internalNote: form.note || null,
     items,
     ...(form.catalogPackageId ? { catalogPackageId: form.catalogPackageId } : {}),
-  });
+  };
+}
+
+/**
+ * The create body, or null when the form is not valid (nothing is sent). `priced` (S31-01): every
+ * line carries its `priceVnd` and there is no reference price.
+ */
+export function createBody(form: PackageForm, priced = false): CreateCustomerPackageBodyDto | null {
+  const body = rawBody(form, priced);
+  if (body === null) return null;
+  const parsed = createCustomerPackageBodySchema.safeParse(body);
   return parsed.success ? parsed.data : null;
+}
+
+/** The form of an existing package, normalized. A time package cannot pass the create schema
+ * (it already has an expiry date), so it goes through the update one. */
+function editedBody(form: PackageForm): CreateCustomerPackageBodyDto | null {
+  if (!form.unlimited) return createBody(form);
+  const body = rawBody(form, false);
+  if (body === null) return null;
+  const parsed = updateCustomerPackageBodySchema.safeParse({ ...body, version: 1 });
+  return parsed.success ? (parsed.data as unknown as CreateCustomerPackageBodyDto) : null;
 }
 
 /** S31-01: sold per line, so lines and price never change. */
@@ -104,7 +126,7 @@ export function updateBody(
   form: PackageForm,
   itemsLocked: boolean,
 ): UpdateCustomerPackageBodyDto | null {
-  const next = createBody(form);
+  const next = editedBody(form);
   if (next === null) return null;
   const priced = isPricedPackage(pkg);
   const changed: Record<string, unknown> = {};

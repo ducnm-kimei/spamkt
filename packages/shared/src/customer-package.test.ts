@@ -50,13 +50,83 @@ describe('summarizeCustomerPackage', () => {
     ['cancelled beats all', 'cancelled', '2026-12-16', [item(5, 4)], 1, false, 'cancelled'],
   ])('%s', (_name, status, expiresOn, items, remaining, nearEmpty, displayStatus) => {
     const total = items.reduce((sum, i) => sum + i.sessionsIncluded, 0);
-    expect(summarizeCustomerPackage({ status, expiresOn, vnToday: TODAY, items })).toEqual({
+    expect(
+      summarizeCustomerPackage({ kind: 'sessions', status, expiresOn, vnToday: TODAY, items }),
+    ).toEqual({
       totalSessions: total,
       usedSessions: total - remaining,
       remainingSessions: remaining,
       nearEmpty,
       displayStatus,
     });
+  });
+});
+
+describe('summarizeCustomerPackage of a time package (S31-03)', () => {
+  const unlimited = (used: number) => ({ sessionsIncluded: null, used });
+  it.each<[string, CustomerPackageStatus, string, CustomerPackageDisplayStatus]>([
+    ['is active while valid', 'active', '2027-01-01', 'active'],
+    ['is active on the expiry day', 'active', TODAY, 'active'],
+    ['is expired the day after', 'active', '2026-12-16', 'expired'],
+    ['stays cancelled', 'cancelled', '2026-12-16', 'cancelled'],
+  ])('%s', (_name, status, expiresOn, displayStatus) => {
+    expect(
+      summarizeCustomerPackage({
+        kind: 'time',
+        status,
+        expiresOn,
+        vnToday: TODAY,
+        items: [unlimited(101), unlimited(2)],
+      }),
+    ).toEqual({
+      totalSessions: null,
+      usedSessions: 103,
+      remainingSessions: null,
+      nearEmpty: false,
+      displayStatus,
+    });
+  });
+});
+
+describe('create body by kind (S31-03)', () => {
+  const ok = (body: object) => createCustomerPackageBodySchema.safeParse(body).success;
+  const open = { serviceId: B, sessionsIncluded: null };
+  const counted = { serviceId: B, sessionsIncluded: 3 };
+  const time = { kind: 'time', title: 'Gói', validDays: 30, items: [open] };
+
+  it('takes a time package with validity and uncapped lines', () => {
+    expect(ok(time)).toBe(true);
+    expect(ok({ ...time, expiresOn: null })).toBe(true);
+  });
+
+  it('takes a sessions package with a validity or a typed expiry', () => {
+    const body = { title: 'Gói', items: [counted] };
+    expect(ok({ ...body, validDays: 30, expiresOn: null })).toBe(true);
+    expect(ok({ ...body, kind: 'sessions', validDays: null, expiresOn: '2027-01-01' })).toBe(true);
+  });
+
+  it.each<[string, object]>([
+    ['time without validDays', { ...time, validDays: undefined }],
+    ['time with null validDays', { ...time, validDays: null }],
+    ['time with a counted line', { ...time, items: [counted] }],
+    ['time with an expiry date', { ...time, expiresOn: '2027-01-01' }],
+    ['sessions with an uncapped line', { title: 'Gói', items: [open] }],
+    [
+      'validDays with an expiry date',
+      { title: 'Gói', items: [counted], validDays: 30, expiresOn: '2027-01-01' },
+    ],
+    ['zero validDays', { ...time, validDays: 0 }],
+    ['too many validDays', { ...time, validDays: 3651 }],
+    ['a template with a kind', { catalogPackageId: A, kind: 'time' }],
+    ['a template with validDays', { catalogPackageId: A, validDays: 30 }],
+  ])('refuses %s', (_name, body) => {
+    expect(ok(body)).toBe(false);
+  });
+
+  // The kind of a template is only known in the repository.
+  it('leaves the line kind of a template to the server', () => {
+    expect(ok({ catalogPackageId: A, items: [open] })).toBe(true);
+    expect(ok({ catalogPackageId: A, items: [counted] })).toBe(true);
   });
 });
 
@@ -102,6 +172,8 @@ describe('create from a catalogue template (S25-07)', () => {
       id: A,
       name: 'Gói 10 buổi',
       referencePriceVnd: null,
+      kind: 'sessions',
+      validDays: null,
       items: [{ serviceId: B, serviceName: 'Massage', sessionsIncluded: 10 }],
     };
     expect(customerPackageTemplateListSchema.safeParse({ items: [template] }).success).toBe(true);

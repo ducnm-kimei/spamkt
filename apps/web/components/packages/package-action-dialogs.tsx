@@ -98,7 +98,8 @@ export function CancelPackageDialog({ customerId, pkg, onClose }: Readonly<Dialo
 
 export function UseSessionDialog({ customerId, pkg, onClose }: Readonly<DialogProps>) {
   const t = useTranslations('customers.packages.use');
-  const lines = pkg.items.filter((item) => item.remaining > 0);
+  // A null `remaining` is a line of a time package: always usable.
+  const lines = pkg.items.filter((item) => item.remaining === null || item.remaining > 0);
   const [picked, setPicked] = useState('');
   const itemId = lines.some((line) => line.id === picked) ? picked : (lines[0]?.id ?? '');
   return (
@@ -114,7 +115,9 @@ export function UseSessionDialog({ customerId, pkg, onClose }: Readonly<DialogPr
       <SelectField label={t('line')} value={itemId} onChange={(e) => setPicked(e.target.value)}>
         {lines.map((line) => (
           <option key={line.id} value={line.id}>
-            {t('lineOption', { service: line.serviceName, remaining: line.remaining })}
+            {line.remaining === null
+              ? t('lineOptionUnlimited', { service: line.serviceName })
+              : t('lineOption', { service: line.serviceName, remaining: line.remaining })}
           </option>
         ))}
       </SelectField>

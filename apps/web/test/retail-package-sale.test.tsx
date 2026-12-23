@@ -60,6 +60,8 @@ const template = {
   id: TEMPLATE,
   name: 'Gói peel da',
   referencePriceVnd: 4_000_000,
+  kind: 'sessions',
+  validDays: null,
   items: [{ serviceId: S1, serviceName: 'Peel da', sessionsIncluded: 5 }],
 };
 const packageOrder = {

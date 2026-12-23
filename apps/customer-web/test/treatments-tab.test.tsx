@@ -249,3 +249,32 @@ it('shows an alert and retries on a 500', async () => {
   expect(await screen.findByText('Gói 1', {}, { timeout: 8000 })).toBeTruthy();
   expect(lists().length).toBeGreaterThan(before);
 }, 15000);
+
+it('shows a time package without a progress bar or a session total (S31-03)', async () => {
+  world.list = () =>
+    json({
+      items: [
+        pkg(1, {
+          title: 'Gói 30 ngày',
+          totalSessions: null,
+          usedSessions: 7,
+          remainingSessions: null,
+          items: [
+            {
+              id: uid(501),
+              serviceName: 'Chăm sóc da',
+              sessionsIncluded: null,
+              used: 7,
+              remaining: null,
+            },
+          ],
+        }),
+      ],
+      nextCursor: null,
+      summary: { activeCount: 1, totalSessions: 0, usedSessions: 0 },
+    });
+  mount();
+  expect(await screen.findByText('Đã làm 7 buổi · Không giới hạn')).toBeTruthy();
+  expect(screen.getByText('Chăm sóc da: 7 buổi')).toBeTruthy();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+});

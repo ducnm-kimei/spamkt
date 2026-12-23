@@ -782,6 +782,8 @@ export const AUDIT_ACTIONS = Object.freeze({
     totalSessions: count,
     catalogPackageId: uuid.optional(), // S25-07: the template id only
     discountVnd: z.int().min(0).optional(), // S31-01: custom package sale
+    kind: z.literal('time').optional(), // S31-03: absent for a session package
+    validDays: z.int().min(1).optional(),
   }),
   'customer.package_updated': define('customer_package', BY_USER, REQUIRED, {
     customerId: uuid,

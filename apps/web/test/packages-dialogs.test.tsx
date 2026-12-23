@@ -60,7 +60,15 @@ function pkg(over: { used?: number; status?: 'active' | 'cancelled' } = {}) {
     createdByName: 'Lan',
     createdAt: '2026-12-01T03:00:00.000Z',
     items,
-    ...summarizeCustomerPackage({ status, expiresOn: null, vnToday: '2026-12-17', items }),
+    kind: 'sessions' as const,
+    validDays: null,
+    ...summarizeCustomerPackage({
+      kind: 'sessions',
+      status,
+      expiresOn: null,
+      vnToday: '2026-12-17',
+      items,
+    }),
   };
 }
 

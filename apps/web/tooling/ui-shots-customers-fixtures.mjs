@@ -205,6 +205,8 @@ const customerPackage = (suffix, input) => {
   return {
     id: id(suffix),
     title: input.title,
+    kind: 'sessions',
+    validDays: null,
     ...(input.branch ? branch : { branchId: null, branchName: null }),
     expiresOn: input.expiresOn,
     referencePriceVnd: input.referencePriceVnd,

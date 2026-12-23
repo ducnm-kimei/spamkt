@@ -86,6 +86,8 @@ async function pack(
     branchId?: string | null;
     expiresOn?: string | null;
     createdAt?: number;
+    /** A time package: uncapped lines; needs `expiresOn`. */
+    time?: boolean;
   } = {},
 ) {
   const id = uuidv7();
@@ -94,8 +96,9 @@ async function pack(
   await asOwnerTenant(w.tenantId, async (client) => {
     await client.query(
       `INSERT INTO customer_packages
-         (id, tenant_id, customer_id, title, branch_id, expires_on, created_by, created_at)
-       VALUES ($1, $2, $3, 'Package', $4, $5, $6, $7::timestamptz)`,
+         (id, tenant_id, customer_id, title, branch_id, expires_on, created_by, created_at,
+          kind, valid_days)
+       VALUES ($1, $2, $3, 'Package', $4, $5, $6, $7::timestamptz, $8, $9)`,
       [
         id,
         w.tenantId,
@@ -104,13 +107,15 @@ async function pack(
         options.expiresOn ?? null,
         w.userId,
         iso(options.createdAt ?? Date.now()),
+        options.time ? 'time' : 'sessions',
+        options.time ? 30 : null,
       ],
     );
     for (const [index, [serviceId, sessions]] of lines.entries()) {
       await client.query(
         `INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
          VALUES ($1, $2, $3, $4, $5)`,
-        [itemIds[index], w.tenantId, id, serviceId, sessions],
+        [itemIds[index], w.tenantId, id, serviceId, options.time ? null : sessions],
       );
     }
   });
@@ -295,6 +300,28 @@ describe('customerPackageAutoUseSubscription', () => {
     ]);
   });
 
+  it('serves a time package once per appointment and never completes it (S31-03)', async () => {
+    const w = await world();
+    const p = await pack(w, { time: true, expiresOn: '2999-01-01' });
+    const [a, b] = [await appointment(w), await appointment(w)];
+    await consume(w, a);
+    await consume(w, a);
+    await consume(w, b);
+    expect((await usages(w)).map((u) => [u.packageId, u.appointmentId])).toEqual([
+      [p.id, a],
+      [p.id, b],
+    ]);
+    expect(await statusOf(w, p.id)).toBe('active');
+  });
+
+  it('skips an expired time package and takes the next one (S31-03)', async () => {
+    const w = await world();
+    await pack(w, { time: true, expiresOn: '2031-03-10' });
+    const next = await pack(w, { sessions: 2 });
+    await consume(w, await appointment(w, { completedAt: '2031-03-11T10:00:00Z' }));
+    expect((await usages(w)).map((u) => u.packageId)).toEqual([next.id]);
+  });
+
   it('takes the line of the completed service in a two-line package', async () => {
     const w = await world();
     const p = await pack(w, {
@@ -441,6 +468,18 @@ describe('customer_package.reconcile runner', () => {
     expect(await autoAudits(w)).toHaveLength(1);
     expect(await usageCount(other)).toBe(0);
     expect(await jobs(other)).toEqual([]);
+  });
+
+  it('catches a missed completion of a time package once (S31-03)', async () => {
+    const w = await world();
+    const at = Date.now();
+    const p = await pack(w, { time: true, expiresOn: '2999-01-01', createdAt: at - 3 * HOUR });
+    const a = await appointment(w, { completedAt: iso(at - HOUR) });
+    await reconcile(w, at);
+    await reconcile(w, at);
+    expect(await usages(w)).toEqual([
+      { packageId: p.id, itemId: p.itemId, kind: 'auto', appointmentId: a },
+    ]);
   });
 
   it('does not re-arm and writes nothing when no live package exists', async () => {
