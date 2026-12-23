@@ -1902,6 +1902,28 @@ describe('customer payment audit actions (S19-04a)', () => {
     ])
       rejection({ ...entry, after: { ...after, allocations } });
   });
+
+  it('accepts credit allocations spanning more than 200 grants (S32-03)', () => {
+    const allocations = Array.from({ length: 201 }, () => ({
+      grantId: uuidv7(),
+      amountVnd: 1,
+    }));
+    expect(
+      sanitizeAuditEntry({
+        action: 'customer.payment_recorded',
+        actor: user(),
+        objectId: uuidv7(),
+        after: {
+          customerId: uuidv7(),
+          branchId: uuidv7(),
+          orderId: uuidv7(),
+          amountVnd: allocations.length,
+          method: 'credit',
+          allocations,
+        },
+      }),
+    ).toBeTruthy();
+  });
 });
 
 describe('customer balance grant audit actions (S32-02d)', () => {

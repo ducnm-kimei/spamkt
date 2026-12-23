@@ -748,10 +748,11 @@ export const AUDIT_ACTIONS = Object.freeze({
     amountVnd: z.int().min(1),
     method: z.enum(CUSTOMER_PAYMENT_RECORD_METHODS),
     // S32-03: a credit's slices (grant id or null for cash, VND), ids and amounts only.
+    // No max length: the V3 ledger spends every grant a customer holds, so the audit entry
+    // must list every slice or the payment transaction would roll back (AUDIT_ENTRY_INVALID).
     allocations: z
       .array(z.strictObject({ grantId: uuid.nullable(), amountVnd: z.int().min(1) }))
       .min(1)
-      .max(MAX_LIST)
       .optional(),
   }),
   // S32-02d: balance grants; ids, VND, enums and one date only, never a reason, note, name or phone.
