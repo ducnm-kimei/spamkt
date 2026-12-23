@@ -88,6 +88,41 @@ export async function makeOrder(
   });
 }
 
+/**
+ * An active order with only voucher lines of `priceVnd` each, sold from a new catalogue voucher.
+ * Face value defaults to the price, the validity to none, the line count to 1.
+ */
+export async function makeVoucherOrder(
+  w: BalanceWorld,
+  priceVnd: number,
+  opts: {
+    faceValueVnd?: number;
+    validDays?: number | null;
+    lines?: number;
+    customerId?: string;
+  } = {},
+): Promise<string> {
+  const voucherId = uuidv7();
+  return inTenant(w, async (tx) => {
+    await tx.execute(sql`INSERT INTO vouchers
+      (id, tenant_id, name, face_value_vnd, sale_price_vnd, valid_days, created_by, updated_by)
+      VALUES (${voucherId}, ${w.tenantId}, ${`Voucher ${voucherId}`},
+        ${opts.faceValueVnd ?? priceVnd}, ${priceVnd}, ${opts.validDays ?? null},
+        ${w.userId}, ${w.userId})`);
+    const result = await insertOrder(tx, w.access, {
+      customerId: opts.customerId ?? w.kept,
+      branchId: w.branchId,
+      items: Array.from({ length: opts.lines ?? 1 }, () => ({
+        kind: 'voucher' as const,
+        voucherId,
+        unitPriceVnd: priceVnd,
+      })),
+    });
+    if (!result.ok) throw new Error(`seed voucher order failed: ${result.code}`);
+    return result.orderId;
+  });
+}
+
 /** A cash payment, on `orderId` or general (null). */
 export async function cash(
   w: BalanceWorld,

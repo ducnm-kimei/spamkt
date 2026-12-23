@@ -32,6 +32,7 @@ const CODES = [
   'PAYMENT_CREDIT_IN_USE',
   'CREDIT_INSUFFICIENT',
   'CREDIT_EXCEEDS_REMAINING',
+  'ORDER_VOUCHER_MIXED',
 ] as const;
 type BillingErrorKey =
   (typeof CODES)[number] | 'forbidden' | 'notFound' | 'invalid' | 'unknown' | 'generic';

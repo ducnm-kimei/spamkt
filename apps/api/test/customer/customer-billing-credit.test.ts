@@ -20,6 +20,7 @@ import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { codeOf, json } from '../support/session-http.js';
 import {
   type BalanceWorld,
+  makeVoucherOrder,
   rawCredit,
   rawGrant,
   rows,
@@ -354,6 +355,17 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
       ],
     });
     expect(await revenueTotal()).toBe(revenueBefore);
+  });
+
+  it('does not let grant balance buy a voucher and writes no ledger row', async () => {
+    const customerId = await freshCustomer();
+    const ledger = ledgerOf(customerId);
+    await rawGrant(ledger, { expiresOn: null, amountVnd: 10_000_000 });
+    const orderId = await makeVoucherOrder(ledger, 3_000_000);
+    const before = await ledgerRows(customerId);
+    const refused = await applyCredit('owner', customerId, orderId, 3_000_000);
+    expect(codeOf(refused)).toBe('422 CREDIT_INSUFFICIENT');
+    expect(await ledgerRows(customerId)).toEqual(before);
   });
 
   it('splits one credit into a grant row and a cash row, grant first', async () => {

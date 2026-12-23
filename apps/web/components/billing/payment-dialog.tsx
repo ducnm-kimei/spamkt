@@ -57,12 +57,25 @@ export function PaymentDialog({
   const [useCredit, setUseCredit] = useState(false);
   const branch = useBranchChoice(initialOrder?.branchId);
   const selectedRemaining = orderId ? (remainingByOrder.get(orderId) ?? 0) : 0;
-  const creditMax = Math.min(availableCreditVnd, selectedRemaining);
+  // An order selling a voucher takes leftover cash only, never grant balance (V13).
+  const isVoucherOrder = (id: string) =>
+    orders.some((order) => order.id === id && order.items.some((item) => item.kind === 'voucher'));
+  const creditCapFor = (id: string) =>
+    Math.min(
+      isVoucherOrder(id) ? cashCreditVnd : availableCreditVnd,
+      remainingByOrder.get(id) ?? 0,
+    );
+  const voucherOrder = isVoucherOrder(orderId);
+  const creditMax = orderId ? creditCapFor(orderId) : 0;
   const parsedAmount = parseVnd(amount);
   // Advisory only: the server picks the real allocation and may refuse (422) if it moved.
   const preview =
     useCredit && creditMax > 0 && parsedAmount && parsedAmount > 0
-      ? previewCreditSpend(grants, cashCreditVnd, Math.min(parsedAmount, creditMax))
+      ? previewCreditSpend(
+          voucherOrder ? [] : grants,
+          cashCreditVnd,
+          Math.min(parsedAmount, creditMax),
+        )
       : null;
   const grantById = new Map(grants.map((grant) => [grant.id, grant]));
   const grantCreditVnd = Math.max(0, availableCreditVnd - cashCreditVnd);
@@ -74,7 +87,7 @@ export function PaymentDialog({
       return;
     }
     if (useCredit) {
-      const max = Math.min(availableCreditVnd, remainingByOrder.get(nextOrderId) ?? 0);
+      const max = creditCapFor(nextOrderId);
       if (max > 0) setAmount(String(max));
       else setUseCredit(false);
     }
@@ -160,7 +173,9 @@ export function PaymentDialog({
             <span className="text-ink-muted">
               {orderId && creditMax > 0
                 ? t('form.payment.creditHint', { amount: formatVnd(creditMax) })
-                : t('form.payment.creditPickOrder')}
+                : voucherOrder
+                  ? t('form.payment.creditVoucherOnly')
+                  : t('form.payment.creditPickOrder')}
             </span>
             {preview && preview.lines.length > 0 ? (
               <ul className="flex flex-col gap-0.5">

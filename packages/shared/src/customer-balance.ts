@@ -13,6 +13,8 @@ export interface BalanceOrder {
   totalVnd: number;
   cashVnd: number;
   cashCreditVnd: number;
+  /** The order sells a voucher, so grant balance cannot pay it (V13). */
+  hasVoucher: boolean;
 }
 
 export interface BalanceGrant {
@@ -160,7 +162,10 @@ export function compareGrantsForSpend(a: BalanceGrant, b: BalanceGrant): number 
   return a.id < b.id ? -1 : 1;
 }
 
-/** How a credit of `amountVnd` on one order is split: open grants in V3 order, then cash. */
+/**
+ * How a credit of `amountVnd` on one order is split: open grants in V3 order, then cash. An order
+ * that sells a voucher takes cash credit only.
+ */
 export function planBalanceSpend(
   state: BalanceState,
   orderId: string,
@@ -174,10 +179,13 @@ export function planBalanceSpend(
   if (amountVnd > orderRemainingVnd(state, target)) {
     return { ok: false, code: 'CREDIT_EXCEEDS_REMAINING' };
   }
-  if (amountVnd > balanceAvailableVnd(state)) return { ok: false, code: 'CREDIT_INSUFFICIENT' };
+  const spendable = target.hasVoucher ? cashCreditVnd(state) : balanceAvailableVnd(state);
+  if (amountVnd > spendable) return { ok: false, code: 'CREDIT_INSUFFICIENT' };
   const lines: SpendLine[] = [];
   let left = amountVnd;
-  const open = state.grants.filter((g) => isGrantOpen(g, state.today)).sort(compareGrantsForSpend);
+  const open = target.hasVoucher
+    ? []
+    : state.grants.filter((g) => isGrantOpen(g, state.today)).sort(compareGrantsForSpend);
   for (const g of open) {
     if (left === 0) break;
     const take = Math.min(left, grantRemainingVnd(state, g));

@@ -59,7 +59,13 @@ export async function readBalanceState(tx: Tx, kept: string): Promise<shared.Bal
           AND p.customer_id = ANY (${lineage})
           AND p.kind IN ('payment', 'reversal')`,
   );
-  const orderRows = await list<{ id: string; total: string; cash: string; cashCredit: string }>(
+  const orderRows = await list<{
+    id: string;
+    total: string;
+    cash: string;
+    cashCredit: string;
+    hasVoucher: boolean;
+  }>(
     tx,
     sql`SELECT o.id::text AS "id",
           coalesce((SELECT sum(i.unit_price_vnd * i.quantity) FROM customer_order_items i
@@ -70,7 +76,10 @@ export async function readBalanceState(tx: Tx, kept: string): Promise<shared.Bal
               AND p.kind IN ('payment', 'reversal')), 0)::text AS "cash",
           coalesce((SELECT sum(p.amount_vnd) FROM customer_payments p
             WHERE p.tenant_id = ${TENANT} AND p.order_id = o.id
-              AND p.kind = 'credit' AND p.grant_id IS NULL), 0)::text AS "cashCredit"
+              AND p.kind = 'credit' AND p.grant_id IS NULL), 0)::text AS "cashCredit",
+          EXISTS (SELECT 1 FROM customer_order_items v
+            WHERE v.tenant_id = ${TENANT} AND v.order_id = o.id AND v.kind = 'voucher')
+            AS "hasVoucher"
         FROM customer_orders o
         WHERE o.tenant_id = ${TENANT}
           AND o.customer_id = ANY (${lineage})
@@ -113,6 +122,7 @@ export async function readBalanceState(tx: Tx, kept: string): Promise<shared.Bal
       totalVnd: shared.vndFromText(row.total),
       cashVnd: shared.vndFromText(row.cash),
       cashCreditVnd: shared.vndFromText(row.cashCredit),
+      hasVoucher: row.hasVoucher,
     })),
     grants: grantRows.map((row) => ({
       id: row.id,

@@ -149,6 +149,7 @@ export type InsertOrderResult =
         | 'PRODUCT_UNAVAILABLE'
         | 'VOUCHER_UNAVAILABLE'
         | 'VOUCHER_PRICE_CHANGED'
+        | 'ORDER_VOUCHER_MIXED'
         | 'ORDER_WAREHOUSE_REQUIRED'
         | 'ORDER_WAREHOUSE_UNAVAILABLE'
         | 'ORDER_TOO_MANY_LOTS';
@@ -178,6 +179,12 @@ export async function insertOrder(
     (input.productCoverage === undefined || !covers(input.productCoverage, input.branchId))
   )
     throw scopedNotFound();
+  // S32-05 (V13): a voucher is sold on an order of its own. After every 404, before any write.
+  if (
+    items.some((item) => item.kind === 'voucher') &&
+    items.some((item) => item.kind !== 'voucher')
+  )
+    return { ok: false, code: 'ORDER_VOUCHER_MIXED' };
   if (!(await branchAvailable(tx, input.branchId)))
     return { ok: false, code: 'BRANCH_UNAVAILABLE' };
   const packageLines = items.filter(

@@ -22,6 +22,7 @@ import {
   firstItemId,
   inTenant,
   makeOrder,
+  makeVoucherOrder,
   mergeIntoKept,
   rawCredit,
   rawGrant,
@@ -125,6 +126,15 @@ describe('readBalanceState', () => {
     expect(shared.balanceAvailableVnd(s)).toBe(3 * M);
     expect(s.grants).toEqual([]);
     expect(s.grantSpends).toEqual([]);
+  });
+
+  it('flags an order with a voucher line and no other', async () => {
+    const w = await balanceWorld();
+    const voucher = await makeVoucherOrder(w, 3 * M, { lines: 2 });
+    const service = await makeOrder(w, 1 * M);
+    const flags = new Map((await state(w)).orders.map((o) => [o.id, o.hasVoucher]));
+    expect(flags.get(voucher)).toBe(true);
+    expect(flags.get(service)).toBe(false);
   });
 
   it('reads today in Vietnam time and createdAt as fixed-width UTC text', async () => {

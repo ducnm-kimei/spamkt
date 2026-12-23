@@ -5353,6 +5353,7 @@
           "useCredit": "Dùng số dư khách (có thể dùng {amount})",
           "creditHint": "Trừ tối đa {amount} vào đơn này, không thu thêm tiền mặt.",
           "creditPickOrder": "Chọn một đơn để trừ số dư.",
+          "creditVoucherOnly": "Đơn voucher chỉ trừ được tiền khách trả dư, không dùng số dư cấp.",
           "creditSources": "Gồm {cash} tiền khách trả dư và {grant} số dư cấp.",
           "creditFromGrant": "Từ khoản cấp (hạn {date}): {amount}",
           "creditFromGrantNoExpiry": "Từ khoản cấp (không hạn): {amount}",
@@ -5392,6 +5393,7 @@
         "PAYMENT_CREDIT_IN_USE": "Không đảo được vì số dư từ khoản thu này đã được dùng cho đơn khác.",
         "CREDIT_INSUFFICIENT": "Số dư khách không đủ để trừ.",
         "CREDIT_EXCEEDS_REMAINING": "Số tiền vượt quá phần còn nợ của đơn.",
+        "ORDER_VOUCHER_MIXED": "Voucher phải nằm ở đơn riêng, không gộp với dịch vụ, gói hay sản phẩm.",
         "unknown": "Chưa rõ đã lưu hay chưa. Kiểm tra danh sách trước khi gửi lại.",
         "generic": "Không lưu được. Thử lại."
       }

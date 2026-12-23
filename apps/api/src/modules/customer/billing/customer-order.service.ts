@@ -48,6 +48,7 @@ type RefusalCode =
   | 'PRODUCT_UNAVAILABLE'
   | 'VOUCHER_UNAVAILABLE'
   | 'VOUCHER_PRICE_CHANGED'
+  | 'ORDER_VOUCHER_MIXED'
   | 'ORDER_WAREHOUSE_REQUIRED'
   | 'ORDER_WAREHOUSE_UNAVAILABLE'
   | 'ORDER_TOO_MANY_LOTS';
@@ -70,6 +71,7 @@ function refusal(code: RefusalCode): AppException {
   if (code === 'VOUCHER_UNAVAILABLE') return new AppException(422, CODES.ORDER_VOUCHER_UNAVAILABLE);
   if (code === 'VOUCHER_PRICE_CHANGED')
     return new AppException(409, CODES.ORDER_VOUCHER_PRICE_CHANGED);
+  if (code === 'ORDER_VOUCHER_MIXED') return new AppException(422, CODES.ORDER_VOUCHER_MIXED);
   return new AppException(409, CODES.ORDER_NOT_EDITABLE);
 }
 

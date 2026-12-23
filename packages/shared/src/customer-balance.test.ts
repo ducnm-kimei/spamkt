@@ -48,8 +48,14 @@ function grant(id: string, amountVnd: number, extra: Partial<BalanceGrant> = {})
   return { id, amountVnd, expiresOn: null, createdAt: T0, closed: false, ...extra };
 }
 
-function order(id: string, totalVnd: number, cashVnd = 0, cashCreditVnd = 0): BalanceOrder {
-  return { id, totalVnd, cashVnd, cashCreditVnd };
+function order(
+  id: string,
+  totalVnd: number,
+  cashVnd = 0,
+  cashCreditVnd = 0,
+  hasVoucher = false,
+): BalanceOrder {
+  return { id, totalVnd, cashVnd, cashCreditVnd, hasVoucher };
 }
 
 function state(p: Partial<BalanceState> = {}): BalanceState {
@@ -286,6 +292,48 @@ describe('customer balance math (S32-02a)', () => {
   });
 });
 
+describe('voucher orders take cash credit only (S32-05)', () => {
+  const voucher = order('v', 7 * M, 0, 0, true);
+  const funded = state({
+    cashNetVnd: 2 * M,
+    orders: [voucher, order('o', 7 * M)],
+    grants: [grant('g', 10 * M)],
+  });
+
+  it('refuses grant balance', () => {
+    const s = state({ orders: [voucher], grants: [grant('g', 10 * M)] });
+    expect(planBalanceSpend(s, 'v', 1)).toEqual({ ok: false, code: 'CREDIT_INSUFFICIENT' });
+  });
+
+  it('takes leftover cash and leaves the grant alone', () => {
+    expect(planBalanceSpend(funded, 'v', 2 * M)).toEqual({
+      ok: true,
+      lines: [{ grantId: null, amountVnd: 2 * M }],
+    });
+  });
+
+  it('refuses more than the leftover cash even when grants would cover it', () => {
+    expect(planBalanceSpend(funded, 'v', 3 * M)).toEqual({
+      ok: false,
+      code: 'CREDIT_INSUFFICIENT',
+    });
+  });
+
+  it('still spends grants first on an order without a voucher line', () => {
+    expect(planBalanceSpend(funded, 'o', 3 * M)).toEqual({
+      ok: true,
+      lines: [{ grantId: 'g', amountVnd: 3 * M }],
+    });
+  });
+
+  it('keeps refusing more than the order still owes', () => {
+    expect(planBalanceSpend(funded, 'v', 7 * M + 1)).toEqual({
+      ok: false,
+      code: 'CREDIT_EXCEEDS_REMAINING',
+    });
+  });
+});
+
 describe('legacy parity without grants (S32-02a)', () => {
   it('cashCreditVnd equals availableCreditVnd on 200 seeded cash-only states', () => {
     for (let seed = 1; seed <= 200; seed++) {
@@ -382,7 +430,10 @@ function stateOf(l: Ledger): BalanceState {
     cashNetVnd,
     orders: l.orders
       .filter((o) => o.active)
-      .map((o) => order(o.id, o.totalVnd, per.get(o.id)?.cash ?? 0, per.get(o.id)?.cc ?? 0)),
+      .map((o) => ({
+        ...order(o.id, o.totalVnd, per.get(o.id)?.cash ?? 0, per.get(o.id)?.cc ?? 0),
+        hasVoucher: false,
+      })),
     grants: l.grants,
     grantSpends: [...spends.values()],
   };
