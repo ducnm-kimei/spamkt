@@ -50,7 +50,18 @@ t_post_merge_other_tree_runs_ci() { rm -rf .cook2/done .cook/task-gate-green; FA
   git -C "$R/origin.git" fetch -q "$R/w" "+refs/heads/later:refs/heads/dev"
   [ "$(FAKE_RC=0 post)" = 0 ] && grep -q '^sha=' "$FAKE_LOG" && grep -q '^marked S9-01' "$FAKE_LOG"; }
 t_post_merge_without_record_runs_ci() { rm -rf .cook2/done .cook/task-gate-green .cook/premerge-green; [ "$(FAKE_RC=0 post)" = 0 ] && grep -q '^sha=' "$FAKE_LOG"; }
+t_post_merge_with_red_mark_runs_ci() { rm -rf .cook2/done .cook/task-gate-green; FAKE_RC=0 gate >/dev/null
+  git -C "$R/origin.git" update-ref refs/heads/dev "$head"; mkdir -p .cook/ci-red; printf '%s\nred\n' "$head" > .cook/ci-red/S9-01
+  [ "$(FAKE_RC=0 post)" = 0 ] && grep -q '^sha=' "$FAKE_LOG"; }
+t_post_merge_wider_file_set_runs_ci() { rm -rf .cook2/done .cook/task-gate-green .cook/ci-red
+  git switch -q -c e1 cook2/S9-01; echo e > earlier.ts; git add earlier.ts; git commit -qm 'feat(S9-01z): earlier'
+  git -C "$R/origin.git" fetch -q "$R/w" "+refs/heads/e1:refs/heads/dev"
+  git switch -q -c e2 e1; echo c2 > code2.ts; git add code2.ts; git commit -qm 'feat(S9-01y): second'
+  git -C "$R/origin.git" fetch -q "$R/w" "+refs/heads/e2:refs/heads/cook2/S9-01"; git switch -q work
+  FAKE_RC=0 gate >/dev/null; git -C "$R/origin.git" update-ref refs/heads/dev "$(git rev-parse e2)"
+  [ "$(FAKE_RC=0 post)" = 0 ] && grep -q '^sha=' "$FAKE_LOG" && grep -q 'earlier.ts' "$FAKE_LOG"; }
 for t in t_green_tests_the_branch_head_and_marks_nothing t_red_exits_1_and_marks_nothing t_broken_ci_exits_2 t_unpushed_branch_exits_2 \
   t_green_records_sha_and_tree t_red_or_infra_clears_the_record t_post_merge_same_tree_skips_ci_and_marks_done \
-  t_post_merge_other_tree_runs_ci t_post_merge_without_record_runs_ci; do check "$t"; done
+  t_post_merge_other_tree_runs_ci t_post_merge_without_record_runs_ci \
+  t_post_merge_with_red_mark_runs_ci t_post_merge_wider_file_set_runs_ci; do check "$t"; done
 exit $fail
