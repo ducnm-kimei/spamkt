@@ -2230,7 +2230,9 @@
             "package_field_conflict": "Các dòng của cùng gói không khớp nhau",
             "package_archived": "Gói đã lưu trữ",
             "package_limit": "Đã đạt giới hạn số gói",
-            "package_skipped": "Gói bị bỏ qua vì có dòng lỗi"
+            "package_skipped": "Gói bị bỏ qua vì có dòng lỗi",
+            "kind_invalid": "Loại gói không hợp lệ (Số buổi hoặc Thời gian)",
+            "valid_days_invalid": "Số ngày hiệu lực không hợp lệ (1–3650; bắt buộc với gói thời gian)"
           }
         },
         "image": {

@@ -40054,7 +40054,9 @@ export interface operations {
                 | 'package_field_conflict'
                 | 'package_archived'
                 | 'package_limit'
-                | 'package_skipped';
+                | 'package_skipped'
+                | 'kind_invalid'
+                | 'valid_days_invalid';
               row: number;
             }[];
             /** Format: date-time */
@@ -40234,7 +40236,9 @@ export interface operations {
                 | 'package_field_conflict'
                 | 'package_archived'
                 | 'package_limit'
-                | 'package_skipped';
+                | 'package_skipped'
+                | 'kind_invalid'
+                | 'valid_days_invalid';
               row: number;
             }[];
             failureCode: string | null;
@@ -40335,7 +40339,9 @@ export interface operations {
                 | 'package_field_conflict'
                 | 'package_archived'
                 | 'package_limit'
-                | 'package_skipped';
+                | 'package_skipped'
+                | 'kind_invalid'
+                | 'valid_days_invalid';
               row: number;
             }[];
             failureCode: string | null;

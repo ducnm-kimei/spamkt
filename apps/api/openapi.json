@@ -63946,7 +63946,9 @@
                               "package_field_conflict",
                               "package_archived",
                               "package_limit",
-                              "package_skipped"
+                              "package_skipped",
+                              "kind_invalid",
+                              "valid_days_invalid"
                             ],
                             "type": "string"
                           },
@@ -64251,7 +64253,9 @@
                               "package_field_conflict",
                               "package_archived",
                               "package_limit",
-                              "package_skipped"
+                              "package_skipped",
+                              "kind_invalid",
+                              "valid_days_invalid"
                             ],
                             "type": "string"
                           },
@@ -64480,7 +64484,9 @@
                               "package_field_conflict",
                               "package_archived",
                               "package_limit",
-                              "package_skipped"
+                              "package_skipped",
+                              "kind_invalid",
+                              "valid_days_invalid"
                             ],
                             "type": "string"
                           },

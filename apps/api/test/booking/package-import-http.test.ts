@@ -180,11 +180,14 @@ describe('service package import', () => {
       price: number | null;
       status: string;
       version: number;
-      items: { serviceId: string; sessions: number }[];
+      kind: string;
+      validDays: number | null;
+      items: { serviceId: string; sessions: number | null }[];
     }>(
       tenantId,
       sql`SELECT p.id::text AS "id", p.name, p.description,
         p.reference_price_vnd::float8 AS "price", p.status, p.version,
+        p.kind, p.valid_days AS "validDays",
         coalesce((SELECT json_agg(json_build_object('serviceId', i.service_id::text,
           'sessions', i.sessions_included) ORDER BY i.service_id)
           FROM service_package_items i WHERE i.package_id = p.id), '[]'::json) AS "items"
@@ -402,6 +405,10 @@ describe('service package import', () => {
           await upload('owner', workbook([['G', '', '', 'S', '1']], ['A', 'B', 'C', 'D', 'E'])),
         ),
       ).toBe('422 IMPORT_FILE_INVALID');
+      const sixth = [...SERVICE_PACKAGE_IMPORT_HEADERS.slice(0, 5), 'Sai', 'Số ngày hiệu lực'];
+      const wrongSixth = await upload('owner', workbook([['G', '', '', 'S', '1']], sixth));
+      expect(codeOf(wrongSixth)).toBe('422 IMPORT_FILE_INVALID');
+      expect(problemOf(wrongSixth.text).detail).toBe('header_mismatch@R1C6');
       const wrongType = await upload('owner', Buffer.from('{}'), 'application/json');
       expect(problemOf(wrongType.text)).toMatchObject({
         code: 'IMPORT_FILE_INVALID',
@@ -562,6 +569,43 @@ describe('service package import', () => {
         status: 'active',
         version: existing.version + 1,
         items: [{ serviceId: s2.id, sessions: 4 }],
+      });
+    });
+
+    it('creates a time package from a 7-column file (S31-03)', async () => {
+      const svc = await service();
+      const name = unique('Goi thoi gian');
+      const { id } = await previewOf(
+        'owner',
+        workbook([[name, '', '', svc.name, '', 'Thời gian', '30']]),
+      );
+      const done = statusOf(await confirm('owner', id));
+      expect(done).toMatchObject({ status: 'completed', created: 1, invalid: 0 });
+      expect((await packagesNamed(ta, name))[0]).toMatchObject({
+        kind: 'time',
+        validDays: 30,
+        items: [{ serviceId: svc.id, sessions: null }],
+      });
+    });
+
+    it('a file of the 5-column template still applies and keeps kind and validity (S31-03)', async () => {
+      const [s1, s2] = [await service(), await service()];
+      const name = unique('Goi mau cu');
+      const created = await call('owner', 'POST', '/service-packages', {
+        name,
+        kind: 'time',
+        validDays: 60,
+        items: [{ serviceId: s1.id, sessionsIncluded: null }],
+      });
+      expect(created.status, created.text).toBe(201);
+      const legacy = SERVICE_PACKAGE_IMPORT_HEADERS.slice(0, 5);
+      const { id } = await previewOf('owner', workbook([[name, '', '', s2.name, '']], legacy));
+      const done = statusOf(await confirm('owner', id));
+      expect(done).toMatchObject({ status: 'completed', updated: 1, invalid: 0 });
+      expect((await packagesNamed(ta, name))[0]).toMatchObject({
+        kind: 'time',
+        validDays: 60,
+        items: [{ serviceId: s2.id, sessions: null }],
       });
     });
 
@@ -743,6 +787,8 @@ type Fields = {
   price?: string;
   service?: string;
   sessions?: string;
+  kind?: string;
+  days?: string;
 };
 const cell = (value: string | undefined): XlsxCell =>
   value === undefined || value === '' ? { text: '', kind: 'empty' } : { text: value, kind: 'text' };
@@ -753,11 +799,13 @@ const row = (fields: Fields = {}, rowNumber = 2): XlsxRow => {
     price: '',
     service: 'Massage',
     sessions: '5',
+    kind: '',
+    days: '',
     ...fields,
   };
   return {
     rowNumber,
-    cells: [f.name, f.description, f.price, f.service, f.sessions].map(cell),
+    cells: [f.name, f.description, f.price, f.service, f.sessions, f.kind, f.days].map(cell),
   };
 };
 const rowsOf = (list: Fields[]): XlsxRow[] => list.map((f, i) => row(f, i + 2));
@@ -780,6 +828,8 @@ describe('planPackageImport: one clean package', () => {
         name: 'Gói thư giãn',
         description: null,
         price: null,
+        kind: 'sessions',
+        validDays: null,
         items: [
           { serviceId: S1, sessionsIncluded: 5 },
           { serviceId: S2, sessionsIncluded: 3 },
@@ -964,7 +1014,16 @@ describe('planPackageImport: group rules', () => {
 
   it('updates an active package by name and carries its id and version', () => {
     const ctx = ctxWith({
-      packages: [{ id: 'p1', key: importKey('Gói thư giãn'), status: 'active', version: 4 }],
+      packages: [
+        {
+          id: 'p1',
+          key: importKey('Gói thư giãn'),
+          status: 'active',
+          version: 4,
+          kind: 'sessions',
+          validDays: null,
+        },
+      ],
       activeCount: 1,
     });
     const plan = planPackageImport(rowsOf([{ name: 'gói THƯ giãn' }]), ctx);
@@ -975,7 +1034,16 @@ describe('planPackageImport: group rules', () => {
 
   it('overwrites an existing description and price with NULL when the file leaves them blank', () => {
     const ctx = ctxWith({
-      packages: [{ id: 'p1', key: importKey('Gói thư giãn'), status: 'active', version: 1 }],
+      packages: [
+        {
+          id: 'p1',
+          key: importKey('Gói thư giãn'),
+          status: 'active',
+          version: 1,
+          kind: 'sessions',
+          validDays: null,
+        },
+      ],
       activeCount: 1,
     });
     const plan = planPackageImport(rowsOf([{ description: '', price: '' }]), ctx);
@@ -984,7 +1052,16 @@ describe('planPackageImport: group rules', () => {
 
   it('rejects every row of a name that matches only an archived package (package_archived)', () => {
     const ctx = ctxWith({
-      packages: [{ id: 'p9', key: importKey('Gói thư giãn'), status: 'archived', version: 2 }],
+      packages: [
+        {
+          id: 'p9',
+          key: importKey('Gói thư giãn'),
+          status: 'archived',
+          version: 2,
+          kind: 'sessions',
+          validDays: null,
+        },
+      ],
     });
     const plan = planPackageImport(
       rowsOf([{ service: 'Massage' }, { service: 'Facial' }, { service: 'Không có' }]),
@@ -1003,8 +1080,8 @@ describe('planPackageImport: group rules', () => {
     const key = importKey('Gói thư giãn');
     const ctx = ctxWith({
       packages: [
-        { id: 'old', key, status: 'archived', version: 2 },
-        { id: 'live', key, status: 'active', version: 3 },
+        { id: 'old', key, status: 'archived', version: 2, kind: 'sessions', validDays: null },
+        { id: 'live', key, status: 'active', version: 3, kind: 'sessions', validDays: null },
       ],
       activeCount: 1,
     });
@@ -1036,7 +1113,16 @@ describe('planPackageImport: group rules', () => {
 
   it('does not count an update, or a package with a coded row, against the cap', () => {
     const ctx = ctxWith({
-      packages: [{ id: 'p1', key: importKey('Cũ'), status: 'active', version: 1 }],
+      packages: [
+        {
+          id: 'p1',
+          key: importKey('Cũ'),
+          status: 'active',
+          version: 1,
+          kind: 'sessions',
+          validDays: null,
+        },
+      ],
       activeCount: SERVICE_PACKAGE_MAX - 1,
     });
     const plan = planPackageImport(

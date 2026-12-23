@@ -248,6 +248,8 @@ describe('import contracts', () => {
       'Giá tham khảo',
       'Tên dịch vụ',
       'Số buổi',
+      'Loại gói',
+      'Số ngày hiệu lực',
     ]);
     expect(new Set(SERVICE_PACKAGE_IMPORT_ROW_ERRORS).size).toBe(
       SERVICE_PACKAGE_IMPORT_ROW_ERRORS.length,

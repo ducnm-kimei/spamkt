@@ -46,6 +46,8 @@ export const SERVICE_PACKAGE_IMPORT_HEADERS = [
   'Giá tham khảo',
   'Tên dịch vụ',
   'Số buổi',
+  'Loại gói',
+  'Số ngày hiệu lực',
 ] as const;
 export const SERVICE_PACKAGE_IMPORT_ROW_ERRORS = [
   'package_name_invalid',
@@ -59,6 +61,8 @@ export const SERVICE_PACKAGE_IMPORT_ROW_ERRORS = [
   'package_archived',
   'package_limit',
   'package_skipped',
+  'kind_invalid',
+  'valid_days_invalid',
 ] as const;
 export type ServicePackageImportRowError = (typeof SERVICE_PACKAGE_IMPORT_ROW_ERRORS)[number];
 export const SERVICE_PACKAGE_IMPORT_ERRORS_MAX = 500;
