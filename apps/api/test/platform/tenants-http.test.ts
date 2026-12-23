@@ -3,7 +3,7 @@
 // platform bearer only, same-origin on every unsafe method, strict bodies, stable business codes,
 // no-store on the one-time links, and the platform audit of each change. Tenants stay behind with
 // fresh slugs (nobody can delete them).
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -206,6 +206,10 @@ describe('GET /platform/plans', () => {
       'NOT_FOUND',
     );
     const active = await createTestPlan(4, 12, { listsFirst: true });
+    // Same prefix, `_7` against `8`: a locale collation and a bytewise one order them differently.
+    const base = `a0_${(Number.MAX_SAFE_INTEGER - Date.now()).toString(16).padStart(14, '0')}${randomBytes(3).toString('hex')}`;
+    await createTestPlan(3, 10, { code: `${base}_7` });
+    await createTestPlan(3, 10, { code: `${base}8` });
     const reply = await call('GET', '/platform/plans');
     expect(reply.status).toBe(200);
     expect(reply.headers['cache-control']).toBe('no-store');
@@ -217,6 +221,10 @@ describe('GET /platform/plans', () => {
       active: true,
     });
     expect(items.map((p) => p.code)).toEqual([...items.map((p) => p.code)].sort());
+    const codes = items.map((p) => p.code);
+    expect(codes).toContain(`${base}_7`);
+    expect(codes).toContain(`${base}8`);
+    expect(codes.indexOf(`${base}8`)).toBeLessThan(codes.indexOf(`${base}_7`));
   });
 });
 

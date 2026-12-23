@@ -1340,7 +1340,15 @@ describe('migrations 0000-0003: tenant tables', () => {
             privileges: 'INSERT,UPDATE',
           }),
         ),
-        ...['status', 'cancel_reason', 'version', 'updated_at'].map((c) => ({
+        ...[
+          'status',
+          'cancel_reason',
+          'version',
+          'updated_at',
+          // S31-06, migration 0136: reminder marks set by the expiry job.
+          'expiring_7_at',
+          'expiring_1_at',
+        ].map((c) => ({
           col: `customer_packages.${c}`,
           privileges: 'UPDATE',
         })),
@@ -1363,6 +1371,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           'reverses_usage_id',
           'reason',
           'actor_user_id',
+          // S31-04, migration 0134: sessions taken by the expiry entry.
+          'sessions',
         ]),
         // S13-08a, migration 0111: the service package catalogue (table-level SELECT/DELETE/INSERT of
         // portal_packages do not show here). Imports and packages have no DELETE.
