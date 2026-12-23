@@ -466,7 +466,10 @@ describe('SalePanel custom package', () => {
     await compose();
     breakIt();
     fireEvent.click(button('Thêm vào giỏ'));
-    expect((await screen.findByRole('alert')).textContent).toContain('Hãy kiểm tra');
+    const invalid = await screen.findByText(/Hãy kiểm tra tiêu đề/, {
+      selector: 'p[role="alert"]',
+    });
+    expect(invalid.textContent).toContain('Hãy kiểm tra');
     expect(screen.getByText(/Chưa có món nào/)).toBeTruthy();
     expect(sales(calls)).toHaveLength(0);
   });
