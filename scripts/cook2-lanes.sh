@@ -256,6 +256,27 @@ print("busy" if bad or any(s.get("cwd") == sys.argv[1] and s.get("state") == "wo
       gate_waiting "$t" && continue
       st=$(cat "$CL/$t/status" 2>/dev/null)
       case "$st" in needs_owner|blocked) continue ;; esac
+      # A lane waiting for the owner may not have written its claim status (it only sets step=blocked in state.json) and its
+      # PR is open: it is not dead, closing it would remove the worktree under a running gate (S32-01/S32-02, 23/12/2026).
+      # Fail closed: an unreadable state.json or a gh error keeps the lane.
+      keep=""
+      if [ -f "$w/.cook2/$t/state.json" ]; then
+        sstep=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("step",""))' "$w/.cook2/$t/state.json" 2>/dev/null) \
+          || keep="state.json unreadable"
+        case "$sstep" in blocked|needs_owner) keep="state step=$sstep" ;; esac
+      fi
+      if [ -z "$keep" ]; then
+        prs=$(cd "$w" 2>/dev/null && gh pr list --head "cook2/$t" --state open --json number 2>/dev/null) \
+          && prs=$(printf '%s' "$prs" | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null) \
+          || prs=err
+        case "$prs" in 0) ;; err) keep="gh pr list failed" ;; *) keep="open PR on cook2/$t" ;; esac
+      fi
+      if [ -n "$keep" ]; then
+        [ "$(cat "$MAIN/.cook2/lanes/$t.keep-logged" 2>/dev/null)" = "$keep" ] || echo "reap: lane $t kept ($keep)"
+        printf '%s' "$keep" > "$MAIN/.cook2/lanes/$t.keep-logged"
+        continue
+      fi
+      rm -f "$MAIN/.cook2/lanes/$t.keep-logged"
       # a kept worktree (uncommitted work) makes every later pass repeat the same reap: report it once, until the lane is spawned again
       [ -e "$MAIN/.cook2/lanes/$t.reap-kept" ] && continue
       echo "reap: lane $t has no runner (claim status: ${st:-none})"
