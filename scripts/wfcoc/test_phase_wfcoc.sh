@@ -2,6 +2,8 @@
 # Tests of scripts/wfcoc/phase-wfcoc.sh --plan (the model it will give the code implementer), no Docker, no real model:
 #   bash scripts/wfcoc/test_phase_wfcoc.sh   (exit 0 = pass)
 set -uo pipefail
+# the runner exports WFC_POLICY_FILE (the owner's routing policy): these tests assert the repo policy
+unset WFC_POLICY_FILE
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 WRAP="$SRC/scripts/wfcoc/phase-wfcoc.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/wfcoc-phase.XXXXXX")
