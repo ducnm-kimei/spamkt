@@ -5,6 +5,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   applyAutoUsage,
+  expirePackage,
   reverseUsage,
   useSession,
 } from '../../src/modules/customer/packages/customer-package-ledger.repository.js';
@@ -322,5 +323,119 @@ describe('useSession and reverseUsage', () => {
       code: 'PACKAGE_NOT_ACTIVE',
     });
     expect(await usageCount(w)).toBe(1);
+  });
+});
+
+// S31-04: D is in the real past because the database trigger reads its own clock.
+const DUE = '2020-01-01';
+const AFTER = '2020-01-02';
+const expire = (w: World, packageId: string, today = AFTER) =>
+  withTenant(w.tenantId, (tx) => expirePackage(tx, packageId, today));
+const expiryRows = (w: World, packageId: string) =>
+  rows<{ itemId: string; sessions: number }>(
+    w,
+    sql`SELECT package_item_id AS "itemId", sessions FROM customer_package_usages
+      WHERE package_id = ${packageId} AND kind = 'expiry'`,
+  );
+
+/** A package of `kind` with one line, overdue since DUE. `created_at` is in the past so a
+ * completion before DUE can be matched to it. */
+async function overdue(
+  w: World,
+  options: { kind?: 'sessions' | 'time'; sessions?: number; used?: number } = {},
+) {
+  const id = uuidv7();
+  const itemId = uuidv7();
+  const kind = options.kind ?? 'sessions';
+  const sessions = kind === 'time' ? null : (options.sessions ?? 5);
+  await asOwnerTenant(w.tenantId, async (client) => {
+    await client.query(
+      `INSERT INTO customer_packages
+         (id, tenant_id, customer_id, title, expires_on, created_by, kind, valid_days, created_at)
+       VALUES ($1, $2, $3, 'Package', $4, $5, $6, $7, '2019-01-01T00:00:00Z')`,
+      [id, w.tenantId, w.customerId, DUE, w.userId, kind, kind === 'time' ? 30 : null],
+    );
+    await client.query(
+      `INSERT INTO customer_package_items
+         (id, tenant_id, package_id, service_id, sessions_included)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [itemId, w.tenantId, id, w.s1, sessions],
+    );
+    for (let i = 0; i < (options.used ?? 0); i += 1) {
+      await client.query(
+        `INSERT INTO customer_package_usages
+           (id, tenant_id, package_id, package_item_id, kind, reason, actor_user_id)
+         VALUES ($1, $2, $3, $4, 'manual_use', 'Used', $5)`,
+        [uuidv7(), w.tenantId, id, itemId, w.userId],
+      );
+    }
+  });
+  return { id, itemId };
+}
+
+describe('expirePackage', () => {
+  it.each<[string, { kind?: 'time'; used: number }, number]>([
+    ['a partly used package', { used: 2 }, 3],
+    ['a used up package still marked active', { used: 5 }, 0],
+    ['a time package', { kind: 'time', used: 2 }, 0],
+  ])('forfeits what is left of %s, once', async (_name, options, forfeited) => {
+    const w = await world();
+    const p = await overdue(w, options);
+    expect(await expire(w, p.id)).toEqual({
+      status: 'expired',
+      customerId: w.customerId,
+      itemCount: 1,
+      expiredSessions: forfeited,
+    });
+    expect(await expire(w, p.id)).toEqual({ status: 'skipped' });
+    expect(await expiryRows(w, p.id)).toEqual([{ itemId: p.itemId, sessions: forfeited }]);
+    expect((await stateOf(w, p.id))?.status).toBe('expired');
+  });
+
+  it('keeps the last day usable and expires from the next one', async () => {
+    const w = await world();
+    const p = await overdue(w);
+    expect(await expire(w, p.id, DUE)).toEqual({ status: 'skipped' });
+    expect(await usageCount(w)).toBe(0);
+    expect((await expire(w, p.id, AFTER)).status).toBe('expired');
+  });
+
+  it('waits while a completed appointment still owes a session', async () => {
+    const w = await world();
+    const p = await overdue(w);
+    const a = await appointment(w, { completedAt: '2019-06-01T03:00:00Z' });
+    expect(await expire(w, p.id)).toEqual({ status: 'pending' });
+    expect(await usageCount(w)).toBe(0);
+    expect(await stateOf(w, p.id)).toEqual({ status: 'active', version: 1 });
+
+    expect((await auto(w, a)).status).toBe('used');
+    expect(await expire(w, p.id)).toMatchObject({ status: 'expired', expiredSessions: 4 });
+  });
+
+  it('is final: no auto use, manual use or reversal afterwards', async () => {
+    const w = await world();
+    const p = await overdue(w, { used: 1 });
+    const [first] = await rows<{ id: string }>(w, sql`SELECT id FROM customer_package_usages`);
+    await expire(w, p.id);
+    const [expiry] = await rows<{ id: string }>(
+      w,
+      sql`SELECT id FROM customer_package_usages WHERE kind = 'expiry'`,
+    );
+    const a = await appointment(w, { completedAt: '2019-06-01T03:00:00Z' });
+    expect(await auto(w, a)).toEqual({ status: 'no_match' });
+    expect(await use(w, p.id, p.itemId)).toEqual({ ok: false, code: 'PACKAGE_NOT_ACTIVE' });
+    for (const usage of [first!, expiry!])
+      expect(await reverse(w, p.id, usage.id)).toEqual({ ok: false, code: 'PACKAGE_NOT_ACTIVE' });
+    expect(await usageCount(w)).toBe(2);
+    expect((await stateOf(w, p.id))?.status).toBe('expired');
+  });
+
+  it('does not see another tenant', async () => {
+    const w = await world();
+    const other = await world();
+    const p = await overdue(w);
+    expect(await expire(other, p.id)).toEqual({ status: 'skipped' });
+    expect(await expiryRows(w, p.id)).toEqual([]);
+    expect((await stateOf(w, p.id))?.status).toBe('active');
   });
 });

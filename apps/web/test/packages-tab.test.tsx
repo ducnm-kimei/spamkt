@@ -26,7 +26,7 @@ const ID = uid(70);
 let seq = 0;
 interface Spec {
   title?: string;
-  status?: 'active' | 'completed' | 'cancelled';
+  status?: 'active' | 'completed' | 'cancelled' | 'expired';
   expiresOn?: string | null;
   lines: [string, number, number][];
   cancelReason?: string | null;
@@ -81,6 +81,7 @@ const usage = (n: number, over: Record<string, unknown> = {}) => ({
   reversesUsageId: null,
   reversed: false,
   reason: null,
+  sessions: null,
   actorUserId: uid(1),
   actorName: 'Lan',
   createdAt: '2026-12-10T03:00:00.000Z',
@@ -183,6 +184,42 @@ describe('packages tab: near empty is the server verdict', () => {
     expect(screen.getByText('Đã hủy', { selector: 'span' })).toBeTruthy();
     expect(screen.getByText('Lý do hủy: Khách đổi ý')).toBeTruthy();
     expect(text()).not.toContain('Sắp hết');
+  });
+});
+
+describe('packages tab: a package closed by the expiry job (S31-04)', () => {
+  const closed = () => {
+    const base = pkg({
+      status: 'expired',
+      expiresOn: '2026-12-01',
+      lines: [['Peel da', 6, 2]],
+    });
+    return {
+      ...base,
+      remainingSessions: 0,
+      items: base.items.map((item) => ({ ...item, remaining: 0 })),
+    };
+  };
+  const writer = { 'customer.package': ownerMe.permissions['tenant.settings'] };
+
+  it('offers no use, reversal or cancel', async () => {
+    setup({ list: () => page([closed()]), permissions: writer });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tất cả' }));
+    expect(screen.getByText('Tổng còn 0/6 buổi')).toBeTruthy();
+    for (const name of ['Trừ 1 buổi', 'Hoàn 1 buổi', 'Hủy gói'])
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sửa' })).toBeTruthy();
+  });
+
+  it('names the expiry row "Hết hạn" in the history', async () => {
+    setup({
+      list: () => page([closed()]),
+      usages: () => page([usage(43, { kind: 'expiry', sessions: 4, actorName: null })]),
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tất cả' }));
+    await userEvent.click(screen.getByRole('button', { name: /Lượt dùng/ }));
+    // The package badge and the history row.
+    await waitFor(() => expect(screen.getAllByText('Hết hạn')).toHaveLength(2));
   });
 });
 

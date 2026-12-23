@@ -2341,7 +2341,7 @@ erDiagram
 | `product_imports` | tenant | SELECT; INSERT chỉ `id`, `tenant_id`, `created_by`, `file_key`, `file_bytes`, `content_sha256`, `row_count`, `preview`, `errors`, `file_expires_at`; UPDATE chỉ `confirmed_by`, `confirmed_at`, `status`, `processed_rows`, `created_count`, `updated_count`, `document_count`, `stock_line_count`, `invalid_count`, `errors`, `file_deleted_at`, `completed_at`, `version`, `updated_at`; không DELETE (như `service_package_imports`) | S25-04b (0117) |
 | `customer_packages` | tenant | SELECT, INSERT (`kind`, `valid_days` từ 0133 chỉ INSERT); UPDATE chỉ `title`, `branch_id`, `expires_on`, `reference_price_vnd`, `internal_note`, `status`, `cancel_reason`, `version`, `updated_at`; không DELETE | S13-01; 0133 |
 | `customer_package_items` | tenant | SELECT, INSERT (`price_vnd` chỉ INSERT, 0132); UPDATE chỉ `sessions_included`, `updated_at`; DELETE/thêm dòng chỉ khi gói chưa có lượt (service kiểm cùng transaction, sau đó 409 `PACKAGE_IN_USE`) | S13-01 |
-| `customer_package_usages` | tenant, append-only | SELECT, INSERT | `refuse_update_delete()` |
+| `customer_package_usages` | tenant, append-only | SELECT, INSERT (`sessions` từ 0134) | `refuse_update_delete()` |
 | `customer_clinical_session_metrics` (migration 0109, S13-03a) | tenant, nhạy cảm | SELECT; INSERT theo cột `id`, `tenant_id`, `customer_id`, `appointment_id`, `metrics_enc`, `key_version`, `recorded_by`, `updated_by` (không `version`, `created_at`, `updated_at`); UPDATE chỉ `metrics_enc`, `key_version`, `version`, `updated_by`, `updated_at` (không đổi `customer_id`, `appointment_id`); không DELETE | `refuse_truncate()`; trigger `appointment_guard` (INSERT), `consent_guard` (INSERT OR UPDATE OF `metrics_enc`) |
 | `customer_clinical_visibility` (migration 0109, S13-03a) | tenant, nhạy cảm | SELECT; INSERT theo cột `tenant_id`, `item_kind`, `item_id`, `customer_id`, `visibility`, `updated_by`; UPDATE chỉ `visibility`, `updated_by`, `updated_at` (không đổi khóa mục); không DELETE | `refuse_truncate()`; trigger `item_guard` (INSERT: mục tồn tại 23503, cùng khách hoặc khách đã gộp vào khách đó, cùng quy tắc một cấp với `appointment_guard`, nếu không 23514) |
 | `customer_clinical_photos` + `appointment_id` | bổ sung | INSERT thêm cột `appointment_id` | null cho ảnh cũ; migration 0109 |
@@ -2547,11 +2547,12 @@ Unique một phần `product_imports_content_applied_key (tenant_id, content_sha
 
 ### Gói của khách: migration 0108 (S13-01a)
 
-Ba bảng dưới có từ migration 0108: `id uuid` PK, `UNIQUE (tenant_id, id)`, FK tổng hợp `tenant_id` đứng đầu `ON DELETE RESTRICT`, FORCE RLS + `tenant_isolation`, `no_truncate`; `spa_platform`, `spa_gateway`, `spa_relay` không quyền. Quyền `spa_app`: `customer_packages` SELECT, INSERT (trừ `status`, `cancel_reason`, `version`, mốc thời gian; `kind`, `valid_days` từ 0133 chỉ INSERT), UPDATE `title`, `branch_id`, `expires_on`, `reference_price_vnd`, `internal_note`, `status`, `cancel_reason`, `version`, `updated_at`; `customer_package_items` SELECT, DELETE, INSERT (trừ mốc thời gian; `price_vnd` từ 0131 chỉ INSERT), UPDATE `sessions_included`, `updated_at`; `customer_package_usages` SELECT, INSERT (trừ `created_at`), trigger `append_only`.
+Ba bảng dưới có từ migration 0108: `id uuid` PK, `UNIQUE (tenant_id, id)`, FK tổng hợp `tenant_id` đứng đầu `ON DELETE RESTRICT`, FORCE RLS + `tenant_isolation`, `no_truncate`; `spa_platform`, `spa_gateway`, `spa_relay` không quyền. Quyền `spa_app`: `customer_packages` SELECT, INSERT (trừ `status`, `cancel_reason`, `version`, mốc thời gian; `kind`, `valid_days` từ 0133 chỉ INSERT), UPDATE `title`, `branch_id`, `expires_on`, `reference_price_vnd`, `internal_note`, `status`, `cancel_reason`, `version`, `updated_at`; `customer_package_items` SELECT, DELETE, INSERT (trừ mốc thời gian; `price_vnd` từ 0131 chỉ INSERT), UPDATE `sessions_included`, `updated_at`; `customer_package_usages` SELECT, INSERT (trừ `created_at`; gồm `sessions` từ 0134), trigger `append_only`.
 
-**Guard trong DB** (`SECURITY INVOKER`, cả hai khóa dòng gói `FOR UPDATE` trước; lỗi `23514`, tên ràng buộc = thông điệp):
+**Guard trong DB** (`SECURITY INVOKER`; `usage_guard` và `items_guard` khóa dòng gói `FOR UPDATE` trước; lỗi `23514`, tên ràng buộc = thông điệp):
 
-- `usage_guard` (BEFORE INSERT trên sổ lượt): `customer_package_not_active` (gói `cancelled`, hoặc lượt không phải đảo khi gói khác `active`), `customer_package_usage_cap` (vượt số buổi của dòng, hoặc đảo khi đã dùng ≤ 0), `customer_package_reversal_of_reversal`.
+- `usage_guard` (BEFORE INSERT trên sổ lượt): `customer_package_not_active` (gói `cancelled` hoặc `expired`, hoặc lượt không phải đảo khi gói khác `active`), `customer_package_usage_cap` (vượt số buổi của dòng, hoặc đảo khi đã dùng ≤ 0), `customer_package_reversal_of_reversal`, `customer_package_reversal_of_expiry` (0134). Lượt `expiry` (0134, không xét trần): gói phải `active` (`customer_package_not_active`), `expires_on` trước hôm nay theo giờ VN (`customer_package_not_expired`), `sessions` = `sessions_included` − đã dùng, dòng gói `time` = 0 (`customer_package_expiry_sessions`).
+- `expired_guard` (0134, BEFORE UPDATE trên `customer_packages`): chỉ gói `active` đã quá `expires_on` mới sang `expired` (`customer_package_expire_invalid`); gói `expired` không mở lại, không đổi `status` hay `expires_on` (`customer_package_expired_final`).
 - `items_guard` (BEFORE INSERT/UPDATE/DELETE trên dòng dịch vụ): `customer_package_items_in_use` khi gói đã có lượt; INSERT/UPDATE: `sessions_included` null đúng khi gói `kind = 'time'`, sai → `customer_package_items_sessions_kind` (0133).
 - Gói `time`: `usage_guard` không chặn theo số buổi (`sessions_included` null).
 
@@ -2570,7 +2571,7 @@ Lõi sổ lượt: `modules/customer/packages/customer-package-ledger.repository
 | `expires_on` | date null | = | ngày VN; bắt buộc khi `kind = 'time'` (`customer_packages_time_expiry`) = ngày bán (giờ VN) + `valid_days` |
 | `reference_price_vnd` | bigint null | = | CHECK ≥ 0; chỉ hiển thị (D7), không tính tiền |
 | `internal_note` | text null | = | ≤ 500; không trả cho app khách |
-| `status` | text not null default `'active'` | = | CHECK `IN ('active','completed','cancelled')`; "Hết hạn" là trạng thái suy ra từ `expires_on` |
+| `status` | text not null default `'active'` | = | CHECK `IN ('active','completed','cancelled','expired')`. `expired` (0134, S31-04): đặt cùng các lượt `expiry`, là trạng thái cuối (trigger `expired_guard`: không mở lại, không đổi `expires_on`); `expires_on` là ngày cuối còn dùng, gói quá hạn chưa chuyển trạng thái vẫn suy ra "Hết hạn" từ `expires_on` |
 | `cancel_reason` | text null | = | bắt buộc khi `cancelled` (CHECK) |
 | `version` | int not null default 1 | = | |
 | `created_by` | uuid not null | | FK → `users` |
@@ -2597,13 +2598,14 @@ Index `(tenant_id, customer_id, status)`. Tổng số buổi của gói = `SUM(s
 | --- | --- | --- |
 | `package_id` | uuid not null | FK → `customer_packages` |
 | `package_item_id` | uuid not null | FK tổng hợp `(tenant_id, package_id, package_item_id)` → `customer_package_items(tenant_id, package_id, id)` |
-| `kind` | text not null | CHECK `IN ('auto','manual_use','manual_reversal')` |
+| `kind` | text not null | CHECK `IN ('auto','manual_use','manual_reversal','expiry')`; `expiry` từ 0134 (S31-04) |
 | `appointment_id` | uuid null | FK → `appointments`; bắt buộc khi `auto`; unique `(tenant_id, appointment_id) WHERE kind = 'auto'` (quyết định 74) |
 | `reverses_usage_id` | uuid null | bắt buộc khi `manual_reversal`; unique `(tenant_id, reverses_usage_id)` |
-| `reason` | text null | bắt buộc khi `manual_*` (≤ 300) |
-| `actor_user_id` | uuid null | null khi `auto` |
+| `reason` | text null | bắt buộc khi `manual_*` (≤ 300); null khi `auto`, `expiry` |
+| `actor_user_id` | uuid null | null khi `auto`, `expiry` |
+| `sessions` | smallint null | 0134. Số buổi bị hủy khi hết hạn: CHECK 0–100, khác null đúng khi `expiry`; dòng đã dùng hết và dòng gói `time` = 0. Unique `customer_package_usages_expiry_key (tenant_id, package_item_id) WHERE kind = 'expiry'` |
 
-Đã dùng của một dòng = số lượt `auto` + `manual_use` − `manual_reversal` có `package_item_id` của dòng; còn lại của gói = `SUM(sessions_included − đã dùng)` trên các dòng (G1); gói `time` không có "còn lại". Service khóa dòng gói (`SELECT … FOR UPDATE`) rồi các dòng dịch vụ theo id tăng, kiểm `0 ≤ đã dùng ≤ sessions_included` từng dòng (dòng gói `time` chỉ kiểm `đã dùng ≥ 0`); gói hết **mọi** dòng → `completed` cùng transaction, tính lại khi đảo lượt. "Sắp hết" khi tổng còn lại của gói ≤ 1 (G2, A5). Một lịch hẹn một dịch vụ (G4) trừ đúng 1 dòng: khớp `item.service_id` với dịch vụ của lịch, gói `active`, còn hạn và (`sessions_included` null hoặc còn buổi), đúng cơ sở (gói `branch_id` null hoặc bằng cơ sở lịch); nhiều gói khớp → hạn gần nhất trước (`expires_on ASC NULLS LAST`), rồi gói tạo trước, rồi dòng tạo trước.
+Đã dùng của một dòng = số lượt `auto` + `manual_use` − `manual_reversal` có `package_item_id` của dòng (không tính `expiry`); còn lại của gói = `SUM(sessions_included − đã dùng − số buổi hết hạn)` trên các dòng (G1; số buổi hết hạn = `sessions` của lượt `expiry`); gói `time` không có "còn lại". Service khóa dòng gói (`SELECT … FOR UPDATE`) rồi các dòng dịch vụ theo id tăng, kiểm `0 ≤ đã dùng ≤ sessions_included` từng dòng (dòng gói `time` chỉ kiểm `đã dùng ≥ 0`); gói hết **mọi** dòng → `completed` cùng transaction, tính lại khi đảo lượt. "Sắp hết" khi tổng còn lại của gói ≤ 1 (G2, A5). Một lịch hẹn một dịch vụ (G4) trừ đúng 1 dòng: khớp `item.service_id` với dịch vụ của lịch, gói `active`, còn hạn và (`sessions_included` null hoặc còn buổi), đúng cơ sở (gói `branch_id` null hoặc bằng cơ sở lịch); nhiều gói khớp → hạn gần nhất trước (`expires_on ASC NULLS LAST`), rồi gói tạo trước, rồi dòng tạo trước.
 
 ### `customer_clinical_session_metrics` (S13-03)
 

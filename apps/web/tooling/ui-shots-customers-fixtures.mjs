@@ -269,6 +269,7 @@ const usage = (suffix, itemId, serviceName, kind, extra = {}) => ({
   itemId: id(itemId),
   serviceName,
   kind,
+  sessions: null,
   appointmentId: null,
   reversesUsageId: extra.reversesUsageId ?? null,
   reversed: extra.reversed ?? false,

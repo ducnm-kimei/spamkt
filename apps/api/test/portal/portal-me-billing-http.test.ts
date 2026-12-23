@@ -5,6 +5,9 @@ import { createLogger } from '@spamkt/logger';
 import {
   PORTAL_SESSION_COOKIE,
   portalOrderListSchema,
+  portalPackageDetailSchema,
+  portalPackageListSchema,
+  portalPackageSessionListSchema,
   portalPaymentListSchema,
   portalTreatmentHistorySchema,
 } from '@spamkt/shared';
@@ -12,6 +15,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
+import { expirePackage } from '../../src/modules/customer/packages/customer-package-ledger.repository.js';
 import { revokeSession } from '../../src/modules/portal/auth/customer-session.repository.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { withTenant } from '../../src/platform/db/index.js';
@@ -753,5 +757,53 @@ describe('GET /portal/me/treatment-history', () => {
     expect([r.status, body(r).code]).toEqual([404, 'PORTAL_UNAVAILABLE']);
     await setPortalEnabled(w.ta, true);
     expect((await get('a', '/portal/me/treatment-history')).status).toBe(401);
+  });
+});
+
+describe('an expired package in the portal (S31-04)', () => {
+  it('has nothing left, is not live, lists no expiry row and reads expired in the history', async () => {
+    const acc = await seedAccount(app.get(CryptoService, { strict: false }), w.ta, {
+      phone: '0901234591',
+      password: PASSWORD,
+    });
+    const { token } = await seedSession(w.ta, acc.accountId);
+    const pkg = await seedPackageOrder(w, acc.customerId, 'Gói hết hạn', 1_000_000);
+    await withTenant(w.ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO customer_package_usages
+          (id, tenant_id, package_id, package_item_id, kind, reason, actor_user_id)
+        VALUES (${uuid()}, ${w.ta}, ${pkg.packageId}, ${pkg.itemId}, 'manual_use', 'Dung tay',
+          ${w.userA})`);
+      await tx.execute(sql`UPDATE customer_packages SET expires_on = '2020-01-01'
+        WHERE id = ${pkg.packageId}`);
+      expect((await expirePackage(tx, pkg.packageId, '2020-01-02')).status).toBe('expired');
+    });
+
+    const read = async (path: string) => {
+      const r = await get('a', path, token);
+      expect(r.status, r.text).toBe(200);
+      return body(r);
+    };
+    const list = portalPackageListSchema.parse(await read('/portal/me/packages'));
+    expect(list.summary).toEqual({ activeCount: 0, usedSessions: 0, totalSessions: 0 });
+    expect(list.items[0]).toMatchObject({
+      id: pkg.packageId,
+      displayStatus: 'expired',
+      usedSessions: 1,
+      remainingSessions: 0,
+      items: [{ used: 1, remaining: 0 }],
+    });
+    const detail = portalPackageDetailSchema.parse(
+      await read(`/portal/me/packages/${pkg.packageId}`),
+    );
+    expect(detail).toMatchObject({ remainingSessions: 0 });
+    const sessions = portalPackageSessionListSchema.parse(
+      await read(`/portal/me/packages/${pkg.packageId}/sessions`),
+    );
+    expect(sessions.items).toHaveLength(1);
+    const history = portalTreatmentHistorySchema.parse(await read('/portal/me/treatment-history'));
+    expect(history.items.find((i) => i.id === pkg.orderItemId)).toMatchObject({
+      status: 'expired',
+      packageId: pkg.packageId,
+    });
   });
 });

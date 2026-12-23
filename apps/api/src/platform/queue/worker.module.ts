@@ -104,6 +104,7 @@ import {
   CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
   customerPackageAutoUseSubscription,
 } from '../../modules/customer/packages/customer-package-auto-use.js';
+import { CUSTOMER_PACKAGE_EXPIRY_HANDLERS } from '../../modules/customer/packages/customer-package-expiry.job.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
 import { APPOINTMENT_PAST_DUE_HANDLERS } from '../../modules/booking/appointment-past-due.job.js';
@@ -147,6 +148,7 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
       ...APPOINTMENT_PAST_DUE_HANDLERS,
       ...INVENTORY_RECONCILE_HANDLERS,
       ...CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
+      ...CUSTOMER_PACKAGE_EXPIRY_HANDLERS,
       ...INVENTORY_ALERT_HANDLERS,
       ...CODE_SCRUB_HANDLERS,
     },

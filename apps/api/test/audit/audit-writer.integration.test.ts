@@ -567,6 +567,17 @@ describe('AuditWriter.record (S0-07b)', () => {
             out.push({ action, id });
             continue;
           }
+          if (action === 'customer.package_expired') {
+            // S31-04: only the system actor records a package expiry.
+            const { id } = await writer.record(tx, {
+              action,
+              actor: { kind: 'system' as const },
+              objectId: realV7(),
+              after: { customerId: realV7(), itemCount: 1, expiredSessions: 2 },
+            });
+            out.push({ action, id });
+            continue;
+          }
           if (action === 'inventory.auto_deducted') {
             const objectId = realV7();
             const { id } = await writer.record(tx, {
