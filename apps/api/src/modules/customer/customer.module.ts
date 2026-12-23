@@ -13,6 +13,7 @@ import { ClinicalService } from './clinical/clinical.service.js';
 import { ConsentsService } from './clinical/consents.service.js';
 import { BranchOrderService } from './billing/branch-order.service.js';
 import { BranchOrdersController } from './billing/branch-orders.controller.js';
+import { CustomerBalanceLedgerService } from './billing/customer-balance-ledger.service.js';
 import { CustomerBillingController } from './billing/customer-billing.controller.js';
 import { CustomerOrderService } from './billing/customer-order.service.js';
 import { CustomerPackageSaleService } from './billing/customer-package-sale.service.js';
@@ -38,7 +39,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule, CryptoModule],
-  exports: [ClinicalService],
+  exports: [ClinicalService, CustomerBalanceLedgerService], // S32-02d: S32-04/05/07 and S33 grant through it
   // S7-14c: ImportController first, so `customers/:id` never shadows `customers/imports`.
   controllers: [
     ImportController,
@@ -67,6 +68,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerOrderService, // S19-03b: customer order routes, injects AuditWriter
     BranchOrderService, // S25-05a: recent branch orders (read only)
     CustomerPaymentService, // S19-04b: customer payment routes, injects AuditWriter
+    CustomerBalanceLedgerService, // S32-02d: audited grant create/close, injects AuditWriter
     CustomerPackageService, // S13-01b: package routes, injects AuditWriter
     CustomerPackageSaleService, // S20-03b: atomic package sale
     DefinitionsService,
