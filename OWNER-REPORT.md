@@ -362,3 +362,7 @@
 - **Dọn ảnh:** chỉ còn object mồ côi khi tiến trình chết giữa lúc commit và xóa object; chưa thêm sweeper.
 - **Công khai:** `imageUrl` chỉ trả cho dịch vụ/sản phẩm/gói đã công bố.
 - **Ảnh chụp ui-shots:** không có route mới nên bộ ui-shots không có ca riêng cho ảnh sản phẩm/dịch vụ; fixture hiện để `imageUrl: null` nên ảnh chưa xuất hiện trong ảnh chụp tự động. Hiển thị ảnh (khung cố định 3:2 và 16:9, fallback khi null/lỗi, `alt`, `loading="lazy"`) được kiểm bằng test component `apps/web/test/entity-image-field.test.tsx`, `apps/web/test/inventory-products.test.tsx`, `apps/web/test/settings-booking-services.test.tsx`, `apps/customer-web/test/showcase.test.tsx`, `apps/customer-web/test/service-detail.test.tsx`; CSS chỉ dùng token sáng/tối ở 390 và 1280 px.
+
+## S32-07 (23/12/2026): PR #2656
+
+- Voucher quá hạn thì không ai đảo thu hay hủy đơn được, kể cả Chủ sở hữu (phương án khác: cho Chủ sở hữu đảo thu mà không cấp lại số dư) → đã chọn: giữ chặn 409.
