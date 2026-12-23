@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  balanceReportBalanced,
+  customerBalanceReportSchema,
   customerDebtReportQuerySchema,
   customerDebtReportSchema,
   debtReportBranchFilter,
@@ -320,5 +322,43 @@ describe('revenueReportSchema by kind', () => {
       unallocatedVnd: 50,
     });
     expect(revenueKindsBalanced(report)).toBe(expected);
+  });
+});
+
+describe('customer balance report', () => {
+  const numbers = {
+    openingVnd: 10,
+    issuedVnd: 5,
+    spentVnd: 4,
+    expiredVnd: 2,
+    voidedVnd: 1,
+    closingVnd: 8,
+  };
+  const branch = { branchId: branchA, branchName: 'Branch 1', ...numbers };
+  const sample = {
+    from: '2026-12-10',
+    to: '2026-12-12',
+    timeZone: 'Asia/Ho_Chi_Minh',
+    ...numbers,
+    byBranch: [branch],
+  };
+
+  it('accepts a report, also with a negative net spent', () => {
+    expect(customerBalanceReportSchema.parse(sample)).toEqual(sample);
+    expect(customerBalanceReportSchema.safeParse({ ...sample, spentVnd: -3 }).success).toBe(true);
+  });
+
+  it.each([
+    ['an extra field', { ...sample, customerName: 'x' }],
+    ['an extra branch field', { ...sample, byBranch: [{ ...branch, netVnd: 1 }] }],
+    ['a fraction', { ...sample, closingVnd: 1.5 }],
+    ['too many branches', { ...sample, byBranch: Array(REVENUE_REPORT_MAX_ROWS + 1).fill(branch) }],
+  ])('refuses %s', (_name, value) => {
+    expect(customerBalanceReportSchema.safeParse(value).success).toBe(false);
+  });
+
+  it('is balanced when opening + issued - spent - expired - voided is closing', () => {
+    expect(balanceReportBalanced(numbers)).toBe(true);
+    expect(balanceReportBalanced({ ...numbers, closingVnd: 9 })).toBe(false);
   });
 });

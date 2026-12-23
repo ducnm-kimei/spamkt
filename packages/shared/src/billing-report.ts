@@ -83,6 +83,37 @@ export function revenueKindsBalanced(
   return r.byKind.reduce((sum, k) => sum + k.netVnd, 0) + r.unallocatedVnd === r.totalVnd;
 }
 
+const balanceAmounts = {
+  openingVnd: z.int(),
+  issuedVnd: z.int(),
+  /** Net: a cancelled order gives its spend back, so it may be negative. */
+  spentVnd: z.int(),
+  expiredVnd: z.int(),
+  voidedVnd: z.int(),
+  closingVnd: z.int(),
+};
+
+/** GET /reports/customer-balance: the grant balance over Vietnam days; not revenue. The query is
+ * revenueReportQuerySchema. */
+export const customerBalanceReportSchema = z.strictObject({
+  from: isoDate,
+  to: isoDate,
+  timeZone: z.literal(REVENUE_REPORT_TIME_ZONE),
+  ...balanceAmounts,
+  byBranch: z
+    .array(z.strictObject({ branchId: z.uuid(), branchName: z.string(), ...balanceAmounts }))
+    .max(REVENUE_REPORT_MAX_ROWS),
+});
+export type CustomerBalanceReport = z.infer<typeof customerBalanceReportSchema>;
+
+/** Opening plus issued, less spent, expired and voided, is closing. This holds for the whole brand
+ * only: spent is counted at the branch of the order, the rest at the branch of the grant. */
+export function balanceReportBalanced(
+  r: Pick<CustomerBalanceReport, keyof typeof balanceAmounts>,
+): boolean {
+  return r.openingVnd + r.issuedVnd - r.spentVnd - r.expiredVnd - r.voidedVnd === r.closingVnd;
+}
+
 /** GET /reports/customer-debt query, without `branchIds` (parseBranchFilter checks that key). */
 export const customerDebtReportQuerySchema = z.strictObject({
   cursor: z.string().min(1).max(200).optional(),

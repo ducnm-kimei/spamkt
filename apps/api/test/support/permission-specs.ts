@@ -525,6 +525,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /reports/appointments': { kind: 'none' },
   // S19-05a: cash-basis revenue aggregates; out of scope is not counted (200). Cases: test/report/revenue-report-http.test.ts.
   'GET /reports/revenue': { kind: 'none' },
+  // S32-08b: grant balance aggregates; out of scope is not counted (200). Cases: test/report/customer-balance-report-http.test.ts.
+  'GET /reports/customer-balance': { kind: 'none' },
   // S19-05b: customer debt list; owns scope answers empty, needs customer.view too. Cases: test/report/customer-debt-report-http.test.ts.
   'GET /reports/customer-debt': { kind: 'none', allOf: ['customer.view'] },
   'GET /reports/campaigns': {

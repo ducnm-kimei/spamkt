@@ -810,6 +810,7 @@ describe('route access metadata', () => {
           'GET /reports/appointments': 'permission:report.view', // S5-11a
           'GET /reports/revenue': 'permission:report.view', // S19-05a
           'GET /reports/customer-debt': 'permission:report.view', // S19-05b
+          'GET /reports/customer-balance': 'permission:report.view', // S32-08b
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
           'GET /customers/:id/portal': 'permission:customer.view', // S11-06a
           'POST /customers/:id/portal/code': 'permission:customer.portal_invite',
