@@ -329,6 +329,78 @@ describe('package_expiring enrollment and sending', () => {
     );
   };
 
+  const remindAt = (campaignId: string, daysBefore: 7 | 1) =>
+    asOwnerTenant(w.tenant, (client) =>
+      client.query(`UPDATE campaigns SET trigger = $2 WHERE id = $1`, [
+        campaignId,
+        JSON.stringify({ type: TRIGGER, daysBefore }),
+      ]),
+    );
+
+  it.each(['feed', 'send'])(
+    'stops an old mark after the campaign is re-approved with another, before the %s',
+    async (stage) => {
+      const [customer] = await eligible();
+      const campaign = await reminder();
+      const packageId = await addPackage(customer!.id);
+      await emit(packageId, customer!.id);
+      const h = await harness();
+      if (stage === 'send') {
+        await w.dispatch(campaign.id);
+        await h.relay();
+        expect((await h.waitingJobs()).length).toBeGreaterThan(0);
+        await remindAt(campaign.id, 1);
+        await h.drain();
+      } else {
+        await remindAt(campaign.id, 1);
+        await runSlot(w, campaign.id, NOW());
+      }
+      expect(await recipients(campaign.id)).toEqual([
+        { status: 'skipped', reason: 'package_changed' },
+      ]);
+      expect(await enrollments(campaign.id)).toEqual([
+        expect.objectContaining({ status: 'stopped', reason: 'package_changed' }),
+      ]);
+      expect(texts(h)).toEqual([]);
+    },
+    LONG,
+  );
+
+  const outcomes = (campaignId: string) =>
+    w.rows<{ key: string; status: string; reason: string | null }>(sql`
+      SELECT e.source_key AS key, r.status, r.reason_code AS reason
+      FROM campaign_recipients r JOIN campaign_enrollments e ON e.id = r.enrollment_id
+      WHERE r.campaign_id = ${campaignId}::uuid ORDER BY r.id`);
+
+  it(
+    'sends one reminder a day per customer, for the package expiring first',
+    async () => {
+      const [customer] = await eligible();
+      const campaign = await reminder();
+      const later = await addPackage(customer!.id);
+      const nearer = await addPackage(customer!.id, { expiresOn: lastDay(NOW(), 3) });
+      await emit(later, customer!.id);
+      await emit(nearer, customer!.id);
+      const h = await harness();
+      await runSlot(w, campaign.id, NOW());
+      // Marked after today's reminder went out: nothing more for this customer today.
+      const third = await addPackage(customer!.id, { expiresOn: lastDay(NOW(), 2) });
+      await emit(third, customer!.id);
+      await runSlot(w, campaign.id, NOW());
+      const found = await outcomes(campaign.id);
+      expect(found).toHaveLength(3);
+      expect(found).toEqual(
+        expect.arrayContaining([
+          { key: `package:${nearer}:7`, status: 'sent', reason: null },
+          { key: `package:${later}:7`, status: 'skipped', reason: 'frequency_cap' },
+          { key: `package:${third}:7`, status: 'skipped', reason: 'frequency_cap' },
+        ]),
+      );
+      expect(texts(h)).toHaveLength(1);
+    },
+    LONG,
+  );
+
   it.each(changes)(
     'stops with package_changed when the package is %s before the feed',
     async (_name, make) => {

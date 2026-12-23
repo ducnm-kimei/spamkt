@@ -402,6 +402,7 @@ export async function enrollPackageExpiring(
       expiresOn: source.expiresOn,
       vnToday: utcMsToLocal(now).date,
       daysBefore,
+      currentMark: daysBefore,
     })
   )
     return 'gone';

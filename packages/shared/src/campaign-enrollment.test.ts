@@ -88,19 +88,52 @@ describe('packageStillDue', () => {
     [1, 1, true],
     [1, 2, false],
   ] as const)('mark %i with %i days left is due: %s', (daysBefore, days, due) => {
-    expect(packageStillDue({ status: 'active', expiresOn: on(days), vnToday, daysBefore })).toBe(
-      due,
-    );
+    expect(
+      packageStillDue({
+        status: 'active',
+        expiresOn: on(days),
+        vnToday,
+        daysBefore,
+        currentMark: daysBefore,
+      }),
+    ).toBe(due);
+  });
+
+  it.each([
+    ['the campaign now reminds at 1 day', 7, 1],
+    ['the campaign now reminds at 7 days', 1, 7],
+    ['the campaign has no package trigger any more', 7, null],
+  ] as const)('is not due when %s', (_name, daysBefore, currentMark) => {
+    const source = parsePackageSourceKey(
+      `package:0190f3b2-1111-7abc-8def-000000000001:${daysBefore}`,
+    )!;
+    expect(
+      packageStillDue({
+        status: 'active',
+        expiresOn: on(1),
+        vnToday,
+        daysBefore: source.daysBefore,
+        currentMark,
+      }),
+    ).toBe(false);
   });
 
   it('is not due without a last day', () => {
-    expect(packageStillDue({ status: 'active', expiresOn: null, vnToday, daysBefore: 7 })).toBe(
-      false,
-    );
+    expect(
+      packageStillDue({
+        status: 'active',
+        expiresOn: null,
+        vnToday,
+        daysBefore: 7,
+        currentMark: 7,
+      }),
+    ).toBe(false);
   });
 
   it.each(['completed', 'cancelled', 'expired'])('is not due for a %s package', (status) => {
-    expect(packageStillDue({ status, expiresOn: on(1), vnToday, daysBefore: 7 })).toBe(false);
+    expect(
+      packageStillDue({ status, expiresOn: on(1), vnToday, daysBefore: 7, currentMark: 7 }),
+    ).toBe(false);
   });
 });
 

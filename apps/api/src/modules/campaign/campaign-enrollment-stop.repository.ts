@@ -94,7 +94,8 @@ export async function evaluateEnrollmentStop(
     endsAt: number | null;
     filterSnapshot: unknown;
     filterVersion: number | null;
-  }>(sql`SELECT kind, ${milliseconds('ends_at')} AS "endsAt",
+    trigger: { type: string; daysBefore?: number } | null;
+  }>(sql`SELECT kind, trigger, ${milliseconds('ends_at')} AS "endsAt",
       filter_snapshot AS "filterSnapshot", filter_version AS "filterVersion"
     FROM campaigns WHERE id = ${input.campaignId}::uuid`);
   const campaign = campaignResult.rows[0];
@@ -184,6 +185,11 @@ export async function evaluateEnrollmentStop(
           ...found,
           vnToday: utcMsToLocal(input.now).date,
           daysBefore: source.daysBefore,
+          // An edited and re-approved campaign keeps its enrollments: the old mark's copy is stale.
+          currentMark:
+            campaign.trigger?.type === 'package_expiring'
+              ? (campaign.trigger.daysBefore ?? null)
+              : null,
         });
     }
   }

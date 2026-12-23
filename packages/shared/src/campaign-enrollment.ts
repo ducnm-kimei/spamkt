@@ -53,13 +53,17 @@ export function parsePackageSourceKey(
   return match ? { packageId: match[1]!, daysBefore: match[2] === '7' ? 7 : 1 } : null;
 }
 
-/** A package reminder is still worth sending: active, not past its last day, inside the mark. */
+/** A package reminder is still worth sending: the campaign still reminds at the mark that created
+ * it, and the package is active, not past its last day and inside that mark. */
 export function packageStillDue(input: {
   status: string;
   expiresOn: string | null;
   vnToday: string;
   daysBefore: PackageExpiringMark;
+  /** `daysBefore` of the campaign's trigger now; null when it is not `package_expiring`. */
+  currentMark: number | null;
 }): boolean {
+  if (input.currentMark !== input.daysBefore) return false;
   if (input.status !== 'active' || input.expiresOn === null) return false;
   const days = daysUntilExpiry(input.expiresOn, input.vnToday);
   return days >= 0 && days <= input.daysBefore;
