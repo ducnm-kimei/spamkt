@@ -1,4 +1,5 @@
--- S7-03a / S7-03b, migrations 0075 / 0076: enrollment catalog, source pairing and isolation.
+-- S7-03a / S7-03b / S31-06, migrations 0075 / 0076 / 0136: enrollment catalog, source pairing and
+-- isolation.
 -- Run as spa_migrator and always roll back. FORCE RLS applies to the owner; runtime-role
 -- access is checked through effective table/column privileges, without granting role membership.
 \set ON_ERROR_STOP 1
@@ -18,6 +19,7 @@ DECLARE
  appt_a uuid := gen_random_uuid(); appt_b uuid := gen_random_uuid();
  enrollment uuid := gen_random_uuid(); enrollment_b uuid := gen_random_uuid();
  t0 constant timestamptz := '2030-01-07 03:00+00';
+ package_key constant text := 'package:0190a000-0000-7000-8000-000000000001';
  base jsonb; patch jsonb; r record; got text; actor text; priv text; reason text;
  n integer; birthday_year integer := 2040;
 BEGIN
@@ -209,6 +211,31 @@ BEGIN
    IF got IS DISTINCT FROM 'campaign_enrollments_source_trigger' THEN
     RAISE EXCEPTION 'source/trigger mismatch failed on %, expected campaign_enrollments_source_trigger', got;
    END IF;
+  END;
+ END LOOP;
+
+ -- S31-06 / migration 0136: a package reminder row, one per package and mark, and its rejects.
+ FOR patch IN SELECT * FROM (VALUES
+  (jsonb_build_object('source_key', package_key || ':7')),
+  (jsonb_build_object('source_key', package_key || ':1', 'status', 'stopped', 'stop_reason', 'package_changed', 'ended_at', t0))
+ ) AS v(p) LOOP
+  INSERT INTO campaign_enrollments SELECT * FROM jsonb_populate_record(NULL::campaign_enrollments,
+   base || jsonb_build_object('id', gen_random_uuid(), 'trigger_type', 'package_expiring') || patch);
+ END LOOP;
+ FOR r IN SELECT * FROM (VALUES
+  ('package:not-a-uuid:7', 'package_expiring', 'campaign_enrollments_source'),
+  (package_key || ':2', 'package_expiring', 'campaign_enrollments_source'),
+  (package_key || ':7', 'new_customer', 'campaign_enrollments_source_trigger'),
+  ('customer', 'package_expiring', 'campaign_enrollments_source_trigger')
+ ) AS v(key, trigger_type, cname) LOOP
+  BEGIN
+   INSERT INTO campaign_enrollments SELECT * FROM jsonb_populate_record(NULL::campaign_enrollments,
+    base || jsonb_build_object('id', gen_random_uuid(), 'customer_id', cust2,
+     'source_key', r.key, 'trigger_type', r.trigger_type));
+   RAISE EXCEPTION 'expected check_violation %: % %', r.cname, r.key, r.trigger_type;
+  EXCEPTION WHEN check_violation THEN
+   GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
+   IF got IS DISTINCT FROM r.cname THEN RAISE EXCEPTION 'expected %, got %', r.cname, got; END IF;
   END;
  END LOOP;
 

@@ -6,17 +6,25 @@ import {
   enrollmentSourceKey,
   isNewCustomerEligible,
   NEW_CUSTOMER_SOURCES,
+  packageStillDue,
   planEnrollment,
   stepDueAt,
+  utcMsToLocal,
   wasRunningAt,
   type CampaignStatus,
   type EnrollmentPlan,
+  type PackageExpiringMark,
 } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 
-type Trigger = { type: string; delayMinutes?: number; serviceIds?: string[] | null } | null;
+type Trigger = {
+  type: string;
+  delayMinutes?: number;
+  serviceIds?: string[] | null;
+  daysBefore?: number;
+} | null;
 type EnrollmentResult =
   | 'enrolled'
   | 'cap'
@@ -38,12 +46,17 @@ export async function enrollFromSource(
   tx: Tx,
   input: {
     campaignId: string;
-    triggerType: 'appointment_completed' | 'new_customer';
     customerId: string;
     appointmentId: string | null;
     anchorAt: number;
     now: number;
-  },
+  } & (
+    | { triggerType: 'appointment_completed' | 'new_customer' }
+    | {
+        triggerType: 'package_expiring';
+        source: { packageId: string; daysBefore: PackageExpiringMark };
+      }
+  ),
 ): Promise<EnrollmentResult> {
   const campaign = await tx.execute<{
     status: CampaignStatus;
@@ -62,9 +75,15 @@ export async function enrollFromSource(
     row === undefined ||
     !['event', 'drip'].includes(row.kind) ||
     trigger?.type !== input.triggerType ||
-    trigger.delayMinutes === undefined ||
     firstStep === undefined ||
     row.endsAt === null
+  )
+    return 'gone';
+  // A package reminder is due at the moment its mark was recorded: it has no delay of its own.
+  const delayMinutes = input.triggerType === 'package_expiring' ? 0 : trigger.delayMinutes;
+  if (
+    delayMinutes === undefined ||
+    (input.triggerType === 'package_expiring' && trigger.daysBefore !== input.source.daysBefore)
   )
     return 'gone';
 
@@ -99,9 +118,12 @@ export async function enrollFromSource(
   }>(sql`SELECT campaign_id::text AS "campaignId", customer_id::text AS "customerId", source_key AS "sourceKey"
     FROM campaign_enrollments WHERE campaign_id = ${input.campaignId}::uuid
       AND customer_id = ANY(${sql.param(chainCustomerIds)}::uuid[])`);
-  const sourceKey = enrollmentSourceKey({ trigger: input.triggerType });
+  const sourceKey =
+    input.triggerType === 'package_expiring'
+      ? enrollmentSourceKey({ trigger: input.triggerType, ...input.source })
+      : enrollmentSourceKey({ trigger: input.triggerType });
   const dueAt = stepDueAt(input.anchorAt, {
-    delayMinutes: trigger.delayMinutes,
+    delayMinutes,
     delayDays: firstStep.delayDays,
   });
   const plan = planEnrollment({
@@ -328,5 +350,103 @@ export async function appointmentCandidates(
         WHERE e.campaign_id = ${campaignId}::uuid
           AND coalesce(enrolled.merged_into_id, enrolled.id) = coalesce(customer.merged_into_id, customer.id))
     ORDER BY history.completed_at, a.id LIMIT ${limit}`);
+  return rows;
+}
+
+// S31-06. A fixed fragment per mark: the column name never comes from a payload or a parameter.
+const MARKED_AT: Record<PackageExpiringMark, SQL> = {
+  7: sql`p.expiring_7_at`,
+  1: sql`p.expiring_1_at`,
+};
+
+/** Branch rule of a package reminder: the package's own branch, or, for a package without one, a
+ * direct conversation of its owner (the kept profile after a merge) on the campaign's account. */
+const packageReach = (branchId: string, account: string) => sql`(p.branch_id = ${branchId}::uuid
+  OR (p.branch_id IS NULL AND EXISTS (SELECT 1 FROM conversations cv
+    JOIN customers owner ON owner.tenant_id = p.tenant_id AND owner.id = p.customer_id
+    WHERE cv.tenant_id = p.tenant_id AND cv.channel_account_id = ${account}::uuid
+      AND cv.customer_id = coalesce(owner.merged_into_id, owner.id) AND cv.thread_type = 'user')))`;
+
+/** Re-reads the package in this tenant; the event payload is only a discovery hint. No package lock:
+ * feed and send check the package again before anything reaches Zalo. */
+export async function enrollPackageExpiring(
+  tx: Tx,
+  campaignId: string,
+  packageId: string,
+  now: number,
+): Promise<EnrollmentResult> {
+  const campaign = await tx.execute<{ branchId: string; account: string; trigger: Trigger }>(sql`
+    SELECT branch_id::text AS "branchId", channel_account_id::text AS account, trigger
+    FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
+  const target = campaign.rows[0];
+  if (target?.trigger?.type !== 'package_expiring') return 'gone';
+  const daysBefore = target.trigger.daysBefore;
+  if (daysBefore !== 7 && daysBefore !== 1) return 'gone';
+  const { rows } = await tx.execute<{
+    status: string;
+    customerId: string;
+    expiresOn: string | null;
+    markedAt: number | null;
+    reachable: boolean | null;
+  }>(sql`SELECT p.status, p.customer_id::text AS "customerId", p.expires_on::text AS "expiresOn",
+      (extract(epoch FROM ${MARKED_AT[daysBefore]}) * 1000)::float8 AS "markedAt",
+      ${packageReach(target.branchId, target.account)} AS reachable
+    FROM customer_packages p WHERE p.id = ${packageId}::uuid`);
+  const source = rows[0];
+  if (
+    source === undefined ||
+    source.markedAt === null ||
+    source.reachable !== true ||
+    !packageStillDue({
+      status: source.status,
+      expiresOn: source.expiresOn,
+      vnToday: utcMsToLocal(now).date,
+      daysBefore,
+    })
+  )
+    return 'gone';
+  return enrollFromSource(tx, {
+    campaignId,
+    triggerType: 'package_expiring',
+    source: { packageId, daysBefore },
+    customerId: source.customerId,
+    appointmentId: null,
+    anchorAt: source.markedAt,
+    now,
+  });
+}
+
+export type PackageCandidate = { id: string; markedAt: string };
+
+/** One keyset page of packages marked within the last day, microseconds kept in the cursor. */
+export async function packageCandidates(
+  tx: Tx,
+  campaignId: string,
+  now: number,
+  limit = 200,
+  after?: PackageCandidate,
+): Promise<PackageCandidate[]> {
+  const campaign = await tx.execute<{ branchId: string; account: string; trigger: Trigger }>(sql`
+    SELECT branch_id::text AS "branchId", channel_account_id::text AS account, trigger
+    FROM campaigns WHERE id = ${campaignId}::uuid`);
+  const row = campaign.rows[0];
+  if (row?.trigger?.type !== 'package_expiring') return [];
+  const daysBefore = row.trigger.daysBefore;
+  if (daysBefore !== 7 && daysBefore !== 1) return [];
+  const markedAt = MARKED_AT[daysBefore];
+  const cursor =
+    after === undefined
+      ? sql``
+      : sql`AND (${markedAt}, p.id) > (${after.markedAt}::timestamptz, ${after.id}::uuid)`;
+  const { rows } = await tx.execute<PackageCandidate>(sql`SELECT p.id::text AS id,
+      to_char(${markedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "markedAt"
+    FROM customer_packages p
+    WHERE p.status = 'active' AND ${markedAt} >= ${iso(now - 86_400_000)}::timestamptz
+      AND ${markedAt} <= ${iso(now)}::timestamptz
+      AND ${packageReach(row.branchId, row.account)} ${cursor}
+      AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e
+        WHERE e.campaign_id = ${campaignId}::uuid
+          AND e.source_key = 'package:' || p.id::text || ${`:${daysBefore}`}::text)
+    ORDER BY ${markedAt}, p.id LIMIT ${limit}`);
   return rows;
 }

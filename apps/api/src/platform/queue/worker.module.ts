@@ -93,6 +93,7 @@ import {
 import {
   appointmentCompletedSubscription,
   customerCreatedSubscription,
+  packageExpiringSubscription,
 } from '../../modules/campaign/campaign-trigger.consumer.js';
 import { messageReceivedReplySubscription } from '../../modules/campaign/campaign-reply.consumer.js';
 import { campaignBookingProgressSubscriptions } from '../../modules/campaign/campaign-report-progress.consumer.js';
@@ -212,6 +213,7 @@ export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
   withCampaignTenantStop(tenantSuspendedSubscription) as EventSubscription,
   channelDownSubscription as EventSubscription,
   customerCreatedSubscription as EventSubscription,
+  packageExpiringSubscription as EventSubscription,
   messageReceivedReplySubscription as EventSubscription,
   ...campaignBookingProgressSubscriptions.map((s) => {
     if (s.type !== appointmentCompletedSubscription.type) return s as EventSubscription;

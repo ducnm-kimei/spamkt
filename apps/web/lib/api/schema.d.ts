@@ -6088,10 +6088,16 @@ export interface components {
         | 'campaign_ended'
         | 'campaign_cancelled'
         | 'steps_changed'
+        | 'package_changed'
         | null;
       /** @enum {string} */
       triggerType:
-        'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
+        | 'appointment_completed'
+        | 'birthday'
+        | 'new_customer'
+        | 'segment_entry'
+        | 'reactivation'
+        | 'package_expiring';
     };
     CampaignHistoryDto: {
       /** Format: uuid */
@@ -6272,6 +6278,11 @@ export interface components {
       to: string;
     };
     CampaignTriggerInputDto: {
+      /**
+       * @description package_expiring only.
+       * @enum {integer}
+       */
+      daysBefore?: 7 | 1;
       /** @description appointment_completed 60-43200, new_customer 60-10080. */
       delayMinutes?: number;
       /** @description reactivation only; 60 when omitted. */
@@ -6280,7 +6291,12 @@ export interface components {
       serviceIds?: string[] | null;
       /** @enum {string} */
       type:
-        'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
+        | 'appointment_completed'
+        | 'birthday'
+        | 'new_customer'
+        | 'segment_entry'
+        | 'reactivation'
+        | 'package_expiring';
     };
     CancelAppointmentDto: {
       note?: string;
@@ -16053,7 +16069,8 @@ export interface operations {
           | 'rebooked'
           | 'campaign_ended'
           | 'campaign_cancelled'
-          | 'steps_changed';
+          | 'steps_changed'
+          | 'package_changed';
         status?: 'active' | 'completed' | 'stopped';
         currentStep?: number;
       };

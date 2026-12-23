@@ -994,7 +994,11 @@
         "inactiveDays": "Số ngày chưa quay lại",
         "inactiveHint": "Mặc định 60 ngày.",
         "birthdayHint": "Gửi vào ngày sinh nhật của khách.",
-        "segmentEntryHint": "Chọn segment ở bước Đối tượng."
+        "segmentEntryHint": "Chọn segment ở bước Đối tượng.",
+        "package_expiring": "Gói sắp hết hạn",
+        "daysBefore": "Nhắc trước",
+        "daysBeforeOption": "{days} ngày",
+        "packageHint": "Gửi cho khách có gói liệu trình sắp hết hạn, trong khung giờ của campaign."
       },
       "branch": "Cơ sở",
       "account": "Tài khoản Zalo gửi",
@@ -1074,7 +1078,8 @@
         "endValue": "{date} · còn {n} ngày",
         "services": "{count} dịch vụ",
         "afterDelay": "sau {value} {unit}",
-        "inactive": "sau {days} ngày không quay lại"
+        "inactive": "sau {days} ngày không quay lại",
+        "beforeExpiry": "trước {days} ngày"
       },
       "priorityNote": "Tin chat tay luôn được gửi trước tin campaign. Số khách lúc gửi có thể khác số xem trước.",
       "submit": "Gửi duyệt",

@@ -3,7 +3,10 @@
 import {
   buildSegmentWhere,
   decideEnrollmentStop,
+  packageStillDue,
+  parsePackageSourceKey,
   parseSegmentFilter,
+  utcMsToLocal,
   type EnrollmentStopReason,
   type EnrollmentTriggerType,
 } from '@spamkt/shared';
@@ -167,6 +170,24 @@ export async function evaluateEnrollmentStop(
     sourceAppointmentStatus = result.rows[0]?.status ?? null;
   }
 
+  let packageDue: boolean | null = null;
+  if (enrollment.triggerType === 'package_expiring') {
+    const source = parsePackageSourceKey(enrollment.sourceKey);
+    if (source !== null) {
+      const result = await tx.execute<{ status: string; expiresOn: string | null }>(sql`
+        SELECT status, expires_on::text AS "expiresOn" FROM customer_packages
+        WHERE id = ${source.packageId}::uuid`);
+      const found = result.rows[0];
+      packageDue =
+        found !== undefined &&
+        packageStillDue({
+          ...found,
+          vnToday: utcMsToLocal(input.now).date,
+          daysBefore: source.daysBefore,
+        });
+    }
+  }
+
   let newAppointmentAts: number[] = [];
   if (enrollment.triggerType === 'reactivation') {
     const result = await tx.execute<{ at: number }>(sql`
@@ -201,6 +222,7 @@ export async function evaluateEnrollmentStop(
     sourceAppointmentStatus,
     newAppointmentAts,
     matchesFilter,
+    packageDue,
   });
   if (reason !== null) await stopEnrollment(tx, input.enrollmentId, reason, input.campaignId);
   return reason;

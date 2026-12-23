@@ -2227,7 +2227,8 @@
               "rebooked",
               "campaign_ended",
               "campaign_cancelled",
-              "steps_changed"
+              "steps_changed",
+              "package_changed"
             ],
             "nullable": true,
             "type": "string"
@@ -2238,7 +2239,8 @@
               "birthday",
               "new_customer",
               "segment_entry",
-              "reactivation"
+              "reactivation",
+              "package_expiring"
             ],
             "type": "string"
           }
@@ -2830,6 +2832,11 @@
       },
       "CampaignTriggerInputDto": {
         "properties": {
+          "daysBefore": {
+            "description": "package_expiring only.",
+            "enum": [7, 1],
+            "type": "integer"
+          },
           "delayMinutes": {
             "description": "appointment_completed 60-43200, new_customer 60-10080.",
             "maximum": 43200,
@@ -2859,7 +2866,8 @@
               "birthday",
               "new_customer",
               "segment_entry",
-              "reactivation"
+              "reactivation",
+              "package_expiring"
             ],
             "type": "string"
           }
@@ -22342,7 +22350,8 @@
                 "rebooked",
                 "campaign_ended",
                 "campaign_cancelled",
-                "steps_changed"
+                "steps_changed",
+                "package_changed"
               ],
               "type": "string"
             }
