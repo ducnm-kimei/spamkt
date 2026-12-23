@@ -8,6 +8,7 @@ import { CreateOrderDialog } from '@/components/billing/create-order-dialog';
 import { OrderCard, PaymentList } from '@/components/billing/order-card';
 import { PaymentDialog } from '@/components/billing/payment-dialog';
 import { CancelOrderDialog, ReversePaymentDialog } from '@/components/billing/reason-dialog';
+import { SellVoucherDialog } from '@/components/billing/sell-voucher-dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -29,6 +30,7 @@ import { formatVnd } from '@/lib/booking/services';
 
 type OpenDialog =
   | { kind: 'order' }
+  | { kind: 'voucher' }
   | { kind: 'payment'; orderId: string | null; suggestedVnd: number }
   | { kind: 'cancel'; order: CustomerOrder; refundableVnd: number }
   | { kind: 'reverse'; payment: CustomerPayment };
@@ -96,7 +98,12 @@ export function BillingTab({
     ? (payment: CustomerPayment) => setDialog({ kind: 'reverse', payment })
     : undefined;
   const createButton = canOrder ? (
-    <Button onClick={() => setDialog({ kind: 'order' })}>{t('form.order.title')}</Button>
+    <div className="flex flex-wrap justify-center gap-2">
+      <Button variant="outline" onClick={() => setDialog({ kind: 'voucher' })}>
+        {t('form.voucher.title')}
+      </Button>
+      <Button onClick={() => setDialog({ kind: 'order' })}>{t('form.order.title')}</Button>
+    </div>
   ) : null;
   const empty = payments.complete && list.length === 0 && !orders.hasNextPage;
 
@@ -193,6 +200,13 @@ export function BillingTab({
       ) : null}
       {dialog?.kind === 'order' ? (
         <CreateOrderDialog
+          customerId={customerId}
+          customerName={customerName}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog?.kind === 'voucher' ? (
+        <SellVoucherDialog
           customerId={customerId}
           customerName={customerName}
           onClose={() => setDialog(null)}

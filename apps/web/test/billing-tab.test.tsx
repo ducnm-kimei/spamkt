@@ -368,6 +368,18 @@ describe('billing tab', () => {
       expect(text()).not.toMatch(/lý do|reason/i);
     });
 
+    it('titles a voucher grant with the voucher name', async () => {
+      setup({
+        billing: {
+          ...withGrants,
+          grants: [{ ...OPEN_GRANT, voucherName: 'Voucher 7 triệu' }, CLOSED_GRANT],
+        },
+      });
+      await userEvent.click(await screen.findByRole('button', { name: 'Chi tiết số dư' }));
+      expect(screen.getByText('Voucher 7 triệu')).toBeTruthy();
+      expect(screen.getAllByText('Khoản cấp')).toHaveLength(1);
+    });
+
     it('labels an open grant with nothing left as used up', async () => {
       setup({
         billing: {
