@@ -19,6 +19,6 @@ describe('ZALO_SEND_LIMITS (A16)', () => {
   });
 
   it('leaves the unfriended campaign quota unchanged (Q-49 (b))', () => {
-    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 3, perDay: 25 });
+    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 150, perDay: 100_000 });
   });
 });

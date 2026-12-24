@@ -1495,7 +1495,7 @@ export interface components {
       approvalRequired: boolean;
       autoPauseErrorPct: number;
       maxPerCustomer7d: number;
-      /** @description Local end, 20:00 or earlier. */
+      /** @description Local end, 21:00 or earlier. */
       sendWindowEnd: string;
       /** @description Local start, 08:00 or later. */
       sendWindowStart: string;

@@ -2808,7 +2808,7 @@
             "type": "integer"
           },
           "sendWindowEnd": {
-            "description": "Local end, 20:00 or earlier.",
+            "description": "Local end, 21:00 or earlier.",
             "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
             "type": "string"
           },

@@ -14,6 +14,7 @@ import {
   orderMoney,
   orderNo,
   orderPaymentState,
+  returnableItems,
   type CustomerOrder,
   type CustomerPayment,
 } from '@/lib/billing/model';
@@ -96,6 +97,7 @@ export function OrderCard({
   complete,
   onPay,
   onCancel,
+  onReturn,
   onReverse,
   history,
 }: Readonly<{
@@ -106,6 +108,8 @@ export function OrderCard({
   onPay?: (suggestedVnd: number) => void;
   /** Absent without `customer.order`. */
   onCancel?: () => void;
+  /** Absent without `customer.refund` at the branch of the order. */
+  onReturn?: () => void;
   onReverse?: (payment: CustomerPayment) => void;
   /** The return history, last in the card. Gets the id of the card title. */
   history?: (titleId: string) => ReactNode;
@@ -117,6 +121,10 @@ export function OrderCard({
   const active = order.status === 'active';
   const remaining = complete ? orderMoney(order, linked).remainingVnd : null;
   const payable = remaining === null || remaining > 0;
+  // The server refuses a return until the order is paid in full.
+  const returnable =
+    onReturn !== undefined && active && remaining !== null && returnableItems(order).length > 0;
+  const canReturn = returnable && remaining <= 0;
   // Display only: the server grants the balance once a voucher order is paid in full.
   const awaitingGrant =
     active && remaining !== null && remaining > 0 && order.items.some((i) => i.kind === 'voucher');
@@ -179,7 +187,10 @@ export function OrderCard({
             <Skeleton className="h-10" />
           </div>
         )}
-        {active && ((onPay && payable) || onCancel) ? (
+        {returnable && !canReturn ? (
+          <p className="text-sm text-ink-muted">{t('returnUnpaid')}</p>
+        ) : null}
+        {active && ((onPay && payable) || canReturn || onCancel) ? (
           <div className="flex flex-wrap gap-2">
             {onPay && payable ? (
               <Button
@@ -190,6 +201,11 @@ export function OrderCard({
                 onClick={() => onPay(remaining ?? 0)}
               >
                 {t('pay')}
+              </Button>
+            ) : null}
+            {canReturn ? (
+              <Button variant="outline" aria-describedby={titleId} onClick={onReturn}>
+                {t('return')}
               </Button>
             ) : null}
             {onCancel ? (
