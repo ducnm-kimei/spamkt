@@ -4609,6 +4609,8 @@ export interface components {
       grossProfitVnd: number;
       linesWithoutCost: number;
       /** @description VND; may be negative (reversals). */
+      returnedCostVnd: number;
+      /** @description VND; may be negative (reversals). */
       revenueWithCostVnd: number;
       /** @description VND; may be negative (reversals). */
       revenueWithoutCostVnd: number;

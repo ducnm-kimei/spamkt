@@ -106,6 +106,13 @@ function ProfitSummary({
     { key: 'cost', label: t('profitCost'), value: formatVnd(profit.costVnd) },
     { key: 'gross', label: t('profitGross'), value: formatVnd(profit.grossProfitVnd) },
   ];
+  if (profit.returnedCostVnd !== 0) {
+    items.splice(2, 0, {
+      key: 'returned',
+      label: t('profitReturned'),
+      value: formatVnd(profit.returnedCostVnd),
+    });
+  }
   if (profit.linesWithoutCost > 0) {
     items.push({
       key: 'missing',
@@ -149,7 +156,12 @@ function RevenueContent({ me, filters, data }: BlockProps & Readonly<{ data: Rev
       </p>
       {filters.performer ? <p className="text-sm text-ink-muted">{t('performerNote')}</p> : null}
       {data.byBranch.length === 0 ? (
-        <p className="text-sm text-ink-muted">{t('empty')}</p>
+        <>
+          <p className="text-sm text-ink-muted">{t('empty')}</p>
+          {data.productProfit !== undefined && data.productProfit.returnedCostVnd !== 0 ? (
+            <ProfitSummary profit={data.productProfit} />
+          ) : null}
+        </>
       ) : (
         <>
           <AmountTable

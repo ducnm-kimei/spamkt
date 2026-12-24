@@ -56,6 +56,7 @@ export class RevenueReportBestSellerDto {
 export class RevenueReportProductProfitDto {
   @ApiProperty(VND) revenueWithCostVnd!: number;
   @ApiProperty(VND) costVnd!: number;
+  @ApiProperty(VND) returnedCostVnd!: number;
   @ApiProperty(VND) grossProfitVnd!: number;
   @ApiProperty(VND) revenueWithoutCostVnd!: number;
   @ApiProperty({ type: 'integer', minimum: 0 }) linesWithoutCost!: number;

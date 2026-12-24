@@ -1226,6 +1226,7 @@
       "profitRevenue": "Doanh thu dòng có giá vốn",
       "profitCost": "Giá vốn",
       "profitGross": "Lãi gộp",
+      "profitReturned": "Đã trừ hàng nhập lại",
       "profitMissing": "Dòng thiếu giá vốn",
       "profitMissingValue": "{lines} dòng · {amount} chưa tính lãi",
       "profitNote": "Lãi gộp tính theo tỷ lệ tiền đã thu của từng dòng; dòng thiếu giá vốn không tính là giá vốn 0."

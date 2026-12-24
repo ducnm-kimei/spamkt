@@ -68,6 +68,8 @@ export const revenueReportSchema = z.strictObject({
     .strictObject({
       revenueWithCostVnd: z.int(),
       costVnd: z.int(),
+      /** costVnd is net of returnedCostVnd (the cost of restocked customer returns). */
+      returnedCostVnd: z.int(),
       grossProfitVnd: z.int(),
       revenueWithoutCostVnd: z.int(),
       linesWithoutCost: z.int().min(0),
