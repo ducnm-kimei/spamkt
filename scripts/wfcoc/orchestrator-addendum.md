@@ -51,6 +51,15 @@ không đổi `models.json`.
    Mọi prompt review lấy diff bằng `git diff --text --no-ext-diff --no-textconv ...` (hoặc `task-pr.sh sensitive-diff`/`delta`),
    không dùng `git diff` trần để `.gitattributes`/byte NUL không che nội dung.
 
+3b. **Đánh giá rủi ro (`risk_assess`) và kiểm acceptance (`spec_review`) — qua `dispatch.sh`, không bao giờ qua agent `ws-reviewer`/`ws-reviewer-fast`.**
+   Hai agent đó của `opencode-orchestrator.md` ghim cứng `opencode-go` và không có dự phòng: khi OpenCode Go hết quota, bước
+   risk assessment R2 của S31-10 (PR #2690) kẹt `needs_owner` dù Sonnet/SOL còn dùng được (24/12/2026). Trong wfcoc, mọi vai review
+   không ghim (review, risk, spec) chạy bằng
+   `scripts/wfcoc/dispatch.sh review --risk <R0..R3> --prompt-file <file> --log .cook2/<target>/wfcoc-risk.log`
+   (prompt theo `docs/plan/workflow/risk-assessment.schema.json` cho risk). Router tự sang ứng viên kế tiếp ngay khi gặp quota
+   (Sonnet → SOL/Luna → GLM → ...), **không chờ, không hỏi chủ dự án, không ghi `needs_owner` chỉ vì một route hết quota**.
+   Chỉ dừng khi `dispatch.sh` thoát 3 (vai ghim `never_downgrade`) hoặc 1 (mọi ứng viên đều hết quota).
+
 4. **Reviewer ghim (tenant / zalo / security) — luôn Opus, không bao giờ hạ.** Mỗi vòng review tối đa **2 lượt**:
    một reviewer chính theo vùng (mục 3: `tenant-reviewer`, `zalo-reviewer` hoặc generic) và `security-reviewer` khi PR
    sẽ merge `--auto R3`/có `needs-owner` (cổng merge cần comment `[security-review <sha7>]` + `Kết luận: sạch` đúng SHA
