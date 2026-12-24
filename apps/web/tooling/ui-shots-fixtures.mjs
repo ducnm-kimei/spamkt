@@ -43,7 +43,12 @@ const detail = {
   statusAt: instant,
   canSend: true,
   canViewRecalled: false,
-  channelAccount: { id: channelAccountId, displayName: 'Hoa Mai Q1', removed: false },
+  channelAccount: {
+    id: channelAccountId,
+    displayName: 'Hoa Mai Q1',
+    removed: false,
+    needsReconnect: false,
+  },
   customer: {
     id: customerId,
     displayName: 'Khách Mây mẫu',

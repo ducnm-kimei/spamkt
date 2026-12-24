@@ -187,6 +187,9 @@ async function bareAccount() {
     const kind = 'zalo_personal' as const;
     const made = await createChannelAccount(tx, { tenantId, branchId, createdBy: userId, kind }, 1);
     if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+    await tx.execute(
+      sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${made.id}`,
+    );
     return made.id;
   });
   const queue = new Queue(sendQueueName(accountId), {

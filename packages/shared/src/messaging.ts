@@ -20,6 +20,21 @@ export const SESSION_STATES = [
 ] as const;
 export const sessionStateSchema = z.enum(SESSION_STATES);
 export type SessionState = z.infer<typeof sessionStateSchema>;
+/** States that only a person can leave (scan the QR again): no new staff message is accepted.
+ * `disconnected` / `connecting` recover by themselves, so those messages wait in the queue. */
+export const RECONNECT_REQUIRED_STATES = ['qr_required', 'taken_over', 'blocked'] as const;
+/** `disconnected` with one of these: the gateway stopped for good (supervisor terminal exits), or
+ * will only show the QR nobody scanned once more (`qr_timeout`). */
+const TERMINAL_DISCONNECT_REASONS = [
+  'qr_timeout',
+  'qr_declined',
+  'qr_expired',
+  'unknown_terminal',
+  'self_uid_invalid',
+];
+export const needsReconnect = (state: string, reason: string | null): boolean =>
+  (RECONNECT_REQUIRED_STATES as readonly string[]).includes(state) ||
+  (state === 'disconnected' && reason !== null && TERMINAL_DISCONNECT_REASONS.includes(reason));
 
 // Echoes: `staff`/`campaign` when the gateway matched our command (fast path, with a valid uuid
 // externalMessageId); an echo without one is an unmatched, provisional `other_device` row that the

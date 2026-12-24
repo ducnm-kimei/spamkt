@@ -90,7 +90,7 @@ Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được 
 - [ ] Hàng đợi tuần tự (một tin một lúc mỗi tài khoản), giãn cách ≥ 2 giây + ngẫu nhiên < 1 giây giữa hai tin, giữ qua khởi động lại; không trần tin/giờ, tin/ngày chung (A16, S15-13; cấu hình chỉ siết, đặt lại trần được), ưu tiên chat tay > nhắc lịch > campaign (test thứ tự).
 - [ ] Gửi lại cùng một yêu cầu (mất mạng, bấm hai lần) với cùng khóa idempotency → một tin (test).
 - [ ] Kết quả `rate_limited` / `temporary` / `not_connected`: tin giữ "Đang chờ gửi" và tự thử lại có giới hạn; `blocked` / `invalid_recipient`: "Lỗi", không tự thử lại; `unknown` (có thể đã tới khách): "Không rõ kết quả", không tự gửi lại, nút "Gửi lại" tạo tin mới sau khi xác nhận.
-- [ ] Tài khoản Zalo không `connected` hoặc đã gỡ: vẫn nhận vào hàng đợi khi `disconnected` (gửi khi nối lại, có hạn chờ cấu hình) nhưng từ chối ngay khi `removed` (`CHANNEL_ACCOUNT_REMOVED`).
+- [ ] Tài khoản Zalo đã gỡ: từ chối (`CHANNEL_ACCOUNT_REMOVED`). Tài khoản cần người kết nối lại (`qr_required`, `taken_over`, `blocked`, hoặc `disconnected` do QR bị từ chối/hết hạn hay lỗi kết thúc): từ chối ngay (`CHANNEL_ACCOUNT_DISCONNECTED`), ô soạn giải thích và giữ chữ (chủ dự án chốt 23/12/2026). `disconnected` tạm thời và `connecting`: vẫn nhận vào hàng đợi (gửi khi nối lại, có hạn chờ cấu hình).
 - [ ] Văn bản 1–4000 ký tự, giữ nguyên xuống dòng; ngoài giới hạn → 400.
 - [ ] Thiếu `chat.send` → 403; hội thoại ngoài phạm vi → 404.
 

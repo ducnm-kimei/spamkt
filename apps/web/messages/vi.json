@@ -3384,6 +3384,7 @@
       "confirm": "Gửi link",
       "sent": "Đã gửi link đặt lịch.",
       "errors": {
+        "disconnected": "Tài khoản Zalo đang mất kết nối. Kết nối lại rồi mới gửi được link.",
         "disabled": "Spa chưa mở đặt lịch trực tuyến. Chủ sở hữu bật ở Cài đặt → Đặt lịch.",
         "notAllowed": "Không gửi được link đặt lịch trong nhóm hoặc hội thoại chưa có khách.",
         "branchRequired": "Chọn một cơ sở trước khi gửi.",
@@ -3575,6 +3576,9 @@
       "readOnly": "Bạn chỉ có quyền xem hội thoại này",
       "queue": "Khách đang chờ phân công. Quản lý cơ sở sẽ phân công khách này.",
       "removed": "Zalo của cơ sở đã gỡ, không gửi được",
+      "disconnected": "Tài khoản Zalo {name} đang mất kết nối. Cần kết nối lại trước khi gửi tin nhắn.",
+      "askReconnect": "Nhờ Chủ sở hữu hoặc Quản lý cơ sở kiểm tra Kênh Zalo.",
+      "openChannel": "Mở Kênh Zalo",
       "degraded": "Zalo cơ sở đang mất kết nối, tin sẽ gửi khi kết nối lại.",
       "modes": "Chế độ ô soạn",
       "modeReply": "Trả lời",
@@ -3609,6 +3613,7 @@
       "confirmBody": "Tin có thể đã tới khách. Gửi lại sẽ tạo tin mới.",
       "confirmNew": "Gửi tin mới",
       "retryError": "Không gửi lại được. Thử lại sau.",
+      "disconnected": "Tài khoản Zalo này đang mất kết nối. Kết nối lại rồi mới gửi được tin.",
       "doneError": "Không đánh dấu Xong được. Thử lại sau."
     },
     "note": {

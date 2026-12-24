@@ -171,7 +171,7 @@ const detailOf = (over: Record<string, unknown> = {}) => ({
   ...listRow,
   statusAt: at(30),
   canSend: true,
-  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false },
+  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false, needsReconnect: false },
   customer: {
     id: uid(70),
     displayName: 'Thu Hà',
@@ -781,7 +781,14 @@ describe('Composer: who may send', () => {
       routes({
         detail: () =>
           json(
-            detailOf({ channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: true } }),
+            detailOf({
+              channelAccount: {
+                id: uid(40),
+                displayName: 'Hoa Mai Q1',
+                removed: true,
+                needsReconnect: false,
+              },
+            }),
           ),
         messages: () =>
           json(
@@ -913,5 +920,72 @@ describe('Composer: the text stays out of the console', () => {
     } finally {
       for (const spy of spies) spy.mockRestore();
     }
+  });
+});
+
+describe('Composer: the Zalo account needs a new QR scan', () => {
+  const down = () =>
+    json(
+      detailOf({
+        channelAccount: {
+          id: uid(40),
+          displayName: 'Hoa Mai Q1',
+          removed: false,
+          needsReconnect: true,
+        },
+      }),
+    );
+
+  it('says so, keeps the draft and posts nothing when "Gửi" or Enter is pressed', async () => {
+    const calls = mockApi(routes({ detail: down, messages: () => json(pageOf([msg(1)])) }));
+    renderScreen(<ConversationView id={ID} />);
+    const box = await field();
+    const sentence = /Hoa Mai Q1 đang mất kết nối/;
+    expect(screen.getByText(sentence)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Gửi' }));
+    await userEvent.type(box, 'Chào chị{Enter}');
+    expect(screen.getAllByText(sentence).length).toBeGreaterThan(1);
+    expect((box as HTMLTextAreaElement).value).toBe('Chào chị');
+    expect(sends(calls)).toHaveLength(0);
+  });
+});
+
+describe('Composer: the server refuses because the account dropped meanwhile', () => {
+  const refused = () => problem(409, 'CHANNEL_ACCOUNT_DISCONNECTED');
+
+  it('a new text leaves no failed bubble and goes back into the composer', async () => {
+    mockApi(routes({ send: refused }));
+    renderScreen(<ConversationView id={ID} />);
+    const box = await field();
+    await userEvent.type(box, 'Chào chị{Enter}');
+    await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe('Chào chị'));
+    const log = await messageLog();
+    expect(log.queryByText('Chào chị')).toBeNull();
+  });
+
+  it('keeps both the refused text and what was typed meanwhile', async () => {
+    let release: (response: Response) => void = () => undefined;
+    mockApi(routes({ send: () => new Promise<Response>((done) => (release = done)) }));
+    renderScreen(<ConversationView id={ID} />);
+    const box = (await field()) as HTMLTextAreaElement;
+    await userEvent.type(box, 'Chào chị{Enter}');
+    await waitFor(() => expect(box.value).toBe(''));
+    await userEvent.type(box, 'Mai chị ghé nhé');
+    release(refused());
+    await waitFor(() => expect(box.value).toBe('Chào chị\nMai chị ghé nhé'));
+  });
+
+  it('[Gửi lại] after a network failure keeps the bubble, so nothing is lost', async () => {
+    let posts = 0;
+    mockApi(
+      routes({ send: () => (++posts === 1 ? problem(503, 'SERVICE_UNAVAILABLE') : refused()) }),
+    );
+    renderScreen(<ConversationView id={ID} />);
+    await userEvent.type(await field(), 'Chào chị{Enter}');
+    const log = await messageLog();
+    await userEvent.click(await log.findByRole('button', { name: 'Gửi lại' }));
+    await waitFor(() => expect(posts).toBe(2));
+    expect(log.getByText('Chào chị')).toBeTruthy();
+    expect(log.getByRole('button', { name: 'Gửi lại' })).toBeTruthy();
   });
 });

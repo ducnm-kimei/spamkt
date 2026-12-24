@@ -52,7 +52,7 @@ const conversation: components['schemas']['ConversationDetailDto'] = {
   statusAt: '2026-11-02T02:30:00.000Z',
   canSend: true,
   canViewRecalled: false,
-  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false },
+  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false, needsReconnect: false },
   customer: { id: CID, displayName: 'Thu Hà', optedOut: false, phone: '0987654321' },
 };
 const statusOf = (over: Record<string, unknown> = {}) => ({
