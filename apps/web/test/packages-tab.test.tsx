@@ -436,3 +436,60 @@ describe('packages tab: a time package (S31-03)', () => {
     expect(screen.getByRole('option', { name: 'Peel da (không giới hạn)' })).toBeTruthy();
   });
 });
+
+describe('packages tab: the walk-in button (S30-03c)', () => {
+  const ALL = ownerMe.permissions['tenant.settings'];
+  const walkIn = { 'customer.view': ALL, 'appointment.create': ALL, 'appointment.approve': ALL };
+  const name = 'Khách đến, dùng dịch vụ';
+
+  it('is shown next to the list and in the empty state with the three permissions', async () => {
+    setup({ list: () => page([pkg({ lines: [['Peel da', 6, 1]] })]), permissions: walkIn });
+    expect(await screen.findByRole('button', { name })).toBeTruthy();
+    cleanup();
+    setup({ permissions: walkIn });
+    await screen.findByText('Chưa có gói liệu trình');
+    expect(await screen.findByRole('button', { name })).toBeTruthy();
+  });
+
+  it('is absent with customer.package alone', async () => {
+    setup({
+      list: () => page([pkg({ lines: [['Peel da', 6, 1]] })]),
+      permissions: { 'customer.package': ALL },
+    });
+    expect(await screen.findByRole('button', { name: 'Trừ 1 buổi' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name })).toBeNull();
+  });
+
+  it('keeps the dialog and its key when the list fails to refetch after an uncertain send', async () => {
+    let down = false;
+    const bought = pkg({ lines: [['Peel da', 6, 1]] });
+    const serviceId = bought.items[0]!.serviceId;
+    const calls = mockApi((c) => {
+      if (c.path === '/me')
+        return json({ ...ownerMe, permissions: { ...walkIn, 'customer.package': ALL } });
+      if (c.path.endsWith('/services'))
+        return json({
+          items: [
+            { enabled: true, service: { id: serviceId, name: 'Peel da', resourceKind: null } },
+          ],
+        });
+      if (c.path.endsWith('/availability'))
+        return json({ performers: [], slots: [], reason: null });
+      if (c.path.endsWith('/walk-in')) {
+        down = true;
+        return problem(500, 'INTERNAL');
+      }
+      return down ? problem(500, 'INTERNAL') : page([bought]);
+    });
+    renderScreen(<PackagesTab customerId={ID} customerName="Ngọc" />);
+    await userEvent.click(await screen.findByRole('button', { name }));
+    await userEvent.selectOptions(screen.getByLabelText('Cơ sở'), uid(2));
+    await userEvent.click(await screen.findByRole('radio', { name: /Peel da/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Hoàn thành luôn' }));
+    expect(await screen.findByText('Không tải được liệu trình.')).toBeTruthy();
+    await userEvent.click(await screen.findByRole('button', { name: 'Gửi lại' }));
+    const sent = () => calls.filter((c) => c.method === 'POST');
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1]!.headers['idempotency-key']).toBe(sent()[0]!.headers['idempotency-key']);
+  });
+});

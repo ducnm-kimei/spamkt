@@ -28,6 +28,7 @@ import {
 import { DaySchedule, PendingSchedule, WeekSchedule } from './schedule-views';
 import { AppointmentSheet } from './appointment-sheet';
 import { AppointmentForm } from './appointment-form';
+import { WalkInButton } from './walk-in-button';
 import type { AppointmentDetail } from '@/lib/appointments/detail';
 
 const todayInVietnam = () =>
@@ -95,10 +96,18 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
         title={t('title')}
         actions={
           can(me, 'appointment.create') ? (
-            <Button onClick={() => setForm('create')}>
-              <Plus aria-hidden="true" />
-              {t('create')}
-            </Button>
+            <>
+              {tab === 'ngay' ? (
+                <WalkInButton
+                  me={me}
+                  onDone={() => updateUrl({ tab: 'ngay', date: todayInVietnam() })}
+                />
+              ) : null}
+              <Button onClick={() => setForm('create')}>
+                <Plus aria-hidden="true" />
+                {t('create')}
+              </Button>
+            </>
           ) : null
         }
       />

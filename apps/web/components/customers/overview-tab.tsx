@@ -13,6 +13,7 @@ import {
   CreateAppointmentButton,
   CustomerAppointmentsCard,
 } from '@/components/appointments/customer-appointments-card';
+import { WalkInButton } from '@/components/appointments/walk-in-button';
 import { CustomerTagsEditor } from '@/components/inbox/customer-tags-editor';
 import { DuplicatesCard } from '@/components/customers/duplicates-card';
 import { EditProfileDialog } from '@/components/customers/edit-profile-dialog';
@@ -157,6 +158,13 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
           </CardContent>
         </Card>
         <CreateAppointmentButton
+          customer={{
+            id: profile.id,
+            name: profile.nickname ?? profile.fullName ?? profile.displayName,
+          }}
+        />
+        <WalkInButton
+          me={me.data}
           customer={{
             id: profile.id,
             name: profile.nickname ?? profile.fullName ?? profile.displayName,

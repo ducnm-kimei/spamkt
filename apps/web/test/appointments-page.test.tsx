@@ -266,6 +266,39 @@ describe('appointments page shell', () => {
     expect(screen.queryByRole('tab', { name: /Chờ duyệt/ })).toBeNull();
   });
 
+  describe('walk-in button', () => {
+    const walkIn = () => screen.queryByRole('button', { name: 'Khách đến, dùng dịch vụ' });
+    const withBranch = (role: 'owner' | 'sale'): Me => {
+      const me = makeMe(role);
+      return {
+        ...me,
+        branches: [{ id: 'branch-a', name: 'Cơ sở Q1' }],
+        permissions: {
+          ...me.permissions,
+          'customer.view': scope(role === 'owner' ? 'all' : 'assigned'),
+        },
+      };
+    };
+
+    it('is on the day view only', () => {
+      mocks.search = 'tab=ngay&date=2026-11-15';
+      const view = show(withBranch('owner'));
+      expect(walkIn()).toBeTruthy();
+      view.unmount();
+      mocks.search = 'tab=tuan&date=2026-11-15';
+      show(withBranch('owner'));
+      expect(walkIn()).toBeNull();
+      expect(screen.getByRole('button', { name: 'Tạo lịch hẹn' })).toBeTruthy();
+    });
+
+    it('is never shown to Sale, who cannot approve', () => {
+      mocks.search = 'tab=ngay&date=2026-11-15';
+      show(withBranch('sale'));
+      expect(screen.getByRole('button', { name: 'Tạo lịch hẹn' })).toBeTruthy();
+      expect(walkIn()).toBeNull();
+    });
+  });
+
   it('shows loading and preserves the selected tab and date on an error', () => {
     mocks.query = { isPending: false, isError: true, data: undefined, refetch: vi.fn() };
     show(makeMe('owner'));

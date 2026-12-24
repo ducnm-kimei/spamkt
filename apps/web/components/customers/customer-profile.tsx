@@ -120,7 +120,10 @@ export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initi
         ) : tab === 'conversations' ? (
           <ConversationsTab conversations={profile.conversations} />
         ) : tab === 'packages' ? (
-          <PackagesTab customerId={profile.id} />
+          <PackagesTab
+            customerId={profile.id}
+            customerName={profile.nickname ?? profile.fullName ?? profile.displayName}
+          />
         ) : tab === 'billing' ? (
           <BillingTab
             customerId={profile.id}
