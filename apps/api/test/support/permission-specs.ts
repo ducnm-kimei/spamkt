@@ -766,6 +766,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Four cases: test/customer/customer-orders-http.test.ts.',
   },
+  // S33-05a: the return history of one order, read like the order list.
+  'GET /customers/:id/orders/:oid/returns': {
+    kind: 'customer',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Cases: test/customer/customer-order-returns-http.test.ts.',
+  },
   // S33-03c: the key header is required (400 without it), so the driver sends a fresh one per call.
   'POST /customers/:id/orders/:oid/returns': {
     kind: 'customer',

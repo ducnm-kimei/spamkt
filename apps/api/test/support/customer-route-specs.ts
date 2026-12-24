@@ -86,6 +86,15 @@ export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
   'GET /customers/:id/consents': { target: 'customer', check: 'consentView' },
   // S19-03b: the order list joins the customer profile routes; a merged id follows one step.
   'GET /customers/:id/orders': { target: 'customer', check: 'view', followsMerge: true },
+  // S33-05a: the return history of one order; the matrix has no order to fill :oid with.
+  'GET /customers/:id/orders/:oid/returns': {
+    target: 'customer',
+    check: 'view',
+    followsMerge: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'the literal :oid is no order (404 after the permission and scope gates). Cases: test/customer/customer-order-returns-http.test.ts.',
+  },
   // S13-01b: one package, read with customer.view coverage only (permissions.md §7.12).
   'GET /customers/:id/packages/:pid': {
     target: 'customer',

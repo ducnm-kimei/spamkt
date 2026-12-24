@@ -9,6 +9,7 @@ import {
   customerPackageSaleSchema,
   customerPackageSchema,
   customerPackageUsageListSchema,
+  orderReturnListSchema,
   PLAN_FEATURE_CUSTOMER_APP,
 } from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
@@ -349,6 +350,28 @@ describe('what a conversion writes', () => {
     });
   });
 
+  it('the usage list shows the balance of each conversion, undone or worth 0 included', async () => {
+    const s = await sell();
+    packageOf(await undo(s, await converted(s, { sessions: 3 })));
+    packageOf(
+      await convert({ ...s, pkg: await current(s) }, { sessions: 1, valuePerSessionVnd: 0 }),
+    );
+    packageOf(
+      await request(w, 'owner', 'POST', `${base(s)}/usages`, {
+        itemId: s.pkg.items[0]!.id,
+        reason: 'Dung tay',
+      }),
+    );
+    const reply = await request(w, 'owner', 'GET', `${base(s)}/usages`);
+    const { items } = customerPackageUsageListSchema.parse(ok(reply, 200));
+    expect(items.map((usage) => [usage.kind, usage.balanceVnd])).toEqual([
+      ['manual_use', null],
+      ['conversion', 0],
+      ['conversion_reversal', null],
+      ['conversion', 600_000],
+    ]);
+  });
+
   it('leaves the revenue as it was', async () => {
     const s = await sell();
     const [day] = await inTenant<{ today: string }>(
@@ -656,6 +679,24 @@ describe('only sessions the customer has paid for (Q-106)', () => {
       await refused(s, '409 ORDER_NOT_EDITABLE', () => cancelOrder(s.customerId, s.orderId, body));
       packageOf(await undo(s, usageId));
       ok(await cancelOrder(s.customerId, s.orderId, body), 200);
+    },
+  );
+
+  it.each([VALUE, 0])(
+    'the order says a conversion at %i blocks its cancel, until it is undone',
+    async (valuePerSessionVnd) => {
+      const s = await sell();
+      const blockedBy = async () => {
+        const path = `/customers/${s.customerId}/orders/${s.orderId}/returns`;
+        const list = orderReturnListSchema.parse(ok(await request(w, 'owner', 'GET', path), 200));
+        expect(list).toMatchObject({ returned: [], items: [] });
+        return list.cancelBlockedBy;
+      };
+      expect(await blockedBy()).toBeNull();
+      const usageId = await converted(s, { valuePerSessionVnd });
+      expect(await blockedBy()).toBe('converted');
+      packageOf(await undo(s, usageId));
+      expect(await blockedBy()).toBeNull();
     },
   );
 

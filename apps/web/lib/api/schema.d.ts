@@ -2231,7 +2231,8 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    get?: never;
+    /** @description Returns of one order, newest first, at most 50 per page; a merged id is followed one step. returned counts every return of the order, whatever the page. cancelBlockedBy says why a cancel would be refused. Reasons keep phones masked in text. */
+    get: operations['listCustomerOrderReturns'];
     put?: never;
     /** @description Returns part of a fully paid active order in one transaction. valueVnd is the total of each line, not per unit, and is added to the customer's balance: it never expires and is never paid out in cash. Restocked goods go back to the lots they were sold from; discarded goods and services do not touch stock. The order, the money collected and the revenue do not change. Idempotent per user through the required Idempotency-Key. Afterwards the order cannot be cancelled and its payments cannot be reversed. */
     post: operations['createCustomerOrderReturn'];
@@ -8016,6 +8017,8 @@ export interface components {
       actorUserId: string | null;
       /** Format: uuid */
       appointmentId: string | null;
+      /** @description Balance granted by a 'conversion' row, 0 when it granted none; null on every other kind. */
+      balanceVnd: number | null;
       /** Format: date-time */
       createdAt: string;
       /** Format: uuid */
@@ -8672,6 +8675,25 @@ export interface components {
       /** @description Balance granted by this return; not a cash refund. */
       totalValueVnd: number;
     };
+    OrderReturnEntryDto: {
+      actorName: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /**
+       * @description null for a service line.
+       * @enum {string|null}
+       */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      orderItemId: string;
+      quantity: number;
+      /** @description Raw reason stored; phones masked in the answer. */
+      reason: string;
+      /** @description Total value of the whole line, not per unit. */
+      valueVnd: number;
+    };
     OrderReturnLineDto: {
       /**
        * Format: uuid
@@ -8692,6 +8714,23 @@ export interface components {
       quantity: number;
       /** @description Total value of the whole line, not per unit. */
       valueVnd: number;
+    };
+    OrderReturnListDto: {
+      /**
+       * @description Why a cancel is refused: a line was returned, or package sessions were turned into balance and not undone. null otherwise, and on a cancelled order.
+       * @enum {string|null}
+       */
+      cancelBlockedBy: 'returned' | 'converted' | null;
+      items: components['schemas']['OrderReturnEntryDto'][];
+      nextCursor: string | null;
+      /** @description Over every return of the order, whatever the page; lines never returned are absent. */
+      returned: components['schemas']['OrderReturnedLineDto'][];
+    };
+    OrderReturnedLineDto: {
+      /** Format: uuid */
+      orderItemId: string;
+      /** @description Returned so far, over every return. */
+      quantity: number;
     };
     OtpResendRequestDto: {
       /** Format: uuid */
@@ -23271,6 +23310,80 @@ export interface operations {
       };
       /** @description WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: the sold product or warehouse is archived; unarchive it first, the order stays active. */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomerOrderReturns: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+        oid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['OrderReturnListDto'];
+        };
+      };
+      /** @description Invalid query or cursor (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

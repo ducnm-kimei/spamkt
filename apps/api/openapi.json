@@ -7158,6 +7158,12 @@
             "nullable": true,
             "type": "string"
           },
+          "balanceVnd": {
+            "description": "Balance granted by a 'conversion' row, 0 when it granted none; null on every other kind.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -7212,6 +7218,7 @@
           "serviceName",
           "kind",
           "sessions",
+          "balanceVnd",
           "appointmentId",
           "reversesUsageId",
           "reversed",
@@ -8929,6 +8936,57 @@
         "required": ["orderId", "totalValueVnd", "lines"],
         "type": "object"
       },
+      "OrderReturnEntryDto": {
+        "properties": {
+          "actorName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "handling": {
+            "description": "null for a service line.",
+            "enum": ["restock", "discard"],
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "orderItemId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "quantity": {
+            "maximum": 999,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Raw reason stored; phones masked in the answer.",
+            "type": "string"
+          },
+          "valueVnd": {
+            "description": "Total value of the whole line, not per unit.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "orderItemId",
+          "quantity",
+          "valueVnd",
+          "handling",
+          "reason",
+          "actorName",
+          "createdAt"
+        ],
+        "type": "object"
+      },
       "OrderReturnLineDto": {
         "properties": {
           "grantId": {
@@ -8969,6 +9027,53 @@
           }
         },
         "required": ["id", "lineNo", "orderItemId", "quantity", "valueVnd", "handling", "grantId"],
+        "type": "object"
+      },
+      "OrderReturnListDto": {
+        "properties": {
+          "cancelBlockedBy": {
+            "description": "Why a cancel is refused: a line was returned, or package sessions were turned into balance and not undone. null otherwise, and on a cancelled order.",
+            "enum": ["returned", "converted"],
+            "nullable": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrderReturnEntryDto"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "nextCursor": {
+            "maxLength": 200,
+            "nullable": true,
+            "type": "string"
+          },
+          "returned": {
+            "description": "Over every return of the order, whatever the page; lines never returned are absent.",
+            "items": {
+              "$ref": "#/components/schemas/OrderReturnedLineDto"
+            },
+            "maxItems": 20,
+            "type": "array"
+          }
+        },
+        "required": ["returned", "cancelBlockedBy", "items", "nextCursor"],
+        "type": "object"
+      },
+      "OrderReturnedLineDto": {
+        "properties": {
+          "orderItemId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "quantity": {
+            "description": "Returned so far, over every return.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": ["orderItemId", "quantity"],
         "type": "object"
       },
       "OtpResendRequestDto": {
@@ -33340,6 +33445,138 @@
       }
     },
     "/customers/{id}/orders/{oid}/returns": {
+      "get": {
+        "description": "Returns of one order, newest first, at most 50 per page; a merged id is followed one step. returned counts every return of the order, whatever the page. cancelBlockedBy says why a cancel would be refused. Reasons keep phones masked in text.",
+        "operationId": "listCustomerOrderReturns",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "oid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderReturnListDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid query or cursor (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.view",
+        "x-route-access": "permission"
+      },
       "post": {
         "description": "Returns part of a fully paid active order in one transaction. valueVnd is the total of each line, not per unit, and is added to the customer's balance: it never expires and is never paid out in cash. Restocked goods go back to the lots they were sold from; discarded goods and services do not touch stock. The order, the money collected and the revenue do not change. Idempotent per user through the required Idempotency-Key. Afterwards the order cannot be cancelled and its payments cannot be reversed.",
         "operationId": "createCustomerOrderReturn",
