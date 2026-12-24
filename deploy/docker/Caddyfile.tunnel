@@ -52,14 +52,33 @@ http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost, http:/
 }
 
 # Presigned URLs are signed for this host, so Host is kept. CORS is MinIO's own. An exact name beats
-# the wildcard above.
+# the wildcard above. Never a plain pass-through: S3 and admin calls are refused unless they are a
+# presigned read (GET/HEAD with X-Amz-Signature), a presigned POST form to a bucket root, or its CORS
+# preflight.
 http://{$MEDIA_HOST:media.invalid} {
 	# Only the S3 API is for browsers; never the admin API.
 	@minioAdmin path /minio/admin /minio/admin/*
 	handle @minioAdmin {
 		respond 404
 	}
-	handle {
+	@read {
+		method GET HEAD
+		not path /minio /minio/*
+		query X-Amz-Signature=*
+	}
+	handle @read {
 		reverse_proxy minio:9000
+	}
+	@post {
+		method POST OPTIONS
+		not path /minio /minio/*
+		path_regexp ^/[^/]+/?$
+		expression {http.request.uri.query} == ''
+	}
+	handle @post {
+		reverse_proxy minio:9000
+	}
+	handle {
+		respond "forbidden" 403
 	}
 }
