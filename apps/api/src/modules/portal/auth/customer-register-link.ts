@@ -166,11 +166,11 @@ async function attempt(
     owners.P !== null &&
     owners.U !== null &&
     owners.P !== owners.U &&
-    (owners.G === null || owners.G === owners.U || owners.G === owners.P) &&
     (await absorbSyncedStranger(tx, {
       keptId: owners.P,
       strangerId: owners.U,
       accountId: p.senderChannelAccountId!,
+      globalId: globalIdOf(p),
     }))
   )
     owners = await readOwners(tx, p);

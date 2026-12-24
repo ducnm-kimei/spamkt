@@ -82,6 +82,17 @@ export async function isCleanProvisional(
   return rows[0]?.clean === true;
 }
 
+/** True when the customer holds a globalId other than `globalId`: another person on Zalo. */
+export async function holdsOtherGlobalId(
+  tx: Tx,
+  customerId: string,
+  globalId: string,
+): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_global_ids
+    WHERE customer_id = ${customerId}::uuid AND global_id <> ${globalId}`);
+  return rows.length > 0;
+}
+
 /** The system merge of a clean provisional profile, audited and announced (ids only). */
 async function mergeClean(tx: Tx, keptId: string, mergedId: string, audit: AuditWriter) {
   const { mergeId } = await applyMerge(tx, { keptId, mergedId, actor: { kind: 'system' } });
@@ -100,14 +111,24 @@ async function mergeClean(tx: Tx, keptId: string, mergedId: string, audit: Audit
 /** M18, phone side: Zalo just said that the phone of `keptId` belongs to the UID (on `accountId`)
  * of `strangerId`. When that profile is only what the contact sweep created (zalo_sync, clean), it
  * joins the phone's customer, who would have received the UID had the sweep not run first. False,
- * with nothing written, for any other pair: the caller keeps its refusal or conflict. The caller
- * holds the cgid/cphone locks it needs and no lock on other customers. */
+ * with nothing written, for any other pair: the caller keeps its refusal or conflict. `globalId`: the
+ * one Zalo returned with the UID, or null; two globalIds are two people (a phone changes hands), so
+ * neither profile may hold another one and no third customer may own it. The caller holds the lock
+ * of that globalId and no lock on other customers. */
 export async function absorbSyncedStranger(
   tx: Tx,
-  input: { keptId: string; strangerId: string; accountId: string; audit?: AuditWriter },
+  input: {
+    keptId: string;
+    strangerId: string;
+    accountId: string;
+    globalId: string | null;
+    audit?: AuditWriter;
+  },
 ): Promise<boolean> {
-  const { keptId, strangerId, accountId } = input;
+  const { keptId, strangerId, accountId, globalId } = input;
   if (keptId === strangerId) return false;
+  const gOwner = globalId === null ? null : await globalIdOwner(tx, globalId);
+  if (gOwner !== null && gOwner !== keptId && gOwner !== strangerId) return false;
   const locked = await tx.execute<{ id: string; source: string; merged: string | null }>(sql`
     SELECT id, source, merged_into_id AS merged FROM customers
     WHERE id IN (${keptId}::uuid, ${strangerId}::uuid) ORDER BY id FOR UPDATE`);
@@ -119,8 +140,14 @@ export async function absorbSyncedStranger(
     UNION ALL SELECT 1 FROM customer_global_ids k JOIN customer_global_ids s
         ON s.tenant_id = k.tenant_id AND s.customer_id = ${strangerId}::uuid
       WHERE k.customer_id = ${keptId}::uuid`);
-  if (clash.rows.length || !(await isCleanProvisional(tx, strangerId, { ownGlobalId: true })))
+  if (clash.rows.length) return false;
+  if (
+    globalId !== null &&
+    ((await holdsOtherGlobalId(tx, keptId, globalId)) ||
+      (await holdsOtherGlobalId(tx, strangerId, globalId)))
+  )
     return false;
+  if (!(await isCleanProvisional(tx, strangerId, { ownGlobalId: true }))) return false;
   await mergeClean(tx, keptId, strangerId, input.audit ?? new AuditWriter());
   return true;
 }

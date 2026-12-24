@@ -251,6 +251,7 @@ export async function processNoticeLookup(
         keptId: target.customerId,
         strangerId: early,
         accountId: first.accountId,
+        globalId: result.globalId,
       });
       if (!joined) {
         await fail(tx, data);

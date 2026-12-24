@@ -195,6 +195,21 @@ describe('resolveRegisterLink', () => {
     ]);
   });
 
+  it('merges nothing when the phone owner holds another globalId (the number changed hands)', async () => {
+    const w = await world();
+    const phone = newPhone();
+    await customer(w, { phone, g: { accountId: w.accountId, value: gid() } });
+    const p = proof(w, { phone });
+    await customer(w, {
+      provisional: true,
+      source: 'zalo_sync',
+      uids: [{ accountId: w.accountId, uid: p.lookupUid! }],
+    });
+    const before = await snapshot(w);
+    expect(await register(w, p)).toEqual({ kind: 'conflict', reason: 'owners_differ' });
+    expect(await snapshot(w)).toBe(before);
+  });
+
   it('follows a merge: a phone on Y merged into X links X', async () => {
     const w = await world();
     const phone = newPhone();

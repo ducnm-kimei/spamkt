@@ -862,22 +862,38 @@ describe('contact phones (migration 0141)', () => {
     expect((await phones(a.tenantId)).map((r) => r.value)).toEqual([first]);
   });
 
-  it('a friend new to the CRM joins the customer of another branch who has their phone', async () => {
+  it('a friend whose phone belongs to a customer with another globalId stays apart', async () => {
     const a = await account();
     const b = await account(a.tenantId);
-    const known = await friend(a);
+    const known = await friend(a, { g: gid() });
     const p = newPhone();
     await setPhone(a, known.id, p);
     await sweep(a.tenantId);
-    const owner = await contactOf(a.tenantId, known.id);
-    const fresh = await friend(b);
+    const fresh = await friend(b, { g: gid() });
     await setPhone(b, fresh.id, p);
+    expect(await sweep(a.tenantId)).toMatchObject({ failed: 0 });
+    expect(await contactOf(a.tenantId, fresh.id)).not.toBe(await contactOf(a.tenantId, known.id));
+    expect((await state(a.tenantId)).conflicts).toMatchObject([{ kind: 'phone' }]);
+  });
+
+  it('a friend new to the CRM joins the customer who has their phone and no globalId', async () => {
+    const a = await account();
+    const p = newPhone();
+    const owner = uuidv7();
+    await withTenant(a.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${owner}, ${a.tenantId}, 'import', 'Known')`);
+      await tx.execute(sql`INSERT INTO customer_identities
+        (id, tenant_id, customer_id, kind, value, value_bidx) VALUES (${uuidv7()}, ${a.tenantId},
+          ${owner}, 'phone', ${p}, ${await phoneBlindIndex(crypto, tx, a.tenantId, p)})`);
+    });
+    const fresh = await friend(a);
+    await setPhone(a, fresh.id, p);
     expect(await sweep(a.tenantId)).toMatchObject({ linked: 1, failed: 0 });
     expect(await contactOf(a.tenantId, fresh.id)).toBe(owner);
     const s = await state(a.tenantId);
     expect(s.customers).toHaveLength(1);
     expect(s.conflicts).toEqual([]);
-    expect(await phones(a.tenantId)).toHaveLength(1);
   });
 
   it('records a conflict, never a merge, for a phone another customer holds', async () => {

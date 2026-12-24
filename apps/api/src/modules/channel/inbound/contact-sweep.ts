@@ -15,17 +15,27 @@
 import { syncCustomerNickname } from '../../customer/customer-nickname.js';
 import { sql } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
-import { ZALO_PROFILE_BATCH_MAX, ZALO_SEND_LIMITS } from '@spamkt/shared';
+import { ZALO_PROFILE_BATCH_MAX } from '@spamkt/shared';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
 import { sqlStateOf, withTenant, type Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
 import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
 import { findOrCreateCustomer } from '../../chat/inbound/thread.repository.js';
-import { applyGlobalId } from '../../customer/customer-global-id.js';
+import {
+  applyGlobalId,
+  holdsOtherGlobalId,
+  lockGlobalId,
+} from '../../customer/customer-global-id.js';
 import { phoneBlindIndex } from '../../customer/customer-write.service.js';
-import { linkZaloPhone } from '../../customer/zalo-profile-link.js';
+import {
+  linkZaloPhone,
+  lockProfilePhone,
+  phoneOwner,
+  type PhoneHint,
+} from '../../customer/zalo-profile-link.js';
 import { lockAccount } from './ingest.js';
+import { STRANGER_SLOT_S } from './profile-sweep.js';
 
 export const CONTACT_SWEEP_JOB = 'channel.contact_sweep';
 export const CONTACT_SWEEP_BATCH = 50;
@@ -69,10 +79,8 @@ const NAMED_STRANGER = sql`c.kind = 'user' AND NOT c.is_friend AND c.alias_name 
     SELECT 1 FROM customer_identities i WHERE i.tenant_id = c.tenant_id
       AND i.channel_account_id = c.channel_account_id AND i.kind = 'zalo_uid'
       AND i.value = c.external_id)`;
-/** Their lookups are due in slots, each a little longer than the gateway's gap between two profile
- * calls so that no call is refused. The rows of a slot share one due time (one call takes them all)
- * and leave room for customers who write meanwhile. */
-const STRANGER_SLOT_S = ZALO_SEND_LIMITS.profileGapMs / 1000 + 60;
+/** Their lookups are due in slots (STRANGER_SLOT_S). The rows of a slot share one due time (one call
+ * takes them all) and leave room for customers who write meanwhile. */
 const STRANGERS_PER_SLOT = ZALO_PROFILE_BATCH_MAX - 5;
 // A phone the API has not offered to the linked customer yet. Linked rows only: the globalId step
 // (which may merge a clean provisional customer) always comes before the phone (M18).
@@ -260,8 +268,8 @@ async function eachRow(
 }
 
 /** A provisional customer for one named stranger, plus a pending profile lookup. The contact row
- * stays unlinked: a link would make the customer "not clean" and stop the globalId merge; the alias
- * reaches the customer through the UID. */
+ * stays unlinked: only an unlinked row brings the globalId along (linkContact) when they become a
+ * friend later. The alias reaches the customer through the UID. */
 async function createStranger(tx: Tx, tenantId: string, row: AliasCandidate): Promise<void> {
   const account = await lockAccount(tx, row.accountId, 'event');
   const contact = (
@@ -288,6 +296,23 @@ async function createStranger(tx: Tx, tenantId: string, row: AliasCandidate): Pr
   await enqueue(tx, { tenantId, type: 'channel.profile_sweep', version: 1, data: {} }, undefined, {
     jobId: uuidv5(`profile/${tenantId.toLowerCase()}/${bucket}`, NAMESPACE),
   });
+}
+
+/** The phone of a friend new to the CRM, as a hint to join the customer who has it (M17), or null
+ * when that customer is another person on Zalo (another globalId): the phone step then records the
+ * conflict. Locks cgid -> cphone, re-taken by findOrCreateCustomer. */
+async function friendPhoneHint(
+  tx: Tx,
+  tenantId: string,
+  contact: { g: string; phone: string },
+  crypto: CryptoService,
+): Promise<PhoneHint | null> {
+  await lockGlobalId(tx, contact.g);
+  const bidx = await phoneBlindIndex(crypto, tx, tenantId, contact.phone);
+  await lockProfilePhone(tx, bidx);
+  const holder = await phoneOwner(tx, bidx);
+  if (holder !== null && (await holdsOtherGlobalId(tx, holder, contact.g))) return null;
+  return { phone: contact.phone, bidx };
 }
 
 async function linkContact(
@@ -333,10 +358,7 @@ async function linkContact(
     contact.name,
     // As for a message (M17): a friend new to the CRM joins the customer who has their phone.
     !owner && contact.phone
-      ? {
-          phone: contact.phone,
-          bidx: await phoneBlindIndex(crypto, tx, tenantId, contact.phone),
-        }
+      ? await friendPhoneHint(tx, tenantId, { g: contact.g, phone: contact.phone }, crypto)
       : null,
     contact.g,
     'zalo_sync',
