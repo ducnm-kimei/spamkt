@@ -799,6 +799,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Four cases: test/customer/customer-orders-http.test.ts.',
   },
+  // S33-05a: the return history of one order, read like the order list.
+  'GET /customers/:id/orders/:oid/returns': {
+    kind: 'customer',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Cases: test/customer/customer-order-returns-http.test.ts.',
+  },
   // S33-03c: the key header is required (400 without it), so the driver sends a fresh one per call.
   'POST /customers/:id/orders/:oid/returns': {
     kind: 'customer',
@@ -907,6 +914,22 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :pid and :uid are no package or conversion (404 after the permission and scope gates). Cases: test/customer/customer-package-conversion-http.test.ts.',
+  },
+  // S33-04a: customer.refund (permissions.md §7.14).
+  'POST /customers/:id/balance-adjustments': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => ({
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+      amountVnd: 1,
+      reason: 'Matrix',
+    }),
+  },
+  'POST /customers/:id/balance-adjustments/:gid/void': {
+    kind: 'customer',
+    body: () => ({ reason: 'Matrix' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :gid is no grant (404 after the permission and scope gates). Cases: test/customer/customer-balance-adjustment-http.test.ts.',
   },
   // S19-04b: the payment routes (permissions.md §7.14). The fresh order id is no order of the
   // customer (422 ORDER_CUSTOMER_MISMATCH after the permission and scope gates); callRoute fills

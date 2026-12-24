@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
+import { Badge } from '@/components/ui/badge';
 import type { Appointment } from '@/lib/appointments/model';
 import { timeOf } from '@/lib/customers/timeline';
 
@@ -130,6 +131,11 @@ export function TimelineEntry({
       <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-ink-muted" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <p className="text-sm break-words whitespace-pre-wrap">{text}</p>
+        {item.kind === 'appointment' && item.source === 'walk_in' ? (
+          <span className="self-start">
+            <Badge tone="neutral">{ta('walkInBadge')}</Badge>
+          </span>
+        ) : null}
         {chat !== null && canOpenChat ? (
           <Link
             href={`/hop-chat/${chat}`}

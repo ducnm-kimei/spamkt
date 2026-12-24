@@ -126,10 +126,10 @@ export function packageSeeds(w: BookingWorld) {
     const serviceId = uuid();
     await withTenant(w.f.ta, async (tx) => {
       await tx.execute(
-        sql`INSERT INTO branches (id, tenant_id, name) VALUES (${branchId}::uuid, ${w.f.ta}::uuid, 'Other branch')`,
+        sql`INSERT INTO branches (id, tenant_id, name) VALUES (${branchId}::uuid, ${w.f.ta}::uuid, ${`Other branch ${branchId}`})`,
       );
       await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
-        VALUES (${serviceId}::uuid, ${w.f.ta}::uuid, 'Other service', 30)`);
+        VALUES (${serviceId}::uuid, ${w.f.ta}::uuid, ${`Other service ${serviceId}`}, 30)`);
       // appointments FKs: (branch, service) in branch_services and (branch, performer) in branch_performers.
       await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id) VALUES
         (${w.f.ta}::uuid, ${branchId}::uuid, ${w.f.svc}::uuid),

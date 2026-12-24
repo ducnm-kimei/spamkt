@@ -549,6 +549,16 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
+    AdjustCustomerBalanceBodyDto: {
+      amountVnd: number;
+      /**
+       * Format: uuid
+       * @description The active branch the balance is given at.
+       */
+      branchId: string;
+      /** @description Trimmed; 1-300 characters. Kept in the ledger, never returned. */
+      reason: string;
+    };
     AffectedAppointmentItemDto: {
       /** Format: uuid */
       appointmentId: string;
@@ -686,6 +696,8 @@ export interface components {
       /** Format: uuid */
       serviceId: string;
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       startsAt: string;
       status: string;
       version: number;
@@ -712,6 +724,8 @@ export interface components {
       /** Format: uuid */
       serviceId: string;
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       startsAt: string;
       status: string;
       version: number;
@@ -756,6 +770,7 @@ export interface components {
     AppointmentReportDto: {
       byBranch: components['schemas']['AppointmentReportBranchDto'][];
       byPerformer: components['schemas']['AppointmentReportPerformerDto'][];
+      bySource: components['schemas']['AppointmentSourceCountsDto'];
       /** Format: date */
       from: string;
       /** @enum {string} */
@@ -791,6 +806,12 @@ export interface components {
       /** @description Minutes check-in to completion, completed only. */
       workedMinutes: number;
     };
+    AppointmentSourceCountsDto: {
+      booking_link: number;
+      customer_app: number;
+      staff: number;
+      walk_in: number;
+    };
     AppointmentStatusCountsDto: {
       cancelled: number;
       checked_in: number;
@@ -813,6 +834,8 @@ export interface components {
        */
       kind: 'AppointmentTimelineItemDto';
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       status: string;
     };
     AppointmentWriteResultDto: {
@@ -915,6 +938,15 @@ export interface components {
       items: components['schemas']['AuditLogEntryDto'][];
       /** @description Next `cursor`. */
       nextCursor: string | null;
+    };
+    BalanceAdjustmentDto: {
+      amountVnd: number;
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      grantId: string;
+      /** @enum {string} */
+      status: 'open' | 'voided';
     };
     BillingGrantDto: {
       amountVnd: number;
@@ -3147,6 +3179,8 @@ export interface components {
       actorUserId: string | null;
       /** Format: uuid */
       appointmentId: string | null;
+      /** @description Balance granted by a 'conversion' row, 0 when it granted none; null on every other kind. */
+      balanceVnd: number | null;
       /** Format: date-time */
       createdAt: string;
       /** Format: uuid */
@@ -3803,6 +3837,25 @@ export interface components {
       /** @description Balance granted by this return; not a cash refund. */
       totalValueVnd: number;
     };
+    OrderReturnEntryDto: {
+      actorName: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /**
+       * @description null for a service line.
+       * @enum {string|null}
+       */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      orderItemId: string;
+      quantity: number;
+      /** @description Raw reason stored; phones masked in the answer. */
+      reason: string;
+      /** @description Total value of the whole line, not per unit. */
+      valueVnd: number;
+    };
     OrderReturnLineDto: {
       /**
        * Format: uuid
@@ -3823,6 +3876,23 @@ export interface components {
       quantity: number;
       /** @description Total value of the whole line, not per unit. */
       valueVnd: number;
+    };
+    OrderReturnListDto: {
+      /**
+       * @description Why a cancel is refused: a line was returned, or package sessions were turned into balance and not undone. null otherwise, and on a cancelled order.
+       * @enum {string|null}
+       */
+      cancelBlockedBy: 'returned' | 'converted' | null;
+      items: components['schemas']['OrderReturnEntryDto'][];
+      nextCursor: string | null;
+      /** @description Over every return of the order, whatever the page; lines never returned are absent. */
+      returned: components['schemas']['OrderReturnedLineDto'][];
+    };
+    OrderReturnedLineDto: {
+      /** Format: uuid */
+      orderItemId: string;
+      /** @description Returned so far, over every return. */
+      quantity: number;
     };
     OtpResendRequestDto: {
       /** Format: uuid */
@@ -5518,6 +5588,10 @@ export interface components {
        */
       itemId: string;
       /** @description Trimmed; 1-300 characters. */
+      reason: string;
+    };
+    VoidBalanceAdjustmentBodyDto: {
+      /** @description Trimmed; 1-300 characters. Kept in the ledger, never returned. */
       reason: string;
     };
     WarehouseDto: {

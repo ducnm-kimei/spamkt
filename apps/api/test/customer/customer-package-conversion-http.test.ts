@@ -9,6 +9,7 @@ import {
   customerPackageSaleSchema,
   customerPackageSchema,
   customerPackageUsageListSchema,
+  orderReturnListSchema,
   PLAN_FEATURE_CUSTOMER_APP,
 } from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
@@ -349,6 +350,28 @@ describe('what a conversion writes', () => {
     });
   });
 
+  it('the usage list shows the balance of each conversion, undone or worth 0 included', async () => {
+    const s = await sell();
+    packageOf(await undo(s, await converted(s, { sessions: 3 })));
+    packageOf(
+      await convert({ ...s, pkg: await current(s) }, { sessions: 1, valuePerSessionVnd: 0 }),
+    );
+    packageOf(
+      await request(w, 'owner', 'POST', `${base(s)}/usages`, {
+        itemId: s.pkg.items[0]!.id,
+        reason: 'Dung tay',
+      }),
+    );
+    const reply = await request(w, 'owner', 'GET', `${base(s)}/usages`);
+    const { items } = customerPackageUsageListSchema.parse(ok(reply, 200));
+    expect(items.map((usage) => [usage.kind, usage.balanceVnd])).toEqual([
+      ['manual_use', null],
+      ['conversion', 0],
+      ['conversion_reversal', null],
+      ['conversion', 600_000],
+    ]);
+  });
+
   it('leaves the revenue as it was', async () => {
     const s = await sell();
     const [day] = await inTenant<{ today: string }>(
@@ -444,6 +467,37 @@ describe('permissions and scope', () => {
       await refused(movedB, '404 NOT_FOUND', () => convert(movedB, { branchId: w.C }, 'editB'));
       await refused(movedB, '404 NOT_FOUND', () => undo(movedB, grantAtC, 'editB'));
     });
+  });
+
+  it('404 for an undo at a package outside the branch scope, even with its grant inside', async () => {
+    const atC = await sell({ branchId: w.C });
+    const usageId = await converted(atC, { branchId: w.B });
+    expect(await grantsOf(atC.customerId)).toMatchObject([{ branchId: w.B, closed: null }]);
+    const t = { ...atC, pkg: await current(atC) };
+    await withRefundAtB(() => refused(t, '404 NOT_FOUND', () => undo(t, usageId, 'editB')));
+  });
+
+  it('404, not 409, for a cancelled package outside the branch scope', async () => {
+    const atC = await sell({ branchId: w.C });
+    const { version } = atC.pkg;
+    ok(
+      await request(w, 'owner', 'POST', `${base(atC)}/cancel`, { reason: 'Khach doi y', version }),
+      200,
+    );
+    const t = { ...atC, pkg: await current(atC) };
+    // The owner sees the state error, so only the scope hides it from editB.
+    await refused(t, '409 PACKAGE_NOT_ACTIVE', () => convert(t));
+    await withRefundAtB(() => refused(t, '404 NOT_FOUND', () => convert(t, {}, 'editB')));
+  });
+
+  it('a package of no branch: the granting branch alone decides', async () => {
+    const s = await sell({ pkg: { branchId: null } });
+    expect(s.pkg.branchId).toBeNull();
+    await withRefundAtB(async () => {
+      await refused(s, '404 NOT_FOUND', () => convert(s, { branchId: w.C }, 'editB'));
+      packageOf(await convert(s, { branchId: w.B }, 'editB'));
+    });
+    expect(await grantsOf(s.customerId)).toMatchObject([{ branchId: w.B, amount: VALUE }]);
   });
 
   it('the same 404 for another tenant, another customer, another line or usage and malformed ids', async () => {
@@ -656,6 +710,24 @@ describe('only sessions the customer has paid for (Q-106)', () => {
       await refused(s, '409 ORDER_NOT_EDITABLE', () => cancelOrder(s.customerId, s.orderId, body));
       packageOf(await undo(s, usageId));
       ok(await cancelOrder(s.customerId, s.orderId, body), 200);
+    },
+  );
+
+  it.each([VALUE, 0])(
+    'the order says a conversion at %i blocks its cancel, until it is undone',
+    async (valuePerSessionVnd) => {
+      const s = await sell();
+      const blockedBy = async () => {
+        const path = `/customers/${s.customerId}/orders/${s.orderId}/returns`;
+        const list = orderReturnListSchema.parse(ok(await request(w, 'owner', 'GET', path), 200));
+        expect(list).toMatchObject({ returned: [], items: [] });
+        return list.cancelBlockedBy;
+      };
+      expect(await blockedBy()).toBeNull();
+      const usageId = await converted(s, { valuePerSessionVnd });
+      expect(await blockedBy()).toBe('converted');
+      packageOf(await undo(s, usageId));
+      expect(await blockedBy()).toBeNull();
     },
   );
 

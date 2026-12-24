@@ -1,13 +1,17 @@
 // S13-02a: pure helpers of the "Liệu trình" tab.
 import { createCustomerPackageBodySchema } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
+import { permissionCovers } from '../lib/auth/use-me';
+import type { CustomerOrder, CustomerPayment } from '../lib/billing/model';
 import {
+  canConvertPackage,
   canEditPackage,
   canReversePackage,
   canUseSession,
   createBody,
   matchesFilter,
   packageDay,
+  packageOrderState,
   progressPercent,
   reversibleUsages,
   updateBody,
@@ -259,5 +263,63 @@ describe('session actions (S13-02c)', () => {
       row('conversion_reversal'),
     ];
     expect(reversibleUsages(list)).toEqual([list[0], list[1]]);
+  });
+});
+
+describe('session conversion (S33-05b)', () => {
+  const Q1 = '01900000-0000-7000-8000-0000000000a1';
+  const Q3 = '01900000-0000-7000-8000-0000000000a3';
+  const scope = (over: { all?: boolean; branchIds?: string[] }) => ({
+    permissions: {
+      'customer.refund': { all: false, branchIds: [], assigned: false, own: false, ...over },
+    },
+  });
+
+  it.each([
+    ['all', scope({ all: true }), Q1, true],
+    ['the branch', scope({ branchIds: [Q1] }), Q1, true],
+    ['another branch', scope({ branchIds: [Q1] }), Q3, false],
+    ['no permission', { permissions: {} }, Q1, false],
+    ['an upper-case id', scope({ branchIds: [Q1] }), Q1.toUpperCase(), true],
+  ] as const)('permissionCovers: %s', (_name, me, branchId, expected) => {
+    expect(permissionCovers(me, 'customer.refund', branchId)).toBe(expected);
+  });
+
+  const item = (remaining: number | null) => ({ remaining }) as CustomerPackage['items'][number];
+  it.each([
+    ['sessions left', 'sessions', 'active', [item(0), item(1)], true],
+    ['near empty', 'sessions', 'near_empty', [item(1)], true],
+    ['nothing left', 'sessions', 'active', [item(0)], false],
+    ['a time package', 'time', 'active', [item(null)], false],
+    ['expired', 'sessions', 'expired', [item(2)], false],
+    ['cancelled', 'sessions', 'cancelled', [item(2)], false],
+  ] as const)('canConvertPackage: %s', (_name, kind, displayStatus, items, expected) => {
+    expect(canConvertPackage({ kind, displayStatus, items: [...items] })).toBe(expected);
+  });
+
+  const order = (over: Partial<CustomerOrder> = {}) =>
+    ({
+      id: 'o1',
+      status: 'active',
+      totalVnd: 500_000,
+      items: [{ customerPackageId: 'p1' }],
+      ...over,
+    }) as CustomerOrder;
+  const paid = (amountVnd: number, orderId: string | null = 'o1') =>
+    ({ kind: 'payment', amountVnd, orderId }) as CustomerPayment;
+  const loaded = { orders: true, payments: true };
+
+  it.each([
+    ['paid in full', [order()], [paid(500_000)], loaded, 'paid'],
+    ['1đ short', [order()], [paid(499_999)], loaded, 'unpaid'],
+    ['paid on another order', [order()], [paid(500_000, 'o2')], loaded, 'unpaid'],
+    ['a free order', [order({ totalVnd: 0 })], [], loaded, 'paid'],
+    ['a cancelled order', [order({ status: 'cancelled' })], [], loaded, 'unsold'],
+    ['no order', [], [], loaded, 'unsold'],
+    ['order pages missing', [], [], { orders: false, payments: true }, 'unknown'],
+    ['payment pages missing', [order()], [], { orders: true, payments: false }, 'unknown'],
+    ['found before the last page', [order()], [], { orders: false, payments: true }, 'unpaid'],
+  ] as const)('packageOrderState: %s', (_name, orders, payments, state, expected) => {
+    expect(packageOrderState('p1', orders, payments, state)).toBe(expected);
   });
 });

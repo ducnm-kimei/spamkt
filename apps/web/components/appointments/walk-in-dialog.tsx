@@ -26,6 +26,7 @@ import {
   walkInLines,
   type WalkInBody,
   type WalkInErrorKey,
+  type WalkInPreset,
 } from '@/lib/appointments/walk-in';
 import { can, type Me } from '@/lib/auth/use-me';
 import { useCustomerPackages } from '@/lib/packages/queries';
@@ -62,12 +63,18 @@ function ReadOnlyField({ label, value }: Readonly<{ label: string; value: string
 export function WalkInDialog({
   me,
   customer: given,
+  preset,
   onDone,
+  onUnknown,
   onClose,
 }: Readonly<{
   me: Me;
   customer?: WalkInCustomer;
+  /** Opened right after a sale: the sale branch and the lines just sold. */
+  preset?: WalkInPreset;
   onDone?: () => void;
+  /** A send with no usable answer: it may have been stored under this dialog's key. */
+  onUnknown?: () => void;
   onClose: () => void;
 }>) {
   const t = useTranslations('appointments.walkIn');
@@ -80,8 +87,14 @@ export function WalkInDialog({
   const branches = walkInBranches(me);
   const [key] = useState(() => crypto.randomUUID());
   const [picked, setPicked] = useState<WalkInCustomer | null>(null);
-  const [branch, setBranch] = useState(() => (branches.length === 1 ? branches[0]!.id : ''));
-  const [choice, setChoice] = useState<string | null>(null);
+  const [branch, setBranch] = useState(() => {
+    if (preset && branches.some(({ id }) => id === preset.branchId)) return preset.branchId;
+    return branches.length === 1 ? branches[0]!.id : '';
+  });
+  // With several lines the user picks one.
+  const [choice, setChoice] = useState<string | null>(() =>
+    preset?.itemIds.length === 1 ? preset.itemIds[0]! : null,
+  );
   const [service, setService] = useState('');
   const [performer, setPerformer] = useState('');
   const [resource, setResource] = useState('');
@@ -109,7 +122,8 @@ export function WalkInDialog({
       : null;
   const usable = lines?.filter(({ blocked }) => blocked === null);
   const line = usable?.find(({ itemId }) => itemId === choice);
-  const withoutPackage = !canPackage || packages.isError || usable?.length === 0;
+  // Never fall back to "no package" after a sale: completing it would charge another package.
+  const withoutPackage = !preset && (!canPackage || packages.isError || usable?.length === 0);
   /** An item id, `'none'`, or null while the user still has to choose. */
   const chosen = withoutPackage || (usable && choice === 'none') ? 'none' : (line?.itemId ?? null);
 
@@ -173,6 +187,7 @@ export function WalkInDialog({
 
   const fail = (code: WalkInErrorKey, body: WalkInBody) => {
     setFrozen(code === 'unknown' ? body : null);
+    if (code === 'unknown') onUnknown?.();
     if (code === 'forbidden') {
       toast({ title: t('errors.forbidden'), kind: 'error' });
       onClose();
@@ -255,6 +270,7 @@ export function WalkInDialog({
           </>
         }
       >
+        {preset ? <Notice tone="info">{t('sold')}</Notice> : null}
         <fieldset
           disabled={pending || frozen !== null}
           aria-busy={pending}

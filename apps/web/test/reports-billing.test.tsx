@@ -256,6 +256,7 @@ describe('billing blocks on ReportPage', () => {
           },
           byBranch: [],
           byPerformer: [],
+          bySource: { booking_link: 0, staff: 0, customer_app: 0, walk_in: 0 },
         }),
     ],
   ])('still shows the blocks when the appointment report %s', async (_l, appointments) => {

@@ -237,6 +237,14 @@ export class CustomerPackageUsageDto implements shared.CustomerPackageUsage {
       "Sessions forfeited by an 'expiry' row, converted by a 'conversion' row or given back by a 'conversion_reversal' row; null on every other kind.",
   })
   sessions!: number | null;
+  @ApiProperty({
+    type: 'integer',
+    nullable: true,
+    minimum: 0,
+    description:
+      "Balance granted by a 'conversion' row, 0 when it granted none; null on every other kind.",
+  })
+  balanceVnd!: number | null;
   @ApiProperty({ ...UUID, type: String, nullable: true }) appointmentId!: string | null;
   @ApiProperty({ ...UUID, type: String, nullable: true }) reversesUsageId!: string | null;
   @ApiProperty({ description: 'A reversal row gives this session back.' }) reversed!: boolean;

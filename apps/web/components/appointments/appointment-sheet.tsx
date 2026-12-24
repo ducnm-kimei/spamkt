@@ -134,6 +134,9 @@ export function AppointmentSheet({
       >
         <div className="flex items-center gap-2">
           <Badge>{appointmentText(`status.${status}` as 'status.pending')}</Badge>
+          {appointment.source === 'walk_in' ? (
+            <Badge tone="neutral">{appointmentText('walkInBadge')}</Badge>
+          ) : null}
           {appointment.customerNotNotified ? (
             <Badge tone="warning">{appointmentText('notNotified')}</Badge>
           ) : null}

@@ -64,6 +64,13 @@ export const appointmentReportSchema = z.strictObject({
       }),
     )
     .max(APPOINTMENT_REPORT_MAX_ROWS),
+  /** All appointments in scope per source; every source is present (0 when none). */
+  bySource: z.strictObject({
+    booking_link: count,
+    staff: count,
+    customer_app: count,
+    walk_in: count,
+  }),
   byPerformer: z
     .array(
       z.strictObject({

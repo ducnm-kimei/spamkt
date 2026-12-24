@@ -19,13 +19,13 @@ import {
 } from '@/lib/packages/mutations';
 import { usePackageUsages } from '@/lib/packages/queries';
 
-interface DialogProps {
+export interface DialogProps {
   customerId: string;
   pkg: CustomerPackage;
   onClose: () => void;
 }
 
-function ReasonBase<TBody>({
+export function ReasonBase<TBody>({
   title,
   confirmLabel,
   savedTitle,

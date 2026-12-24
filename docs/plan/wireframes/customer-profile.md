@@ -398,3 +398,5 @@ Khách đến không hẹn trước: ghi lịch bắt đầu ngay lúc lưu, tr�
 4. Để mặc định thì server chọn người và phòng đang rảnh. Danh sách ghi "(đang rảnh)", "(đang bận)"; người không nhận được lúc này thì không chọn được. Ô "Phòng/giường" chỉ hiện khi dịch vụ cần phòng/giường và có `booking.settings` tại cơ sở (quyền đọc tên phòng); thiếu quyền thì server tự chọn.
 5. Trùng lịch theo `overlapPolicy` (Q-105 còn mở, đang dùng mặc định (a)): `block` thì báo như hình; `staff_override` thì mở hộp thoại "Trùng lịch" hỏi lý do rồi mới gửi lại. Lỗi khác (ngoài giờ, không có ca, gói hết buổi…) hiện cùng chỗ.
 6. "Bắt đầu làm" để lịch ở "Đang làm"; "Hoàn thành luôn" đưa lịch tới "Hoàn thành" và trừ buổi. Mất mạng hoặc không rõ đã lưu chưa: khóa form, hai nút này thay bằng "Gửi lại", gửi đúng nội dung cũ với cùng khóa chống trùng nên không tạo hai lịch. Đang gửi thì không đóng được hộp thoại.
+
+Bán gói ở màn "Bán lẻ" ([retail.md](retail.md)) cũng có ô "Dùng buổi đầu ngay" (mặc định tắt, chỉ hiện khi đủ quyền walk-in ở cơ sở bán): bán xong mở hộp thoại này với dòng gói chọn sẵn; đóng hay lỗi thì đơn giữ nguyên. Dịch vụ lẻ chưa có ô.

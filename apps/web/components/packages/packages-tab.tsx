@@ -9,14 +9,16 @@ import {
   UseSessionDialog,
 } from '@/components/packages/package-action-dialogs';
 import { PackageCard } from '@/components/packages/package-card';
+import { ConvertSessionsDialog } from '@/components/packages/package-convert-dialogs';
 import { PackageFormDialog } from '@/components/packages/package-form-dialog';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
-import { walkInBranches } from '@/lib/appointments/walk-in';
-import { can, useMe } from '@/lib/auth/use-me';
+import { walkInBranches, type WalkInPreset } from '@/lib/appointments/walk-in';
+import { can, permissionCovers, useMe } from '@/lib/auth/use-me';
 import {
+  canConvertPackage,
   canEditPackage,
   canReversePackage,
   canUseSession,
@@ -30,15 +32,25 @@ import { useCustomerPackages } from '@/lib/packages/queries';
 export function PackagesTab({
   customerId,
   onWalkIn,
-}: Readonly<{ customerId: string; onWalkIn: () => void }>) {
+  onFirstUse,
+}: Readonly<{
+  customerId: string;
+  onWalkIn: () => void;
+  onFirstUse?: (preset: WalkInPreset) => void;
+}>) {
   const t = useTranslations('customers.packages');
   const packages = useCustomerPackages(customerId);
   const me = useMe();
   const canWrite = me.data !== undefined && can(me.data, 'customer.package');
+  /** A package of one branch converts only where customer.refund reaches that branch. */
+  const canRefund = (pkg: CustomerPackage) =>
+    me.data !== undefined &&
+    can(me.data, 'customer.refund') &&
+    (pkg.branchId === null || permissionCovers(me.data, 'customer.refund', pkg.branchId));
   const [filter, setFilter] = useState<PackageFilter>('active');
   const [dialog, setDialog] = useState<
     | { kind: 'create' }
-    | { kind: 'edit' | 'cancel' | 'use' | 'reverse'; pkg: CustomerPackage }
+    | { kind: 'edit' | 'cancel' | 'use' | 'reverse' | 'convert'; pkg: CustomerPackage }
     | null
   >(null);
   const createButton = canWrite ? (
@@ -60,11 +72,21 @@ export function PackagesTab({
     dialogs = <UseSessionDialog customerId={customerId} pkg={dialog.pkg} onClose={close} />;
   } else if (dialog?.kind === 'reverse') {
     dialogs = <ReverseSessionDialog customerId={customerId} pkg={dialog.pkg} onClose={close} />;
+  } else if (dialog?.kind === 'convert') {
+    dialogs = me.data ? (
+      <ConvertSessionsDialog
+        customerId={customerId}
+        pkg={dialog.pkg}
+        me={me.data}
+        onClose={close}
+      />
+    ) : null;
   } else if (dialog) {
     dialogs = (
       <PackageFormDialog
         customerId={customerId}
         pkg={dialog.kind === 'edit' ? dialog.pkg : undefined}
+        onFirstUse={onFirstUse}
         onClose={close}
       />
     );
@@ -125,8 +147,10 @@ export function PackagesTab({
             customerId={customerId}
             pkg={pkg}
             actions={(titleId) => {
-              if (!canWrite) return null;
-              const button = (kind: 'use' | 'reverse' | 'edit' | 'cancel', label: string) => (
+              const button = (
+                kind: 'use' | 'reverse' | 'convert' | 'edit' | 'cancel',
+                label: string,
+              ) => (
                 <Button
                   variant="outline"
                   aria-describedby={titleId}
@@ -137,10 +161,15 @@ export function PackagesTab({
               );
               return (
                 <>
-                  {canUseSession(pkg) ? button('use', t('actions.use')) : null}
-                  {canReversePackage(pkg) ? button('reverse', t('actions.reverse')) : null}
-                  {canEditPackage(pkg) ? button('edit', t('form.edit')) : null}
-                  {canEditPackage(pkg) && pkg.status !== 'expired'
+                  {canWrite && canUseSession(pkg) ? button('use', t('actions.use')) : null}
+                  {canWrite && canReversePackage(pkg)
+                    ? button('reverse', t('actions.reverse'))
+                    : null}
+                  {canRefund(pkg) && canConvertPackage(pkg)
+                    ? button('convert', t('actions.convert'))
+                    : null}
+                  {canWrite && canEditPackage(pkg) ? button('edit', t('form.edit')) : null}
+                  {canWrite && canEditPackage(pkg) && pkg.status !== 'expired'
                     ? button('cancel', t('actions.cancel'))
                     : null}
                 </>

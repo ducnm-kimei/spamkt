@@ -332,6 +332,7 @@ describe('an expired package (S31-04)', () => {
       serviceName: 'Massage',
       kind: 'expiry',
       sessions,
+      balanceVnd: null,
       appointmentId: null,
       reversesUsageId: null,
       reversed: false,
@@ -422,6 +423,7 @@ describe('converting sessions to balance (S33-01a)', () => {
       serviceName: 'Massage',
       kind,
       sessions: 3,
+      balanceVnd: null,
       appointmentId: null,
       reversesUsageId: kind === 'conversion' ? null : B,
       reversed: false,
@@ -431,6 +433,31 @@ describe('converting sessions to balance (S33-01a)', () => {
       createdAt: '2026-12-17T00:00:00.000Z',
     };
     expect(customerPackageUsageSchema.safeParse(usage).success).toBe(true);
+  });
+
+  it.each<[string, object, boolean]>([
+    ['the granted balance', { balanceVnd: 600_000 }, true],
+    ['0 for a conversion worth nothing', { balanceVnd: 0 }, true],
+    ['null for another kind', { kind: 'manual_use', sessions: null, balanceVnd: null }, true],
+    ['a negative balance', { balanceVnd: -1 }, false],
+    ['no balance field', {}, false],
+  ])('a usage row with %s (S33-05a)', (_name, over, expected) => {
+    const usage = {
+      id: A,
+      itemId: B,
+      serviceName: 'Massage',
+      kind: 'conversion',
+      sessions: 3,
+      appointmentId: null,
+      reversesUsageId: null,
+      reversed: false,
+      reason: null,
+      actorUserId: A,
+      actorName: null,
+      createdAt: '2026-12-24T00:00:00.000Z',
+      ...over,
+    };
+    expect(customerPackageUsageSchema.safeParse(usage).success).toBe(expected);
   });
 });
 

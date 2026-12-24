@@ -82,6 +82,13 @@ export const CUSTOMER_PAYMENT_ERROR_CODES = {
   VOUCHER_EXPIRED: 'VOUCHER_EXPIRED',
 } as const;
 
+/** S33-04: refusals of voiding a balance adjustment. */
+export const CUSTOMER_BALANCE_ERROR_CODES = {
+  GRANT_IN_USE: 'GRANT_IN_USE',
+  GRANT_ALREADY_CLOSED: 'GRANT_ALREADY_CLOSED',
+  GRANT_NOT_ADJUSTMENT: 'GRANT_NOT_ADJUSTMENT',
+} as const;
+
 const uuid = z.uuid().transform((id) => id.toLowerCase());
 const unitPriceVnd = z.int().min(0).max(MAX_UNIT_PRICE_VND);
 
@@ -222,6 +229,23 @@ export const recordCustomerPaymentBodySchema = z
 export const reverseCustomerPaymentBodySchema = z.strictObject({
   reason: billingReasonSchema,
 });
+/** S33-04: adds balance by hand. No expiry: an adjustment never expires. */
+export const adjustCustomerBalanceBodySchema = z.strictObject({
+  branchId: uuid,
+  amountVnd: paymentAmountSchema,
+  reason: billingReasonSchema,
+});
+export const voidBalanceAdjustmentBodySchema = z.strictObject({
+  reason: billingReasonSchema,
+});
+/** Reply of both adjustment routes. No reason. */
+export const balanceAdjustmentSchema = z.strictObject({
+  grantId: z.uuid(),
+  branchId: z.uuid(),
+  amountVnd: z.int().min(1),
+  status: z.enum(['open', 'voided']),
+});
+export type BalanceAdjustment = z.infer<typeof balanceAdjustmentSchema>;
 export const customerOrderListQuerySchema = z.strictObject({
   cursor: z.string().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(ORDER_PAGE_MAX).default(ORDER_PAGE_DEFAULT),
@@ -301,6 +325,27 @@ export const orderReturnSchema = z.strictObject({
     .min(1)
     .max(ORDER_RETURN_LINES_MAX),
 });
+/** S33-05a: one line of the return history. No grant id and no cost. */
+export const orderReturnEntrySchema = z.strictObject({
+  id: z.uuid(),
+  orderItemId: z.uuid(),
+  quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+  valueVnd: z.int().min(0),
+  handling: z.enum(CUSTOMER_RETURN_HANDLINGS).nullable(),
+  reason: z.string(),
+  actorName: z.string().nullable(),
+  createdAt: z.string(),
+});
+export const orderReturnListSchema = z.strictObject({
+  /** Over the whole ledger, whatever the page. Lines never returned are absent. */
+  returned: z
+    .array(z.strictObject({ orderItemId: z.uuid(), quantity: z.int().min(1) }))
+    .max(ORDER_ITEMS_MAX),
+  /** Why a cancel is refused (Q-106); null when it is not, or on a cancelled order. */
+  cancelBlockedBy: z.enum(['returned', 'converted']).nullable(),
+  items: z.array(orderReturnEntrySchema).max(ORDER_PAGE_MAX),
+  nextCursor: z.string().nullable(),
+});
 export const customerOrderListSchema = z.strictObject({
   items: z.array(customerOrderSchema).max(ORDER_PAGE_MAX),
   nextCursor: z.string().nullable(),
@@ -375,6 +420,8 @@ export type CustomerOrderItem = z.infer<typeof customerOrderItemSchema>;
 export type CustomerOrder = z.infer<typeof customerOrderSchema>;
 export type CustomerOrderList = z.infer<typeof customerOrderListSchema>;
 export type OrderReturn = z.infer<typeof orderReturnSchema>;
+export type OrderReturnEntry = z.infer<typeof orderReturnEntrySchema>;
+export type OrderReturnList = z.infer<typeof orderReturnListSchema>;
 export type BranchOrder = z.infer<typeof branchOrderSchema>;
 export type BranchOrderList = z.infer<typeof branchOrderListSchema>;
 export type CustomerPayment = z.infer<typeof customerPaymentSchema>;

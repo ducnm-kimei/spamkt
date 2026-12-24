@@ -112,6 +112,7 @@ const makeAppt = (over: Partial<Appointment> = {}): Appointment => ({
   startsAt: '2026-11-16T02:00:00Z',
   endsAt: '2026-11-16T03:00:00Z',
   blockedUntil: '2026-11-16T03:15:00Z',
+  source: 'staff',
   customerNotNotified: false,
   contactPhoneE164: null,
   customerNote: null,
@@ -165,6 +166,7 @@ describe('appointments page shell', () => {
           startsAt: '2026-11-15T07:30:00Z',
           endsAt: '2026-11-15T08:15:00Z',
           blockedUntil: '2026-11-15T08:30:00Z',
+          source: 'staff',
           customerNotNotified: false,
           contactPhoneE164: null,
           customerNote: null,
@@ -195,6 +197,7 @@ describe('appointments page shell', () => {
       customer: { id: null, name: 'Khách' },
       performerUserId: 'p1',
       performerName: 'Lan',
+      source: 'staff' as const,
       customerNotNotified: false,
       contactPhoneE164: null,
       customerNote: null,
@@ -454,5 +457,31 @@ describe('appointments week view', () => {
     expect(screen.getByRole('heading', { name: 'Không có lịch nào trong tuần này.' })).toBeTruthy();
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.queryByRole('group', { name: 'Chọn ngày trong tuần' })).toBeNull();
+  });
+});
+
+describe('walk-in label', () => {
+  const day = (source: Appointment['source']) => {
+    mocks.search = 'tab=ngay&date=2026-11-16';
+    mocks.query.data = { items: [makeAppt({ source })], truncated: false };
+    show(makeMe('owner'));
+  };
+
+  it('shows "Tại quầy" on a walk-in card in the day view', () => {
+    day('walk_in');
+    expect(screen.getAllByText('Tại quầy').length).toBeGreaterThan(0);
+  });
+
+  it('does not label a staff appointment', () => {
+    day('staff');
+    expect(screen.queryByText('Tại quầy')).toBeNull();
+  });
+
+  it('labels a walk-in in the desktop week cell', () => {
+    weekQuery([makeAppt({ source: 'walk_in' })]);
+    show(makeMe('owner'));
+    // Before the name, so truncating a long name cannot clip the label.
+    const link = desktopTable().getByRole('link', { name: /Tại quầy · Khách/ });
+    expect(link.getAttribute('title')).toContain('Tại quầy');
   });
 });

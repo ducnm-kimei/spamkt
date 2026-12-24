@@ -320,6 +320,7 @@
     }
   },
   "appointments": {
+    "walkInBadge": "Tại quầy",
     "unnamedCustomer": "Khách chưa có tên",
     "customerCard": {
       "title": "Lịch hẹn sắp tới",
@@ -332,6 +333,7 @@
     "walkIn": {
       "title": "Khách đến, dùng dịch vụ",
       "startsNow": "Bắt đầu ngay khi lưu, không cần hẹn trước.",
+      "sold": "Đã tạo gói và đơn. Nếu chưa dùng được buổi lúc này, gói và đơn vẫn được giữ; dùng sau bằng nút “Khách đến, dùng dịch vụ”.",
       "lines": {
         "legend": "Gói đã mua",
         "loading": "Đang tải gói của khách…",
@@ -1185,6 +1187,12 @@
     }
   },
   "reports": {
+    "source": {
+      "booking_link": "Trang đặt lịch",
+      "staff": "Nhân viên tạo",
+      "customer_app": "App khách",
+      "walk_in": "Tại quầy"
+    },
     "title": "Báo cáo",
     "description": "Số liệu lịch hẹn và giờ làm trong phạm vi bạn được xem",
     "campaignBookings": {
@@ -1258,6 +1266,7 @@
       "tooLong": "Khoảng ngày tối đa là 92 ngày."
     },
     "cards": {
+      "bySource": "Lịch theo nguồn",
       "byStatus": "Lịch theo trạng thái",
       "customers": "Khách duy nhất",
       "worked": "Giờ làm thực tế",
@@ -5304,6 +5313,7 @@
       "actions": {
         "use": "Trừ 1 buổi",
         "reverse": "Hoàn 1 buổi",
+        "convert": "Quy đổi buổi",
         "cancel": "Hủy gói"
       },
       "reason": {
@@ -5331,6 +5341,21 @@
         "confirm": "Xác nhận hủy",
         "saved": "Đã hủy gói",
         "orderWarning": "Đơn và tiền đã thu không tự hoàn."
+      },
+      "convert": {
+        "title": "Quy đổi buổi thành số dư",
+        "line": "Dịch vụ",
+        "sessions": "Số buổi",
+        "value": "Giá mỗi buổi (đ)",
+        "suggested": "Gợi ý theo giá gói: {amount}",
+        "total": "Cộng vào số dư: {amount}",
+        "zero": "Giá 0đ: chỉ trừ buổi, không cộng số dư.",
+        "noCash": "Số dư chỉ dùng để mua tại spa, không hoàn tiền mặt.",
+        "locksOrder": "Sau khi quy đổi, đơn của gói không hủy được nữa, trừ khi hoàn quy đổi.",
+        "unpaid": "Đơn của gói chưa trả đủ tiền nên chưa quy đổi được.",
+        "unsold": "Gói không thuộc đơn nào đang hiệu lực nên không quy đổi được.",
+        "confirm": "Xác nhận quy đổi",
+        "saved": "Đã quy đổi buổi"
       },
       "form": {
         "create": "Tạo gói",
@@ -5361,6 +5386,7 @@
           "branch": "Cơ sở bán",
           "price": "Giá bán (đ)",
           "pay": "Thu tiền ngay",
+          "useNow": "Dùng buổi đầu ngay",
           "amount": "Số tiền thu (đ)",
           "method": "Phương thức",
           "invalid": "Kiểm tra giá bán (số nguyên từ 0) và số tiền thu (số nguyên lớn hơn 0).",
@@ -5394,7 +5420,10 @@
         "ORDER_PACKAGE_UNAVAILABLE": "Gói này đã hủy, không bán được.",
         "ORDER_PACKAGE_ALREADY_SOLD": "Gói này đã nằm trong một đơn đang hiệu lực.",
         "PACKAGE_USAGE_ALREADY_REVERSED": "Lượt này đã được hoàn.",
-        "PACKAGE_USAGE_NOT_REVERSIBLE": "Lượt này không hoàn được."
+        "PACKAGE_USAGE_NOT_REVERSIBLE": "Lượt này không hoàn được.",
+        "PACKAGE_ORDER_UNPAID": "Chỉ quy đổi được gói thuộc đơn đã trả đủ tiền.",
+        "PACKAGE_NOT_CONVERTIBLE": "Gói này không quy đổi được.",
+        "PACKAGE_SESSIONS_INSUFFICIENT": "Không đủ buổi để quy đổi (đã trừ buổi giữ cho lịch hẹn)."
       }
     },
     "billing": {
@@ -6059,6 +6088,13 @@
     }
   },
   "retail": {
+    "firstUse": {
+      "option": "Dùng buổi đầu ngay",
+      "pending": "Đơn đã tạo, chưa ghi buổi dùng nào.",
+      "open": "Dùng buổi đầu ngay",
+      "done": "Đã ghi lịch dùng buổi đầu.",
+      "unknown": "Chưa rõ buổi dùng đã ghi chưa. Kiểm tra Lịch hôm nay trước khi ghi lại."
+    },
     "screen": {
       "title": "Bán lẻ",
       "tabs": "Bán lẻ",

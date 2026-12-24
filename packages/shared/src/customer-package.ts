@@ -249,6 +249,9 @@ export const customerPackageUsageSchema = z.strictObject({
   /** Sessions forfeited by an 'expiry' row, converted by a 'conversion' row or given back by a
    * 'conversion_reversal' row; null on every other kind. */
   sessions: z.int().min(0).max(PACKAGE_SESSIONS_MAX).nullable(),
+  /** Balance a 'conversion' row granted (0 without a grant, unchanged once undone); null on every
+   * other kind. */
+  balanceVnd: z.int().min(0).nullable(),
   appointmentId: z.uuid().nullable(),
   reversesUsageId: z.uuid().nullable(),
   reversed: z.boolean(),
