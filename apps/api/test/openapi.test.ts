@@ -366,6 +366,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/opt-out',
       '/customers/{id}/orders', // S19-03b
       '/customers/{id}/orders/{oid}/cancel',
+      '/customers/{id}/orders/{oid}/returns', // S33-03c
       '/customers/{id}/package-sales', // S20-03b
       '/customers/{id}/packages', // S13-01b
       '/customers/{id}/packages/{pid}',
@@ -383,6 +384,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/portal/revoke',
       '/customers/{id}/tags/{tagId}', // S3-10c
       '/customers/{id}/timeline', // S3-13a
+      '/customers/{id}/walk-in', // S30-02a
       '/dashboard', // S5-11b
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
@@ -996,6 +998,7 @@ describe('pagination schemas', () => {
         'CompleteAppointmentDto',
         'CompleteAppointmentResultDto',
         'ConfirmAppointmentDto',
+        'CreateWalkInDto', // S30-02a
         'CreateBookingLinkDto',
         'ProposeAppointmentDto',
         'ProposeAppointmentResultDto',
@@ -1901,6 +1904,58 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(text(cancel, '409')).toMatch(/ORDER_NOT_EDITABLE/);
 });
 
+it('documents the customer order return route (S33-03c)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/{id}/orders/{oid}/returns'] ?? {})).toEqual(['post']);
+  const op = doc.paths['/customers/{id}/orders/{oid}/returns']?.post;
+  expect(op?.operationId).toBe('createCustomerOrderReturn');
+  expect(op).toHaveProperty('x-permission', 'customer.refund');
+  expect(op?.description).toMatch(/total of each line.*never paid out in cash/s);
+  expect(op?.parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+    ]),
+  );
+  expect(Object.keys(op?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '201', '400', '401', '403', '404', '409', '422']),
+  );
+  const text = (status: string) => {
+    const response = op?.responses?.[status];
+    return response && 'description' in response ? response.description : '';
+  };
+  expect(text('403')).toMatch(/customer\.refund.*PERMISSION_DENIED/s);
+  expect(text('404')).toMatch(/NOT_FOUND/);
+  for (const code of [
+    'ORDER_NOT_EDITABLE',
+    'ORDER_RETURN_UNPAID',
+    'RETURN_QUANTITY_EXCEEDED',
+    'IDEMPOTENCY_KEY_REUSED',
+  ])
+    expect(text('409')).toContain(code);
+  for (const code of [
+    'RETURN_ITEM_NOT_FOUND',
+    'RETURN_ITEM_NOT_RETURNABLE',
+    'RETURN_HANDLING_INVALID',
+    'WAREHOUSE_ARCHIVED',
+    'PRODUCT_ARCHIVED',
+  ])
+    expect(text('422')).toContain(code);
+  expect(Object.keys(schemaOf(doc, 'OrderReturnDto')?.properties ?? {}).sort()).toEqual([
+    'lines',
+    'orderId',
+    'totalValueVnd',
+  ]);
+  expect(Object.keys(schemaOf(doc, 'OrderReturnLineDto')?.properties ?? {}).sort()).toEqual([
+    'grantId',
+    'handling',
+    'id',
+    'lineNo',
+    'orderItemId',
+    'quantity',
+    'valueVnd',
+  ]);
+});
+
 it('documents the customer payment routes (S19-04b)', async () => {
   const doc = await createOpenApiDocument();
   expect(Object.keys(doc.paths['/customers/{id}/payments'] ?? {})).toEqual(['get', 'post']);
@@ -2228,6 +2283,31 @@ it('documents staff appointment writes and idempotency header', async () => {
     expect.arrayContaining([
       expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
     ]),
+  );
+});
+
+it('documents the walk-in write, its permission and idempotency header (S30-02a)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/{id}/walk-in'] ?? {})).toEqual(['post']);
+  const walkIn = doc.paths['/customers/{id}/walk-in']?.post;
+  expect(walkIn?.operationId).toBe('createCustomerWalkIn');
+  expect(walkIn).toHaveProperty('x-permission', 'appointment.create');
+  expect(walkIn?.parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'id', in: 'path', required: true }),
+      expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+    ]),
+  );
+  expect(walkIn?.requestBody).toMatchObject({
+    required: true,
+    content: { 'application/json': { schema: { $ref: '#/components/schemas/CreateWalkInDto' } } },
+  });
+  // The customer comes from the path only.
+  const body = schemaOf(doc, 'CreateWalkInDto');
+  expect(body?.properties).not.toHaveProperty('customerId');
+  expect([...(body?.required ?? [])].sort()).toEqual(['branchId', 'finish', 'serviceId']);
+  expect(Object.keys(walkIn?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '403', '404', '409', '422']),
   );
 });
 

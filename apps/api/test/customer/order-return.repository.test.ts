@@ -9,6 +9,7 @@ import {
   type BillingWriteAccess,
   billingWriteAccessOf,
   cancelOrder,
+  reversePayment,
 } from '../../src/modules/customer/billing/customer-billing.repository.js';
 import type { OrderReturnLineInput } from '../../src/modules/customer/billing/order-return-plan.js';
 import {
@@ -22,6 +23,7 @@ import { AppException } from '../../src/platform/errors/problem.filter.js';
 import {
   type BalanceWorld,
   balanceWorld,
+  cash,
   firstItemId,
   inTenant,
   makeOrder,
@@ -128,6 +130,17 @@ const ledgerReturn = (tx: Tx, w: BalanceWorld, o: ProductOrder, quantity: number
 
 const cancelIn = (tx: Tx, w: BalanceWorld, orderId: string) =>
   cancelOrder(tx, w.access, { customerId: w.kept, orderId, reason: 'Customer left' });
+
+const reverseIn = (tx: Tx, w: BalanceWorld, paymentId: string) =>
+  reversePayment(tx, w.access, { customerId: w.kept, paymentId, reason: 'Entered twice' });
+const reverse = (w: BalanceWorld, paymentId: string) =>
+  inTenant(w, (tx) => reverseIn(tx, w, paymentId));
+const reversalsOf = (w: BalanceWorld, paymentId: string) =>
+  rows(
+    w,
+    sql`SELECT id FROM customer_payments
+      WHERE kind = 'reversal' AND reverses_payment_id = ${paymentId}::uuid`,
+  );
 
 const returnedOf = async (w: BalanceWorld, orderId: string) => {
   const [row] = await rows<{ lines: number; quantity: number; status: string }>(
@@ -517,5 +530,48 @@ describe('cancelOrder and returns (Q-106)', () => {
       const state = await returnedOf(w, o.orderId);
       expect(state.status === 'cancelled' ? state.lines === 0 : state.lines === 1).toBe(true);
     }
+  });
+});
+
+describe('reversePayment and returns (S33-03b)', () => {
+  const refused = { ok: false, code: 'PAYMENT_NOT_REVERSIBLE' };
+
+  it('keeps the money of an order with a returned line, and only that money', async () => {
+    const w = await balanceWorld();
+    const o = await productOrder(w);
+    const other = await productOrder(w);
+    const ofReturned = await cash(w, o.orderId, 750_000);
+    const ofOther = await cash(w, other.orderId, 750_000);
+    const general = await cash(w, null, 100_000);
+    expect((await returnOrder(w, { orderId: o.orderId, lines: [lineOf(o, 1)] })).ok).toBe(true);
+
+    expect(await reverse(w, ofReturned)).toEqual(refused);
+    expect(await reversalsOf(w, ofReturned)).toEqual([]);
+    expect(await reverse(w, ofOther)).toMatchObject({ ok: true, orderId: other.orderId });
+    expect(await reverse(w, general)).toMatchObject({ ok: true, orderId: null });
+  });
+
+  it('waits for an open return, then refuses', async () => {
+    const w = await balanceWorld();
+    const o = await productOrder(w);
+    const paymentId = await cash(w, o.orderId, 750_000);
+    const [returned, reversed] = await overlap(
+      w,
+      (tx) => returnIn(tx, w, { orderId: o.orderId, lines: [lineOf(o, 1)] }),
+      (tx) => reverseIn(tx, w, paymentId),
+    );
+    expect(returned).toMatchObject({ ok: true, replayed: false });
+    expect(reversed).toEqual(refused);
+    expect(await reversalsOf(w, paymentId)).toEqual([]);
+  });
+
+  it('still answers PAYMENT_ALREADY_REVERSED for a payment reversed before the return', async () => {
+    const w = await balanceWorld();
+    const o = await productOrder(w);
+    const paymentId = await cash(w, o.orderId, 750_000);
+    expect(await reverse(w, paymentId)).toMatchObject({ ok: true });
+    expect((await returnOrder(w, { orderId: o.orderId, lines: [lineOf(o, 1)] })).ok).toBe(true);
+    expect(await reverse(w, paymentId)).toEqual({ ok: false, code: 'PAYMENT_ALREADY_REVERSED' });
+    expect(await reversalsOf(w, paymentId)).toHaveLength(1);
   });
 });

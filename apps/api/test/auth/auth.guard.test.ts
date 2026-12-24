@@ -645,6 +645,7 @@ describe('route access metadata', () => {
           'GET /customers/:id/orders': 'permission:customer.view', // S19-03b
           'POST /customers/:id/orders': 'permission:customer.order',
           'POST /customers/:id/orders/:oid/cancel': 'permission:customer.order',
+          'POST /customers/:id/orders/:oid/returns': 'permission:customer.refund', // S33-03c
           'GET /customers/:id/packages': 'permission:customer.view', // S13-01c
           'POST /customers/:id/packages': 'permission:customer.package', // S13-01b
           'POST /customers/:id/package-sales': 'permission:customer.package', // S20-03b
@@ -713,6 +714,7 @@ describe('route access metadata', () => {
           'POST /public/booking/:token/requests': 'public',
           'POST /public/booking/:token/proposal/confirm': 'public',
           'GET /customers/:id/appointments': 'permission:customer.view',
+          'POST /customers/:id/walk-in': 'permission:appointment.create', // S30-02a
           'GET /branches/:branchId/booking-settings': 'permission:booking.settings',
           'GET /branches/:branchId/booking-settings/checklist': 'permission:booking.settings',
           'GET /branches/:branchId/booking-settings/shift-coverage': 'permission:booking.settings',

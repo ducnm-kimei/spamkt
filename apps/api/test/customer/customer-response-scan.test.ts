@@ -52,6 +52,8 @@ const WRITES = [
   // the read scan.
   'POST /customers/:id/orders',
   'POST /customers/:id/orders/:oid/cancel',
+  // S33-03c: a return answers ids, quantities, VND and the handling only.
+  'POST /customers/:id/orders/:oid/returns',
   // S13-01b: package writes answer ids, names, session counts and masked texts only.
   'POST /customers/:id/packages',
   'POST /customers/:id/package-sales',

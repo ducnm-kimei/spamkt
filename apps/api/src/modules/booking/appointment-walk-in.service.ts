@@ -19,13 +19,14 @@ import {
 } from '../customer/packages/customer-package-pin.repository.js';
 import { requirePortalPlan } from '../portal/portal-gate.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
+import { recordOverlapOverride, resolveOverlap } from './appointment-overlap.js';
 import { resolveTransitionAccess, TRANSITION_POLICY } from './appointment-transition-policy.js';
 import { applyTransition, loadForTransition } from './appointment-transition.repository.js';
 import { transitionScopeWhere } from './appointment-transition.service.js';
 import { idempotencySchema, walkInSchema, type WalkIn } from './appointment-write-dto.js';
 import * as repo from './appointment-write.repository.js';
 import { assertCreateReach, covered } from './appointment-write.service.js';
-import { effectiveOf, requireAny } from './booking-access.js';
+import { effectiveOf, isUuid, requireAny } from './booking-access.js';
 
 type Actor = { tenantId: string; userId: string };
 type Result = ReturnType<typeof repo.resultOf>;
@@ -69,6 +70,25 @@ export class AppointmentWalkInService {
     return withTenant(actor.tenantId, (tx) => this.createInTx(tx, actor, raw, rawKey, context));
   }
 
+  /** S30-02a: the customer comes from the path; a body that names one is refused. */
+  async createForCustomer(
+    actor: Actor,
+    customerId: string,
+    body: unknown,
+    rawKey: unknown,
+    context?: AuditContext,
+  ): Promise<Result> {
+    if (!isUuid(customerId)) throw scopedNotFound();
+    if (
+      typeof body !== 'object' ||
+      body === null ||
+      Array.isArray(body) ||
+      Object.hasOwn(body, 'customerId')
+    )
+      throw repo.fail(422, 'BAD_REQUEST');
+    return this.create(actor, { ...body, customerId }, rawKey, context);
+  }
+
   /** For a caller that already holds a withTenant transaction of the actor's tenant. */
   async createInTx(
     tx: Tx,
@@ -97,6 +117,7 @@ export class AppointmentWalkInService {
     );
     const prior = await savedUnder(tx, actor.userId, key, b);
     if (prior) return repo.resultOf(prior);
+    const overlap = await resolveOverlap(tx, b);
 
     if (access && itemId !== null) {
       const pinned = await pinPackageItem(tx, access, {
@@ -118,16 +139,24 @@ export class AppointmentWalkInService {
       startsAt: (await this.startsAt(tx)).toISOString(),
       status: 'confirmed' as const,
     };
-    // No overlap override: a taken performer or room is always 409 SLOT_TAKEN.
-    const frame = await repo.frameFor(tx, appointment, true, undefined, undefined, undefined, true);
+    // A taken performer or room is 409 SLOT_TAKEN unless the tenant allows the asked override.
+    const frame = await repo.frameFor(tx, appointment, true, undefined, undefined, overlap, true);
     const row = await repo.insertAppointment(tx, actor.userId, key, appointment, frame, {
       customerPackageItemId: itemId,
     });
     await this.audit.record(tx, {
-      action: 'appointment.created',
+      action: 'appointment.walk_in_created',
       actor: { kind: 'user', id: actor.userId },
       objectId: row.id,
-      after: { source: 'walk_in' },
+      after: { finish: b.finish, ...(itemId ? { customerPackageItemId: itemId } : {}) },
+      ...(context ? { context } : {}),
+    });
+    await recordOverlapOverride(this.audit, tx, {
+      route: 'create',
+      userId: actor.userId,
+      appointmentId: row.id,
+      reasonCode: b.overrideReasonCode,
+      conflictIds: frame.overlapConflictIds,
       ...(context ? { context } : {}),
     });
     await repo.emitCreated(tx, row, { notifyCustomer: false });

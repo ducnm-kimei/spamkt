@@ -205,9 +205,10 @@ describe('the appointment', () => {
     const audits = await rows<{ action: string; after: Record<string, unknown> }>(
       sql`SELECT action, after FROM audit_logs WHERE object_id = ${made.id}::uuid`,
     );
-    expect(audits.filter((a) => a.action === 'appointment.created').map((a) => a.after)).toEqual([
-      { source: 'walk_in' },
-    ]);
+    expect(audits.filter((a) => a.action === 'appointment.created')).toEqual([]);
+    expect(
+      audits.filter((a) => a.action === 'appointment.walk_in_created').map((a) => a.after),
+    ).toEqual([{ finish: 'start' }]);
     expect(audits.filter((a) => a.action === 'appointment.status_changed')).toHaveLength(2);
   });
 

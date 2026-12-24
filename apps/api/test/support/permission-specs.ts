@@ -449,6 +449,15 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     }),
     note: 'The matrix driver does not send Idempotency-Key; the write route rejects the request after the permission gate.',
   },
+  // S30-02a: like POST /appointments, the key is missing here; the four cases (scopes, package line,
+  // branch approval) are in test/booking/appointment-walk-in-http.test.ts.
+  'POST /customers/:id/walk-in': {
+    kind: 'none',
+    ok: 422,
+    okCode: 'BAD_REQUEST',
+    body: () => ({ branchId: uuidv7(), serviceId: uuidv7(), finish: 'start' }),
+    note: 'The matrix driver does not send Idempotency-Key; the write route rejects the request after the permission gate.',
+  },
   'PATCH /appointments/:id': {
     kind: 'none',
     anyOf: ['appointment.approve'],
@@ -756,6 +765,18 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Four cases: test/customer/customer-orders-http.test.ts.',
+  },
+  // S33-03c: the key header is required (400 without it), so the driver sends a fresh one per call.
+  'POST /customers/:id/orders/:oid/returns': {
+    kind: 'customer',
+    request: () => ({ headers: { 'idempotency-key': uuidv7() } }),
+    body: () => ({
+      reason: 'Matrix',
+      lines: [{ orderItemId: uuidv7(), quantity: 1, valueVnd: 0 }],
+    }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Cases: test/customer/customer-order-returns-http.test.ts.',
   },
   // S13-01b: the package routes (permissions.md §7.12). The fresh service id is no service (422
   // PACKAGE_SERVICE_UNAVAILABLE after the permission, plan and scope gates); callRoute fills :id

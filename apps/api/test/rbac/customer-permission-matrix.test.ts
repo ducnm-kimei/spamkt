@@ -56,6 +56,7 @@ import {
   phoneFullVisible,
 } from '../support/customer-access.js';
 import {
+  CUSTOMER_APPOINTMENT_WRITE_ROUTES,
   CUSTOMER_PERMISSION_OF,
   CUSTOMER_IMPORT_ROUTES,
   CUSTOMER_PORTAL_ROUTES,
@@ -488,12 +489,14 @@ type WriteCheck =
   | 'consentRecord'
   | 'order'
   | 'package'
-  | 'payment';
+  | 'payment'
+  | 'refund';
 
 /** The permission the documents name for each write (permissions.md §2, §7.1 item 2h, §7.14;
  * US-CUS-03, 05, 06, 08, 10; S19-03b): profile, phones, tags, merge and creation with customer.edit;
  * skin/health writes and consent records with customer.clinical.note; orders with customer.order;
- * packages with customer.package (S13-01b); payments with customer.payment (S19-04b). */
+ * packages with customer.package (S13-01b); payments with customer.payment (S19-04b); order returns
+ * with customer.refund (S33-03c). */
 const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   create: 'customer.edit',
   edit: 'customer.edit',
@@ -505,6 +508,7 @@ const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   order: 'customer.order',
   package: 'customer.package',
   payment: 'customer.payment',
+  refund: 'customer.refund',
 };
 
 /** What one call needs, built for the copy right before it. */
@@ -780,6 +784,29 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
     param: ':oid',
     prepare: async (w, c) => ({ param: await addOrder(w, c), body: { reason: 'Ma tran' } }),
   },
+  // S33-03c: customer.refund within customer.view (permissions.md §7.14). The service line keeps the
+  // inventory permissions out of the matrix; the driver sends the Idempotency-Key (ROUTE_SPECS).
+  'POST /customers/:id/orders/:oid/returns': {
+    check: 'refund',
+    param: ':oid',
+    prepare: async (w, c) => {
+      const orderId = await addOrder(w, c);
+      const [item] = await inTenantOf<{ id: string }>(
+        tenantIdOf(w, c),
+        sql`SELECT id::text AS id FROM customer_order_items WHERE order_id = ${orderId}::uuid`,
+      );
+      return {
+        param: orderId,
+        body: {
+          reason: 'Ma tran',
+          lines: [{ orderItemId: item!.id, quantity: 1, valueVnd: 1_000 }],
+        },
+      };
+    },
+    ok: 409,
+    okCode: 'ORDER_RETURN_UNPAID',
+    note: 'the order of the copy is unpaid (409 after the permission and scope gates); the 201s: test/customer/customer-order-returns-http.test.ts',
+  },
   // S13-01b: customer.package within customer.view (permissions.md §7.12); a merged copy follows
   // merged_into_id one hop and uses the kept fixture's branch.
   'POST /customers/:id/packages': {
@@ -985,7 +1012,8 @@ function writeDenied(m: DocMatrix, spec: CustomerWriteSpec, actor: ChatActorRef)
     permission === 'customer.clinical.note' ||
     permission === 'customer.order' ||
     permission === 'customer.package' ||
-    permission === 'customer.payment'
+    permission === 'customer.payment' ||
+    permission === 'customer.refund'
   )
     return (
       !holdsCustomerPermission(m, actor, 'customer.view') ||
@@ -1033,7 +1061,8 @@ function writeExpected(
       return fromClinical(clinicalRecordAccess(m, 'a', actor, seen, cust.primary, false), ok);
     case 'order':
     case 'package':
-    case 'payment': {
+    case 'payment':
+    case 'refund': {
       // S19-03b/S13-01b/S19-04b: a merged id follows merged_into_id one hop to the kept profile
       // (§7.14, service).
       let profile = seen;
@@ -1375,6 +1404,18 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
     expect(
       isCustomerRoute({ route: 'GET /customers/:id/portal', permission: 'customer.view' }),
     ).toBe(false);
+  });
+
+  it('the appointment write outside the matrix is mounted and declares appointment.create (S30-02a)', () => {
+    const writes = tenantRows.filter((r) => CUSTOMER_APPOINTMENT_WRITE_ROUTES.has(r.route));
+    expect(writes.map((r) => r.route).sort()).toEqual(
+      [...CUSTOMER_APPOINTMENT_WRITE_ROUTES].sort(),
+    );
+    for (const r of writes) {
+      expect(r.permission).toBe('appointment.create');
+      expect(r.access).toBe('permission');
+      expect(isCustomerRoute(r)).toBe(false);
+    }
   });
 
   it('a mounted customer route without an entry, or an entry without a route, is reported (negative proof)', () => {
