@@ -653,6 +653,49 @@ describe('matchRows: never the wrong person', () => {
     ]);
   });
 
+  it.each([
+    'Hoa CK 0835 550 001',
+    'HOA CK 0835.550.001',
+    'ME 0835 550 001 Hoa',
+    'BX 0835 550 001 Hoa',
+    'NY 0835-550-001 Hoa',
+    'LAN 0835 550 001 HOA',
+    'bà nội Hoa 0835550001',
+    'ông nội Hoa 0835 550 001',
+    'ba noi Hoa 0835550001',
+    'bà ngoại Hoa 0835550001',
+    'Hoa gioi thieu Lan 0835550001',
+    'vo Hoa vip 0835550001',
+  ])('never takes the phone in "%s" for that of Hoa', (alias) => {
+    for (const name of ['Lê Thị Hoa', 'Võ Thị Hoa'])
+      expect(decide([row(2, 'KH0592', name, P1)], [profile('a', [alias])])).toEqual([
+        'name_mismatch:a',
+      ]);
+  });
+
+  it('confirms a name in capitals before a phone, or followed by a place', () => {
+    for (const alias of ['HOA 0835 550 001', 'Hoa Hà Nội 0835550001'])
+      expect(decide([row(2, 'KH0592', 'Lê Thị Hoa', P1)], [profile('a', [alias])])).toEqual([
+        'phone_name:a',
+      ]);
+  });
+
+  it.each(['Hoa - Lan', 'Hoa/Lan', 'Hoa nhà anh Lan', 'Hoa & Lan'])(
+    'does not choose between %s',
+    (name) => {
+      expect(decide([row(2, 'KH0592', name)], [profile('a', ['KH0592 Lan'])])).toEqual([
+        'name_mismatch:a',
+      ]);
+    },
+  );
+
+  it('uses the name chosen on Zalo only when there is no other', () => {
+    const a = (fullName: string | null) =>
+      profile('a', [], { customerCode: 'KH0592', fullName, displayName: 'Hoa' });
+    expect(decide([row(2, 'KH0592', 'Lê Hoa')], [a('Trần Lan')])).toEqual(['name_mismatch:a']);
+    expect(decide([row(2, 'KH0592', 'Lê Hoa')], [a(null)])).toEqual(['code_name:a']);
+  });
+
   it.each(['cháu Nguyễn Thị Nga', 'ba Nguyễn Thị Nga', 'vợ Nguyễn Thị Nga'])(
     'does not match a whole name with %s',
     (alias) => {

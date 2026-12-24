@@ -143,13 +143,19 @@ const NOTES = new Set(
 );
 /** `mẹ KH0592 Hoa`, `Hoa gt KH0592 Lan`: more than one person, so such a name confirms nobody. */
 const RELATIVES = new Set(
-  'mẹ me má bố vợ chồng chong con cháu bạn ck vk ox bx ny gt xã gái dâu rể dì cậu yêu thiệu'.split(
+  'mẹ me má bố vợ chồng chong con cháu bạn ck vk ox bx ny gt xã gái dâu rể dì cậu yêu thiệu thieu gthieu nhà'.split(
     ' ',
   ),
 );
 /** `vo` is a wife (`vo Hoa`) or, before two more words, a family name (`Vo Thi Hoa`). */
-const namesRelative = (all: readonly string[]) =>
-  all.some((word, i) => RELATIVES.has(word) || (word === 'vo' && (i > 0 || all.length <= 2)));
+const namesRelative = (all: readonly string[]) => {
+  const names = all.filter((word) => !NOTES.has(fold(word).join('')));
+  return names.some(
+    (word, i) => RELATIVES.has(word) || (word === 'vo' && (i > 0 || names.length <= 2)),
+  );
+};
+/** `Hoa - Lan`, `Hoa/Lan`: which of them has the code? */
+const TWO_NAMES = /\p{L}[^\p{L}]*[-–—/,;&+][^\p{L}]*\p{L}/u;
 /** Between two names (`Hoa em Tuấn`) these make a second person. `Anh` and `Chi` are names. */
 const BETWEEN = new Set('em chị cô chú bác ông bà'.split(' '));
 /**
@@ -165,7 +171,8 @@ function confirms(all: readonly string[], given: string, rowWords: ReadonlySet<s
     if (folded === given && (i === all.length - 1 || !ADDRESS_WORDS.has(folded))) return true;
     if (step === 0 && LEADING_ADDRESS.has(word)) step = 1;
     else if (rowWords.has(folded)) step = 2;
-    else if (!NOTES.has(folded)) return false;
+    // `bà nội Hoa` is her grandmother; after the name it may be Hà Nội.
+    else if (folded === 'noi' || !NOTES.has(folded)) return false;
   }
   return false;
 }
@@ -178,7 +185,12 @@ function rowGiven(row: MatchRow): string | undefined {
   const digits = /(\d+)[^\p{L}\d]*$/u.exec(text)?.[1];
   if (digits !== undefined && !YEAR.test(digits) && digits.length < 9) return undefined;
   const all = words(text);
-  if (namesRelative(all) || all.some((word, i) => i > 0 && BETWEEN.has(word))) return undefined;
+  if (
+    TWO_NAMES.test(text) ||
+    namesRelative(all) ||
+    all.some((word, i) => i > 0 && BETWEEN.has(word))
+  )
+    return undefined;
   const last = fold(text).at(-1);
   return last === undefined || NOTES.has(last) ? undefined : last;
 }
@@ -257,8 +269,10 @@ function read(typed: string): Reading {
       whole: !/^[A-Za-z]{1,2}(?!\p{L})/u.test(after) && (phoneNext || more === null),
       prefix: m[1]!,
       nameLike:
-        m[1] !== m[1]!.toUpperCase() &&
-        (YEAR.test(m[2]!) || phoneSpans.some((p) => p.start < end && start < p.end)),
+        // `KH 1985` is a code, `Nga 1985` a name; letters before a phone (`CK 0835 550 001`) always
+        // count as words too, since they may say who the phone belongs to.
+        (m[1] !== m[1]!.toUpperCase() && YEAR.test(m[2]!)) ||
+        phoneSpans.some((p) => p.start < end && start < p.end),
       start,
       end,
     };
@@ -434,7 +448,7 @@ function index(profile: MatchProfile): Indexed {
     hasCode:
       stored.length > 0 ||
       [...profile.aliases, fullName ?? ''].some((v) => /\d/u.test(v.replace(PLAIN_PHONE, ' '))),
-    readings: aliases.length > 0 ? aliases : [...full, ...display],
+    readings: aliases.length > 0 ? aliases : full.length > 0 ? full : display,
     names: new Set(trusted.flatMap((r) => r.names)),
     allNames: new Set([...aliases, ...full, ...display].flatMap((r) => r.names)),
   };
