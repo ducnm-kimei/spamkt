@@ -480,6 +480,8 @@ describe('walk-in label', () => {
   it('labels a walk-in in the desktop week cell', () => {
     weekQuery([makeAppt({ source: 'walk_in' })]);
     show(makeMe('owner'));
-    expect(desktopTable().getByRole('link', { name: /Khách · Tại quầy/ })).toBeTruthy();
+    // Before the name, so truncating a long name cannot clip the label.
+    const link = desktopTable().getByRole('link', { name: /Tại quầy · Khách/ });
+    expect(link.getAttribute('title')).toContain('Tại quầy');
   });
 });

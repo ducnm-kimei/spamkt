@@ -226,12 +226,16 @@ export function WeekSchedule({
                               <li key={item.id}>
                                 <Link
                                   href={detailHref(item.id, detailQuery)}
-                                  title={item.serviceName}
+                                  title={
+                                    item.source === 'walk_in'
+                                      ? `${t('walkInBadge')} · ${item.serviceName}`
+                                      : item.serviceName
+                                  }
                                   className="block truncate rounded-control px-1 py-0.5 hover:bg-brand-soft focus-visible:outline-2 focus-visible:outline-brand"
                                 >
                                   {formatTime(item.startsAt)}{' '}
+                                  {item.source === 'walk_in' ? `${t('walkInBadge')} · ` : null}
                                   {customerLabel(item.customer.name, t('unnamedCustomer'))}
-                                  {item.source === 'walk_in' ? ` · ${t('walkInBadge')}` : null}
                                 </Link>
                               </li>
                             ))}
