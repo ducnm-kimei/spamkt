@@ -4771,6 +4771,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/reports/returns-conversions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Goods returned and package sessions converted to balance, by Vietnam day.
+     * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Each return, conversion and reversal counts in the period it was made. A return is counted at its branch; a conversion and its reversal at the branch of the granted balance, or of the order that sold the package when it granted none. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.
+     */
+    get: operations['getReturnsConversionsReport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/reports/revenue': {
     parameters: {
       query?: never;
@@ -9488,6 +9508,42 @@ export interface components {
       userId: string | null;
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
+    };
+    ReturnsConversionsReportBranchDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description VND. */
+      conversionValueVnd: number;
+      convertedSessions: number;
+      discardedQuantity: number;
+      restockedQuantity: number;
+      /** @description VND. */
+      returnValueVnd: number;
+      reversedSessions: number;
+      /** @description VND. */
+      reversedValueVnd: number;
+      serviceQuantity: number;
+    };
+    ReturnsConversionsReportDto: {
+      byBranch: components['schemas']['ReturnsConversionsReportBranchDto'][];
+      /** @description VND. */
+      conversionValueVnd: number;
+      convertedSessions: number;
+      discardedQuantity: number;
+      /** Format: date */
+      from: string;
+      restockedQuantity: number;
+      /** @description VND. */
+      returnValueVnd: number;
+      reversedSessions: number;
+      /** @description VND. */
+      reversedValueVnd: number;
+      serviceQuantity: number;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
     };
     RevenueReportBestSellerDto: {
       /** @description VND; may be negative (reversals). */
@@ -39908,6 +39964,79 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['ResponseTimeReportDto'];
+        };
+      };
+      /** @description Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing report.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getReturnsConversionsReport: {
+    parameters: {
+      query?: {
+        /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
+        branchIds?: string;
+        to?: string;
+        from?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ReturnsConversionsReportDto'];
         };
       };
       /** @description Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
