@@ -255,7 +255,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=current_user AND (rolsuper OR rolbypassrls))
   THEN RAISE EXCEPTION 'planner probe requires a non-bypass role'; END IF;
   DROP INDEX public.customers_stage_idx, public.customers_tier_idx,
-   public.customers_recent_idx, public.customer_identities_customer_idx;
+   public.customers_recent_idx, public.customer_identities_customer_idx, public.customers_nickname_idx;
   SET LOCAL enable_seqscan = off;
   EXECUTE format('EXPLAIN (FORMAT JSON) SELECT id FROM customers WHERE tenant_id=%L::uuid AND merged_into_id IS NULL AND name_fold ~>=~ ''nguyen'' AND name_fold ~<~ ''nguyeo''',a) INTO got;
   IF got !~ '"Index Cond"[[:space:]]*:[[:space:]]*"[^"]*name_fold'
@@ -266,7 +266,7 @@ BEGIN
   RAISE EXCEPTION USING ERRCODE = 'ZP001', MESSAGE = 'rollback planner-only index drops';
  EXCEPTION WHEN sqlstate 'ZP001' THEN NULL; END;
  FOREACH expected IN ARRAY ARRAY['customers_stage_idx','customers_tier_idx','customers_recent_idx',
-  'customer_identities_customer_idx'] LOOP
+  'customer_identities_customer_idx','customers_nickname_idx'] LOOP
   IF to_regclass('public.' || expected) IS NULL THEN RAISE EXCEPTION 'planner probe did not restore its indexes'; END IF;
  END LOOP;
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
