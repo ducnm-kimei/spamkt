@@ -1,7 +1,9 @@
 // Read the committed artifact; never regenerate it to make this contract test pass.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { inventoryRoutes } from './inventory-route-manifest.js';
+import { inventoryImageRoutes, inventoryRoutes } from './inventory-route-manifest.js';
+
+const routesUnderTest = [...inventoryRoutes, ...inventoryImageRoutes];
 
 type ObjectNode = Record<string, unknown>;
 const object = (value: unknown): ObjectNode | undefined =>
@@ -15,7 +17,9 @@ const paths = object(document.paths)!;
 const methods = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace']);
 const normalize = (path: string) => path.replace(/^\/api(?=\/)/, '').replace(/\{[^}]+\}/g, '{id}');
 const operations = Object.entries(paths).flatMap(([path, value]) => {
-  if (!normalize(path).startsWith('/inventory/')) return [];
+  // S25-04 import routes are specified and tested in product-import-http.test.ts; this oracle stays at 51 operations
+  const p = normalize(path);
+  if (!p.startsWith('/inventory/') || p.startsWith('/inventory/product-imports')) return [];
   return Object.entries(object(value) ?? {})
     .filter(([method]) => methods.has(method))
     .map(([method, operation]) => ({
@@ -61,6 +65,9 @@ const contracts: Record<string, readonly [number, boolean]> = {
   'PATCH /inventory/products/{id}': [200, true],
   'POST /inventory/products/{id}/archive': [200, false],
   'POST /inventory/products/{id}/restore': [200, false],
+  'POST /inventory/products/image-uploads': [200, true], // S28-02b
+  'POST /inventory/products/{id}/image': [200, true],
+  'POST /inventory/products/{id}/image/remove': [200, true],
   'GET /inventory/suppliers': [200, false],
   'GET /inventory/suppliers/{id}': [200, false],
   'POST /inventory/suppliers': [201, true],
@@ -142,6 +149,7 @@ function assertRouteContract(route: { method: string; path: string }, op: Object
       const properties = object(node.properties);
       if (!properties) return;
       for (const name of Object.keys(properties)) {
+        if (name === 'unitCostVnd' || name === 'salePriceVnd') continue; // S25-01b lot cost; S25-01c product sale price.
         expect(name, `${route.method} ${route.path} property ${name}`).not.toMatch(
           /price|cost|revenue|payment|currency/i,
         );
@@ -150,11 +158,11 @@ function assertRouteContract(route: { method: string; path: string }, op: Object
 }
 
 describe('committed inventory OpenAPI acceptance contracts', () => {
-  it('has exactly the independently specified 48 method/path operations', () => {
-    const expected = inventoryRoutes.map((r) => `${r.method} ${normalize(r.path)}`).sort();
+  it('has exactly the independently specified 51 method/path operations', () => {
+    const expected = routesUnderTest.map((r) => `${r.method} ${normalize(r.path)}`).sort();
     const actual = operations.map((r) => `${r.method} ${normalize(r.path)}`).sort();
-    expect(expected).toHaveLength(48);
-    expect(new Set(expected).size).toBe(48);
+    expect(expected).toHaveLength(51);
+    expect(new Set(expected).size).toBe(51);
     expect(actual).toEqual(expected);
     expect(Object.keys(contracts).sort()).toEqual(expected);
   });
@@ -168,8 +176,8 @@ describe('committed inventory OpenAPI acceptance contracts', () => {
     }
   });
 
-  it.each(inventoryRoutes)(
-    '$method $path has reachable request and response schemas without price or cost fields',
+  it.each(routesUnderTest)(
+    '$method $path has reachable request and response schemas without forbidden price or cost fields',
     (route) => {
       const entry = operations.find(
         (op) => op.method === route.method && normalize(op.path) === normalize(route.path),
@@ -212,13 +220,14 @@ describe('committed inventory OpenAPI acceptance contracts', () => {
     },
   );
 
-  it('rejects sale_issue and balance overwrite fields in every reachable write input', () => {
+  it('rejects sale_issue, sale_return and balance overwrite fields in every reachable write input', () => {
     for (const { method, path, operation } of operations) {
       if (method === 'GET') continue;
       visit(operation.requestBody, (node) => {
-        if (Array.isArray(node.enum))
-          expect(node.enum, `${method} ${path}`).not.toContain('sale_issue');
-        expect(node.const, `${method} ${path}`).not.toBe('sale_issue');
+        for (const kind of ['sale_issue', 'sale_return']) {
+          if (Array.isArray(node.enum)) expect(node.enum, `${method} ${path}`).not.toContain(kind);
+          expect(node.const, `${method} ${path}`).not.toBe(kind);
+        }
         for (const name of Object.keys(object(node.properties) ?? {})) {
           expect(name, `${method} ${path}`).not.toMatch(
             /^(?:balance|stockBalance|stockQuantity|currentStock|onHand|onHandQuantity)$/i,
@@ -249,7 +258,10 @@ describe('committed inventory OpenAPI acceptance contracts', () => {
     expect(write.names).toContain('countedQuantity');
     expect(write.enums).toContain('stocktake');
     expect(write.enums).not.toContain('sale_issue');
+    expect(write.enums).not.toContain('sale_return');
     expect(properties('/inventory/products', 'POST', 'requestBody').enums).toContain('retail');
-    expect(properties('/inventory/movements', 'GET', 'responses').enums).toContain('sale_issue');
+    const movementKinds = properties('/inventory/movements', 'GET', 'responses').enums;
+    expect(movementKinds).toContain('sale_issue');
+    expect(movementKinds).toContain('sale_return');
   });
 });

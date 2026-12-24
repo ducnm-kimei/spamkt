@@ -21,7 +21,13 @@ import {
 } from './profile-server.js';
 
 const UID = 'PRIVATE-UID';
-const FOUND = { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL' } as const;
+const FOUND = {
+  status: 'found',
+  phone: '+84912345678',
+  globalId: 'PRIVATE-GLOBAL',
+  avatarUrl: 'https://s120-ava-talk.zadn.vn/private-avatar.jpg',
+  displayName: 'Chị Hoa',
+} as const;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve));
 };
@@ -77,7 +83,9 @@ async function setup(accountCount = 1) {
   );
   const supervisor = {
     listed: (id: string) => listing.get(id),
-    profile: vi.fn<(id: string, uid: string) => Promise<ZaloProfileReply>>(async () => FOUND),
+    profile: vi.fn<(id: string, uid: string | string[]) => Promise<ZaloProfileReply>>(
+      async () => FOUND,
+    ),
   };
   const server = new ProfileServer(
     redis as unknown as Redis,
@@ -88,7 +96,15 @@ async function setup(accountCount = 1) {
   cleanups.push(async () => {
     await server.close();
     const text = lines.join('');
-    for (const secret of [UID, '+84', FOUND.globalId]) expect(text).not.toContain(secret);
+    for (const secret of [
+      UID,
+      '+84',
+      FOUND.globalId,
+      FOUND.avatarUrl,
+      'private-avatar',
+      FOUND.displayName,
+    ])
+      expect(text).not.toContain(secret);
     for (const line of lines) {
       const { code, channelAccountId: account, ...base } = JSON.parse(line);
       expect(code).toMatch(/^PROFILE_/);
@@ -140,6 +156,7 @@ describe('ProfileServer', () => {
       request = s.request();
     await s.push(zaloProfileRequestSchema.parse(request));
     expect(s.reply(request)).toEqual({ value: FOUND, ttl: ZALO_PROFILE_REPLY_TTL_S });
+    expect(s.reply(request)?.value).toMatchObject({ avatarUrl: FOUND.avatarUrl }); // S26-01
     expect(ZALO_PROFILE_REPLY_TTL_S).toBe(120);
     expect(s.supervisor.profile).toHaveBeenCalledExactlyOnceWith(request.channelAccountId, UID);
     expect(s.redis.duplicate).toHaveBeenCalledWith({ lazyConnect: true });
@@ -270,7 +287,9 @@ describe('ProfileServer', () => {
     // Leave exactly the bounded profile allowance and one send slot free.
     const sends = MAX_PENDING_REQUESTS - PROFILE_MAX_INFLIGHT_PER_ACCOUNT - 1;
     for (let i = 0; i < sends; i++) void supervisor.send(command());
-    s.supervisor.profile.mockImplementation(supervisor.profile.bind(supervisor));
+    s.supervisor.profile.mockImplementation(
+      (id, uid) => supervisor.profile(id, uid) as Promise<ZaloProfileReply>,
+    );
     await Promise.all(
       Array.from({ length: 50 }, (_, i) => s.push(s.request({ uid: `${UID}-${i}` }))),
     );

@@ -124,6 +124,10 @@ def release_question(api, lease):
     return api('GET', '/session/status').get(lease['sid'], {}).get('type', 'idle') == 'idle'
 
 
+class FormUnavailable(ValueError):
+    """The leader could not show or finish the form (not a tampered or dismissed answer): only this may auto-rescue."""
+
+
 def step(controller, api=None):
     state = controller.read()
     target = state['manifest']['target']
@@ -148,7 +152,39 @@ def step(controller, api=None):
         if ((config.exists() and read_json(config).get('mode') != 'active')
                 or (controller.directory/'jobs/draining').exists()):
             return None
-        return _step(controller, api, lease_file)
+        try:
+            return _step(controller, api, lease_file)
+        except FormUnavailable:
+            # The retained leader cannot show or complete the native form (non-interactive, ended, timed out):
+            # apply the owner-approved ordered rescue policy instead of parking the case for a human.
+            result = auto_rescue(controller)
+            if result is None:
+                raise
+            lease_file.unlink(missing_ok=True)
+            return result
+
+
+def auto_rescue(controller):
+    """Owner-approved fallback (policy `quota_auto_rescue`): pick the first AVAILABLE profile in the role's fixed order.
+
+    Never invents a model: the profile must already be a proposed option under the current policy, so resolve() still
+    enforces role floors, rescue-only evidence and stale-policy checks. Roles without an order (review_pinned) stay manual."""
+    from .quota import _dispatch_policy
+    state = controller.read()
+    case = state.get('case') or {}
+    cfg = _dispatch_policy(controller).get('quota_auto_rescue') or {}
+    if case.get('reason') != REASON or not case.get('delivered') or not cfg.get('enabled'):
+        return None
+    proposal = controller.recommend_models(case['id'])
+    order = cfg.get('order', {}).get(proposal['role'], [])
+    pick = next((name for name in order if proposal['options'].get(name, {}).get('available')), None)
+    if pick is None:
+        return None
+    try:
+        controller.resolve_case(case['id'], 'select_model', controller.read()['revision'], {'profile': pick})
+    except Conflict:
+        return {'ownership': 'controller', 'status': 'quota_model_refresh', 'case_id': case['id']}
+    return {'ownership': 'controller', 'status': 'quota_auto_rescued', 'case_id': case['id'], 'profile': pick}
 
 
 def _step(controller, api, lease_file):
@@ -166,7 +202,7 @@ def _step(controller, api, lease_file):
     session = registry.get('session') or {}
     sid = session.get('sid', '')
     if registry.get('target') != target or not sid.startswith('ses_') or not sid.replace('_', '').isalnum():
-        raise ValueError('quota question needs the retained OpenCode leader; no new session was opened')
+        raise FormUnavailable('quota question needs the retained OpenCode leader; no new session was opened')
     native = api('GET', '/session/' + sid)
     if Path(native['directory']).resolve() != leader_root.resolve() or native['id'] != sid:
         raise ValueError('OpenCode leader belongs to another worktree')
@@ -268,7 +304,7 @@ def _step(controller, api, lease_file):
         if pending:
             continue
         if info.get('time', {}).get('completed'):
-            raise ValueError('leader ended without a completed native model question; case preserved')
+            raise FormUnavailable('leader ended without a completed native model question; case preserved')
     if not pending and time.time() - record['created_at'] > 120:
-        raise ValueError('leader did not open the native model question within 120 seconds; case preserved')
+        raise FormUnavailable('leader did not open the native model question within 120 seconds; case preserved')
     return {'ownership': 'controller', 'status': 'quota_model_choice', 'case_id': case['id']}

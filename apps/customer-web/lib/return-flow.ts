@@ -3,7 +3,14 @@
 // query and browser storage), so each is validated before use.
 
 export const RETURN_PARAM = 'tiep-tuc';
-export const RETURN_ALLOW = ['/', '/lieu-trinh', '/lich-hen', '/tai-khoan', '/dat-lich'];
+export const RETURN_ALLOW = [
+  '/',
+  '/lieu-trinh',
+  '/lich-hen',
+  '/tai-khoan',
+  '/dat-lich',
+  '/don-hang',
+];
 
 function hasUnsafeChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {

@@ -16,6 +16,7 @@
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
 import { sql } from 'drizzle-orm';
 import {
+  APPOINTMENT_SOURCES,
   DEFAULT_MEDIA_MAX_BYTES,
   MESSAGE_ORIGINS,
   sendErrorCodeSchema,
@@ -27,8 +28,10 @@ import {
   OTP_MAX_RESENDS,
   CUSTOMER_ORDER_STATUSES,
   CUSTOMER_ORDER_ITEM_KINDS,
-  CUSTOMER_PAYMENT_KINDS,
-  CUSTOMER_PAYMENT_METHODS,
+  CUSTOMER_GRANT_CLOSE_REASONS,
+  CUSTOMER_GRANT_SOURCES,
+  CUSTOMER_LEDGER_KINDS,
+  CUSTOMER_LEDGER_METHODS,
 } from '@spamkt/shared';
 import {
   bigint,
@@ -673,10 +676,10 @@ export const auditLogs = pgTable(
 // customize, S1-14); the database additionally protects the owner role (migration 0015).
 export const SYSTEM_ROLE_KEYS = ['owner', 'manager', 'doctor', 'sale', 'technician'] as const;
 export const OWNER_ROLE_KEY = 'owner';
-/** The one permission held only by the owner and manager system roles (migration 0093 trigger;
- * CLAUDE.md invariant 3): exactly the catalogue's systemOnly set and the key the trigger protects
+/** The permissions held only by the owner and manager system roles (migration 0093 / 0113 trigger;
+ * CLAUDE.md invariant 3): exactly the catalogue's systemOnly set and the keys the trigger protects
  * (a test checks both). */
-export const SYSTEM_ONLY_PERMISSION = 'channel.connect';
+export const SYSTEM_ONLY_PERMISSIONS = ['channel.connect', 'customer.portal_code_view'] as const;
 // Same values and order as PERMISSION_SCOPES in @spamkt/shared (a test checks it); kept here so
 // drizzle-kit loads the schema without the workspace package.
 export const ROLE_PERMISSION_SCOPES = ['own', 'assigned', 'branch', 'all'] as const;
@@ -1575,6 +1578,10 @@ export const customers = pgTable(
     id: id(),
     tenantId: uuid('tenant_id').notNull(),
     displayName: text('display_name'),
+    // Zalo friend alias (tên gợi nhớ) synced from the spa's Zalo account; never staff-edited.
+    nickname: text('nickname'),
+    // Staff-entered customer code; nullable and not derived from any Zalo identity.
+    customerCode: text('customer_code'),
     source: text('source', { enum: CUSTOMER_SOURCES }).notNull(),
     ...timestamps(),
     fullName: text('full_name'),
@@ -1592,12 +1599,26 @@ export const customers = pgTable(
     nameFold: text('name_fold').generatedAlwaysAs(
       sql`public.customer_name_fold(COALESCE(full_name, display_name))`,
     ),
+    // S29-01, migration 0125: the alias without phone numbers, for search.
+    nicknameFold: text('nickname_fold').generatedAlwaysAs(
+      sql.raw(
+        String.raw`public.customer_name_fold(regexp_replace(regexp_replace(nickname, '[0-9]([^[:alnum:]]*[0-9]){6,}', ' ', 'g'), '\s+', ' ', 'g') || COALESCE(' ' || substring(nickname from '(?:^|[^[:alnum:]])([[:upper:]]{2,3}[0-9]{1,4})(?![0-9])'), ''))`,
+      ),
+    ),
   },
   (t) => [
     unique('customers_tenant_id_id_key').on(t.tenantId, t.id),
     check('customers_source', sql`${t.source} IN (${inList(CUSTOMER_SOURCES)})`),
     check('customers_display_name_length', sql`char_length(${t.displayName}) BETWEEN 1 AND 2000`),
     check('customers_full_name_length', sql`char_length(${t.fullName}) BETWEEN 1 AND 200`),
+    check(
+      'customers_nickname_length',
+      sql`${t.nickname} IS NULL OR (char_length(${t.nickname}) BETWEEN 1 AND 200 AND btrim(${t.nickname}) <> '')`,
+    ),
+    check(
+      'customers_customer_code_length',
+      sql`${t.customerCode} IS NULL OR (char_length(${t.customerCode}) BETWEEN 1 AND 50 AND btrim(${t.customerCode}) <> '')`,
+    ),
     check('customers_address_length', sql`char_length(${t.address}) <= 500`),
     check('customers_gender', sql`${t.gender} IN (${inList(CUSTOMER_GENDERS)})`),
     check('customers_tier', sql`${t.tier} IN (${inList(CUSTOMER_TIERS)})`),
@@ -1617,6 +1638,9 @@ export const customers = pgTable(
       .where(sql`${t.mergedIntoId} IS NULL`),
     index('customers_name_idx')
       .on(t.tenantId, t.nameFold.op('text_pattern_ops'))
+      .where(sql`${t.mergedIntoId} IS NULL`),
+    index('customers_nickname_idx')
+      .on(t.tenantId, t.nicknameFold.op('text_pattern_ops'))
       .where(sql`${t.mergedIntoId} IS NULL`),
     index('customers_tier_idx')
       .on(t.tenantId, t.tier)
@@ -1935,6 +1959,17 @@ export const channelContacts = pgTable(
     kind: text('kind', { enum: ['user', 'group'] }).notNull(),
     externalId: text('external_id').notNull(),
     displayName: text('display_name'),
+    // S29-01: Zalo alias (tên gợi nhớ) for a friend, per channel account; synced by the gateway.
+    aliasName: text('alias_name'),
+    // API applies alias_name to customers.nickname and stamps this equal to updated_at.
+    aliasSyncedAt: timestamp('alias_synced_at', { withTimezone: true }),
+    // When the gateway last saw the alias change: the most recent one names the customer.
+    aliasChangedAt: timestamp('alias_changed_at', { withTimezone: true }),
+    // Migration 0141: E.164 phone from the friend list (gateway); the API stamps phone_synced_at
+    // equal to phone_changed_at once it offered the phone to the linked customer.
+    phone: text('phone'),
+    phoneChangedAt: timestamp('phone_changed_at', { withTimezone: true }),
+    phoneSyncedAt: timestamp('phone_synced_at', { withTimezone: true }),
     globalId: text('global_id'),
     isFriend: boolean('is_friend'),
     memberCount: integer('member_count'),
@@ -1967,6 +2002,14 @@ export const channelContacts = pgTable(
     check('channel_contacts_kind', sql`${t.kind} IN ('user', 'group')`),
     check('channel_contacts_external_id', sql`${t.externalId} ~ '^[0-9A-Za-z_-]{1,64}$'`),
     check('channel_contacts_display_name', sql`char_length(${t.displayName}) <= 2000`),
+    check(
+      'channel_contacts_alias_name_length',
+      sql`${t.aliasName} IS NULL OR (char_length(${t.aliasName}) BETWEEN 1 AND 200 AND btrim(${t.aliasName}) <> '')`,
+    ),
+    check(
+      'channel_contacts_phone',
+      sql`${t.phone} IS NULL OR (${t.kind} = 'user' AND ${t.phone} ~ '^\\+[1-9][0-9]{6,14}$')`,
+    ),
     check('channel_contacts_global_id', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
     check('channel_contacts_member_count', sql`${t.memberCount} >= 0`),
     check(
@@ -1983,6 +2026,68 @@ export const channelContacts = pgTable(
     index('channel_contacts_pending_idx')
       .on(t.tenantId, t.channelAccountId, t.kind)
       .where(sql`${t.customerId} IS NULL AND ${t.excludedAt} IS NULL AND ${t.goneAt} IS NULL`),
+    index('channel_contacts_alias_pending_idx')
+      .on(t.tenantId, t.channelAccountId, t.id)
+      .where(sql`${t.customerId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S26-01a, migration 0118: Zalo avatar source URL + fetch state per channel contact (bytes land in S26-02).
+// Trigger channel_avatars_source_change resets the state whenever source_url changes.
+export const channelAvatars = pgTable(
+  'channel_avatars',
+  {
+    id: uuid('id').primaryKey().notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    kind: text('kind', { enum: ['user', 'group'] }).notNull(),
+    externalId: text('external_id').notNull(),
+    sourceUrl: text('source_url'),
+    storageKey: text('storage_key'),
+    mimeType: text('mime_type'),
+    status: text('status', { enum: ['pending', 'stored', 'failed'] })
+      .notNull()
+      .default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }),
+    fetchedAt: timestamp('fetched_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('channel_avatars_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('channel_avatars_account_key').on(t.tenantId, t.channelAccountId, t.kind, t.externalId),
+    foreignKey({
+      name: 'channel_avatars_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    check('channel_avatars_kind', sql`${t.kind} IN ('user', 'group')`),
+    check('channel_avatars_external_id', sql`${t.externalId} ~ '^[0-9A-Za-z_-]{1,64}$'`),
+    check(
+      'channel_avatars_source_url',
+      sql`char_length(${t.sourceUrl}) <= 2000 AND ${t.sourceUrl} ~ '^https://'`,
+    ),
+    check(
+      'channel_avatars_storage_key',
+      sql`char_length(${t.storageKey}) <= 512 AND starts_with(${t.storageKey}, 'tenants/' || ${t.tenantId}::text || '/avatars/')`,
+    ),
+    check('channel_avatars_mime_type', sql`${t.mimeType} ~ '^image/(jpeg|png|webp|gif)$'`),
+    check('channel_avatars_status', sql`${t.status} IN ('pending', 'stored', 'failed')`),
+    check('channel_avatars_attempts', sql`${t.attempts} >= 0`),
+    check('channel_avatars_last_error', sql`${t.lastError} ~ '^[a-z_]{1,64}$'`),
+    check(
+      'channel_avatars_stored_shape',
+      sql`${t.status} <> 'stored' OR (${t.sourceUrl} IS NOT NULL AND ${t.storageKey} IS NOT NULL AND ${t.mimeType} IS NOT NULL AND ${t.fetchedAt} IS NOT NULL)`,
+    ),
+    check(
+      'channel_avatars_no_source_shape',
+      sql`${t.sourceUrl} IS NOT NULL OR (${t.storageKey} IS NULL AND ${t.mimeType} IS NULL AND ${t.fetchedAt} IS NULL AND ${t.lastError} IS NULL AND ${t.nextAttemptAt} IS NULL AND ${t.status} = 'pending' AND ${t.attempts} = 0)`,
+    ),
+    index('channel_avatars_due_idx')
+      .on(t.tenantId, t.nextAttemptAt)
+      .where(sql`${t.sourceUrl} IS NOT NULL AND ${t.status} <> 'stored'`),
     tenantIsolation(),
   ],
 ).enableRLS();
@@ -4139,7 +4244,6 @@ export const APPOINTMENT_STATUSES = [
   'cancelled',
   'no_show',
 ] as const;
-export const APPOINTMENT_SOURCES = ['booking_link', 'staff'] as const;
 export const APPOINTMENT_ACTOR_KINDS = ['user', 'customer', 'system'] as const;
 const performerFk = (
   name: string,
@@ -4189,6 +4293,9 @@ export const appointments = pgTable(
     ...timestamps(),
     performerAckAt: timestamp('performer_ack_at', { withTimezone: true }),
     performerAckBy: uuid('performer_ack_by'),
+    // Package line chosen for a walk-in. customer_package_items has no Drizzle schema, so the FK
+    // appointments_package_item_fk (ON DELETE SET NULL of this column) exists only in migration 0139.
+    customerPackageItemId: uuid('customer_package_item_id'),
   },
   (t): PgTableExtraConfigValue[] => [
     unique('appointments_tenant_id_id_key').on(t.tenantId, t.id),
@@ -4230,7 +4337,11 @@ export const appointments = pgTable(
     ),
     check(
       'appointments_source_creator',
-      sql`(${t.source} = 'staff') = (${t.createdBy} IS NOT NULL)`,
+      sql`(${t.source} IN ('staff','walk_in')) = (${t.createdBy} IS NOT NULL)`,
+    ),
+    check(
+      'appointments_package_item_source',
+      sql`${t.customerPackageItemId} IS NULL OR ${t.source} = 'walk_in'`,
     ),
     check('appointments_customer_note_length', sql`char_length(${t.customerNote}) <= 500`),
     check('appointments_internal_note_length', sql`char_length(${t.internalNote}) <= 1000`),
@@ -4291,6 +4402,9 @@ export const appointments = pgTable(
     index('appointments_performer_ack_by_idx')
       .on(t.tenantId, t.performerAckBy)
       .where(sql`${t.performerAckBy} IS NOT NULL`),
+    index('appointments_package_item_idx')
+      .on(t.tenantId, t.customerPackageItemId)
+      .where(sql`${t.customerPackageItemId} IS NOT NULL`),
     index('appointments_resource_idx')
       .on(t.tenantId, t.resourceId, t.startsAt)
       .where(sql`${t.resourceId} IS NOT NULL`),
@@ -4307,6 +4421,9 @@ export const appointments = pgTable(
     uniqueIndex('appointments_idempotency_key')
       .on(t.tenantId, t.bookingLinkId, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} IS NOT NULL`),
+    uniqueIndex('appointments_customer_app_idempotency_key')
+      .on(t.tenantId, t.customerId, t.idempotencyKey)
+      .where(sql`${t.source} = 'customer_app' AND ${t.idempotencyKey} IS NOT NULL`),
     index('appointments_service_idx').on(t.tenantId, t.serviceId),
     index('appointments_preferred_performer_idx')
       .on(t.tenantId, t.preferredPerformerUserId)
@@ -4436,7 +4553,7 @@ export const appointmentStatusHistory = pgTable(
 // S6-04b, migration 0070 (erd.md decision 47): campaign_id (INSERT only) ties a 'booking' link to a
 // campaign of the same tenant and branch.
 export const BOOKING_LINK_PURPOSES = ['booking', 'proposal'] as const;
-export const APPOINTMENT_HOLD_KINDS = ['booking', 'proposal'] as const;
+export const APPOINTMENT_HOLD_KINDS = ['booking', 'proposal', 'portal'] as const;
 
 export const bookingLinks = pgTable(
   'booking_links',
@@ -4531,6 +4648,7 @@ export const appointmentHolds = pgTable(
     branchId: uuid('branch_id').notNull(),
     resourceId: uuid('resource_id'),
     performerUserId: uuid('performer_user_id').notNull(),
+    customerId: uuid('customer_id'),
     startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
     endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
     blockedUntil: timestamp('blocked_until', { withTimezone: true }).notNull(),
@@ -4550,12 +4668,16 @@ export const appointmentHolds = pgTable(
       sql`(${t.kind} = 'proposal') = (${t.appointmentId} IS NOT NULL)`,
     ),
     check(
+      'appointment_holds_kind_customer',
+      sql`(${t.kind} = 'portal') = (${t.customerId} IS NOT NULL)`,
+    ),
+    check(
       'appointment_holds_time_order',
       sql`${t.startsAt} < ${t.endsAt} AND ${t.endsAt} <= ${t.blockedUntil}`,
     ),
     check(
       'appointment_holds_expiry_window',
-      sql`${t.expiresAt} > ${t.createdAt} AND ${t.expiresAt} <= ${t.createdAt} + CASE ${t.kind} WHEN 'booking' THEN interval '15 minutes' ELSE interval '24 hours' END`,
+      sql`${t.expiresAt} > ${t.createdAt} AND ${t.expiresAt} <= ${t.createdAt} + CASE ${t.kind} WHEN 'booking' THEN interval '15 minutes' WHEN 'portal' THEN interval '15 minutes' ELSE interval '24 hours' END`,
     ),
     foreignKey({
       name: 'appointment_holds_booking_link_fk',
@@ -4566,6 +4688,11 @@ export const appointmentHolds = pgTable(
       name: 'appointment_holds_appointment_fk',
       columns: [t.tenantId, t.appointmentId, t.branchId],
       foreignColumns: [appointments.tenantId, appointments.id, appointments.branchId],
+    }),
+    foreignKey({
+      name: 'appointment_holds_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
     }),
     branchFk('appointment_holds_branch_fk', t),
     foreignKey({
@@ -4580,6 +4707,9 @@ export const appointmentHolds = pgTable(
     uniqueIndex('appointment_holds_open_proposal_key')
       .on(t.tenantId, t.appointmentId)
       .where(sql`${t.kind} = 'proposal' AND ${t.releasedAt} IS NULL`),
+    uniqueIndex('appointment_holds_open_customer_key')
+      .on(t.tenantId, t.customerId)
+      .where(sql`${t.kind} = 'portal' AND ${t.releasedAt} IS NULL`),
     index('appointment_holds_performer_idx').on(t.tenantId, t.performerUserId, t.startsAt),
     index('appointment_holds_resource_idx')
       .on(t.tenantId, t.resourceId, t.startsAt)
@@ -4764,6 +4894,7 @@ export const CAMPAIGN_TRIGGER_TYPES = [
   'new_customer',
   'segment_entry',
   'reactivation',
+  'package_expiring',
 ] as const;
 export const CAMPAIGN_STATUSES = [
   'draft',
@@ -4875,6 +5006,7 @@ export const campaigns = pgTable(
         AND octet_length(${t.trigger}::text) <= 4096 AND jsonb_typeof(${t.trigger}->'type') = 'string'
         AND CASE ${t.kind}
           WHEN 'event' THEN ${t.trigger}->>'type' IN ('appointment_completed', 'birthday', 'new_customer')
+            OR (${t.trigger}->>'type' = 'package_expiring' AND coalesce(${t.trigger}->>'daysBefore', '') IN ('7', '1'))
           WHEN 'drip' THEN ${t.trigger}->>'type' IN ('appointment_completed', 'birthday', 'new_customer', 'segment_entry')
           WHEN 'reactivation' THEN ${t.trigger}->>'type' = 'reactivation'
           ELSE false END, false)`,
@@ -5054,6 +5186,7 @@ export const CAMPAIGN_ENROLLMENT_STOP_REASONS = [
   'campaign_ended',
   'campaign_cancelled',
   'steps_changed',
+  'package_changed',
   'baseline',
 ] as const;
 
@@ -5099,10 +5232,14 @@ export const campaignEnrollments = pgTable(
       columns: [t.tenantId, t.appointmentId],
       foreignColumns: [appointments.tenantId, appointments.id],
     }),
-    check('campaign_enrollments_source', sql`${t.sourceKey} ~ '^(customer|birthday:[0-9]{4})$'`),
+    check(
+      'campaign_enrollments_source',
+      sql`${t.sourceKey} ~ '^(customer|birthday:[0-9]{4}|package:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(7|1))$'`,
+    ),
     check(
       'campaign_enrollments_source_trigger',
-      sql`(${t.triggerType} = 'birthday') = (${t.sourceKey} LIKE 'birthday:%')`,
+      sql`(${t.triggerType} = 'birthday') = (${t.sourceKey} LIKE 'birthday:%')
+        AND ((${t.triggerType} = 'package_expiring') = (${t.sourceKey} LIKE 'package:%'))`,
     ),
     check(
       'campaign_enrollments_trigger_type',
@@ -5310,6 +5447,7 @@ export const products = pgTable(
     version: integer('version').notNull().default(1),
     createdBy: uuid('created_by').notNull(),
     ...timestamps(),
+    salePriceVnd: bigint('sale_price_vnd', { mode: 'number' }),
   },
   (t) => [
     unique('products_tenant_id_id_key').on(t.tenantId, t.id),
@@ -5327,6 +5465,11 @@ export const products = pgTable(
     check(
       'products_archived_at_matches_status',
       sql`(${t.status} = 'archived') = (${t.archivedAt} IS NOT NULL)`,
+    ),
+    check('products_sale_price_range', sql`${t.salePriceVnd} BETWEEN 0 AND 2147483647`),
+    check(
+      'products_sale_price_retail_only',
+      sql`${t.kind} = 'retail' OR ${t.salePriceVnd} IS NULL`,
     ),
     uniqueIndex('products_tenant_code_key').on(t.tenantId, sql`lower(${t.code})`),
     index('products_status_name_idx').on(t.tenantId, t.status, sql`lower(${t.name})`),
@@ -5566,6 +5709,7 @@ export const stockDocuments = pgTable(
     destWarehouseId: uuid('dest_warehouse_id'),
     appointmentId: uuid('appointment_id'),
     reversesDocumentId: uuid('reverses_document_id'),
+    customerOrderId: uuid('customer_order_id'),
     idempotencyKey: text('idempotency_key'),
     requestHash: text('request_hash'),
     actorKind: text('actor_kind').notNull(),
@@ -5600,6 +5744,11 @@ export const stockDocuments = pgTable(
       foreignColumns: [t.tenantId, t.id],
     }).onDelete('restrict'),
     foreignKey({
+      name: 'stock_documents_customer_order_fk',
+      columns: [t.tenantId, t.customerOrderId],
+      foreignColumns: [customerOrders.tenantId, customerOrders.id],
+    }).onDelete('restrict'),
+    foreignKey({
       name: 'stock_documents_created_by_fk',
       columns: [t.tenantId, t.createdBy],
       foreignColumns: [users.tenantId, users.id],
@@ -5607,7 +5756,7 @@ export const stockDocuments = pgTable(
     check('stock_documents_code_length', sql`char_length(${t.code}) BETWEEN 1 AND 30`),
     check(
       'stock_documents_kind',
-      sql`${t.kind} IN ('receipt', 'sale_issue', 'consumption', 'transfer', 'stocktake', 'disposal', 'reversal')`,
+      sql`${t.kind} IN ('receipt', 'sale_issue', 'sale_return', 'consumption', 'transfer', 'stocktake', 'disposal', 'reversal')`,
     ),
     check(
       'stock_documents_source',
@@ -5638,6 +5787,10 @@ export const stockDocuments = pgTable(
       sql`(${t.kind} = 'reversal') = (${t.reversesDocumentId} IS NOT NULL)`,
     ),
     check(
+      'stock_documents_sale_order_rule',
+      sql`(${t.kind} IN ('sale_issue', 'sale_return')) = (${t.customerOrderId} IS NOT NULL)`,
+    ),
+    check(
       'stock_documents_idempotency_key_length',
       sql`${t.idempotencyKey} IS NULL OR char_length(${t.idempotencyKey}) BETWEEN 1 AND 100`,
     ),
@@ -5662,6 +5815,12 @@ export const stockDocuments = pgTable(
     uniqueIndex('stock_documents_reverses_key')
       .on(t.tenantId, t.reversesDocumentId)
       .where(sql`${t.reversesDocumentId} IS NOT NULL`),
+    uniqueIndex('stock_documents_sale_order_key')
+      .on(t.tenantId, t.customerOrderId)
+      .where(sql`${t.kind} = 'sale_issue'`),
+    index('stock_documents_sale_return_idx')
+      .on(t.tenantId, t.customerOrderId)
+      .where(sql`${t.kind} = 'sale_return'`),
     uniqueIndex('stock_documents_idempotency_key')
       .on(t.tenantId, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} IS NOT NULL`),
@@ -5824,6 +5983,8 @@ export const stockLots = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .default(sql`clock_timestamp()`),
+    unitCostVnd: bigint('unit_cost_vnd', { mode: 'number' }),
+    supplierLotCode: text('supplier_lot_code'),
   },
   (t) => [
     primaryKey({ name: 'stock_lots_pkey', columns: [t.tenantId, t.productId, t.lotCode] }),
@@ -5833,6 +5994,11 @@ export const stockLots = pgTable(
       foreignColumns: [products.tenantId, products.id],
     }).onDelete('restrict'),
     check('stock_lots_lot_code_nonempty', sql`${t.lotCode} <> ''`),
+    check('stock_lots_unit_cost_range', sql`${t.unitCostVnd} BETWEEN 0 AND 2147483647`),
+    check(
+      'stock_lots_supplier_lot_code_length',
+      sql`char_length(${t.supplierLotCode}) BETWEEN 1 AND 40`,
+    ),
     index('stock_lots_expiry_idx')
       .on(t.tenantId, t.expiryDate)
       .where(sql`${t.expiryDate} IS NOT NULL`),
@@ -6031,10 +6197,12 @@ export const purchaseOrderLines = pgTable(
 ).enableRLS();
 
 // S8-04b, migration 0082: append-only ledger lines. The product lock, reversal validation,
-// transfer pairing, base-unit guard, and S8-04c balance functions/triggers are SQL-only and maintained in migrations.
+// transfer pairing, base-unit guard, sale-return guard (0140), and S8-04c balance functions/triggers
+// are SQL-only and maintained in migrations.
 export const STOCK_MOVEMENT_KINDS = [
   'receipt',
   'sale_issue',
+  'sale_return',
   'consumption',
   'transfer_out',
   'transfer_in',
@@ -6075,6 +6243,8 @@ export const stockMovements = pgTable(
       .notNull()
       .default(sql`clock_timestamp()`),
     purchaseOrderLineId: uuid('purchase_order_line_id'),
+    unitCostVnd: bigint('unit_cost_vnd', { mode: 'number' }),
+    supplierLotCode: text('supplier_lot_code'),
   },
   (t) => [
     unique('stock_movements_tenant_id_id_key').on(t.tenantId, t.id),
@@ -6124,7 +6294,7 @@ export const stockMovements = pgTable(
     check('stock_movements_source', sql`${t.source} IN (${inList(STOCK_MOVEMENT_SOURCES)})`),
     check(
       'stock_movements_quantity_sign',
-      sql`${t.quantity} <> 0 AND CASE WHEN ${t.kind} IN ('receipt', 'transfer_in') THEN ${t.quantity} > 0 WHEN ${t.kind} IN ('sale_issue', 'consumption', 'transfer_out', 'disposal') THEN ${t.quantity} < 0 ELSE true END`,
+      sql`${t.quantity} <> 0 AND CASE WHEN ${t.kind} IN ('receipt', 'transfer_in', 'sale_return') THEN ${t.quantity} > 0 WHEN ${t.kind} IN ('sale_issue', 'consumption', 'transfer_out', 'disposal') THEN ${t.quantity} < 0 ELSE true END`,
     ),
     check(
       'stock_movements_counted_rule',
@@ -6157,6 +6327,15 @@ export const stockMovements = pgTable(
     check(
       'stock_movements_purchase_link_source',
       sql`${t.purchaseOrderLineId} IS NULL OR (${t.source} = 'purchase_receipt' AND ${t.kind} = 'receipt')`,
+    ),
+    check('stock_movements_unit_cost_range', sql`${t.unitCostVnd} BETWEEN 0 AND 2147483647`),
+    check(
+      'stock_movements_supplier_lot_code_length',
+      sql`char_length(${t.supplierLotCode}) BETWEEN 1 AND 40`,
+    ),
+    check(
+      'stock_movements_receipt_lot_meta',
+      sql`(${t.unitCostVnd} IS NULL AND ${t.supplierLotCode} IS NULL) OR (${t.kind} = 'receipt' AND ${t.lotCode} <> '')`,
     ),
     uniqueIndex('stock_movements_auto_deduct_key')
       .on(t.tenantId, t.appointmentId, t.productId, t.lotCode)
@@ -6443,7 +6622,67 @@ export const customerSessions = pgTable(
   ],
 ).enableRLS();
 
-// S11-02b, migration 0103; erd.md §18. Write raw sql with explicit columns (column grants);
+// S12-03a, migration 0110; erd.md §18. A customer's Web Push device bound to the customer session
+// that registered it (deleting the session cascades). Endpoint and keys are envelope-encrypted and
+// found by endpoint_bidx; they never reach logs, audit or DTOs. spa_app: SELECT, INSERT, DELETE;
+// UPDATE only of the endpoint/keys/key_version/last_seen_at/updated_at columns. Use raw sql with
+// explicit columns (column grants).
+export const customerPushSubscriptions = pgTable(
+  'customer_push_subscriptions',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerAccountId: uuid('customer_account_id').notNull(),
+    customerSessionId: uuid('customer_session_id').notNull(),
+    endpointEnc: bytea('endpoint_enc').notNull(),
+    p256dhEnc: bytea('p256dh_enc').notNull(),
+    authEnc: bytea('auth_enc').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    endpointBidx: bytea('endpoint_bidx').notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_push_subscriptions_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_push_subscriptions_endpoint_key').on(t.tenantId, t.endpointBidx),
+    check(
+      'customer_push_subscriptions_endpoint_envelope',
+      sql`octet_length(${t.endpointEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check(
+      'customer_push_subscriptions_p256dh_envelope',
+      sql`octet_length(${t.p256dhEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check(
+      'customer_push_subscriptions_auth_envelope',
+      sql`octet_length(${t.authEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check(
+      'customer_push_subscriptions_endpoint_bidx_length',
+      sql`octet_length(${t.endpointBidx})=32`,
+    ),
+    check('customer_push_subscriptions_key_version_positive', sql`${t.keyVersion}>=1`),
+    foreignKey({
+      name: 'customer_push_subscriptions_session_fk',
+      columns: [t.tenantId, t.customerSessionId, t.customerAccountId],
+      foreignColumns: [
+        customerSessions.tenantId,
+        customerSessions.id,
+        customerSessions.customerAccountId,
+      ],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'customer_push_subscriptions_account_fk',
+      columns: [t.tenantId, t.customerAccountId],
+      foreignColumns: [customerAccounts.tenantId, customerAccounts.id],
+    }).onDelete('restrict'),
+    index('customer_push_subscriptions_session_idx').on(t.tenantId, t.customerSessionId),
+    index('customer_push_subscriptions_account_idx').on(t.tenantId, t.customerAccountId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S11-02b, migration 0103 (lookup_at: 0112, S24-01); erd.md §18. Write raw sql with explicit columns (column grants);
 // compute expires_at in SQL (now() + interval), never from an application clock. Immutable
 // encrypted phone/server bindings, HMAC code digest only; never log/serialize these rows.
 export const customerVerificationCodes = pgTable(
@@ -6469,6 +6708,9 @@ export const customerVerificationCodes = pgTable(
     failedCount: integer('failed_count').notNull().default(0),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
     invalidatedAt: timestamp('invalidated_at', { withTimezone: true }),
+    lookupAt: timestamp('lookup_at', { withTimezone: true }),
+    // S24-03a1: envelope of the 6 digits, counter codes only, nulled on every terminal state (0113).
+    codeEnc: bytea('code_enc'),
     ...timestamps(),
   },
   (t) => [
@@ -6515,6 +6757,14 @@ export const customerVerificationCodes = pgTable(
       sql`${t.purpose}<>'reset' OR ${t.customerAccountId} IS NOT NULL`,
     ),
     check('customer_verification_codes_code_digest_length', sql`octet_length(${t.codeDigest})=32`),
+    check(
+      'customer_verification_codes_code_enc_envelope',
+      sql`${t.codeEnc} IS NULL OR octet_length(${t.codeEnc}) BETWEEN 33 AND 128`,
+    ),
+    check(
+      'customer_verification_codes_code_enc_shape',
+      sql`${t.codeEnc} IS NULL OR (${t.source}='counter' AND ${t.consumedAt} IS NULL AND ${t.invalidatedAt} IS NULL)`,
+    ),
     check('customer_verification_codes_digest_key_version_positive', sql`${t.digestKeyVersion}>=1`),
     check(
       'customer_verification_codes_lookup_uid_length',
@@ -6527,6 +6777,10 @@ export const customerVerificationCodes = pgTable(
     check(
       'customer_verification_codes_lifetime',
       sql`${t.expiresAt}>${t.createdAt} AND ${t.expiresAt}<=${t.createdAt}+CASE ${t.source} WHEN 'remote' THEN interval '5 minutes' ELSE interval '15 minutes' END`,
+    ),
+    check(
+      'customer_verification_codes_lookup_at_shape',
+      sql`${t.lookupAt} IS NULL OR (${t.source}='remote' AND ${t.lookupUid} IS NOT NULL AND ${t.lookupAt}<=${t.createdAt} AND ${t.lookupAt}>=${t.createdAt}-interval '90 days')`,
     ),
     check(
       'customer_verification_codes_resend_window',
@@ -6625,8 +6879,8 @@ export const customerVerificationTickets = pgTable(
 // customer orders, immutable order lines and the append-only payment ledger. spa_app holds SELECT
 // and column-level INSERT/UPDATE grants only (no DELETE anywhere; no UPDATE on items or payments):
 // write these tables with raw SQL and explicit column lists, never Drizzle insert() (it names every
-// column and fails 42501). customer_order_items.customer_package_id has no foreign key yet
-// (customer_packages does not exist); its FK and index arrive with the first migration after it.
+// column and fails 42501). customer_order_items.customer_package_id FK and partial index
+// exist since migration 0108 (S13-01, raw SQL; customer_packages has no Drizzle table here).
 export const customerOrders = pgTable(
   'customer_orders',
   {
@@ -6638,6 +6892,8 @@ export const customerOrders = pgTable(
     cancelReason: text('cancel_reason'),
     version: integer('version').notNull().default(1),
     createdBy: uuid('created_by').notNull(),
+    idempotencyKey: text('idempotency_key'),
+    requestHash: text('request_hash'),
     ...timestamps(),
   },
   (t) => [
@@ -6668,6 +6924,21 @@ export const customerOrders = pgTable(
       sql`char_length(${t.cancelReason}) <= 300 AND btrim(${t.cancelReason}) <> ''`,
     ),
     check('customer_orders_version_positive', sql`${t.version} >= 1`),
+    check(
+      'customer_orders_idempotency_key_length',
+      sql`${t.idempotencyKey} IS NULL OR char_length(${t.idempotencyKey}) BETWEEN 1 AND 100`,
+    ),
+    check(
+      'customer_orders_request_hash_length',
+      sql`${t.requestHash} IS NULL OR char_length(${t.requestHash}) BETWEEN 1 AND 100`,
+    ),
+    check(
+      'customer_orders_idempotency_pair',
+      sql`(${t.idempotencyKey} IS NULL) = (${t.requestHash} IS NULL)`,
+    ),
+    uniqueIndex('customer_orders_idempotency_key')
+      .on(t.tenantId, t.createdBy, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} IS NOT NULL`),
     index('customer_orders_status_idx').on(t.tenantId, t.customerId, t.status),
     index('customer_orders_recent_idx').on(
       t.tenantId,
@@ -6691,6 +6962,15 @@ export const customerOrderItems = pgTable(
     customerPackageId: uuid('customer_package_id'),
     unitPriceVnd: bigint('unit_price_vnd', { mode: 'number' }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    productId: uuid('product_id'),
+    quantity: integer('quantity').notNull().default(1),
+    costTotalVnd: bigint('cost_total_vnd', { mode: 'number' }),
+    // S32-04 (migration 0131): a voucher line. voucher_id references vouchers (composite FK in the
+    // migration, hand-written like service_packages); the three snapshot columns freeze the sale.
+    voucherId: uuid('voucher_id'),
+    voucherName: text('voucher_name'),
+    faceValueVnd: bigint('face_value_vnd', { mode: 'number' }),
+    validDays: integer('valid_days'),
   },
   (t) => [
     unique('customer_order_items_tenant_id_id_key').on(t.tenantId, t.id),
@@ -6704,17 +6984,44 @@ export const customerOrderItems = pgTable(
       columns: [t.tenantId, t.serviceId],
       foreignColumns: [services.tenantId, services.id],
     }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_order_items_product_fk',
+      columns: [t.tenantId, t.productId],
+      foreignColumns: [products.tenantId, products.id],
+    }).onDelete('restrict'),
     check('customer_order_items_kind', sql`${t.kind} IN (${inList(CUSTOMER_ORDER_ITEM_KINDS)})`),
     check('customer_order_items_unit_price_nonneg', sql`${t.unitPriceVnd} >= 0`),
     check(
-      'customer_order_items_service_shape',
-      sql`(${t.kind} = 'service') = (${t.serviceId} IS NOT NULL AND ${t.customerPackageId} IS NULL)`,
+      'customer_order_items_kind_shape',
+      sql`num_nonnulls(${t.serviceId}, ${t.customerPackageId}, ${t.productId}, ${t.voucherId}) = 1 AND (${t.kind} = 'service') = (${t.serviceId} IS NOT NULL) AND (${t.kind} = 'package') = (${t.customerPackageId} IS NOT NULL) AND (${t.kind} = 'product') = (${t.productId} IS NOT NULL) AND (${t.kind} = 'voucher') = (${t.voucherId} IS NOT NULL)`,
     ),
     check(
-      'customer_order_items_package_shape',
-      sql`(${t.kind} = 'package') = (${t.customerPackageId} IS NOT NULL AND ${t.serviceId} IS NULL)`,
+      'customer_order_items_voucher_snapshot',
+      sql`(${t.kind} = 'voucher') = (${t.voucherName} IS NOT NULL AND ${t.faceValueVnd} IS NOT NULL) AND (${t.voucherName} IS NULL OR char_length(${t.voucherName}) BETWEEN 1 AND 120) AND (${t.faceValueVnd} IS NULL OR ${t.faceValueVnd} BETWEEN 1 AND 2147483647) AND (${t.kind} = 'voucher' OR (${t.voucherName} IS NULL AND ${t.faceValueVnd} IS NULL AND ${t.validDays} IS NULL)) AND (${t.validDays} IS NULL OR ${t.validDays} BETWEEN 1 AND 3650)`,
+    ),
+    check(
+      'customer_order_items_voucher_price',
+      sql`${t.kind} <> 'voucher' OR ${t.unitPriceVnd} >= 1`,
+    ),
+    check(
+      'customer_order_items_quantity',
+      sql`${t.quantity} BETWEEN 1 AND 999 AND (${t.kind} = 'product' OR ${t.quantity} = 1)`,
+    ),
+    check(
+      'customer_order_items_line_total_range',
+      sql`${t.unitPriceVnd} * ${t.quantity} <= 2147483647`,
+    ),
+    check(
+      'customer_order_items_cost_total',
+      sql`${t.costTotalVnd} IS NULL OR (${t.kind} = 'product' AND ${t.costTotalVnd} >= 0)`,
     ),
     index('customer_order_items_order_idx').on(t.tenantId, t.orderId),
+    index('customer_order_items_product_idx')
+      .on(t.tenantId, t.productId)
+      .where(sql`${t.productId} IS NOT NULL`),
+    index('customer_order_items_voucher_idx')
+      .on(t.tenantId, t.voucherId)
+      .where(sql`${t.voucherId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();
@@ -6728,14 +7035,19 @@ export const customerPayments = pgTable(
     orderId: uuid('order_id'),
     branchId: uuid('branch_id').notNull(),
     amountVnd: bigint('amount_vnd', { mode: 'number' }).notNull(),
-    method: text('method', { enum: CUSTOMER_PAYMENT_METHODS }).notNull(),
-    kind: text('kind', { enum: CUSTOMER_PAYMENT_KINDS }).notNull(),
+    method: text('method', { enum: CUSTOMER_LEDGER_METHODS }).notNull(),
+    kind: text('kind', { enum: CUSTOMER_LEDGER_KINDS }).notNull(),
     reversesPaymentId: uuid('reverses_payment_id'),
     reason: text('reason'),
-    actorUserId: uuid('actor_user_id').notNull(),
+    actorUserId: uuid('actor_user_id'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .default(sql`clock_timestamp()`),
+    grantSource: text('grant_source', { enum: CUSTOMER_GRANT_SOURCES }),
+    expiresOn: date('expires_on'),
+    grantId: uuid('grant_id'),
+    orderItemId: uuid('order_item_id'),
+    closeReason: text('close_reason', { enum: CUSTOMER_GRANT_CLOSE_REASONS }),
   },
   (t) => [
     unique('customer_payments_tenant_id_id_key').on(t.tenantId, t.id),
@@ -6765,16 +7077,50 @@ export const customerPayments = pgTable(
       columns: [t.tenantId, t.actorUserId],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_payments_grant_fk',
+      columns: [t.tenantId, t.grantId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_payments_order_item_fk',
+      columns: [t.tenantId, t.orderItemId],
+      foreignColumns: [customerOrderItems.tenantId, customerOrderItems.id],
+    }).onDelete('restrict'),
     check('customer_payments_amount_positive', sql`${t.amountVnd} > 0`),
-    check('customer_payments_method', sql`${t.method} IN (${inList(CUSTOMER_PAYMENT_METHODS)})`),
-    check('customer_payments_kind', sql`${t.kind} IN (${inList(CUSTOMER_PAYMENT_KINDS)})`),
+    check('customer_payments_method', sql`${t.method} IN (${inList(CUSTOMER_LEDGER_METHODS)})`),
+    check('customer_payments_kind', sql`${t.kind} IN (${inList(CUSTOMER_LEDGER_KINDS)})`),
+    check(
+      'customer_payments_grant_source',
+      sql`${t.grantSource} IN (${inList(CUSTOMER_GRANT_SOURCES)})`,
+    ),
+    check(
+      'customer_payments_close_reason',
+      sql`${t.closeReason} IN (${inList(CUSTOMER_GRANT_CLOSE_REASONS)})`,
+    ),
     check(
       'customer_payments_payment_shape',
-      sql`(${t.kind} = 'payment') = (${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL)`,
+      sql`(${t.kind} = 'payment') = (${t.method} IN ('cash', 'transfer', 'card') AND ${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL AND ${t.grantSource} IS NULL AND ${t.expiresOn} IS NULL AND ${t.grantId} IS NULL AND ${t.orderItemId} IS NULL AND ${t.closeReason} IS NULL)`,
     ),
     check(
       'customer_payments_reversal_shape',
-      sql`(${t.kind} = 'reversal') = (${t.reversesPaymentId} IS NOT NULL AND ${t.reason} IS NOT NULL)`,
+      sql`(${t.kind} = 'reversal') = (${t.method} IN ('cash', 'transfer', 'card') AND ${t.reversesPaymentId} IS NOT NULL AND ${t.reason} IS NOT NULL AND ${t.grantSource} IS NULL AND ${t.expiresOn} IS NULL AND ${t.grantId} IS NULL AND ${t.orderItemId} IS NULL AND ${t.closeReason} IS NULL)`,
+    ),
+    check(
+      'customer_payments_credit_shape',
+      sql`(${t.kind} = 'credit') = (${t.method} = 'credit' AND ${t.orderId} IS NOT NULL AND ${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL AND ${t.grantSource} IS NULL AND ${t.expiresOn} IS NULL AND ${t.orderItemId} IS NULL AND ${t.closeReason} IS NULL)`,
+    ),
+    check(
+      'customer_payments_grant_shape',
+      sql`(${t.kind} = 'grant') = (${t.method} = 'grant' AND ${t.orderId} IS NULL AND ${t.reversesPaymentId} IS NULL AND ${t.reason} IS NOT NULL AND ${t.grantSource} IS NOT NULL AND ${t.grantId} IS NULL AND ((${t.grantSource} IS NOT DISTINCT FROM 'voucher') = (${t.orderItemId} IS NOT NULL)) AND ${t.closeReason} IS NULL)`,
+    ),
+    check(
+      'customer_payments_grant_close_shape',
+      sql`(${t.kind} = 'grant_close') = (${t.method} = 'grant' AND ${t.orderId} IS NULL AND ${t.reversesPaymentId} IS NULL AND ${t.grantSource} IS NULL AND ${t.expiresOn} IS NULL AND ${t.orderItemId} IS NULL AND ${t.grantId} IS NOT NULL AND ${t.closeReason} IS NOT NULL)`,
+    ),
+    check(
+      'customer_payments_actor_required',
+      sql`${t.actorUserId} IS NOT NULL OR (${t.kind} = 'grant_close' AND ${t.closeReason} IS NOT DISTINCT FROM 'expired')`,
     ),
     check(
       'customer_payments_reason_text',
@@ -6790,6 +7136,15 @@ export const customerPayments = pgTable(
     uniqueIndex('customer_payments_reverses_key')
       .on(t.tenantId, t.reversesPaymentId)
       .where(sql`${t.reversesPaymentId} IS NOT NULL`),
+    uniqueIndex('customer_payments_grant_close_key')
+      .on(t.tenantId, t.grantId)
+      .where(sql`${t.kind} = 'grant_close'`),
+    uniqueIndex('customer_payments_grant_item_key')
+      .on(t.tenantId, t.orderItemId)
+      .where(sql`${t.orderItemId} IS NOT NULL`),
+    index('customer_payments_grant_idx')
+      .on(t.tenantId, t.grantId)
+      .where(sql`${t.grantId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();

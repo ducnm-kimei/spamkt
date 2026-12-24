@@ -100,14 +100,37 @@ export class ImportStorage implements OnModuleDestroy {
     return `tenants/${id(tenantId)}/imports/${id(importId)}.xlsx`;
   }
 
-  assertImportKey(tenantId: string, key: string): void {
-    const pattern = `tenants/${id(tenantId)}/imports/${UUID}\\.xlsx`;
+  packageImportKey(tenantId: string, importId: string): string {
+    return `tenants/${id(tenantId)}/package-imports/${id(importId)}.xlsx`;
+  }
+
+  productImportKey(tenantId: string, importId: string): string {
+    return `tenants/${id(tenantId)}/product-imports/${id(importId)}.xlsx`;
+  }
+
+  assertImportKey(tenantId: string, key: string, folder = 'imports'): void {
+    const pattern = `tenants/${id(tenantId)}/${folder}/${UUID}\\.xlsx`;
     if (key.includes('..') || new RegExp(`^${pattern}$`, 'u').exec(key)?.[0] !== key)
       throw new ImportStorageError('invalid_key');
   }
 
+  assertPackageImportKey(tenantId: string, key: string): void {
+    this.assertImportKey(tenantId, key, 'package-imports');
+  }
+
+  assertProductImportKey(tenantId: string, key: string): void {
+    this.assertImportKey(tenantId, key, 'product-imports');
+  }
+
+  /** A customer import key, a package import key or a product import key, nothing else. */
+  private assertAnyKey(tenantId: string, key: string): void {
+    if (key.includes('/product-imports/')) this.assertProductImportKey(tenantId, key);
+    else if (key.includes('/package-imports/')) this.assertPackageImportKey(tenantId, key);
+    else this.assertImportKey(tenantId, key);
+  }
+
   async putObject(tenantId: string, key: string, bytes: Uint8Array): Promise<void> {
-    this.assertImportKey(tenantId, key);
+    this.assertAnyKey(tenantId, key);
     if (!(bytes instanceof Uint8Array)) throw new ImportStorageError('body_failed');
     if (bytes.byteLength > IMPORT_MAX_BYTES) throw new ImportStorageError('body_too_large');
     const config = this.require();
@@ -130,7 +153,7 @@ export class ImportStorage implements OnModuleDestroy {
 
   /** The stored bytes, or undefined when the object is gone (expired or purged). */
   async getObject(tenantId: string, key: string): Promise<Uint8Array | undefined> {
-    this.assertImportKey(tenantId, key);
+    this.assertAnyKey(tenantId, key);
     const config = this.require();
     const client = this.internalClient(config);
     try {
@@ -155,7 +178,7 @@ export class ImportStorage implements OnModuleDestroy {
   }
 
   async deleteObject(tenantId: string, key: string): Promise<void> {
-    this.assertImportKey(tenantId, key);
+    this.assertAnyKey(tenantId, key);
     const config = this.require();
     try {
       await this.ensureDevBucket();

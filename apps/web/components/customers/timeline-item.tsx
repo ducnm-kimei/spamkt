@@ -7,16 +7,20 @@ import {
   GitMerge,
   Megaphone,
   MessageCircle,
+  Repeat,
   ShieldCheck,
   StickyNote,
+  Undo2,
   UserCog,
   UserRound,
   type LucideIcon,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
+import { Badge } from '@/components/ui/badge';
 import type { Appointment } from '@/lib/appointments/model';
 import { timeOf } from '@/lib/customers/timeline';
+import { formatVnd } from '@/lib/public-booking/model';
 
 const APPOINTMENT_STATUSES = [
   'pending',
@@ -43,6 +47,8 @@ const ICONS: Record<TimelineItem['kind'], LucideIcon> = {
   consent: ShieldCheck,
   clinical: ClipboardList,
   campaign: Megaphone,
+  order_return: Undo2,
+  package_conversion: Repeat,
 };
 
 export function TimelineEntry({
@@ -124,12 +130,32 @@ export function TimelineEntry({
     case 'clinical':
       text = t('item.clinical');
       break;
+    case 'order_return':
+      text = t(`item.orderReturn.${item.handling ?? 'service'}`, {
+        name: item.itemName,
+        quantity: item.quantity,
+        value: formatVnd(item.valueVnd),
+      });
+      break;
+    case 'package_conversion':
+      text = t(`item.conversion.${item.action}`, {
+        sessions: item.sessions,
+        service: item.serviceName,
+        title: item.packageTitle,
+        value: formatVnd(item.valueVnd),
+      });
+      break;
   }
   return (
     <li className="flex items-start gap-3 py-2">
       <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-ink-muted" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <p className="text-sm break-words whitespace-pre-wrap">{text}</p>
+        {item.kind === 'appointment' && item.source === 'walk_in' ? (
+          <span className="self-start">
+            <Badge tone="neutral">{ta('walkInBadge')}</Badge>
+          </span>
+        ) : null}
         {chat !== null && canOpenChat ? (
           <Link
             href={`/hop-chat/${chat}`}

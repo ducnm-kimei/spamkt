@@ -2,8 +2,12 @@
 import { randomBytes } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import {
+  findReusableLookup,
+  VERIFIED_UID_MAX_AGE_DAYS,
+} from '../../src/modules/portal/auth/customer-proof.repository.js';
 import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { onFreshConnection, sqlState } from '../support/db.js';
@@ -40,7 +44,7 @@ async function world() {
       phone_verified_at,customer_id,terms_accepted_at,terms_version)
       VALUES (${accountId},${tenantId},${randomBytes(33)},${randomBytes(32)},1,now(),${customerId},now(),'v1')`);
   });
-  return { tenantId, customerId, userId, senderId, accountId };
+  return { tenantId, customerId, userId, senderId, branchId, accountId };
 }
 type World = Awaited<ReturnType<typeof world>>;
 type Values = Record<string, SQL>;
@@ -169,6 +173,16 @@ describe('S11-02b customer proofs', () => {
     ['digest version zero', () => ({ digest_key_version: sql`0` }), '23514'],
     ['unknown purpose', () => ({ purpose: sql`'other'` }), '23514'],
     ['unknown source', () => ({ source: sql`'other'` }), '23514'],
+    ['lookup_at now', () => ({ lookup_at: sql`now()` }), undefined],
+    ['lookup_at 90d old', () => ({ lookup_at: sql`now()-interval '90 days'` }), undefined],
+    ['lookup_at NULL', () => ({ lookup_at: sql`NULL` }), undefined],
+    [
+      'lookup_at 90d+1s old',
+      () => ({ lookup_at: sql`now()-interval '90 days 1 second'` }),
+      '23514',
+    ],
+    ['lookup_at after creation', () => ({ lookup_at: sql`now()+interval '1 second'` }), '23514'],
+    ['counter with lookup_at', (w) => ({ ...counter(w), lookup_at: sql`now()` }), '23514'],
   ])('checks %s', async (_name, over, expected) => {
     const w = await world();
     const pending = addCode(w, code(w, over(w)));
@@ -307,6 +321,7 @@ describe('S11-02b customer proofs', () => {
             'digest_key_version',
             'expires_at',
             'resend_after',
+            'lookup_at',
             'created_at',
           ]
         : [
@@ -477,31 +492,55 @@ describe('S11-02b customer proofs', () => {
 
   it('serializes invalidate-and-reissue transactions through the live unique key', async () => {
     const { w, c } = await proofs();
-    let firstReady!: () => void;
-    let secondReady!: () => void;
-    const firstBarrier = new Promise<void>((r) => {
-      firstReady = r;
-    });
-    const secondBarrier = new Promise<void>((r) => {
-      secondReady = r;
-    });
     const invalidate = (tx: Tx) =>
       tx.execute(sql`UPDATE customer_verification_codes SET invalidated_at=now()
       WHERE phone_bidx=${c.phone_bidx!} AND consumed_at IS NULL AND invalidated_at IS NULL`);
+    let ready!: (pid: number) => void;
+    let release!: () => void;
+    const held = new Promise<number>((r) => {
+      ready = r;
+    });
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
     const first = withTenant(w.tenantId, async (tx) => {
       await invalidate(tx);
-      firstReady();
-      await secondBarrier;
+      ready((await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid);
+      await released;
       await insert(tx, tables[0], code(w, { phone_bidx: c.phone_bidx! }));
     });
+    const pid = await Promise.race([
+      held,
+      first.then(() => {
+        throw new Error('First did not reach barrier');
+      }),
+    ]);
+    // The second UPDATE must be blocked on the first's row lock before the first inserts.
     const second = withTenant(w.tenantId, async (tx) => {
-      await firstBarrier;
-      const pending = invalidate(tx).then((result) => result);
-      secondReady();
-      await pending;
+      await invalidate(tx);
       await insert(tx, tables[0], code(w, { phone_bidx: c.phone_bidx! }));
     });
-    const results = await Promise.allSettled([first, second]);
+    const settled = Promise.allSettled([first, second]);
+    try {
+      await vi.waitFor(
+        async () => {
+          // A new transaction per probe: pg_stat_activity is cached within a transaction.
+          const waiting = await withTenant(w.tenantId, async (tx) => {
+            const { rows } = await tx.execute<{ n: number }>(sql`
+              SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE usename=current_user AND wait_event_type='Lock'
+                AND ${pid}::int = ANY(pg_blocking_pids(pid))`);
+            return rows[0]!.n;
+          });
+          expect(waiting).toBeGreaterThan(0);
+        },
+        { timeout: 5000, interval: 20 },
+      );
+    } finally {
+      release();
+      await settled;
+    }
+    const results = await settled;
     expect(results[0]!.status).toBe('fulfilled');
     expect(results[1]!.status).toBe('rejected');
     if (results[1]!.status === 'rejected')
@@ -520,5 +559,326 @@ describe('S11-02b customer proofs', () => {
     expect(['42704', '22P02']).toContain(
       await sqlState(onFreshConnection((query) => query(`SELECT count(*) FROM ${table}`))),
     );
+  });
+});
+
+describe('S24-01 lookup_at and findReusableLookup', () => {
+  it('pins the 90-day window in the shape CHECK', async () => {
+    const w = await world();
+    const { rows } = await exec(
+      w,
+      sql`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
+        WHERE conname='customer_verification_codes_lookup_at_shape'`,
+    );
+    expect((rows[0] as { def: string }).def).toContain(`'${VERIFIED_UID_MAX_AGE_DAYS} days'`);
+  });
+
+  async function addSender(w: World): Promise<string> {
+    const id = uuidv7();
+    await withTenant(w.tenantId, async (tx) => {
+      expect(
+        await createChannelAccount(
+          tx,
+          {
+            id,
+            tenantId: w.tenantId,
+            branchId: w.branchId,
+            kind: 'zalo_personal',
+            createdBy: w.userId,
+          },
+          2,
+        ),
+      ).toEqual({ ok: true, id });
+    });
+    return id;
+  }
+  interface Seed {
+    readonly bidx: Buffer;
+    readonly sender: string;
+    readonly purpose?: 'register' | 'reset';
+    readonly ageDays: number;
+    readonly consumed: boolean;
+    /** Days before now; undefined = same instant as created_at; null = NULL. */
+    readonly lookupAtDays?: number | null;
+    readonly uid?: string;
+    readonly gid?: string | null;
+    readonly live?: boolean;
+    readonly counter?: boolean;
+  }
+  /** Inserts one aged code as the table owner (spa_app cannot backdate created_at). */
+  async function seedCode(w: World, c: Seed): Promise<string> {
+    const id = uuidv7();
+    const lookupDays = c.lookupAtDays === undefined ? c.ageDays : c.lookupAtDays;
+    const purpose = c.purpose ?? 'register';
+    await asOwnerTenant(w.tenantId, (client) =>
+      client.query(
+        `INSERT INTO customer_verification_codes
+          (id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,
+           sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,
+           code_digest,digest_key_version,created_at,expires_at,resend_after,consumed_at,
+           invalidated_at,lookup_at)
+         SELECT $1::uuid,$2::uuid,$3::bytea,$4::bytea,1,$5::text,$6::text,$7::uuid,$8::uuid,$9::text,
+           $10::text,$11::uuid,$12::uuid,$13::bytea,1,t.c,t.c+interval '5 minutes',t.c,
+           CASE WHEN $14::boolean THEN t.c+interval '1 minute' END,
+           CASE WHEN NOT $14::boolean AND NOT $15::boolean THEN t.c+interval '1 minute' END,
+           CASE WHEN $16::int IS NULL THEN NULL ELSE now()-$16::int*interval '1 day' END
+         FROM (SELECT now()-$17::int*interval '1 day' AS c) t`,
+        [
+          id,
+          w.tenantId,
+          randomBytes(33),
+          c.bidx,
+          purpose,
+          c.counter ? 'counter' : 'remote',
+          c.counter ? w.userId : null,
+          c.counter ? null : c.sender,
+          c.counter ? null : (c.uid ?? 'synthetic-uid'),
+          c.counter ? null : (c.gid ?? null),
+          purpose === 'reset' ? w.accountId : null,
+          c.counter ? w.customerId : null,
+          randomBytes(32),
+          c.consumed,
+          c.live ?? false,
+          lookupDays,
+          c.ageDays,
+        ],
+      ),
+    );
+    return id;
+  }
+  const find = (w: World, bidx: Buffer, sender: string = w.senderId) =>
+    withTenant(w.tenantId, (tx) => findReusableLookup(tx, bidx, sender));
+  const lookupText = async (w: World, id: string) =>
+    (
+      (
+        await exec(
+          w,
+          sql`SELECT lookup_at::text AS t FROM customer_verification_codes WHERE id=${id}`,
+        )
+      ).rows[0] as { t: string }
+    ).t;
+
+  it('returns uid, globalId and the original lookup_at text of the newest consumed code', async () => {
+    const w = await world();
+    const bidx = randomBytes(32);
+    const id = await seedCode(w, {
+      bidx,
+      sender: w.senderId,
+      ageDays: 10,
+      consumed: true,
+      uid: 'U',
+      gid: 'G',
+    });
+    expect(await find(w, bidx)).toEqual({
+      uid: 'U',
+      globalId: 'G',
+      lookupAt: await lookupText(w, id),
+    });
+  });
+
+  it('reads the newest code of every purpose', async () => {
+    const w = await world();
+    const bidx = randomBytes(32);
+    await seedCode(w, { bidx, sender: w.senderId, ageDays: 20, consumed: true, uid: 'U' });
+    const newest = await seedCode(w, {
+      bidx,
+      sender: w.senderId,
+      purpose: 'reset',
+      ageDays: 5,
+      consumed: true,
+      uid: 'U',
+    });
+    expect(await find(w, bidx)).toEqual({
+      uid: 'U',
+      globalId: null,
+      lookupAt: await lookupText(w, newest),
+    });
+  });
+
+  it('returns nothing while a newer code is unconsumed (live) or invalidated', async () => {
+    const w = await world();
+    const live = randomBytes(32);
+    await seedCode(w, { bidx: live, sender: w.senderId, ageDays: 10, consumed: true });
+    await seedCode(w, { bidx: live, sender: w.senderId, ageDays: 0, consumed: false, live: true });
+    expect(await find(w, live)).toBeUndefined();
+    const dead = randomBytes(32);
+    await seedCode(w, { bidx: dead, sender: w.senderId, ageDays: 10, consumed: true });
+    await seedCode(w, { bidx: dead, sender: w.senderId, ageDays: 1, consumed: false });
+    expect(await find(w, dead)).toBeUndefined();
+  });
+
+  it('returns nothing when the newest consumed code has no lookup_at', async () => {
+    const w = await world();
+    const bidx = randomBytes(32);
+    await seedCode(w, {
+      bidx,
+      sender: w.senderId,
+      ageDays: 10,
+      consumed: true,
+      lookupAtDays: null,
+    });
+    expect(await find(w, bidx)).toBeUndefined();
+  });
+
+  it.each([
+    [89, true],
+    [91, false],
+  ])('applies the 90-day window to a code created %i days ago', async (ageDays, found) => {
+    const w = await world();
+    const bidx = randomBytes(32);
+    await seedCode(w, { bidx, sender: w.senderId, ageDays, consumed: true });
+    expect(Boolean(await find(w, bidx))).toBe(found);
+  });
+
+  it('never self-extends: a recent code that copied an old lookup_at is refused', async () => {
+    const w = await world();
+    const bidx = randomBytes(32);
+    await seedCode(w, { bidx, sender: w.senderId, ageDays: 5, consumed: true, lookupAtDays: 91 });
+    expect(await find(w, bidx)).toBeUndefined();
+  });
+
+  it('refuses two different uids inside the 90-day window but ignores older ones', async () => {
+    const w = await world();
+    const two = randomBytes(32);
+    await seedCode(w, {
+      bidx: two,
+      sender: w.senderId,
+      ageDays: 30,
+      consumed: false,
+      lookupAtDays: null,
+      uid: 'V',
+    });
+    await seedCode(w, { bidx: two, sender: w.senderId, ageDays: 5, consumed: true, uid: 'U' });
+    expect(await find(w, two)).toBeUndefined();
+    const old = randomBytes(32);
+    await seedCode(w, {
+      bidx: old,
+      sender: w.senderId,
+      ageDays: 100,
+      consumed: true,
+      lookupAtDays: null,
+      uid: 'V',
+    });
+    await seedCode(w, { bidx: old, sender: w.senderId, ageDays: 5, consumed: true, uid: 'U' });
+    expect(await find(w, old)).toMatchObject({ uid: 'U' });
+  });
+
+  it('is bound to the sender account', async () => {
+    const w = await world();
+    const second = await addSender(w);
+    const bidx = randomBytes(32);
+    await seedCode(w, { bidx, sender: second, ageDays: 10, consumed: true, uid: 'S2' });
+    expect(await find(w, bidx)).toBeUndefined();
+    expect(await find(w, bidx, second)).toMatchObject({ uid: 'S2' });
+  });
+
+  it('is bound to the phone and to the tenant', async () => {
+    const w = await world();
+    const bidx = randomBytes(32);
+    await seedCode(w, { bidx, sender: w.senderId, ageDays: 10, consumed: true });
+    expect(await find(w, randomBytes(32))).toBeUndefined();
+    const other = await world();
+    expect(await find(other, bidx, w.senderId)).toBeUndefined();
+  });
+
+  it('ignores counter codes (no sender), neither blocking nor backing evidence', async () => {
+    const w = await world();
+    const bidx = randomBytes(32);
+    await seedCode(w, { bidx, sender: w.senderId, ageDays: 10, consumed: true, uid: 'U' });
+    await seedCode(w, {
+      bidx,
+      sender: w.senderId,
+      ageDays: 2,
+      consumed: true,
+      counter: true,
+      lookupAtDays: null,
+    });
+    expect(await find(w, bidx)).toMatchObject({ uid: 'U' });
+    const alone = randomBytes(32);
+    await seedCode(w, {
+      bidx: alone,
+      sender: w.senderId,
+      ageDays: 2,
+      consumed: true,
+      counter: true,
+      lookupAtDays: null,
+    });
+    expect(await find(w, alone)).toBeUndefined();
+  });
+
+  it('returns globalId null when the lookup had none', async () => {
+    const w = await world();
+    const bidx = randomBytes(32);
+    await seedCode(w, { bidx, sender: w.senderId, ageDays: 3, consumed: true, gid: null });
+    expect((await find(w, bidx))?.globalId).toBeNull();
+  });
+});
+
+describe('S24-03a1 code_enc lifecycle under spa_app', () => {
+  const stored = () => ({ code_enc: sql`${randomBytes(40)}` });
+  const codeEnc = async (w: World, id: SQL) =>
+    (
+      await exec(
+        w,
+        sql`SELECT code_enc IS NOT NULL AS has FROM customer_verification_codes WHERE id=${id}`,
+      )
+    ).rows;
+
+  it('stores the envelope on a live counter code and keeps it through a non-terminal update', async () => {
+    const w = await world();
+    const c = code(w, { ...counter(w), ...stored() });
+    await addCode(w, c);
+    expect(await codeEnc(w, c.id!)).toEqual([{ has: true }]);
+    await exec(w, sql`UPDATE customer_verification_codes SET failed_count=1 WHERE id=${c.id!}`);
+    expect(await codeEnc(w, c.id!)).toEqual([{ has: true }]);
+  });
+
+  it.each([
+    ['consumed', 'consumed_at=now()'],
+    ['invalidated', 'invalidated_at=now()'],
+    ['fifth failed attempt', 'failed_count=5'],
+  ])('nulls code_enc when the code is %s', async (_name, assignment) => {
+    const w = await world();
+    const c = code(w, { ...counter(w), ...stored() });
+    await addCode(w, c);
+    await exec(
+      w,
+      sql`UPDATE customer_verification_codes SET ${sql.raw(assignment)} WHERE id=${c.id!}`,
+    );
+    expect(await codeEnc(w, c.id!)).toEqual([{ has: false }]);
+  });
+
+  it('refuses setting code_enc by UPDATE, but lets the scrub job clear it (edge: NULL again is a no-op)', async () => {
+    const w = await world();
+    const live = code(w, { ...counter(w), ...stored() });
+    const bare = code(w, { ...counter(w), phone_bidx: sql`${randomBytes(32)}` });
+    await addCode(w, live);
+    await addCode(w, bare);
+    for (const id of [live.id!, bare.id!])
+      expect(
+        await sqlState(
+          exec(
+            w,
+            sql`UPDATE customer_verification_codes SET code_enc=${randomBytes(40)} WHERE id=${id}`,
+          ),
+        ),
+      ).toBe('42501');
+    await exec(w, sql`UPDATE customer_verification_codes SET code_enc=NULL WHERE id=${live.id!}`);
+    await exec(w, sql`UPDATE customer_verification_codes SET code_enc=NULL WHERE id=${live.id!}`);
+    expect(await codeEnc(w, live.id!)).toEqual([{ has: false }]);
+  });
+
+  it.each<[string, (w: World) => Values]>([
+    ['a remote code', () => stored()],
+    ['a 32-byte envelope', (w) => ({ ...counter(w), code_enc: sql`${randomBytes(32)}` })],
+    ['a 129-byte envelope', (w) => ({ ...counter(w), code_enc: sql`${randomBytes(129)}` })],
+  ])('refuses code_enc on %s (check violation)', async (_name, over) => {
+    const w = await world();
+    expect(await sqlState(addCode(w, code(w, over(w))))).toBe('23514');
+  });
+
+  it.each([33, 128])('accepts a %i-byte envelope on a counter code', async (size) => {
+    const w = await world();
+    await addCode(w, code(w, { ...counter(w), code_enc: sql`${randomBytes(size)}` }));
   });
 });

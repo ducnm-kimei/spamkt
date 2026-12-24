@@ -383,18 +383,26 @@ describe('segments preview: sample and phone', () => {
 });
 
 describe('segments preview: cost', () => {
-  const seed = (w: World, n: number) =>
-    withTenant(tenant, (tx) =>
+  const seed = async (w: World, n: number) => {
+    await withTenant(tenant, (tx) =>
       tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at, full_name)
         SELECT gen_random_uuid(), ${tenant}::uuid, 'manual', ${w.at}::timestamptz, 'Bulk ' || g
         FROM generate_series(1, ${n}) g`),
     );
+    // Fresh bulk rows have no planner statistics (autovacuum has not run); refresh them as production tables have.
+    await asOwnerTenant(tenant, async (client) => {
+      await client.query('ANALYZE customers, conversations, messages, opt_outs');
+    });
+  };
   const statements = async (w: World, extra: Record<string, unknown> = {}) => {
     let status = 0;
+    let text = '';
     const n = await countStatements(/./, async () => {
-      status = (await preview('owner', w, extra)).r.status;
+      const { r } = await preview('owner', w, extra);
+      status = r.status;
+      text = r.text;
     });
-    expect(status).toBe(200);
+    expect(status, `preview answered ${status}: ${text}`).toBe(200);
     return n;
   };
 

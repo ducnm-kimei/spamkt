@@ -36,6 +36,7 @@ Quy ước chung:
 - [ ] Màu không đạt tương phản AA với chữ trắng → server trả màu đã làm tối kèm cảnh báo; giao diện hiện xem trước.
 - [ ] Công bố dịch vụ (toàn tenant, cần `all`): bật/tắt, mô tả công khai (≤ 1.000; khi bật lần đầu điền sẵn từ mô tả dịch vụ để nhân viên sửa), thứ tự. Dịch vụ lưu trữ tự mất khỏi phần công khai.
 - [ ] Công bố cơ sở (cần `portal.settings` phủ cơ sở): bật/tắt, SĐT công khai (mặc định trống; nút "Dùng SĐT cơ sở"), link Zalo công khai (`https://zalo.me/…` hợp lệ), thứ tự. Quản lý cơ sở A sửa cơ sở B → 404.
+- [ ] Điều khoản app khách (chỉ Chủ sở hữu): xem trước nội dung phiên bản đi cùng bản app khách; nút "Công bố điều khoản" đặt `termsVersion` để mở đăng ký, "Ngừng công bố" (có xác nhận) đặt `null` để khóa đăng ký qua `PUT /portal-settings` (audit `portal.settings_changed`); bản đang công bố không có trong app khách hiện tại → cảnh báo và cho công bố bản hiện tại. Khách đọc điều khoản tại `/khach/dieu-khoan`, có link từ màn đăng nhập; chưa công bố → form đăng ký khóa với thông báo "Đăng ký chưa mở. Hãy liên hệ spa.".
 - [ ] Sale/KTV/Bác sỹ không thấy mục; gọi API → 403.
 - [ ] Sửa dùng `version` (409 `VERSION_CONFLICT`); audit mỗi lần lưu (không ghi nội dung giới thiệu, SĐT).
 - [ ] Ảnh lưu ở `tenants/<tenant_id>/portal/…`; tải lên sai loại/kích thước → 422; tenant B không đọc được ảnh tenant A qua key đoán.
@@ -92,11 +93,13 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Nút trong hồ sơ khách khi gói có `customer_app`, tenant bật, người dùng có `customer.portal_invite` phủ khách. Thiếu quyền → nút ẩn, API 403; khách ngoài phạm vi → 404.
-- [ ] Mã/QR một lần, hạn 15 phút, bound tenant/SĐT/purpose/hồ sơ/issuer đã kiểm scope; hiện secret một lần, cấp lại vô hiệu proof cũ; đăng ký bằng mã quầy liên kết đúng hồ sơ cấp mã, không tạo phiên trực tiếp.
+- [ ] Mã/QR một lần, hạn 15 phút, bound tenant/SĐT/purpose/hồ sơ/issuer đã kiểm scope; cấp lại vô hiệu proof cũ; đăng ký bằng mã quầy liên kết đúng hồ sơ cấp mã, không tạo phiên trực tiếp.
+- [ ] Màn cấp mã chỉ hiện `XXXXXX`, Sale/người cấp không bao giờ thấy 6 chữ số; QR chỉ mở app khách (link công khai, không chứa mã). Chủ sở hữu và Quản lý (`customer.portal_code_view`) xem 6 chữ số qua nút "Xem mã" (giao diện S24-03b), mỗi lần xem ghi audit `portal.code_revealed` (không chứa mã); mã đã dùng/thay/hết hạn → 409 `PORTAL_CODE_UNAVAILABLE`.
+- [ ] Gửi mã từ khung chat (S24-03a3): người có `customer.portal_invite` và `chat.send` cấp mã quầy hạn 5 phút từ hội thoại 1-1 Zalo (`POST /api/conversations/:id/portal-code`, body `purpose` + `confirmedCustomerId` phải khớp khách của hội thoại, sai → 409 `PORTAL_CONFIRM_MISMATCH`); server niêm `{mã, uid của hội thoại}` và gửi qua hàng đợi xác minh của đúng tài khoản Zalo của hội thoại, trả `delivery` `sent|not_sent|unknown`, không trả mã (nhân viên xem mã qua "Xem mã"); hội thoại nhóm/không khách → 409 `PORTAL_CONVERSATION_NOT_ELIGIBLE`, tài khoản chưa kết nối → 409 `PORTAL_CHANNEL_UNAVAILABLE`; không gửi được (`not_sent`) thì mã bị vô hiệu ngay; cấp lại sau 60 giây, tối đa 5/khách, 30/người, 200/tenant mỗi giờ (429). Audit `portal.code_issued` (`origin: conversation`) và `portal.code_delivered`.
 - [ ] Trạng thái app/lần đăng nhập cần `customer.view` phủ khách; cấp mã và thu hồi cùng cần `customer.portal_invite` phủ khách; thiếu quyền → 403, ngoài khách/cơ sở/tenant → 404.
 - [ ] "Đăng xuất app khách": thu hồi mọi phiên của khách; phiên bị thu hồi gọi API → 401 ngay.
 - [ ] Hồ sơ hiện "Đã dùng app" + lần đăng nhập gần nhất (không thiết bị/IP).
-- [ ] Audit `portal.code_issued`, `portal.sessions_revoked` chỉ id/trạng thái; không mã/QR/secret. V1 không nút/API nhân viên gỡ liên kết.
+- [ ] Audit `portal.code_issued` (kèm `origin`), `portal.code_revealed`, `portal.sessions_revoked` chỉ id/trạng thái; không mã/QR/secret. V1 không nút/API nhân viên gỡ liên kết.
 
 **Ưu tiên:** Must · **Ước lượng:** M
 
@@ -227,7 +230,7 @@ Quy ước chung:
 **Là** khách, **tôi muốn** chọn dịch vụ, cơ sở, giờ khi chưa đăng nhập và chỉ đăng nhập khi bấm đặt, **để** đặt nhanh (U5).
 
 **Tiêu chí nghiệm thu**
-- [ ] Chưa đăng nhập: chọn cơ sở công bố → dịch vụ công bố có ở cơ sở → ngày → giờ trống (`/api/portal/public/slots`, không giữ chỗ). Bản nháp trong `sessionStorage` (`khach:draft`), không dữ liệu cá nhân.
+- [ ] Chưa đăng nhập: chọn cơ sở công bố → dịch vụ công bố có ở cơ sở → ngày → giờ trống (`/api/portal/public/slots`, không giữ chỗ). Bản nháp trong `sessionStorage` (`khach:booking-draft:v1` (chỉ branchId, serviceId, startsAt, savedAt; không ghi chú)), không dữ liệu cá nhân.
 - [ ] Bấm "Đặt lịch" → đăng nhập (US-KH-05) → quay lại bản nháp → server kiểm phiên + ownership customer hợp lệ + công bố + khả dụng **trước giữ chỗ** 15 phút loại `portal` → xác nhận (ghi chú ≤ 500) → Chờ duyệt, nguồn `customer_app`, push nhân viên theo quyền; chưa xác lập ownership không được giữ/gửi.
 - [ ] Giờ vừa bị lấy → 409 `SLOT_TAKEN`, app hiện giờ khác; dịch vụ/cơ sở bị gỡ công bố → 404 và xóa nháp.
 - [ ] Idempotency-Key: bấm hai lần → một lịch. Hai khách cùng giờ cuối → một người thắng (Postgres thật).
@@ -268,7 +271,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Cờ `customer_app_phase2` tắt (mặc định): không hàng số điểm/lượt/tiết kiệm, không nhãn hạng, không ưu đãi; tab 3 = Lịch hẹn.
-- [ ] Cờ bật: tab 3 = Đơn hàng (thẻ tổng chi tiêu từ `GET me/orders`, lịch sử thanh toán `GET me/payments` — S20-04 theo [T1–T5](../decisions/2026-12-16-customer-orders-payments.md), khách chỉ xem của chính mình; tab con Gói dịch vụ/Sản phẩm); Gói dịch vụ lấy từ gói liệu trình; điểm/hạng/tiết kiệm/sản phẩm (chưa có backend) hiện trạng thái trống/"—", **không dữ liệu giả** ở production.
+- [ ] Cờ bật: tab 3 = Đơn hàng (thẻ tổng gồm **Tổng chi tiêu** = tổng dòng đơn `active` gồm dịch vụ, gói và sản phẩm, và **Số dư** = `creditAvailableVnd` là tiền khách đã trả chưa gắn đơn active, giữ nguyên khi đổi tab; bốn tab con Liệu trình / Sản phẩm / Thanh toán / Lịch sử thu tiền — S20-04 theo [T1–T5](../decisions/2026-12-16-customer-orders-payments.md), khách chỉ xem của chính mình; Liệu trình lấy gói đã mua và buổi dịch vụ lẻ đã hoàn thành từ `GET me/treatment-history` (buổi đã trừ từ gói không lặp lại, không lấy dòng dịch vụ lẻ theo đơn), Sản phẩm lấy đơn dòng sản phẩm bán lẻ từ `GET me/orders?tab=product`, Thanh toán hiển thị cây theo từng đơn (dịch vụ, gói và sản phẩm; đã trả, còn nợ, khoản thu gắn đơn kể cả dòng `credit` "Trừ số dư") từ `GET me/orders` (không lọc tab), Lịch sử thu tiền lấy `GET me/payments` **chỉ các lần thu thật tiền mặt/chuyển khoản/thẻ và đảo thu** (không gồm dòng `credit` "Trừ số dư") kèm các dòng dịch vụ/gói/sản phẩm để biết thu cho dịch vụ nào); điểm/hạng/tiết kiệm (chưa có backend) hiện trạng thái trống/"—", **không dữ liệu giả** ở production.
 - [ ] Cờ chỉ Super Admin bật qua gói; tenant không tự bật.
 - [ ] Ảnh `make ui-shots` của các màn này dùng dữ liệu giả của công cụ (chặn API trong trình duyệt chụp), không phải dữ liệu production.
 
@@ -297,6 +300,18 @@ Quy ước chung:
 - [ ] Chọn gói từ catalog khi bán (US-KH-09): snapshot tiêu đề + giá + các dòng sang gói khách, chỉnh được trước khi lưu; sửa/lưu trữ catalog sau đó không đổi gói đã bán.
 
 **Ưu tiên:** Must · **Ước lượng:** L
+
+## US-KH-22: Trang giới thiệu gói, dịch vụ, sản phẩm và lưu ý số điện thoại (22/12/2026)
+
+**Là** khách (đã hoặc chưa đăng nhập), **tôi muốn** xem một trang những gì spa đang cung cấp, **để** chọn trước khi đặt lịch.
+
+- [ ] `/khach/gioi-thieu` không cần đăng nhập, có link từ trang chủ khách vãng lai và trang chủ khách đã đăng nhập; gồm gói dịch vụ, dịch vụ, sản phẩm đã công bố, lọc theo loại; bộ lọc luôn có đủ **Tất cả / Gói dịch vụ / Dịch vụ / Sản phẩm** (tab rỗng hiện trạng thái trống trong mục, không ẩn tab); nút liên kết từ trang chủ thẳng hàng/rộng bằng cột nội dung; không có mua/thanh toán.
+- [ ] Sản phẩm mặc định ẩn. Công bố trong Cài đặt › App khách hàng, cần `portal.settings` `all`, đúng khuôn gói (`portal_products`: công bố, mô tả công khai, thứ tự). Chỉ sản phẩm bán lẻ còn `active`; loại khác, đã lưu trữ, tenant khác → 404.
+- [ ] Ảnh sản phẩm/dịch vụ (22/12/2026): spa upload ảnh PNG/JPEG/WebP ≤ 3 MB, tối thiểu 600×400 cho từng sản phẩm (quản lý kho) và từng dịch vụ (Cài đặt › Đặt lịch › Dịch vụ), xem trước/thay/xoá được; ảnh lưu private, trả signed URL ngắn hạn; thumbnail hiển thị trong danh sách quản lý kho/dịch vụ và trên app khách (`/khach/gioi-thieu` tab Sản phẩm/Dịch vụ, `/khach/dich-vu/[id]`); sản phẩm/dịch vụ chưa công bố hoặc tenant khác không lộ ảnh qua API công khai, không trả khoá lưu trữ.
+- [ ] Giá theo cờ hiện giá của spa; không trả tồn kho, giá vốn, mã sản phẩm.
+- [ ] Bước nhập số điện thoại của đăng ký và quên mật khẩu hiện lưu ý: cần đã kết bạn với Zalo nhắn tin của spa, hoặc Zalo không chặn tin nhắn từ người lạ.
+- [ ] Trang chủ khách đã đăng nhập không hiện lịch hẹn đã qua giờ kết thúc, dù trạng thái còn mở (tab Lịch hẹn không đổi).
+- [ ] Đơn hàng › Liệu trình: bấm gói (chưa hủy) mở chi tiết, có "Lịch sử sử dụng dịch vụ" theo ngày và tên dịch vụ.
 
 ## Ngoài phạm vi S10–S14
 

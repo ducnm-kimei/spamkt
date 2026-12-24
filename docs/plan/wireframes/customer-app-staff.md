@@ -44,6 +44,7 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 6. Chỉ Owner `portal.settings` all chọn account `zalo_personal` sẵn có cùng tenant, active/connected, chỉ để gửi mã (thông báo lịch theo A15); không tạo account mới. Manager/custom role không sửa được (403); server kiểm lại khi lưu/gửi. Chưa có account hợp lệ → "Chưa cấu hình sender", hướng dẫn Owner tới Kết nối Zalo.
 - Mobile 390 px: khối xếp dọc, bảng thành danh sách thẻ; xem trước ẩn sau nút "Xem trước".
 - Lưu: một PUT mỗi khối có `version`; 409 → "Cài đặt vừa được người khác đổi, tải lại".
+- Khối "Điều khoản app khách" (chỉ Chủ sở hữu; người khác chỉ xem trước và thấy dòng chỉ Owner): hiện trạng thái đã/chưa công bố, xem trước nội dung điều khoản dành cho khách kèm cảnh báo bản nháp, nút "Công bố điều khoản" (hoặc "Công bố bản hiện tại" khi bản đang công bố không có trong app khách) và "Ngừng công bố" (có xác nhận). Công bố mở form đăng ký; ngừng công bố khóa form với "Đăng ký chưa mở. Hãy liên hệ spa.". Khách đọc cùng nội dung tại `/khach/dieu-khoan`, link từ màn đăng nhập.
 
 ## 2. Hồ sơ khách › "App khách hàng" (mã/QR tại quầy, U8)
 
@@ -56,8 +57,9 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 ┌──────────────────────────────────────────┐
 │ Mục đích: [Đăng ký / Đặt lại MK ▾]      │
 │ SĐT đã kiểm: 09xx xxx 123               │
-│ [Tạo mã/QR] → hiện bí mật một lần       │
-│ Một lần, hạn 15 phút; đóng là ẩn.       │
+│ [Tạo mã] → XXXXXX                       │
+│ [Xem mã] → 482913 [Sao chép mã] [Ẩn mã] │
+│ Mã quầy hạn 15 phút.                    │
 │ Mã này liên kết đúng hồ sơ đang mở.     │
 │                                [Đóng]  │
 └──────────────────────────────────────────┘
@@ -66,6 +68,55 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 1. Hiện khi gói có `customer_app`, app bật, người dùng có `customer.portal_invite` phủ khách.
 2. "Chưa dùng app" / "Đã dùng · đăng nhập gần nhất <ngày>"; GET status cần `customer.view` phủ khách, không thiết bị/IP. Thu hồi phiên cùng quyền `customer.portal_invite` như cấp mã, có xác nhận; phiên cũ → 401 vĩnh viễn, ngừng push.
 3. Proof bound tenant/SĐT/purpose/hồ sơ/issuer đã kiểm scope, cấp lại vô hiệu proof cũ; đăng ký liên kết đúng hồ sơ cấp mã (A1), dữ liệu da vẫn cần đồng ý. Audit cấp mã/thu hồi chỉ id/trạng thái, không mã/QR/ticket/secret trong log/history/audit/echo/outbox. V1 không nút gỡ liên kết; sai liên kết cần hỗ trợ kỹ thuật.
+4. [Xem mã] chỉ hiện với Chủ sở hữu/Quản lý (`customer.portal_code_view`); bấm mới gọi server, hiện 6 số + [Sao chép mã] [Ẩn mã], tự ẩn sau 30 giây; mỗi lần xem ghi audit `portal.code_revealed`. Đóng hộp thoại là quên mã. Mã quầy sống 15 phút, không gửi cho khách. Nguồn: Q-88.
+
+## 2b. Hộp chat › "Gửi mã app khách" (S24-03b)
+
+```
+ Panel "Thông tin khách" (390 px: nằm trong hộp thoại "Thông tin khách")
+┌──────────────────────────────────────────┐
+│ Nguyễn Thu Hà · 09xx xxx 123             │
+│ [Gửi link đặt lịch] [Gửi mã app khách]   │
+└──────────────────────────────────────────┘
+
+ Hộp xác nhận (tiêu đề thật: "Gửi mã app khách?")
+┌──────────────────────────────────────────┐
+│ Gửi mã app khách?                        │
+│ Hệ thống gửi mã qua Zalo cho Nguyễn Thu  │
+│ Hà. Bạn không thấy mã.                   │
+│                         [Hủy] [Gửi mã]   │
+└──────────────────────────────────────────┘
+
+ Kết quả (một trong ba)
+┌─ sent ───────────────────────────────────┐
+│ Đã gửi mã                                │
+│ XXXXXX · Hạn 5 phút, hết hạn lúc 09:05   │
+│ [Xem mã] (chỉ Chủ sở hữu/Quản lý)        │
+│ 482913 [Sao chép mã] [Ẩn mã]             │
+├─ unknown ────────────────────────────────┤
+│ Chưa chắc đã gửi. Hãy hỏi khách hoặc nhờ │
+│ Quản lý xem mã. (không thử lại)          │
+│ XXXXXX · Hạn 5 phút, hết hạn lúc 09:05   │
+│ [Xem mã] (chỉ Chủ sở hữu/Quản lý)        │
+├─ not_sent ───────────────────────────────┤
+│ Chưa gửi được, thử lại                   │
+│ [Thử lại] [Hủy]                          │
+└──────────────────────────────────────────┘
+
+ Khách chưa có SĐT
+┌──────────────────────────────────────────┐
+│ SĐT do khách khai, chưa xác minh         │
+│ [ 09__ ___ ___ ]            [Lưu SĐT]    │
+│ Thiếu quyền sửa khách: "Hãy nhờ người có │
+│ quyền sửa khách thêm SĐT."               │
+└──────────────────────────────────────────┘
+```
+
+1. Nút cần `chat.send` + `customer.portal_invite`; Lưu SĐT cần `customer.edit`.
+2. Mã chat hạn 5 phút, Sale không thấy mã; [Xem mã] như mục 4 của §2.
+3. Gửi quá nhiều (429): "Gửi mã quá nhiều lần. Thử lại sau N giây."
+4. Dòng trong hội thoại hiện `…là ******` (server che, `PORTAL_CODE_MASK`).
+5. Nhánh `not_sent` ẩn `XXXXXX`, hạn và [Xem mã]: chủ dự án chọn phương án an toàn vì S24-03a đã vô hiệu mã vừa tạo. Chỉ `sent`/`unknown` hiện `XXXXXX` + hạn; [Xem mã] chỉ cho Chủ sở hữu/Quản lý.
 
 ## 3. Hồ sơ khách › thẻ "Liệu trình" (gói, U11)
 

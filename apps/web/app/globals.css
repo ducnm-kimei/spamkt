@@ -177,3 +177,14 @@
     transform: translateY(0);
   }
 }
+
+/* iOS Safari zooms the page when a focused field's text is under 16 px; keep touch form
+   controls at 16 px so the chat composer and every form stay fixed (unlayered, so it wins
+   over utility text-size classes). */
+@media (pointer: coarse) {
+  body input:not([type='checkbox']):not([type='radio']),
+  body textarea,
+  body select {
+    font-size: 16px;
+  }
+}

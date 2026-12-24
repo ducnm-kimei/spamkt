@@ -23,6 +23,7 @@ describe('SHIFT_ROUTE_TABLE', () => {
       `GET ${BRANCH}/shift-templates`,
       `POST ${BRANCH}/shift-templates/suggested`,
       `PUT ${BRANCH}/shifts/:userId/:workDate`,
+      `PUT ${BRANCH}/shifts/bulk`,
       `POST ${BRANCH}/shifts/copy-week`,
       `POST ${BRANCH}/time-off/:id/approve`,
       `POST ${BRANCH}/shift-swaps/:id/reject`,

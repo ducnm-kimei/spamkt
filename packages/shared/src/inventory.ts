@@ -5,10 +5,12 @@
 // names). Quantities travel as decimal strings so JSON never turns them into floats.
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
+import { MAX_UNIT_PRICE_VND } from './customer-billing.ts';
 
 export const STOCK_DOCUMENT_KINDS = [
   'receipt',
   'sale_issue',
+  'sale_return',
   'consumption',
   'transfer',
   'stocktake',
@@ -19,6 +21,7 @@ export type StockDocumentKind = (typeof STOCK_DOCUMENT_KINDS)[number];
 export const STOCK_MOVEMENT_KINDS = [
   'receipt',
   'sale_issue',
+  'sale_return',
   'consumption',
   'transfer_out',
   'transfer_in',
@@ -59,6 +62,7 @@ export const STOCK_DOCUMENT_CODE_PREFIX: Record<StockDocumentKind, string> = {
   disposal: 'HU',
   reversal: 'DP',
   sale_issue: 'XB',
+  sale_return: 'TH',
 };
 
 export const STOCK_LINES_MAX = 200; // stock_movements.line_no BETWEEN 1 AND 200
@@ -76,6 +80,8 @@ export const INVENTORY_ERROR_CODES = {
   UNIT_NAME_DUPLICATE: 'UNIT_NAME_DUPLICATE',
   VERSION_CONFLICT: 'VERSION_CONFLICT',
   PRODUCT_ARCHIVED: 'PRODUCT_ARCHIVED',
+  PRODUCT_IMAGE_INVALID: 'PRODUCT_IMAGE_INVALID',
+  PRODUCT_IMAGE_NOT_UPLOADED: 'PRODUCT_IMAGE_NOT_UPLOADED',
   BASE_UNIT_LOCKED: 'BASE_UNIT_LOCKED',
   BRANCH_ARCHIVED: 'BRANCH_ARCHIVED',
   WAREHOUSE_NAME_TAKEN: 'WAREHOUSE_NAME_TAKEN',
@@ -84,6 +90,10 @@ export const INVENTORY_ERROR_CODES = {
   DEFAULT_WAREHOUSE_REQUIRED: 'DEFAULT_WAREHOUSE_REQUIRED',
   PENDING_ISSUE_RESOLVED: 'PENDING_ISSUE_RESOLVED',
   LOT_EXPIRY_MISMATCH: 'LOT_EXPIRY_MISMATCH',
+  LOT_CODE_RESERVED: 'LOT_CODE_RESERVED',
+  LOT_CODE_TOO_LONG: 'LOT_CODE_TOO_LONG',
+  LOT_COST_MISMATCH: 'LOT_COST_MISMATCH',
+  SALE_PRICE_CONSUMABLE: 'SALE_PRICE_CONSUMABLE',
   IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
   TRANSFER_SAME_WAREHOUSE: 'TRANSFER_SAME_WAREHOUSE',
   WAREHOUSE_NOT_EMPTY: 'WAREHOUSE_NOT_EMPTY',
@@ -131,19 +141,103 @@ export function stockDocumentCode(kind: StockDocumentKind, at: Date, random: Uin
 export function purchaseOrderCode(at: Date, random: Uint8Array): string {
   return datedCode('DH', at, random);
 }
-function datedCode(prefix: string, at: Date, random: Uint8Array): string {
-  if (random.length < 3) throw new Error('three random bytes are required');
+function hcmDatePart(at: Date): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Ho_Chi_Minh',
     year: '2-digit',
     month: '2-digit',
     day: '2-digit',
   }).formatToParts(at);
-  const date = `${parts.find((p) => p.type === 'year')!.value}${parts.find((p) => p.type === 'month')!.value}${parts.find((p) => p.type === 'day')!.value}`;
+  return `${parts.find((p) => p.type === 'year')!.value}${parts.find((p) => p.type === 'month')!.value}${parts.find((p) => p.type === 'day')!.value}`;
+}
+/** Six-digit yymmdd date of a timestamp in the application display timezone. */
+export function lotDatePart(at: Date): string {
+  return hcmDatePart(at);
+}
+function datedCode(prefix: string, at: Date, random: Uint8Array): string {
+  if (random.length < 3) throw new Error('three random bytes are required');
+  const date = hcmDatePart(at);
   const bits = (random[0]! << 16) | (random[1]! << 8) | random[2]!;
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   const suffix = [19, 14, 9, 4].map((shift) => alphabet[(bits >>> shift) & 31]).join('');
   return `${prefix}-${date}-${suffix}`;
+}
+
+export type LotCandidate = {
+  lotCode: string;
+  supplierLotCode: string | null;
+  expiryDate: string | null;
+  unitCostVnd: number | null;
+};
+export type ReceiptLotResolution = {
+  lotCode: string;
+  supplierLotCode: string | null;
+  created: boolean;
+};
+/**
+ * Resolve the ledger lot of a receipt line: empty codes get a fresh NB-<yymmdd>-<seq> code;
+ * explicit codes merge into an existing lot with the same expiry and cost, otherwise a
+ * `<supplier>#<n>` child lot is created. One lot always has one immutable cost and expiry.
+ */
+export function resolveReceiptLot(input: {
+  lotCode: string | null;
+  expiryDate: string | null;
+  unitCostVnd: number | null;
+  candidates: readonly LotCandidate[];
+  datePart: string;
+}): ReceiptLotResolution {
+  const { lotCode, expiryDate, unitCostVnd, candidates, datePart } = input;
+  if (lotCode === null || lotCode === '') {
+    const prefix = `NB-${datePart}-`;
+    let max = 0;
+    for (const candidate of candidates) {
+      if (!candidate.lotCode.startsWith(prefix)) continue;
+      const suffix = candidate.lotCode.slice(prefix.length);
+      if (!/^\d+$/.test(suffix)) continue;
+      const n = Number(suffix);
+      if (Number.isSafeInteger(n) && n > max) max = n;
+    }
+    return {
+      lotCode: `${prefix}${String(max + 1).padStart(3, '0')}`,
+      supplierLotCode: null,
+      created: true,
+    };
+  }
+  const code = lotCode;
+  const matches = candidates.filter(
+    (c) => c.lotCode === code || c.supplierLotCode === code || c.lotCode.startsWith(`${code}#`),
+  );
+  let result: ReceiptLotResolution;
+  if (matches.length === 0) {
+    result = { lotCode: code, supplierLotCode: code, created: true };
+  } else {
+    const merged = matches.find(
+      (candidate) => candidate.expiryDate === expiryDate && candidate.unitCostVnd === unitCostVnd,
+    );
+    if (merged) {
+      result = {
+        lotCode: merged.lotCode,
+        supplierLotCode: merged.supplierLotCode ?? code,
+        created: false,
+      };
+    } else {
+      const childPrefix = `${code}#`;
+      let max = 0;
+      for (const candidate of matches) {
+        if (candidate.lotCode === code) {
+          max = Math.max(max, 1);
+        } else if (candidate.lotCode.startsWith(childPrefix)) {
+          const suffix = candidate.lotCode.slice(childPrefix.length);
+          if (!/^\d+$/.test(suffix)) continue;
+          const n = Number(suffix);
+          if (Number.isSafeInteger(n) && n > max) max = n;
+        }
+      }
+      result = { lotCode: `${childPrefix}${max + 1}`, supplierLotCode: code, created: true };
+    }
+  }
+  if (result.lotCode.length > 40) throw new Error('LOT_CODE_TOO_LONG');
+  return result;
 }
 
 export const stockMovementSchema = z.object({
@@ -156,6 +250,8 @@ export const stockMovementSchema = z.object({
   countedQuantity: z.string().nullable(),
   lotCode: z.string().nullable(),
   expiryDate: z.iso.date().nullable(),
+  supplierLotCode: z.string().nullable().optional(),
+  unitCostVnd: z.number().int().min(0).nullable().optional(),
   enteredUnit: z.string(),
   enteredQuantity: z.string(),
   unitFactor: z.string(),
@@ -188,6 +284,8 @@ export const stockBalanceSchema = z.object({
   baseUnit: z.string(),
   lotCode: z.string().nullable(),
   expiryDate: z.iso.date().nullable(),
+  supplierLotCode: z.string().nullable().optional(),
+  unitCostVnd: z.number().int().min(0).nullable().optional(),
   quantity: z.string(),
   updatedAt: z.iso.datetime(),
 });
@@ -240,6 +338,22 @@ function format(scaled: bigint, scale: number): string {
   return `${neg ? '-' : ''}${s.slice(0, -scale)}.${s.slice(-scale)}`;
 }
 
+/** Take `need` from the lots in the order given; every lot holds more than 0. */
+function takeInOrder(
+  need: bigint,
+  lots: readonly { lotCode: string; scaled: bigint }[],
+): { lines: { lotCode: string; quantity: string }[]; shortage: string | null } {
+  let remaining = need;
+  const lines: { lotCode: string; quantity: string }[] = [];
+  for (const lot of lots) {
+    if (remaining === 0n) break;
+    const take = remaining < lot.scaled ? remaining : lot.scaled;
+    lines.push({ lotCode: lot.lotCode, quantity: format(take, QUANTITY_SCALE) });
+    remaining -= take;
+  }
+  return { lines, shortage: remaining === 0n ? null : format(remaining, QUANTITY_SCALE) };
+}
+
 /** Allocate exact base-unit quantities by expiry, then ordinal lot code; never mutate the lots. */
 export function allocateFefo(
   need: string,
@@ -265,15 +379,46 @@ export function allocateFefo(
       }
       return a.lotCode < b.lotCode ? -1 : a.lotCode > b.lotCode ? 1 : 0;
     });
-  let remaining = parsed.scaled;
-  const lines: { lotCode: string; quantity: string }[] = [];
-  for (const lot of available) {
-    if (remaining === 0n) break;
-    const take = remaining < lot.scaled ? remaining : lot.scaled;
-    lines.push({ lotCode: lot.lotCode, quantity: format(take, QUANTITY_SCALE) });
-    remaining -= take;
+  return takeInOrder(parsed.scaled, available);
+}
+
+/** Give returned base units back to the lots they were sold from, in the order given (the sale
+ * document's line order: earliest expiry first). `quantity` is what each lot can still take back. */
+export function allocateSaleReturn(
+  need: string,
+  lots: readonly { lotCode: string; quantity: string }[],
+): { lines: { lotCode: string; quantity: string }[]; shortage: string | null } {
+  const parsed = parseScaled(need, QUANTITY_SCALE, false);
+  if (!parsed.ok || parsed.scaled === 0n) throw new Error('invalid quantity');
+  const open = lots
+    .map((lot) => {
+      const qty = parseScaled(lot.quantity, QUANTITY_SCALE, true);
+      if (!qty.ok) throw new Error('invalid quantity');
+      return { lotCode: lot.lotCode, scaled: qty.scaled };
+    })
+    .filter((lot) => lot.scaled > 0n);
+  return takeInOrder(parsed.scaled, open);
+}
+
+/** Cost of a sale line in whole VND: sum of lot quantity x lot unit cost, rounded half-up once.
+ * `null` when there are no lines or any lot has no known cost (nothing is guessed). */
+export function saleLineCostVnd(
+  lines: readonly { lotCode: string; quantity: string }[],
+  unitCostByLot: ReadonlyMap<string, string | null>,
+): number | null {
+  if (lines.length === 0) return null;
+  const unit = 10n ** BigInt(QUANTITY_SCALE);
+  const half = unit / 2n;
+  let total = 0n;
+  for (const line of lines) {
+    const cost = unitCostByLot.get(line.lotCode);
+    if (cost === undefined || cost === null) return null;
+    if (!/^\d+$/.test(cost)) throw new Error('invalid unit cost');
+    const q = parseScaled(line.quantity, QUANTITY_SCALE, false);
+    if (!q.ok) throw new Error('invalid quantity');
+    total += q.scaled * BigInt(cost);
   }
-  return { lines, shortage: remaining === 0n ? null : format(remaining, QUANTITY_SCALE) };
+  return Number((total + half) / unit);
 }
 
 /** Whether a signed quantity (decimal string) fits the sign CHECK of the movement kind. */
@@ -281,7 +426,7 @@ export function isMovementSignValid(kind: StockMovementKind, quantity: string): 
   const p = parseScaled(quantity, QUANTITY_SCALE, true);
   if (!p.ok || p.scaled === 0n || p.scaled > QUANTITY_MAX_SCALED || p.scaled < -QUANTITY_MAX_SCALED)
     return false;
-  if (kind === 'receipt' || kind === 'transfer_in') return p.scaled > 0n;
+  if (kind === 'receipt' || kind === 'transfer_in' || kind === 'sale_return') return p.scaled > 0n;
   if (kind === 'stocktake' || kind === 'reversal') return true;
   return p.scaled < 0n;
 }
@@ -493,6 +638,12 @@ export const purchaseOrderReceiptLotSchema = z
     path: ['expiryDate'],
   });
 export type PurchaseOrderReceiptLot = z.infer<typeof purchaseOrderReceiptLotSchema>;
+export const receiptLotCode = z
+  .string()
+  .refine((c) => isWellFormedText(c) && !c.includes('\u0000') && [...c].length >= 1, 'invalid text')
+  .refine((c) => [...c].length <= 40, 'lot code too long')
+  .refine((c) => !c.includes('#') && !c.toUpperCase().startsWith('NB-'), 'lot code reserved');
+export const unitCostSchema = z.int().min(0).max(MAX_UNIT_PRICE_VND).nullable().optional();
 const lotFields = {
   lotCode: text(1, 40).optional(),
   expiryDate: isoDate.optional(),
@@ -504,14 +655,14 @@ export const purchaseOrderReceiptBodySchema = z.strictObject({
   note: text(1, 500).optional(),
   lines: z
     .array(
-      z
-        .strictObject({
-          lineId: z.uuid(),
-          enteredUnit: text(1, 20),
-          enteredQuantity: positiveQuantity,
-          ...lotFields,
-        })
-        .refine(needsLotForExpiry, { message: 'expiry needs a lot', path: ['expiryDate'] }),
+      z.strictObject({
+        lineId: z.uuid(),
+        enteredUnit: text(1, 20),
+        enteredQuantity: positiveQuantity,
+        lotCode: receiptLotCode.optional(),
+        expiryDate: isoDate.optional(),
+        unitCostVnd: unitCostSchema,
+      }),
     )
     .min(1)
     .max(STOCK_LINES_MAX),
@@ -538,7 +689,20 @@ export const stockLineSchema = z
   .refine(needsLotForExpiry, { message: 'expiry needs a lot', path: ['expiryDate'] });
 export type StockLine = z.infer<typeof stockLineSchema>;
 
-/** Receipt, consumption and disposal share one body (the route fixes the kind). */
+export const stockReceiptLineSchema = z.strictObject({
+  productId: z.uuid(),
+  enteredUnit: text(1, 20),
+  enteredQuantity: positiveQuantity,
+  lotCode: receiptLotCode.optional(),
+  expiryDate: isoDate.optional(),
+  unitCostVnd: unitCostSchema,
+});
+export const stockReceiptBodySchema = z.strictObject({
+  ...docCommon,
+  lines: z.array(stockReceiptLineSchema).min(1).max(STOCK_LINES_MAX),
+});
+
+/** Consumption and disposal share one body (the route fixes the kind). */
 export const stockDocumentBodySchema = z
   .object({
     ...docCommon,
@@ -608,7 +772,11 @@ export const productSchema = z.object({
   category: text(1, 60).nullable(),
   kind: z.enum(PRODUCT_KIND_CODES),
   baseUnit: text(1, 20),
+  salePriceVnd: z.number().int().min(0).max(MAX_UNIT_PRICE_VND).nullable().optional(),
   units: z.array(z.object({ id: z.uuid(), name: text(1, 20), factor: factorString })),
+  /** Signed read URL of the image (S28-02); null without an image or without storage. Never the key. */
+  imageUrl: z.url().nullable(),
+  hasImage: z.boolean(),
   status: z.enum(['active', 'archived']),
   archivedAt: z.iso.datetime().nullable(),
   version: z.number().int().min(1),
@@ -628,6 +796,7 @@ export const productCreateSchema = z
     category: text(1, 60).optional(),
     kind: z.enum(PRODUCT_KIND_CODES),
     baseUnit: text(1, 20),
+    salePriceVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND).nullable().optional(),
     units: unitsSchema.default([]),
   })
   .strict()
@@ -639,6 +808,7 @@ export const productUpdateSchema = z
     name: text(1, 200).optional(),
     category: text(1, 60).nullable().optional(),
     baseUnit: text(1, 20).optional(),
+    salePriceVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND).nullable().optional(),
     units: unitsSchema.optional(),
   })
   .strict()
@@ -651,6 +821,15 @@ export const productUpdateSchema = z
       path: ['units'],
     },
   );
+
+/** Product image (S28-02): attach an uploaded key, or remove the image; both lock on the version. */
+export const productImageAssociateSchema = z.strictObject({
+  uploadKey: z.string().max(200),
+  expectedVersion: z.number().int().min(1),
+});
+export const productImageRemoveSchema = z.strictObject({
+  expectedVersion: z.number().int().min(1),
+});
 
 const supplierFields = {
   name: text(1, 200),

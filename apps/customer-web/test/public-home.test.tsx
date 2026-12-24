@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { preload } from 'react-dom';
 import Home from '../app/page';
+import { HomeGate } from '../components/member-home';
 import { PublicHome } from '../components/public-home';
 import {
   PortalQueryProvider,
@@ -27,6 +28,7 @@ function service(n: number, name: string, durationMinutes: number, referencePric
   return {
     id: uid(n),
     name,
+    imageUrl: null,
     durationMinutes,
     ...(referencePriceVnd === undefined ? {} : { referencePriceVnd }),
   };
@@ -51,6 +53,7 @@ function homeFixture(overrides: Partial<PublicHomeData> = {}): PublicHomeData {
       { category: 'Chăm sóc da', services: [service(3, 'Làm sạch da sâu', 60)] },
       { category: 'Điều trị', services: [service(4, 'Trị nám Melasma', 90, 1850000)] },
     ],
+    features: { phase2: false },
     ...overrides,
   };
 }
@@ -71,7 +74,11 @@ const problemResponse = (code: string, status: number) =>
     status,
   );
 
-function stubPortal(homeBody: PublicHomeData, branchesBody?: { branches: PublicBranch[] }) {
+function stubPortal(
+  homeBody: PublicHomeData,
+  branchesBody?: { branches: PublicBranch[] },
+  packages: unknown[] = [],
+) {
   const urls: string[] = [];
   vi.stubGlobal(
     'fetch',
@@ -81,6 +88,7 @@ function stubPortal(homeBody: PublicHomeData, branchesBody?: { branches: PublicB
       if (url.endsWith('/portal/public/branches')) {
         return jsonResponse(branchesBody ?? { branches: [] });
       }
+      if (url.endsWith('/portal/public/packages')) return jsonResponse({ packages });
       return jsonResponse(homeBody);
     }),
   );
@@ -137,6 +145,32 @@ it('links the single branch call and Zalo directly', async () => {
   expect(zaloLink.getAttribute('href')).toBe('https://zalo.me/842812345678');
   expect(zaloLink.getAttribute('target')).toBe('_blank');
   expect(zaloLink.getAttribute('rel')).toBe('noopener noreferrer');
+});
+
+it('links the showcase CTA as a full-width block', async () => {
+  stubPortal(homeFixture());
+  renderHome();
+  await screen.findByRole('heading', { name: 'Lavender Spa' });
+  const cta = screen.getByRole('link', { name: 'Xem dịch vụ, gói và sản phẩm của spa' });
+  expect(cta.getAttribute('href')).toBe('/gioi-thieu');
+  expect(cta.className).toContain('khach-action');
+  expect(cta.className).toContain('khach-action-block');
+});
+
+it('keeps the call and Zalo buttons inline without the block modifier', async () => {
+  const branch = { id: uid(1), name: 'Cơ sở Quận 1', address: '123 Nguyễn Huệ' };
+  stubPortal(homeFixture({ branches: [branch] }), {
+    branches: [
+      { ...branch, publicPhoneE164: '+842812345678', zaloUrl: 'https://zalo.me/842812345678' },
+    ],
+  });
+  renderHome();
+  const callLink = await screen.findByRole('link', { name: 'Gọi spa' });
+  expect(callLink.className).toContain('khach-action');
+  expect(callLink.className).not.toContain('khach-action-block');
+  const zaloLink = screen.getByRole('link', { name: 'Zalo spa (mở tab mới)' });
+  expect(zaloLink.className).toContain('khach-action');
+  expect(zaloLink.className).not.toContain('khach-action-block');
 });
 
 it('caps branch cards at three, links "Xem" to /co-so and opens the contact sheet', async () => {
@@ -318,6 +352,7 @@ it('fetches the origin-based home URL and ignores spaId in the page URL', async 
     expect(urls).toEqual([
       'http://localhost/api/portal/public/home',
       'http://localhost/api/portal/public/branches',
+      'http://localhost/api/portal/public/packages',
     ]),
   );
 });
@@ -335,5 +370,61 @@ it('preloads the home API in parallel with the client bundle', () => {
     as: 'fetch',
     crossOrigin: 'anonymous',
   });
-  expect(element.type).toBe(PublicHome);
+  expect(preload).toHaveBeenCalledWith('/api/portal/me', {
+    as: 'fetch',
+    crossOrigin: 'anonymous',
+  });
+  expect(element.type).toBe(HomeGate);
+});
+
+const catalogPackage = (n: number) => ({
+  id: uid(100 + n),
+  name: `Gói ${n}`,
+  description: null,
+  imageUrl: null,
+  items: [{ serviceName: 'Facial', sessionsIncluded: n }],
+});
+
+it('shows no packages block when none are published', async () => {
+  stubPortal(homeFixture());
+  renderHome();
+  await screen.findByRole('heading', { name: 'Lavender Spa' });
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Dịch vụ' })).toBeTruthy());
+  expect(screen.queryByRole('heading', { name: 'Gói dịch vụ' })).toBeNull();
+});
+
+it('caps package cards at two and links "Xem" to /goi-dich-vu when there are more', async () => {
+  stubPortal(homeFixture(), undefined, [1, 2, 3].map(catalogPackage));
+  renderHome();
+  expect(await screen.findByRole('heading', { name: 'Gói dịch vụ' })).toBeTruthy();
+  expect(screen.getAllByRole('link', { name: /^Gói \d/ })).toHaveLength(2);
+  const hrefs = screen.getAllByRole('link', { name: /Xem/ }).map((l) => l.getAttribute('href'));
+  expect(hrefs).toContain('/goi-dich-vu');
+});
+
+it('shows two packages without the "Xem" link for packages', async () => {
+  stubPortal(homeFixture(), undefined, [1, 2].map(catalogPackage));
+  renderHome();
+  await screen.findByRole('heading', { name: 'Gói dịch vụ' });
+  expect(screen.getAllByRole('link', { name: /^Gói \d/ })).toHaveLength(2);
+  const hrefs = screen.queryAllByRole('link', { name: /Xem/ }).map((l) => l.getAttribute('href'));
+  expect(hrefs).not.toContain('/goi-dich-vu');
+});
+
+it('keeps the home when the packages request fails', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/portal/public/packages')) return problemResponse('INTERNAL', 500);
+      if (url.endsWith('/portal/public/branches')) return jsonResponse({ branches: [] });
+      return jsonResponse(homeFixture());
+    }),
+  );
+  renderHome();
+  expect(await screen.findByRole('heading', { name: 'Lavender Spa' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Dịch vụ' })).toBeTruthy();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.queryByRole('heading', { name: 'Gói dịch vụ' })).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
 });

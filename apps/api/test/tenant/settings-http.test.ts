@@ -9,6 +9,7 @@ import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { LoginOtpSettingsService } from '../../src/modules/auth/login-otp-settings.service.js';
 import { unavailableOtpChannel } from '../../src/modules/auth/otp-channel.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
+import { BrandIconService } from '../../src/modules/tenant/brand-icon.service.js';
 import { TenantService } from '../../src/modules/tenant/tenant.service.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { BrandingStorage } from '../../src/platform/storage/branding-storage.js';
@@ -185,6 +186,7 @@ describe('TenantService with an available OTP channel', () => {
       new LoginOtpSettingsService(channel, new AuditWriter()),
       new AuditWriter(),
       new BrandingStorage(config),
+      new BrandIconService(new BrandingStorage(config)),
     );
   const actor = () => ({ tenantId: tenantA, userId: owner.userId });
 
@@ -209,6 +211,7 @@ describe('TenantService with an available OTP channel', () => {
       new LoginOtpSettingsService(unavailableOtpChannel, new AuditWriter()),
       new AuditWriter(),
       new BrandingStorage(config),
+      new BrandIconService(new BrandingStorage(config)),
     );
     await down.update(actor(), { loginOtp: 'on' }); // already on: no-op, no 409
     const failing = {
@@ -219,6 +222,7 @@ describe('TenantService with an available OTP channel', () => {
       new LoginOtpSettingsService(new FakeOtpChannel(), failing),
       failing,
       new BrandingStorage(config),
+      new BrandIconService(new BrandingStorage(config)),
     );
     const before = await stored(tenantA);
     await expect(broken.update(actor(), { name: 'Roll back', loginOtp: 'off' })).rejects.toThrow(

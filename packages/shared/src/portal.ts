@@ -34,6 +34,10 @@ export const PORTAL_ERROR_CODES = {
   PORTAL_ASSET_INVALID: 'PORTAL_ASSET_INVALID',
   PORTAL_ASSET_NOT_UPLOADED: 'PORTAL_ASSET_NOT_UPLOADED',
   INVALID_PHONE: 'INVALID_PHONE',
+  START_NOT_ON_STEP: 'START_NOT_ON_STEP',
+  SLOT_TAKEN: 'SLOT_TAKEN',
+  TOO_MANY_PENDING: 'TOO_MANY_PENDING',
+  HOLD_EXPIRED: 'HOLD_EXPIRED',
 } as const;
 export const PORTAL_DEFAULT_PRIMARY_COLOR = '#b6457f';
 export const PORTAL_AA_MIN_CONTRAST = 4.5;
@@ -187,11 +191,34 @@ export const portalServicePublicationSchema = z.strictObject({
   publicDescription: z.string().max(1000).nullable(),
   sortOrder,
 });
+export const portalPackageBodySchema = portalServiceBodySchema;
+export const portalPackagePublicationSchema = z.strictObject({
+  packageId: uuid,
+  name: z.string(),
+  itemCount: z.int().min(0),
+  blockedByArchivedService: z.boolean(),
+  version,
+  published: z.boolean(),
+  publicDescription: z.string().max(1000).nullable(),
+  sortOrder,
+});
+export const portalProductBodySchema = portalServiceBodySchema;
+export const portalProductPublicationSchema = z.strictObject({
+  productId: uuid,
+  name: z.string(),
+  category: z.string().nullable(),
+  version,
+  published: z.boolean(),
+  publicDescription: z.string().max(1000).nullable(),
+  sortOrder,
+});
 export const PORTAL_SETTINGS_WARNINGS = ['PRIMARY_COLOR_DARKENED'] as const;
 export const portalSettingsViewSchema = z.strictObject({
   settings: portalSettingsSchema,
   branches: z.array(portalBranchPublicationSchema),
   services: z.array(portalServicePublicationSchema),
+  packages: z.array(portalPackagePublicationSchema),
+  products: z.array(portalProductPublicationSchema),
   warnings: z.array(z.enum(PORTAL_SETTINGS_WARNINGS)),
 });
 export type PortalSettingsBody = z.infer<typeof portalSettingsBodySchema>;
@@ -200,4 +227,8 @@ export type PortalBranchBody = z.infer<typeof portalBranchBodySchema>;
 export type PortalBranchPublication = z.infer<typeof portalBranchPublicationSchema>;
 export type PortalServiceBody = z.infer<typeof portalServiceBodySchema>;
 export type PortalServicePublication = z.infer<typeof portalServicePublicationSchema>;
+export type PortalPackageBody = z.infer<typeof portalPackageBodySchema>;
+export type PortalPackagePublication = z.infer<typeof portalPackagePublicationSchema>;
+export type PortalProductBody = z.infer<typeof portalProductBodySchema>;
+export type PortalProductPublication = z.infer<typeof portalProductPublicationSchema>;
 export type PortalSettingsView = z.infer<typeof portalSettingsViewSchema>;

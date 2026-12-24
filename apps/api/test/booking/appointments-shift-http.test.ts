@@ -254,3 +254,35 @@ it('accepts a pinned performer inside the weekly schedule and rejects one outsid
   expect(outside.status, outside.text).toBe(409);
   expect(errorCode(outside)).toBe('PERFORMER_OFF_SHIFT');
 });
+
+it('marks a busy on-shift performer overlappable and an off-shift one not', async () => {
+  await setUseShifts(true);
+  await addShift(20, f.actors.staff.userId, 9, 12);
+  const booked = await create(20, 10, f.actors.staff.userId);
+  expect(booked.status, booked.text).toBe(200);
+  const date = day(20);
+  const reply = await f.call(
+    'owner',
+    'GET',
+    `/appointments/availability?branchId=${f.branch}&serviceId=${f.service}&date=${date}`,
+    undefined,
+  );
+  expect(reply.status, reply.text).toBe(200);
+  const slots = json(reply.text).slots as {
+    startsAt: string;
+    performers: { userId: string; free: boolean; overlappable: boolean }[];
+  }[];
+  const slot = slots.find((item) => item.startsAt === at(20, 10));
+  expect(slot, JSON.stringify(slots.map((item) => item.startsAt))).toBeDefined();
+  const byUser = new Map(slot!.performers.map((person) => [person.userId, person]));
+  // Booked by an earlier appointment but on shift: staff may approve onto it after a reason.
+  expect(byUser.get(f.actors.staff.userId)).toMatchObject({ free: false, overlappable: true });
+  // No shift that day: nothing can make this performer available.
+  expect(byUser.get(f.actors.owner.userId)).toMatchObject({ free: false, overlappable: false });
+  // A free performer never needs an override.
+  const free = slots.find((item) => item.startsAt === at(20, 11));
+  expect(free?.performers.find((p) => p.userId === f.actors.staff.userId)).toMatchObject({
+    free: true,
+    overlappable: false,
+  });
+});

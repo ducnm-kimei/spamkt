@@ -66,6 +66,8 @@ export function BillingDialog<TBody>({
   mutation,
   buildBody,
   onClose,
+  errorText,
+  onSaved,
   children,
 }: Readonly<{
   title: string;
@@ -78,6 +80,10 @@ export function BillingDialog<TBody>({
   /** Null when the form is not valid: nothing is sent. */
   buildBody: () => TBody | null;
   onClose: () => void;
+  /** Overrides the billing error texts (the package dialogs have their own). */
+  errorText?: (error: unknown) => string;
+  /** Runs after a successful save, once the dialog is closed. */
+  onSaved?: (data: unknown) => void;
   children: ReactNode;
 }>) {
   const t = useTranslations('customers.billing');
@@ -102,11 +108,12 @@ export function BillingDialog<TBody>({
     setError(null);
     sending.current = true;
     mutation.mutate(body, {
-      onSuccess: () => {
+      onSuccess: (data) => {
         onClose();
         toast({ title: savedTitle, kind: 'info' });
+        onSaved?.(data);
       },
-      onError: (e) => setError(t(`errors.${billingErrorKey(e)}`)),
+      onError: (e) => setError(errorText ? errorText(e) : t(`errors.${billingErrorKey(e)}`)),
       onSettled: () => {
         sending.current = false;
       },

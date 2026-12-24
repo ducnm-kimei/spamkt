@@ -163,10 +163,16 @@ open(EV, "w", encoding="utf-8").write("\n".join(lines) + ("\n" if lines else "")
 open(PEND, "w", encoding="utf-8").write("\n".join(lines))
 # "new" = a line the leader has not acknowledged. An acknowledged line that disappears is forgotten, so the same situation
 # coming back later wakes the leader again, while a line merely going away never does.
-acked = set(open(ACK, encoding="utf-8").read().split("\n")) if os.path.exists(ACK) else set()
-acked &= set(lines)
-open(ACK, "w", encoding="utf-8").write("\n".join(sorted(acked)))
-sys.exit(10 if set(lines) - acked else 0)
+# The number of free slots is not part of an event's identity: it moves 1 <-> 2 as other lanes enter and leave their task gate,
+# and each move used to wake the leader again for the same candidates it had already seen (S21: 12 of 22 wake-ups were a
+# SLOT line whose only change was free=N). Compare SLOT/PLAN lines by their candidates; the line still shows free=N.
+# A line that disappears (no free slot, or no candidate) is still forgotten, so the same situation coming back wakes it.
+def key(line): return re.sub(r"^(SLOT|PLAN) free=\d+ ", r"\1 ", line)
+current = {key(l): l for l in lines}
+acked = {key(a) for a in (open(ACK, encoding="utf-8").read().split("\n") if os.path.exists(ACK) else []) if a}
+acked &= set(current)
+open(ACK, "w", encoding="utf-8").write("\n".join(sorted(current[k] for k in acked)))
+sys.exit(10 if set(current) - acked else 0)
 PY
 rc=$?
 [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ] && exit 0   # a parsing failure must never wake the leader

@@ -2,7 +2,6 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  Flower2,
   LayoutDashboard,
   CalendarCheck,
   CalendarClock,
@@ -13,6 +12,7 @@ import {
   MessageCircle,
   ScrollText,
   Settings,
+  ShoppingBag,
   UserRoundCog,
   Users,
   UsersRound,
@@ -35,6 +35,7 @@ const icons = {
   overview: LayoutDashboard,
   inbox: MessageCircle,
   customers: Users,
+  retail: ShoppingBag,
   appointments: CalendarDays,
   schedule: CalendarClock,
   shiftRequests: CalendarDays,
@@ -112,22 +113,15 @@ export function Sidebar({
       : item,
   );
   return (
-    <aside className="fixed inset-y-0 left-0 z-30 flex w-[236px] flex-col border-r border-line bg-surface-raised px-[18px] pt-8 pb-4 min-[761px]:max-[1350px]:w-[212px] min-[761px]:max-[1350px]:px-3 phone:hidden">
+    <aside className="fixed inset-y-0 left-0 z-30 flex w-[236px] flex-col border-r border-line bg-surface-raised px-[18px] pt-5 pb-4 min-[761px]:max-[1350px]:w-[212px] min-[761px]:max-[1350px]:px-3 phone:hidden">
       <Link
         href="/"
-        aria-label={t('logoHome')}
-        className="flex min-h-11 shrink-0 items-center gap-3 rounded-control px-2 text-brand focus-visible:outline-2 focus-visible:outline-brand"
+        aria-label={tenantName ? t('logoHome', { name: tenantName }) : t('logoHomeNoName')}
+        className="flex min-h-11 min-w-0 shrink-0 items-center rounded-control px-1 focus-visible:outline-2 focus-visible:outline-brand"
       >
-        <Flower2 aria-hidden="true" className="size-[30px]" />
-        <span className="font-display text-3xl font-semibold">
-          spamkt
-          <span className="block font-sans text-xs tracking-widest text-ink-muted">
-            {t('logoTagline')}
-          </span>
-        </span>
+        <TenantBrand name={tenantName} logoUrl={tenantLogoUrl} className="w-full" />
       </Link>
-      <div className="my-6 flex min-w-0 shrink-0 flex-col gap-3">
-        <TenantBrand name={tenantName} logoUrl={tenantLogoUrl} />
+      <div className="mt-3 mb-5 flex min-w-0 shrink-0 flex-col gap-3">
         <BranchSelector branches={me.branches} value={branch} onChange={onChoose} />
       </div>
       <p className="mb-3 px-3 text-xs tracking-widest text-ink-muted uppercase">{t('workspace')}</p>

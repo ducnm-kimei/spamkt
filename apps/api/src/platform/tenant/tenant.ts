@@ -18,6 +18,13 @@
 // middleware). The platform host is recognized from the
 // raw Host only (normalizeHost: never X-Forwarded-Host, so TRUST_PROXY cannot select it); probes
 // stay exempt on every host.
+// Tenant-optional brand routes (S23-02b): GET/HEAD /brand/info and /brand/icon/<name> are the SOLE
+// routes that may run without a tenant. They serve the white-label brand of the tenant the Host
+// names, and the default spamkt brand when the Host is unknown, malformed or the platform host (a
+// browser fetching the icon for a not-yet-provisioned domain must still get an answer, not a 404).
+// Only the raw Host chooses the tenant (never X-Forwarded-Host, Forwarded, query or other headers);
+// a lookup failure other than "no such tenant" (503, database error) stays an error. Every other
+// route and method keeps the rules above.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   type DynamicModule,
@@ -112,6 +119,18 @@ function isProbe(req: IncomingMessage & { originalUrl?: string }): boolean {
   const path = routedPath(req.originalUrl ?? req.url ?? '');
   if (path === undefined) return false;
   return PROBE_PATHS.has(path.endsWith('/') ? path.slice(0, -1) : path);
+}
+
+const BRAND_ICON_PATH = /^\/brand\/icon\/[^/]+$/;
+
+/** GET/HEAD of /brand/info or /brand/icon/<name> (any case, one trailing slash): the only
+ * tenant-optional routes. */
+export function isPublicBrandRoute(req: IncomingMessage & { originalUrl?: string }): boolean {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const path = routedPath(req.originalUrl ?? req.url ?? '');
+  if (path === undefined) return false;
+  const p = path.endsWith('/') ? path.slice(0, -1) : path;
+  return p === '/brand/info' || BRAND_ICON_PATH.test(p);
 }
 
 /** The resolver of the configured deployment mode. */
@@ -301,6 +320,10 @@ export class TenantMiddleware implements NestMiddleware {
     next: (error?: unknown) => void,
   ): void {
     if (isProbe(req)) return next();
+    if (isPublicBrandRoute(req)) {
+      void this.handleBrand(req, next);
+      return;
+    }
     const surface = surfaceOf(req.originalUrl ?? req.url ?? '');
     const host = normalizeHost(req.headers.host, req.headersDistinct.host ?? []);
     const onPlatformHost = host !== undefined && host === this.config.platformHost;
@@ -321,6 +344,26 @@ export class TenantMiddleware implements NestMiddleware {
     } catch (error) {
       next(error);
       return;
+    }
+    next();
+  }
+
+  /** Brand routes: the tenant of a known Host, none otherwise (unknown, malformed or repeated
+   * Host, PLATFORM_HOST: the resolver is not asked). Only TENANT_NOT_FOUND is absorbed; next()
+   * runs exactly once. */
+  private async handleBrand(req: IncomingMessage, next: (error?: unknown) => void): Promise<void> {
+    try {
+      const host = normalizeHost(req.headers.host, req.headersDistinct.host ?? []);
+      if (host !== undefined && host !== this.config.platformHost) {
+        const tenantId = await this.resolver.resolve(req);
+        resolved.set(req, tenantId);
+        bindRequestLogger(req, { tenantId });
+      }
+    } catch (error) {
+      if (!(error instanceof AppException && error.code === API_ERROR_CODES.TENANT_NOT_FOUND)) {
+        next(error);
+        return;
+      }
     }
     next();
   }

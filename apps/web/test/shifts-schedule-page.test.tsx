@@ -59,6 +59,7 @@ const appt = (over: Record<string, unknown> = {}) => ({
   serviceId: 's',
   serviceName: 'Peel da',
   status: 'confirmed',
+  source: 'staff',
   version: 1,
   customer: { id: null, name: 'Khách Lan' },
   performerUserId: 'u1',

@@ -110,6 +110,8 @@ const reversal: StockDocument = {
 const product: Product = {
   id: uid(60),
   name: 'Bông y tế',
+  imageUrl: null,
+  hasImage: false,
   code: 'BONG',
   baseUnit: 'miếng',
   kind: 'consumable',
@@ -130,6 +132,8 @@ describe('document permissions and creators', () => {
     ['central warehouse', manager, { ...receipt, warehouseId: uid(22) }, false],
     ['view only', viewer, receipt, false],
     ['reversal', owner, reversal, false],
+    ['sale issue', owner, { ...receipt, kind: 'sale_issue' }, false],
+    ['sale return', owner, { ...receipt, kind: 'sale_return' }, false],
     ['purchase receipt', owner, { ...receipt, source: 'purchase_receipt' }, false],
     ['unknown warehouse', owner, { ...receipt, warehouseId: uid(99) }, false],
     ['uppercase ids', manager, { ...receipt, warehouseId: uid(20).toUpperCase() }, true],
@@ -293,6 +297,24 @@ describe('stock document history', () => {
     expect(calls.filter((call) => call.path === `/inventory/products/${product.id}`)).toHaveLength(
       1,
     );
+  });
+  it('shows the recorded receipt unit cost column only when the API returns it', async () => {
+    const user = userEvent.setup();
+    const withCost = {
+      ...receipt,
+      lines: [{ ...receipt.lines[0]!, unitCostVnd: 12000 }],
+    };
+    setup({ docs: [withCost] });
+    renderScreen(<Page />);
+    let dialog = await openDetail(user, withCost);
+    expect(await dialog.findByRole('columnheader', { name: 'Giá vốn' })).toBeTruthy();
+    expect(dialog.getByText('12.000đ')).toBeTruthy();
+    cleanup();
+
+    setup({ docs: [receipt] });
+    renderScreen(<Page />);
+    dialog = await openDetail(user);
+    expect(dialog.queryByRole('columnheader', { name: 'Giá vốn' })).toBeNull();
   });
   it('posts a reversal once on double click, shows its toast and opens its detail and original', async () => {
     const user = userEvent.setup();

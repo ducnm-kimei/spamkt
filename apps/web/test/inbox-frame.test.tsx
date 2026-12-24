@@ -156,6 +156,7 @@ const conv = (id: string, name: string | null, over: Record<string, unknown> = {
   status: 'new',
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
   awaitingReplySince: null,
+  avatarUrl: null,
   slaOverdue: false,
   lastMessageAt: '2026-11-06T02:41:00.000Z',
   lastMessagePreview: 'Chị ơi còn lịch chiều nay không ạ?',
@@ -211,7 +212,7 @@ describe('Inbox frame presentation', () => {
     await list();
     const headings = screen.getAllByRole('heading', { level: 1 });
     expect(headings).toHaveLength(1);
-    expect(headings[0]?.textContent).toBe('Hộp chat Zalo');
+    expect(headings[0]?.textContent).toBe('Inbox');
     expect(screen.getByText('Kết nối và chăm sóc')).toBeTruthy();
     expect(headings[0]?.parentElement?.textContent).not.toMatch(/chưa đọc/i);
   });
@@ -220,7 +221,7 @@ describe('Inbox frame presentation', () => {
     const calls = mockApi(routes({ ...sale, permissions: {} }));
     renderScreen(frame);
     expect(await screen.findByText('403')).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Hộp chat Zalo' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Inbox' })).toBeNull();
     expect(calls.filter((call) => call.path.startsWith('/conversations'))).toHaveLength(0);
   });
 

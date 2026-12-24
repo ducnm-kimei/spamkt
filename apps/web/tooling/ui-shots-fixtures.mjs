@@ -30,6 +30,7 @@ const items = names.map((name, index) => ({
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
   // S3-17c: the first row shows the overdue badge in the shots (the minutes follow the clock).
   awaitingReplySince: index === 0 ? '2026-11-03T07:28:00.000Z' : null,
+  avatarUrl: null,
   slaOverdue: index === 0,
   lastMessageAt: `2026-11-03T07:${50 - index}:00.000Z`,
   lastMessagePreview:
@@ -135,6 +136,7 @@ function upcomingAppointment(now, days) {
     contactPhoneE164: null,
     customerNote: null,
     internalNote: null,
+    source: 'staff',
     customerNotNotified: false,
     customer: { id: customerId, name: 'Khách Mây mẫu' },
   };
@@ -151,6 +153,18 @@ export function inboxFixture(path, method, now = Date.now()) {
         body: {
           items: [upcomingAppointment(now, 1), upcomingAppointment(now, 2)],
           nextCursor: null,
+        },
+      };
+    if (pathname === `/api/customers/${INBOX_FIXTURE_CUSTOMER_ID}/portal`)
+      return {
+        status: 200,
+        body: {
+          state: 'available',
+          hasAccount: false,
+          used: false,
+          lastLoginAt: null,
+          liveSessions: 0,
+          phones: [{ identityId: id('e712'), masked: '09xx xxx 123' }],
         },
       };
     if (pathname === '/api/conversations')
@@ -188,6 +202,22 @@ export function inboxFixture(path, method, now = Date.now()) {
           lastReadAt: instant,
           unreadCount: 0,
         },
+      };
+    if (pathname === `${thread}/portal-code`)
+      return {
+        status: 201,
+        body: {
+          codeId: id('e711'),
+          expiresAt: new Date(now + 5 * 60_000).toISOString(),
+          masked: 'XXXXXX',
+          delivery: 'sent',
+        },
+      };
+    // Fake screenshot code, not a real credential.
+    if (pathname === `/api/customers/${INBOX_FIXTURE_CUSTOMER_ID}/portal/code/${id('e711')}/reveal`)
+      return {
+        status: 200,
+        body: { code: '246810', expiresAt: new Date(now + 5 * 60_000).toISOString() },
       };
     if (
       pathname === `${thread}/done` ||

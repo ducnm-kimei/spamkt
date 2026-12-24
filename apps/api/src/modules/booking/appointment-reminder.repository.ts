@@ -13,6 +13,7 @@ import { v7 as uuid } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
+import { enqueueCustomerPush } from '../portal/push/customer-push.job.js';
 import { queueReminderNotice } from './appointment-notice.js';
 
 const audit = new AuditWriter();
@@ -178,6 +179,7 @@ export async function processAppointmentReminders(
     else if (decision === 'wait') continue;
     else if (await isCustomerOptedOut(tx, row.customerId)) reason = 'opted_out';
     else {
+      await enqueueCustomerPush(tx, id, 'appointment_reminder', r.id);
       const notice = await queueReminderNotice(tx, {
         appointmentId: id,
         kind: r.kind,
@@ -189,7 +191,7 @@ export async function processAppointmentReminders(
         await record(tx, id, r);
         continue;
       }
-      if (notice.reason === 'replayed') continue;
+      if (notice.reason === 'replayed' || notice.reason === 'pending_lookup') continue;
       reason = notice.reason === 'channel_removed' ? 'channel_removed' : 'no_conversation';
     }
     await tx.execute(sql`UPDATE appointment_reminders SET status='skipped',reason_code=${reason},

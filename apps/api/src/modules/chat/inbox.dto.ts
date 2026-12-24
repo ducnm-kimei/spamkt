@@ -38,6 +38,14 @@ export class ConversationListItemDto implements ConversationListItem {
   @ApiProperty({ type: String, format: 'uuid', nullable: true }) customerId!: string | null;
   @ApiProperty({ type: String, nullable: true, minLength: 1, maxLength: 2000 }) name!:
     string | null;
+  @ApiProperty({
+    type: String,
+    format: 'uri',
+    nullable: true,
+    description:
+      '5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.',
+  })
+  avatarUrl!: string | null;
   @ApiProperty({ enum: [...INBOX_CONVERSATION_STATUSES] })
   status!: ConversationListItem['status'];
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2, 7: read-time SLA.

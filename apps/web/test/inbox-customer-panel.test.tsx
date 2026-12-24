@@ -48,6 +48,7 @@ const detail = {
   name: 'Chị Thu Hà',
   status: 'open',
   awaitingReplySince: null,
+  avatarUrl: null,
   slaOverdue: false,
   lastMessageAt: '2026-11-02T02:41:00.000Z',
   lastMessagePreview: 'Chị ơi',
@@ -68,11 +69,14 @@ const summaryOf = (canEdit: boolean, tags: unknown[] = [VIP]) => ({
   id: CUSTOMER_ID,
   fullName: 'Nguyễn Thu Hà',
   displayName: 'Thu Hà',
+  nickname: null as string | null,
+  customerCode: null as string | null,
   phone: '09xx xxx 123',
   tier: 'loyal',
   stage: 'consulting',
   tags: tags.map((tag) => ({ ...(tag as object), archived: false })),
   canEdit,
+  avatarUrl: null,
   canRevealPhone: false,
   optedOut: false,
   optedOutAt: null,
@@ -164,7 +168,7 @@ describe('CustomerPanel with customer.view', () => {
   it('canEdit false: tags, tier, stage and customer notes, no "Đổi nhãn"', async () => {
     api();
     render();
-    expect(await screen.findByText('Nguyễn Thu Hà')).toBeTruthy();
+    expect(await screen.findByText('Thu Hà')).toBeTruthy();
     expect(await screen.findByText('VIP')).toBeTruthy();
     expect(screen.getByText('Nhãn khách hàng')).toBeTruthy();
     expect(screen.getByText('Hạng')).toBeTruthy();
@@ -174,6 +178,14 @@ describe('CustomerPanel with customer.view', () => {
     expect(await screen.findByText('Ghi chú khách hàng')).toBeTruthy();
     expect(await screen.findByText(NOTE.body)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Đổi nhãn' })).toBeNull();
+  });
+
+  it('shows the Zalo nickname before the display and full names', async () => {
+    api({ summary: () => json({ ...summaryOf(true), nickname: 'Chị Út' }) });
+    render();
+    expect(await screen.findByText('Chị Út')).toBeTruthy();
+    expect(screen.queryByText('Thu Hà')).toBeNull();
+    expect(screen.queryByText('Nguyễn Thu Hà')).toBeNull();
   });
 
   it('reads the timeline with kinds=customer_note and limit=3 only', async () => {
@@ -307,5 +319,56 @@ describe('CustomerPanel without a primary branch', () => {
     await screen.findByText('Hoa Mai Q1');
     expect(screen.queryByText('Cơ sở chính')).toBeNull();
     expect(screen.queryByText('Cơ sở Q1')).toBeNull();
+  });
+});
+
+describe('CustomerPanel avatar image', () => {
+  const CONV_URL = 'https://files.example/conv.jpg?sig=1';
+  const SUM_URL = 'https://files.example/cust.jpg?sig=2';
+  const withConv = (url: string | null) => ({ ...(detail as object), avatarUrl: url }) as never;
+  const renderWith = (conversation: never) =>
+    renderScreen(<CustomerPanel conversation={conversation} conversationId={ID} />);
+
+  it('uses the conversation avatarUrl', async () => {
+    api();
+    renderWith(withConv(CONV_URL));
+    await screen.findByText(NOTE.body);
+    expect(document.querySelector('img')?.getAttribute('src')).toBe(CONV_URL);
+  });
+
+  it('falls back to the customer summary avatarUrl', async () => {
+    api({ summary: () => json({ ...summaryOf(false), avatarUrl: SUM_URL }) });
+    renderWith(withConv(null));
+    await waitFor(() => expect(document.querySelector('img')?.getAttribute('src')).toBe(SUM_URL));
+  });
+
+  it('shows no image when both are null', async () => {
+    api();
+    renderWith(withConv(null));
+    await screen.findByText(NOTE.body);
+    expect(document.querySelector('img')).toBeNull();
+  });
+
+  it('still shows the conversation image without customer.view', async () => {
+    api({ me: WITHOUT_VIEW });
+    renderWith(withConv(CONV_URL));
+    await screen.findByText('09xx xxx 123');
+    expect(document.querySelector('img')?.getAttribute('src')).toBe(CONV_URL);
+  });
+
+  it('falls back to a neutral group label, or "Khách Zalo" for 1-1, when no name is known', async () => {
+    api({ summary: () => problem(404, 'NOT_FOUND') });
+    const base = detail as unknown as { customer: object };
+    const nameless = { ...base, name: null, customer: { ...base.customer, displayName: null } };
+    const view = renderScreen(
+      <CustomerPanel
+        conversation={{ ...nameless, threadType: 'group' } as never}
+        conversationId={ID}
+      />,
+    );
+    expect(await screen.findByText('Nhóm chat')).toBeTruthy();
+    view.unmount();
+    renderScreen(<CustomerPanel conversation={nameless as never} conversationId={ID} />);
+    expect(await screen.findByText('Khách Zalo')).toBeTruthy();
   });
 });

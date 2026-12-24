@@ -172,11 +172,12 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     # a wfcoc leader's lanes are wfcoc too (the marker lives in the leader's worktree, not the lane's): pass it, else a lane
     # would start as plain full OpenCode and skip scripts/wfcoc/.
     wflow=$(cat "$lw/.cook2/$sp/flow" 2>/dev/null); case "$wflow" in wfcoc) wenv="WFC_FLOW=1" ;; *) wenv="" ;; esac
+    tpr=""; [ -f "$lw/.cook2/$sp/task-pr" ] && tpr=1   # one task = one PR (make wf): a lane follows its leader
     jparent=""; jrun=""
     if [ -f "$lw/.cook2/$sp/jev/state.json" ]; then
       IFS=$'\t' read -r jparent jrun < <(python3 "$HERE/wfcoc/jev-runner.py" --root "$lw" --target "$sp" --spawn-context "$t")
     fi
-    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${jparent:+WFC_JEV_PARENT_STATE="$jparent"} ${jrun:+WFC_JEV_SPAWN_RUN="$jrun"} ${wenv:+WFC_FLOW=1} ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
+    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${tpr:+COOK2_TASK_PR=1} ${jparent:+WFC_JEV_PARENT_STATE="$jparent"} ${jrun:+WFC_JEV_SPAWN_RUN="$jrun"} ${wenv:+WFC_FLOW=1} ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
       rm -f "$mark"
@@ -256,6 +257,27 @@ print("busy" if bad or any(s.get("cwd") == sys.argv[1] and s.get("state") == "wo
       gate_waiting "$t" && continue
       st=$(cat "$CL/$t/status" 2>/dev/null)
       case "$st" in needs_owner|blocked) continue ;; esac
+      # A lane waiting for the owner may not have written its claim status (it only sets step=blocked in state.json) and its
+      # PR is open: it is not dead, closing it would remove the worktree under a running gate (S32-01/S32-02, 23/12/2026).
+      # Fail closed: an unreadable state.json or a gh error keeps the lane.
+      keep=""
+      if [ -f "$w/.cook2/$t/state.json" ]; then
+        sstep=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("step",""))' "$w/.cook2/$t/state.json" 2>/dev/null) \
+          || keep="state.json unreadable"
+        case "$sstep" in blocked|needs_owner) keep="state step=$sstep" ;; esac
+      fi
+      if [ -z "$keep" ]; then
+        prs=$(cd "$w" 2>/dev/null && gh pr list --head "cook2/$t" --state open --json number 2>/dev/null) \
+          && prs=$(printf '%s' "$prs" | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null) \
+          || prs=err
+        case "$prs" in 0) ;; err) keep="gh pr list failed" ;; *) keep="open PR on cook2/$t" ;; esac
+      fi
+      if [ -n "$keep" ]; then
+        [ "$(cat "$MAIN/.cook2/lanes/$t.keep-logged" 2>/dev/null)" = "$keep" ] || echo "reap: lane $t kept ($keep)"
+        printf '%s' "$keep" > "$MAIN/.cook2/lanes/$t.keep-logged"
+        continue
+      fi
+      rm -f "$MAIN/.cook2/lanes/$t.keep-logged"
       # a kept worktree (uncommitted work) makes every later pass repeat the same reap: report it once, until the lane is spawned again
       [ -e "$MAIN/.cook2/lanes/$t.reap-kept" ] && continue
       echo "reap: lane $t has no runner (claim status: ${st:-none})"

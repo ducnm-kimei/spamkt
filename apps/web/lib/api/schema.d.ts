@@ -647,6 +647,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/branches/{branchId}/shifts/bulk': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Replace the shifts of selected (user x date) cells with the chosen templates; no body version, serialized with single writes via the staff lock. */
+    put: operations['bulkPutShifts'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/branches/{branchId}/shifts/copy-week': {
     parameters: {
       query?: never;
@@ -824,6 +841,43 @@ export interface paths {
     put?: never;
     /** Archive an active branch (idempotent; assignments and history are kept). */
     post: operations['archiveBranch'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/brand/icon/{name}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * One icon of the spa of this host (initial-letter or default icon when no logo).
+     * @description Immutable cache only when `v` equals the served icon version; an older `v` still gets the current icon with `no-cache`.
+     */
+    get: operations['brandIcon'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/brand/info': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Name, colour and icon version of the spa of this host (default brand if none). */
+    get: operations['brandInfo'];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -1207,6 +1261,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/channel-accounts/{id}/sync-messages': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Ask the connected Zalo account's phone to sync its recent chats (the owner confirms on the phone). */
+    post: operations['syncChannelAccountMessages'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/conversations': {
     parameters: {
       query?: never;
@@ -1503,6 +1574,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/conversations/{id}/portal-code': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['issueConversationPortalCode'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/conversations/{id}/quick-replies': {
     parameters: {
       query?: never;
@@ -1572,6 +1659,23 @@ export interface paths {
     head?: never;
     /** Optimistic `version`. */
     patch: operations['updateCustomerField'];
+    trace?: never;
+  };
+  '/customer-package-templates': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Active catalogue packages whose services are all active (name, reference price, lines); up to 300, in catalogue order. Needs customer.package and a plan with the customer app. */
+    get: operations['listCustomerPackageTemplates'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   '/customer-tags': {
@@ -1811,6 +1915,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers/{id}/balance-adjustments': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Adds balance to the customer with a reason. The balance never expires and is never paid out in cash; it is not money collected and not revenue. This call is not idempotent: every call adds balance again. A merged profile's balance goes to the kept customer. */
+    post: operations['adjustCustomerBalance'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/balance-adjustments/{gid}/void': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Voids a balance adjustment once with a reason, taking all of it back. Only an adjustment that was not spent at all can be voided. */
+    post: operations['voidCustomerBalanceAdjustment'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}/billing': {
     parameters: {
       query?: never;
@@ -1818,7 +1956,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND; a merged id is followed one step. */
+    /** @description Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND, plus creditAvailableVnd (the whole balance: unallocated cash and open grants), its two sources cashCreditVnd and grantCreditVnd, grantAppliedVnd (grant balance spent on active orders) and every grant; a merged id is followed one step. */
     get: operations['getCustomerBilling'];
     put?: never;
     post?: never;
@@ -1948,6 +2086,40 @@ export interface paths {
     patch: operations['updateCustomerClinicalProfile'];
     trace?: never;
   };
+  '/customers/{id}/clinical/sessions/{appointmentId}/metrics': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** @description Creates (version 0) or edits (the version read) the skin score and pigment level of one session of the kept customer’s merge lineage (an appointment checked in or later). Values are encrypted; needs a granted clinical_data consent; one metrics audit row (ids only). The answer carries no values. */
+    put: operations['saveCustomerClinicalSessionMetrics'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/clinical/visibility': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** @description Shows a note or photo of the kept customer’s merge lineage to the customer in the app, or keeps it internal. Needs a granted clinical_data consent; a change writes one visibility audit row, the same value again writes nothing (changed: false). */
+    put: operations['setCustomerClinicalVisibility'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}/consents': {
     parameters: {
       query?: never;
@@ -2027,7 +2199,7 @@ export interface paths {
     /** @description Newest first, at most 50 per page; a merged id is followed one step. Cancel reasons keep phones masked in text. */
     get: operations['listCustomerOrders'];
     put?: never;
-    /** @description Creates an order for the customer; lines are immutable after creation (cancel and recreate to change them); not idempotent. */
+    /** @description Creates an order for the customer; lines are immutable after creation (cancel and recreate to change them); idempotent only when Idempotency-Key is sent (per user). */
     post: operations['createCustomerOrder'];
     delete?: never;
     options?: never;
@@ -2044,8 +2216,165 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE. */
+    /** @description Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE. A product order also posts a reversal of its sale document in the same transaction. With reversePayments true, also reverses every unreversed payment linked to the order in the same transaction, using the cancel reason; general payments are not reversed. Needs customer.payment. */
     post: operations['cancelCustomerOrder'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/orders/{oid}/returns': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Returns of one order, newest first, at most 50 per page; a merged id is followed one step. returned counts every return of the order, whatever the page. cancelBlockedBy says why a cancel would be refused. Reasons keep phones masked in text. */
+    get: operations['listCustomerOrderReturns'];
+    put?: never;
+    /** @description Returns part of a fully paid active order in one transaction. valueVnd is the total of each line, not per unit, and is added to the customer's balance: it never expires and is never paid out in cash. Restocked goods go back to the lots they were sold from; discarded goods and services do not touch stock. The order, the money collected and the revenue do not change. Idempotent per user through the required Idempotency-Key. Afterwards the order cannot be cancelled, and one of its payments can be reversed only if the order stays fully paid without it. */
+    post: operations['createCustomerOrderReturn'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/package-sales': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Atomic: creates the package, a one-line package order and an optional payment in one transaction (all or nothing); not idempotent. Needs customer.package and customer.order, plus customer.payment when a payment is sent. */
+    post: operations['createCustomerPackageSale'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/packages': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Packages of the customer, newest first, cancelled included, at most 50 per page; needs customer coverage only; a merged id is followed one step. */
+    get: operations['listCustomerPackages'];
+    put?: never;
+    /** @description Creates a multi-service package (1-5 lines) for the customer; a merged id is followed one step; not idempotent. */
+    post: operations['createCustomerPackage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/packages/{pid}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description One package with per-line used and remaining sessions; needs customer coverage only, not the package branch; a merged id is followed one step. */
+    get: operations['getCustomerPackage'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** @description Edits the package at the given version; only changed fields count (nothing changed: no write, audit or version bump). Replacing the lines is refused once a session was used or reversed. */
+    patch: operations['updateCustomerPackage'];
+    trace?: never;
+  };
+  '/customers/{id}/packages/{pid}/cancel': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Cancels a package with a reason (stored raw, returned with phones masked); a cancelled package answers 409 PACKAGE_NOT_ACTIVE. */
+    post: operations['cancelCustomerPackage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/packages/{pid}/conversions/{uid}/reverse': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Undoes one conversion, once: every session goes back to the line and the granted balance is voided. Only while none of that balance is spent (else 409 PACKAGE_CONVERSION_BALANCE_USED) and the package is not cancelled or past its last day. */
+    post: operations['reverseCustomerPackageConversion'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/packages/{pid}/convert': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Turns remaining sessions of one line into granted balance, at a value per session the spa types. The package must belong to an active order that is fully paid (else 409 PACKAGE_ORDER_UNPAID, also for a value of 0). Sessions kept for an open appointment that chose this line, or owed to a completed one, cannot be converted (409 PACKAGE_SESSIONS_INSUFFICIENT). Granted balance never expires here and is never paid out in cash. The version makes a repeat answer 409 VERSION_CONFLICT. */
+    post: operations['convertCustomerPackageSessions'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/packages/{pid}/usages': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Uses and reversals of one package, newest first, at most 50 per page. Reasons keep phones masked in text. */
+    get: operations['listCustomerPackageUsages'];
+    put?: never;
+    /** @description Takes one session of a line by hand, with a reason (stored raw, returned with phones masked); the last session completes the package; not idempotent. */
+    post: operations['useCustomerPackageSession'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/packages/{pid}/usages/{uid}/reverse': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Gives back the session of one use with a reversal row and a reason; a reversal itself cannot be reversed; allowed on a completed package and on an overdue one not yet closed, 409 PACKAGE_NOT_ACTIVE once the status is expired or cancelled. */
+    post: operations['reverseCustomerPackageUsage'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2062,7 +2391,7 @@ export interface paths {
     /** @description Payments and reversals, newest first, at most 50 per page; a merged id is followed one step. Reasons keep phones masked in text. */
     get: operations['listCustomerPayments'];
     put?: never;
-    /** @description Records a payment for the customer (order-linked or general); not idempotent. */
+    /** @description Records a cash payment for the customer (order-linked or general), or with method credit applies the balance to one active order (open grants first, then cash credit) without collecting cash or counting revenue, and answers with allocations; not idempotent. */
     post: operations['recordCustomerPayment'];
     delete?: never;
     options?: never;
@@ -2079,7 +2408,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description Reverses a payment once with a reason (stored raw, returned with phones masked); a second reverse answers 409 PAYMENT_ALREADY_REVERSED. */
+    /** @description Reverses a payment once with a reason (stored raw, returned with phones masked); a second reverse answers 409 PAYMENT_ALREADY_REVERSED. Refused with 409 PAYMENT_CREDIT_IN_USE when another active order still uses credit from this payment. */
     post: operations['reverseCustomerPayment'];
     delete?: never;
     options?: never;
@@ -2170,6 +2499,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers/{id}/portal/code/{codeId}/reveal': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['revealCustomerPortalCode'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}/portal/revoke': {
     parameters: {
       query?: never;
@@ -2215,6 +2560,22 @@ export interface paths {
     get: operations['getCustomerTimeline'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/walk-in': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['createCustomerWalkIn'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2512,6 +2873,72 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/inventory/product-imports': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Raw .xlsx body (max 5 MiB): stores it and answers the preview; applies nothing. */
+    post: operations['previewProductImport'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/inventory/product-imports/template': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['getProductImportTemplate'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/inventory/product-imports/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['getProductImport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/inventory/product-imports/{id}/confirm': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Applies the creator’s preview (products and opening-stock receipts) in one transaction; a repeat answers the status. */
+    post: operations['confirmProductImport'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/inventory/products': {
     parameters: {
       query?: never;
@@ -2522,6 +2949,22 @@ export interface paths {
     get: operations['listProducts'];
     put?: never;
     post: operations['createProduct'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/inventory/products/image-uploads': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['createProductImageUpload'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2554,6 +2997,38 @@ export interface paths {
     get?: never;
     put?: never;
     post: operations['archiveProduct'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/inventory/products/{id}/image': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['associateProductImage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/inventory/products/{id}/image/remove': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['removeProductImage'];
     delete?: never;
     options?: never;
     head?: never;
@@ -3040,6 +3515,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/orders': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Recent orders of one branch, newest first, at most 50 per page; only orders of customers in the caller customer.view scope. from/to are Vietnam calendar days, inclusive. No contact number. */
+    get: operations['listBranchOrders'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/permissions': {
     parameters: {
       query?: never;
@@ -3376,6 +3868,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/portal-settings/packages/{packageId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['putPortalPackage'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal-settings/products/{productId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['putPortalProduct'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/portal-settings/services/{serviceId}': {
     parameters: {
       query?: never;
@@ -3386,6 +3910,23 @@ export interface paths {
     get?: never;
     put: operations['putPortalService'];
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/auth/change-password': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Change the password of the signed-in customer (current password as proof); revokes every other session, keeps this one. */
+    post: operations['portalAuthChangePassword'];
     delete?: never;
     options?: never;
     head?: never;
@@ -3511,6 +4052,248 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/portal/me/appointments': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The signed-in customer appointments: upcoming (oldest first) or history (newest first). */
+    get: operations['portalAppointmentList'];
+    put?: never;
+    /** Turn the customer hold into a pending appointment request; a repeated Idempotency-Key replays the first result. */
+    post: operations['portalAppointmentCreate'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/appointments/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** One of the signed-in customer appointments (404 for anyone else). */
+    get: operations['portalAppointmentGet'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/appointments/{id}/accept-proposal': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Accept the staff proposed time of an own appointment (optimistic lock on version). */
+    post: operations['portalAppointmentAcceptProposal'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/balance-history': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Balance granted, spent, expired and voided for the signed-in customer (phase 2 plan only). */
+    get: operations['portalMeBalanceHistory'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/consents': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The signed-in customer clinical-view consent state and the label a grant must carry. */
+    get: operations['portalConsentsGet'];
+    put?: never;
+    /** Grant (on the label the customer saw) or withdraw the clinical-view consent; repeating the current state writes nothing. */
+    post: operations['portalConsentRecord'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/holds': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Hold a slot for 15 minutes for the signed-in customer (replaces their earlier hold). */
+    post: operations['portalHoldCreate'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/orders': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Order history and total spent of the signed-in customer (phase 2 plan only). */
+    get: operations['portalMeOrders'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/packages': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The signed-in customer packages (newest first) with a summary of the live ones. */
+    get: operations['portalPackageList'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/packages/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** One package of the signed-in customer: progress per item, upcoming appointments and the reminder text. */
+    get: operations['portalPackageGet'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/packages/{id}/clinical': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The signed-in customer clinical view of one package (skin profile and, per session, the metrics, notes and photos marked for the customer); needs both consents. */
+    get: operations['portalPackageClinical'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/packages/{id}/sessions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Timeline of the done sessions of one package, newest first (cursor paged). */
+    get: operations['portalPackageSessions'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/payments': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Payment and reversal history of the signed-in customer (phase 2 plan only). */
+    get: operations['portalMePayments'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/push-subscriptions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The VAPID public key and whether the current customer session has a push device. */
+    get: operations['portalPushStatus'];
+    put?: never;
+    /** Register the Web Push device of the current customer session (replaces its endpoint). */
+    post: operations['portalPushSubscribe'];
+    /** Remove the Web Push device of the current customer session (idempotent). */
+    delete: operations['portalPushUnsubscribe'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/treatment-history': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Treatment history (purchased packages and completed single-service appointments) of the signed-in customer (phase 2 plan only). */
+    get: operations['portalMeTreatmentHistory'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/portal/public/branches': {
     parameters: {
       query?: never;
@@ -3571,6 +4354,57 @@ export interface paths {
     };
     /** View the public spa web app manifest. */
     get: operations['portalPublicManifest'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/public/packages': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List published service packages. */
+    get: operations['portalPublicPackages'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/public/packages/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** View a published service package. */
+    get: operations['portalPublicPackage'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/public/products': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List published retail products. */
+    get: operations['portalPublicProducts'];
     put?: never;
     post?: never;
     delete?: never;
@@ -3894,6 +4728,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/reports/customer-balance': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Grant balance issued, spent, expired, voided and remaining, by Vietnam day.
+     * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Opening and closing are the balance left at the start and end of the period, on grants neither voided nor past their last day; a day still to come expires nothing. Issued is the value of the grants made in the period. spent, expired and voided are the change over the period; spent is net (credit of active orders from grants, cancelled orders give it back) and may be negative. spent is counted at the branch of the order, everything else at the branch of the grant, so opening + issued - spent - expired - voided = closing holds for the whole brand only. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.
+     */
+    get: operations['getCustomerBalanceReport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/reports/customer-debt': {
     parameters: {
       query?: never;
@@ -3903,7 +4757,7 @@ export interface paths {
     };
     /**
      * Customers with a positive current balance, largest debt first.
-     * @description Current debt: active orders minus net payments, no date range. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.
+     * @description Active orders minus net payments minus grant balance spent on them. asOf: end of that Vietnam day; default, today or later means now. Branch membership is always current. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.
      */
     get: operations['getCustomerDebtReport'];
     put?: never;
@@ -3934,6 +4788,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/reports/returns-conversions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Goods returned and package sessions converted to balance, by Vietnam day.
+     * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Each return, conversion and reversal counts in the period it was made. A return is counted at its branch; a conversion and its reversal at the branch of the granted balance, or of the order that sold the package when it granted none. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.
+     */
+    get: operations['getReturnsConversionsReport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/reports/revenue': {
     parameters: {
       query?: never;
@@ -3943,7 +4817,7 @@ export interface paths {
     };
     /**
      * Cash-basis revenue by collecting branch and original collector, by Vietnam day.
-     * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Reversals are negative. Out-of-scope data is not counted. No customer name, phone or id.
+     * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Reversals are negative. Out-of-scope data is not counted. byKind splits each payment over the order lines by weight (unit price x quantity) with cumulative rounding, so a reversal cancels its original exactly; payments without an order go to unallocatedVnd; cash of a cancelled order stays. bestSellers soldQuantity is order-date basis. No customer name, phone or id.
      */
     get: operations['getRevenueReport'];
     put?: never;
@@ -4044,6 +4918,153 @@ export interface paths {
     patch: operations['patchSegment'];
     trace?: never;
   };
+  '/service-packages': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Active first, then archived. */
+    get: operations['listServicePackages'];
+    put?: never;
+    post: operations['createServicePackage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/service-packages/image-uploads': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['createServicePackageImageUpload'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/service-packages/imports': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Raw .xlsx body (max 5 MiB): stores it and answers the preview; applies nothing. */
+    post: operations['previewServicePackageImport'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/service-packages/imports/template': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['getServicePackageImportTemplate'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/service-packages/imports/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['getServicePackageImport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/service-packages/imports/{id}/confirm': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Applies the creator’s preview in one transaction; a repeat answers the status. */
+    post: operations['confirmServicePackageImport'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/service-packages/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch: operations['updateServicePackage'];
+    trace?: never;
+  };
+  '/service-packages/{id}/image': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['associateServicePackageImage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/service-packages/{id}/image/remove': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['removeServicePackageImage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/services': {
     parameters: {
       query?: never;
@@ -4055,6 +5076,22 @@ export interface paths {
     get: operations['listServices'];
     put?: never;
     post: operations['createService'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/services/image-uploads': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['createServiceImageUpload'];
     delete?: never;
     options?: never;
     head?: never;
@@ -4076,6 +5113,38 @@ export interface paths {
     head?: never;
     /** Optimistic `version`; (un)archive. */
     patch: operations['updateService'];
+    trace?: never;
+  };
+  '/services/{id}/image': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['associateServiceImage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/services/{id}/image/remove': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['removeServiceImage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   '/tenant': {
@@ -4375,6 +5444,57 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/voucher-options': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Active vouchers to sell, in catalogue order. */
+    get: operations['listVoucherOptions'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/vouchers': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Active first, then archived. */
+    get: operations['listVouchers'];
+    put?: never;
+    post: operations['createVoucher'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/vouchers/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** Edit, archive or restore. */
+    patch: operations['updateVoucher'];
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4392,6 +5512,16 @@ export interface components {
       kind: 'sale' | 'technician' | 'doctor';
       /** Format: uuid */
       userId: string;
+    };
+    AdjustCustomerBalanceBodyDto: {
+      amountVnd: number;
+      /**
+       * Format: uuid
+       * @description The active branch the balance is given at.
+       */
+      branchId: string;
+      /** @description Trimmed; 1-300 characters. Kept in the ledger, never returned. */
+      reason: string;
     };
     AffectedAppointmentItemDto: {
       /** Format: uuid */
@@ -4435,6 +5565,8 @@ export interface components {
     };
     AppointmentAvailabilityDto: {
       exactStartAllowed: boolean;
+      /** @description Only with includeNow=true and today's date in Vietnam: the state at the current minute. */
+      now?: components['schemas']['AppointmentAvailabilityNowDto'];
       overlapOverrideAllowed: boolean;
       performers: components['schemas']['AppointmentAvailabilityStaffDto'][];
       /** @enum {string|null} */
@@ -4454,9 +5586,27 @@ export interface components {
       /** @enum {string} */
       startMode: 'step' | 'exact';
     };
+    AppointmentAvailabilityNowDto: {
+      freeResourceIds: string[];
+      performers: components['schemas']['AppointmentAvailabilityPerformerDto'][];
+      /**
+       * @description Why a walk-in with any performer and any room is refused now; null when possible.
+       * @enum {string|null}
+       */
+      refusal:
+        | 'PERFORMER_NOT_QUALIFIED'
+        | 'OUTSIDE_OPENING_HOURS'
+        | 'PERFORMER_OFF_SHIFT'
+        | 'SLOT_TAKEN'
+        | null;
+      /** Format: date-time */
+      startsAt: string;
+    };
     AppointmentAvailabilityPerformerDto: {
       free: boolean;
       name: string;
+      /** @description Not free but on shift, blocked only by another appointment: the one case a staff overlap override can use (an off-shift performer is never overlappable). */
+      overlappable: boolean;
       /** Format: uuid */
       userId: string;
     };
@@ -4474,7 +5624,7 @@ export interface components {
       userId: string;
     };
     AppointmentDetailDto: {
-      /** @description Actions allowed for the current caller. */
+      /** @description Actions allowed for the current caller. delete means POST /appointments/:id/cancel with notifyCustomer=false. */
       allowedActions: (
         | 'confirm'
         | 'propose'
@@ -4484,6 +5634,7 @@ export interface components {
         | 'no-show'
         | 'start'
         | 'complete'
+        | 'delete'
         | 'edit'
       )[];
       /** Format: date-time */
@@ -4509,6 +5660,8 @@ export interface components {
       /** Format: uuid */
       serviceId: string;
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       startsAt: string;
       status: string;
       version: number;
@@ -4535,6 +5688,8 @@ export interface components {
       /** Format: uuid */
       serviceId: string;
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       startsAt: string;
       status: string;
       version: number;
@@ -4579,6 +5734,7 @@ export interface components {
     AppointmentReportDto: {
       byBranch: components['schemas']['AppointmentReportBranchDto'][];
       byPerformer: components['schemas']['AppointmentReportPerformerDto'][];
+      bySource: components['schemas']['AppointmentSourceCountsDto'];
       /** Format: date */
       from: string;
       /** @enum {string} */
@@ -4614,6 +5770,12 @@ export interface components {
       /** @description Minutes check-in to completion, completed only. */
       workedMinutes: number;
     };
+    AppointmentSourceCountsDto: {
+      booking_link: number;
+      customer_app: number;
+      staff: number;
+      walk_in: number;
+    };
     AppointmentStatusCountsDto: {
       cancelled: number;
       checked_in: number;
@@ -4636,6 +5798,8 @@ export interface components {
        */
       kind: 'AppointmentTimelineItemDto';
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       status: string;
     };
     AppointmentWriteResultDto: {
@@ -4739,6 +5903,28 @@ export interface components {
       /** @description Next `cursor`. */
       nextCursor: string | null;
     };
+    BalanceAdjustmentDto: {
+      amountVnd: number;
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      grantId: string;
+      /** @enum {string} */
+      status: 'open' | 'voided';
+    };
+    BillingGrantDto: {
+      amountVnd: number;
+      /** @description Last day the grant can be spent (inclusive, Vietnam time); null: never expires. */
+      expiresOn: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Server-computed: not closed and not past expiresOn. */
+      open: boolean;
+      /** @description Still spendable; 0 once the grant is closed or past its last day. */
+      remainingVnd: number;
+      /** @description Name of the voucher as sold (phone numbers masked); null for a grant from another source. */
+      voucherName: string | null;
+    };
     BookingLinkBranchDto: {
       /** Format: uuid */
       id: string;
@@ -4794,8 +5980,14 @@ export interface components {
       description: string | null;
       /** @description Minutes, a multiple of 5. */
       durationMinutes: number;
+      hasImage: boolean;
       /** Format: uuid */
       id: string;
+      /**
+       * Format: uri
+       * @description Short-lived signed read URL of the image; null without an image.
+       */
+      imageUrl: string | null;
       name: string;
       priceVnd: number | null;
       requiresDoctor: boolean;
@@ -4875,6 +6067,36 @@ export interface components {
        */
       nextCursor: string | null;
     };
+    BranchOrderDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description Raw reason stored; phones masked in the answer. */
+      cancelReason: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      createdBy: string;
+      createdByName: string | null;
+      /**
+       * Format: uuid
+       * @description The kept customer (a merged profile's target).
+       */
+      customerId: string;
+      /** @description Digits that look like a number are masked. */
+      customerName: string | null;
+      /** Format: uuid */
+      id: string;
+      items: components['schemas']['CustomerOrderItemDto'][];
+      /** @enum {string} */
+      status: 'active' | 'cancelled';
+      totalVnd: number;
+      version: number;
+    };
+    BranchOrderListDto: {
+      items: components['schemas']['BranchOrderDto'][];
+      nextCursor: string | null;
+    };
     BranchServiceDto: {
       cleanupMinutes: number | null;
       /** @description Minutes, a multiple of 5. */
@@ -4926,6 +6148,12 @@ export interface components {
       name?: string;
       /** @description E.164, null clears. */
       phone?: string | null;
+    };
+    BulkPutShiftsBodyDto: {
+      dates: string[];
+      templateIds: string[];
+      /** @description Omit to apply to all eligible branch staff (at most 200). */
+      userIds?: string[];
     };
     CampaignActionBodyDto: {
       version: number;
@@ -5088,10 +6316,16 @@ export interface components {
         | 'campaign_ended'
         | 'campaign_cancelled'
         | 'steps_changed'
+        | 'package_changed'
         | null;
       /** @enum {string} */
       triggerType:
-        'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
+        | 'appointment_completed'
+        | 'birthday'
+        | 'new_customer'
+        | 'segment_entry'
+        | 'reactivation'
+        | 'package_expiring';
     };
     CampaignHistoryDto: {
       /** Format: uuid */
@@ -5225,7 +6459,7 @@ export interface components {
       approvalRequired: boolean;
       autoPauseErrorPct: number;
       maxPerCustomer7d: number;
-      /** @description Local end, 20:00 or earlier. */
+      /** @description Local end, 21:00 or earlier. */
       sendWindowEnd: string;
       /** @description Local start, 08:00 or later. */
       sendWindowStart: string;
@@ -5272,6 +6506,11 @@ export interface components {
       to: string;
     };
     CampaignTriggerInputDto: {
+      /**
+       * @description package_expiring only.
+       * @enum {integer}
+       */
+      daysBefore?: 7 | 1;
       /** @description appointment_completed 60-43200, new_customer 60-10080. */
       delayMinutes?: number;
       /** @description reactivation only; 60 when omitted. */
@@ -5280,17 +6519,32 @@ export interface components {
       serviceIds?: string[] | null;
       /** @enum {string} */
       type:
-        'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
+        | 'appointment_completed'
+        | 'birthday'
+        | 'new_customer'
+        | 'segment_entry'
+        | 'reactivation'
+        | 'package_expiring';
     };
     CancelAppointmentDto: {
       note?: string;
+      /** @description Defaults to true. Set false to cancel without sending the customer a notification. */
+      notifyCustomer?: boolean;
       /** @enum {string} */
       reasonCode: 'customer_request' | 'unavailable' | 'other';
       version: number;
     };
     CancelCustomerOrderBodyDto: {
+      /** @description Trimmed; 1-300 characters. Also used as the reversal reason when reversePayments is true. */
+      reason: string;
+      /** @description Also reverses every unreversed payment linked to this order in the same transaction; needs customer.payment. General payments are not reversed. A reversal copies the original branch, method and amount. */
+      reversePayments?: boolean;
+    };
+    CancelCustomerPackageBodyDto: {
       /** @description Trimmed; 1-300 characters. */
       reason: string;
+      /** @description The version being cancelled. */
+      version: number;
     };
     CancelTimeOffDto: {
       version: number;
@@ -5414,6 +6668,39 @@ export interface components {
       /** Format: uuid */
       nextCursor: string | null;
     };
+    ClinicalMetricsDto: {
+      /** Format: uuid */
+      appointmentId: string;
+      /**
+       * Format: uuid
+       * @description The customer it was recorded for.
+       */
+      customerId: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      pigmentLevel: 'low' | 'medium' | 'high';
+      /** @description Decrypted. */
+      skinScore: number;
+      /** Format: date-time */
+      updatedAt: string;
+      updatedBy: components['schemas']['ConsentRecorderDto'];
+      version: number;
+    };
+    ClinicalMetricsPutDto: {
+      /** @enum {string} */
+      pigmentLevel: 'low' | 'medium' | 'high';
+      skinScore: number;
+      /** @description The version read; 0: first save. */
+      version: number;
+    };
+    ClinicalMetricsWriteDto: {
+      /** Format: uuid */
+      id: string;
+      /** Format: date-time */
+      updatedAt: string;
+      version: number;
+    };
     ClinicalNoteCreateDto: {
       /** @description Trimmed; 1..4000 code points, no NUL. Stored encrypted. */
       body: string;
@@ -5426,6 +6713,11 @@ export interface components {
       kind: 'doctor_note' | 'session_note';
     };
     ClinicalNoteDto: {
+      /**
+       * Format: uuid
+       * @description The session it belongs to.
+       */
+      appointmentId: string | null;
       author: components['schemas']['ConsentRecorderDto'];
       /** @description Decrypted. */
       body: string;
@@ -5442,6 +6734,11 @@ export interface components {
       id: string;
       /** @enum {string} */
       kind: 'doctor_note' | 'session_note';
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
     };
     ClinicalNoteWriteDto: {
       /** Format: date-time */
@@ -5454,6 +6751,11 @@ export interface components {
       nextCursor: string | null;
     };
     ClinicalPhotoCreateDto: {
+      /**
+       * Format: uuid
+       * @description The session (an appointment checked in or later) the photo belongs to.
+       */
+      appointmentId?: string | null;
       /** @enum {string} */
       kind: 'before' | 'after';
       /**
@@ -5465,6 +6767,11 @@ export interface components {
       uploadId: string;
     };
     ClinicalPhotoMetaDto: {
+      /**
+       * Format: uuid
+       * @description The session it belongs to.
+       */
+      appointmentId: string | null;
       /** Format: date-time */
       createdAt: string;
       /** Format: uuid */
@@ -5478,6 +6785,11 @@ export interface components {
       /** Format: date */
       takenOn: string | null;
       uploadedBy: components['schemas']['ConsentRecorderDto'];
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
     };
     ClinicalPhotoUploadDto: {
       /**
@@ -5563,6 +6875,30 @@ export interface components {
        * @enum {string}
        */
       title: 'clinical_record_updated';
+    };
+    ClinicalVisibilityPutDto: {
+      /** Format: uuid */
+      itemId: string;
+      /** @enum {string} */
+      itemKind: 'note' | 'photo';
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
+    };
+    ClinicalVisibilityWriteDto: {
+      /** @description false: the item already had that value; nothing was written. */
+      changed: boolean;
+      /** Format: uuid */
+      itemId: string;
+      /** @enum {string} */
+      itemKind: 'note' | 'photo';
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
     };
     ClosureDto: {
       date: string;
@@ -5712,6 +7048,11 @@ export interface components {
       preview: string | null;
     };
     ConversationDetailDto: {
+      /**
+       * Format: uri
+       * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.
+       */
+      avatarUrl: string | null;
       /** Format: date-time */
       awaitingReplySince: string | null;
       /** Format: uuid */
@@ -5759,6 +7100,11 @@ export interface components {
       nextCursor: string | null;
     };
     ConversationListItemDto: {
+      /**
+       * Format: uri
+       * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.
+       */
+      avatarUrl: string | null;
       /** Format: date-time */
       awaitingReplySince: string | null;
       /** Format: uuid */
@@ -5803,6 +7149,25 @@ export interface components {
     };
     ConversationQuickReplyListDto: {
       items: components['schemas']['ConversationQuickReplyDto'][];
+    };
+    ConvertCustomerPackageBodyDto: {
+      /**
+       * Format: uuid
+       * @description The branch that grants the balance.
+       */
+      branchId: string;
+      /**
+       * Format: uuid
+       * @description A line of this package.
+       */
+      itemId: string;
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
+      sessions: number;
+      /** @description Typed by the spa; sessions x value is at most 42949672940. 0 takes the sessions without granting balance. */
+      valuePerSessionVnd: number;
+      /** @description The version being converted. */
+      version: number;
     };
     CopyShiftWeekBodyDto: {
       repeatWeeks: number;
@@ -5916,6 +7281,8 @@ export interface components {
        * @description From 1900-01-01 to today (Asia/Ho_Chi_Minh).
        */
       birthDate?: string | null;
+      /** @description Optional customer code; blank or null is stored as null. */
+      customerCode?: string | null;
       /** @description Trimmed; 1-200 characters. */
       fullName: string;
       /** @enum {string} */
@@ -5940,6 +7307,11 @@ export interface components {
       /** Format: uuid */
       branchId: string;
       items: components['schemas']['CreateCustomerOrderItemDto'][];
+      /**
+       * Format: uuid
+       * @description Warehouse of the order branch (default: the branch default). Product lines only.
+       */
+      warehouseId?: string;
     };
     CreateCustomerOrderItemDto: {
       /**
@@ -5948,13 +7320,52 @@ export interface components {
        */
       customerPackageId?: string;
       /** @enum {string} */
-      kind: 'service' | 'package';
+      kind: 'service' | 'package' | 'product' | 'voucher';
+      /**
+       * Format: uuid
+       * @description Required for a product line.
+       */
+      productId?: string;
+      /** @description Required for a product line; not allowed on service/package/voucher lines. */
+      quantity?: number;
       /**
        * Format: uuid
        * @description Required for a service line.
        */
       serviceId?: string;
       unitPriceVnd: number;
+      /**
+       * Format: uuid
+       * @description Required for a voucher line; the server copies name, face value and validity from the catalogue.
+       */
+      voucherId?: string;
+    };
+    CreateCustomerPackageBodyDto: {
+      /** Format: uuid */
+      branchId?: string | null;
+      /**
+       * Format: uuid
+       * @description Template copied as a snapshot (else 404).
+       */
+      catalogPackageId?: string;
+      /**
+       * Format: date
+       * @description Not before today in Asia/Ho_Chi_Minh. Must be empty for a time package.
+       */
+      expiresOn?: string | null;
+      internalNote?: string | null;
+      /** @description One line per service; no duplicate service. Required without catalogPackageId; with it, at most 5 lines of the same services as the template (own sessions win). */
+      items?: components['schemas']['CustomerPackageItemInputDto'][];
+      /**
+       * @description Custom package only (default sessions); refused with catalogPackageId.
+       * @enum {string}
+       */
+      kind?: 'sessions' | 'time';
+      referencePriceVnd?: number | null;
+      /** @description Trimmed; 1-120 characters. Required without catalogPackageId. */
+      title?: string;
+      /** @description Custom package only; refused with catalogPackageId. Required for kind time. Without expiresOn the package expires this many days after the sale date in Asia/Ho_Chi_Minh. */
+      validDays?: number | null;
     };
     CreateCustomerTagBodyDto: {
       /** @enum {string} */
@@ -5971,6 +7382,27 @@ export interface components {
        */
       mentionUserIds: string[];
     };
+    CreateOrderReturnBodyDto: {
+      lines: components['schemas']['CreateOrderReturnLineDto'][];
+      /** @description Trimmed; 1-300 characters. Stored, never returned by this route. */
+      reason: string;
+    };
+    CreateOrderReturnLineDto: {
+      /**
+       * @description Required for a product line: restock (back to the lots it was sold from) or discard (no stock movement). Absent or null for a service line.
+       * @enum {string|null}
+       */
+      handling?: 'restock' | 'discard' | null;
+      /**
+       * Format: uuid
+       * @description A product or service line of this order.
+       */
+      orderItemId: string;
+      /** @description How many units come back. Lines naming the same order line add up; with earlier returns the total cannot exceed the quantity bought. */
+      quantity: number;
+      /** @description Total value of the whole line in VND, not per unit; granted as balance that never expires and is not paid out in cash. 0: no balance. */
+      valueVnd: number;
+    };
     CreateProductBodyDto: {
       baseUnit: string;
       category?: string;
@@ -5978,6 +7410,7 @@ export interface components {
       /** @enum {string} */
       kind: 'retail' | 'consumable';
       name: string;
+      salePriceVnd?: number | null;
       units?: components['schemas']['ProductUnitBodyDto'][];
     };
     CreateQuickReplyBodyDto: {
@@ -6038,6 +7471,25 @@ export interface components {
       /** Format: uuid */
       userId?: string;
     };
+    CreateWalkInDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      customerPackageItemId?: string;
+      /** @enum {string} */
+      finish: 'start' | 'complete';
+      internalNote?: string | null;
+      /** @enum {boolean} */
+      overrideOverlap?: true;
+      /** @enum {string} */
+      overrideReasonCode?: 'customer_request' | 'parallel_service' | 'staff_arrangement' | 'other';
+      /** Format: uuid */
+      performerUserId?: string;
+      /** Format: uuid */
+      resourceId?: string;
+      /** Format: uuid */
+      serviceId: string;
+    };
     CreateWarehouseBodyDto: {
       /**
        * Format: uuid
@@ -6064,6 +7516,14 @@ export interface components {
       /** @description <tenant origin><fixed page>#<token>: shown once, never retrievable again. The token is in the fragment, so no server or log sees it in a URL. */
       link: string;
     };
+    CreditAllocationDto: {
+      amountVnd: number;
+      /**
+       * Format: uuid
+       * @description The grant this slice was taken from; null: cash credit.
+       */
+      grantId: string | null;
+    };
     CustomerAppointmentsPageDto: {
       items: components['schemas']['AppointmentDto'][];
       nextCursor: string | null;
@@ -6075,6 +7535,44 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
+    CustomerBalanceReportBranchDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description VND of grant balance. */
+      closingVnd: number;
+      /** @description VND of grant balance. */
+      expiredVnd: number;
+      /** @description VND of grant balance. */
+      issuedVnd: number;
+      /** @description VND of grant balance. */
+      openingVnd: number;
+      /** @description Net VND spent on orders; negative when cancellations give more back. */
+      spentVnd: number;
+      /** @description VND of grant balance. */
+      voidedVnd: number;
+    };
+    CustomerBalanceReportDto: {
+      byBranch: components['schemas']['CustomerBalanceReportBranchDto'][];
+      /** @description VND of grant balance. */
+      closingVnd: number;
+      /** @description VND of grant balance. */
+      expiredVnd: number;
+      /** Format: date */
+      from: string;
+      /** @description VND of grant balance. */
+      issuedVnd: number;
+      /** @description VND of grant balance. */
+      openingVnd: number;
+      /** @description Net VND spent on orders; negative when cancellations give more back. */
+      spentVnd: number;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
+      /** @description VND of grant balance. */
+      voidedVnd: number;
+    };
     CustomerClinicalDto: {
       /** @description The consent in force (granted). */
       consent: components['schemas']['ConsentEntryDto'];
@@ -6085,6 +7583,7 @@ export interface components {
       customerId: string;
       /** @description Merged customers’, read-only. */
       mergedProfiles: components['schemas']['ClinicalProfileDto'][];
+      metrics: components['schemas']['ClinicalMetricsDto'][];
       notes: components['schemas']['ClinicalNoteDto'][];
       /** @description For GET …/clinical/notes. */
       notesNextCursor: string | null;
@@ -6131,16 +7630,31 @@ export interface components {
       totalDebtVnd: number;
     };
     CustomerDebtSummaryDto: {
+      /** @description Cash collected but not yet allocated to active orders. */
+      cashCreditVnd: number;
       collectedVnd: number;
+      /** @description The whole spendable balance: cashCreditVnd + grantCreditVnd (can be applied as credit). */
+      creditAvailableVnd: number;
       creditVnd: number;
-      /** @description Ordered minus collected; negative: prepaid. */
+      /** @description Ordered minus collected minus grantAppliedVnd; negative: prepaid. */
       debtVnd: number;
+      /** @description Grant balance spent on active orders; lowers debt, is not revenue. */
+      grantAppliedVnd: number;
+      /** @description Open grants minus what active orders spent from them; not collected cash. */
+      grantCreditVnd: number;
+      /** @description Every grant: open ones first in spend order (earliest expiry, oldest, id). */
+      grants: components['schemas']['BillingGrantDto'][];
       orderedVnd: number;
     };
     CustomerDetailDto: {
       /** @description Phones in the text masked without customer.phone.full. */
       address: string | null;
       assignees: components['schemas']['CustomerAssigneeDto'][];
+      /**
+       * Format: uri
+       * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.
+       */
+      avatarUrl: string | null;
       /** Format: date */
       birthDate: string | null;
       /** @description Display only. */
@@ -6155,6 +7669,7 @@ export interface components {
       customFields: {
         [key: string]: string | number | boolean;
       };
+      customerCode: string | null;
       /** @description Phones in the text masked without customer.phone.full. */
       displayName: string | null;
       /** @description Phones in the text masked without customer.phone.full. */
@@ -6173,6 +7688,8 @@ export interface components {
        * @description Requested id, merged here.
        */
       mergedFromId: string | null;
+      /** @description Phones in the text masked without customer.phone.full. */
+      nickname: string | null;
       /** @enum {string|null} */
       optOutSource: 'customer_keyword' | 'staff' | null;
       optedOut: boolean;
@@ -6346,6 +7863,11 @@ export interface components {
       nextCursor: string | null;
     };
     CustomerListItemDto: {
+      /**
+       * Format: uri
+       * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.
+       */
+      avatarUrl: string | null;
       /** Format: date-time */
       createdAt: string;
       /** Format: uuid */
@@ -6419,17 +7941,142 @@ export interface components {
     CustomerOrderItemDto: {
       /** Format: uuid */
       customerPackageId: string | null;
+      faceValueVnd: number | null;
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'service' | 'package';
+      kind: 'service' | 'package' | 'product' | 'voucher';
+      packageTitle: string | null;
+      /** Format: uuid */
+      productId: string | null;
+      productName: string | null;
+      quantity: number;
       /** Format: uuid */
       serviceId: string | null;
       serviceName: string | null;
       unitPriceVnd: number;
+      validDays: number | null;
+      /** Format: uuid */
+      voucherId: string | null;
+      voucherName: string | null;
     };
     CustomerOrderListDto: {
       items: components['schemas']['CustomerOrderDto'][];
+      nextCursor: string | null;
+    };
+    CustomerPackageDto: {
+      /** Format: uuid */
+      branchId: string | null;
+      branchName: string | null;
+      /** @description Raw reason stored; phones masked in the answer. */
+      cancelReason: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      createdBy: string;
+      createdByName: string | null;
+      /** @enum {string} */
+      displayStatus: 'active' | 'near_empty' | 'expired' | 'completed' | 'cancelled';
+      /** Format: date */
+      expiresOn: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Raw note stored; phones masked in the answer. */
+      internalNote: string | null;
+      items: components['schemas']['CustomerPackageItemDto'][];
+      /** @enum {string} */
+      kind: 'sessions' | 'time';
+      nearEmpty: boolean;
+      referencePriceVnd: number | null;
+      remainingSessions: number | null;
+      /** @enum {string} */
+      status: 'active' | 'completed' | 'cancelled' | 'expired';
+      /** @description Raw title stored; phones masked in the answer. */
+      title: string;
+      totalSessions: number | null;
+      usedSessions: number;
+      validDays: number | null;
+      version: number;
+    };
+    CustomerPackageItemDto: {
+      /** Format: uuid */
+      id: string;
+      priceVnd: number | null;
+      remaining: number | null;
+      /** Format: uuid */
+      serviceId: string;
+      serviceName: string;
+      /** @description Null: a line of a time package (no session cap). */
+      sessionsIncluded: number | null;
+      used: number;
+    };
+    CustomerPackageItemInputDto: {
+      /** @description Only for package-sales of a custom package; refused elsewhere. */
+      priceVnd?: number;
+      /** Format: uuid */
+      serviceId: string;
+      /** @description Null only on a line of a time package. */
+      sessionsIncluded: number | null;
+    };
+    CustomerPackageListDto: {
+      items: components['schemas']['CustomerPackageDto'][];
+      nextCursor: string | null;
+    };
+    CustomerPackageSaleBodyDto: {
+      /** @description The body of POST /customers/{id}/packages (validated by its own schema). */
+      package: {
+        [key: string]: unknown;
+      };
+      payment?: components['schemas']['CustomerPackageSalePaymentDto'] | null;
+      sale: components['schemas']['CustomerPackageSaleLineDto'];
+    };
+    CustomerPackageSaleDto: {
+      order: components['schemas']['CustomerOrderDto'];
+      package: components['schemas']['CustomerPackageDto'];
+      payment: components['schemas']['CustomerPaymentDto'] | null;
+    };
+    CustomerPackageSaleLineDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** @description Required without catalogPackageId (every line then has priceVnd); refused with it. */
+      discountVnd?: number;
+      /** @description Required with catalogPackageId; refused without. */
+      unitPriceVnd?: number;
+    };
+    CustomerPackageSalePaymentDto: {
+      amountVnd: number;
+      /** @enum {string} */
+      method: 'cash' | 'transfer' | 'card';
+    };
+    CustomerPackageUsageDto: {
+      actorName: string | null;
+      /** Format: uuid */
+      actorUserId: string | null;
+      /** Format: uuid */
+      appointmentId: string | null;
+      /** @description Balance granted by a 'conversion' row, 0 when it granted none; null on every other kind. */
+      balanceVnd: number | null;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      itemId: string;
+      /** @enum {string} */
+      kind:
+        'auto' | 'manual_use' | 'manual_reversal' | 'expiry' | 'conversion' | 'conversion_reversal';
+      /** @description Raw reason stored; phones masked in the answer. */
+      reason: string | null;
+      /** @description A reversal row gives this session back. */
+      reversed: boolean;
+      /** Format: uuid */
+      reversesUsageId: string | null;
+      serviceName: string;
+      /** @description Sessions forfeited by an 'expiry' row, converted by a 'conversion' row or given back by a 'conversion_reversal' row; null on every other kind. */
+      sessions: number | null;
+    };
+    CustomerPackageUsageListDto: {
+      items: components['schemas']['CustomerPackageUsageDto'][];
       nextCursor: string | null;
     };
     CustomerPaymentDto: {
@@ -6445,9 +8092,9 @@ export interface components {
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'payment' | 'reversal';
+      kind: 'payment' | 'reversal' | 'credit';
       /** @enum {string} */
-      method: 'cash' | 'transfer' | 'card';
+      method: 'cash' | 'transfer' | 'card' | 'credit';
       /** Format: uuid */
       orderId: string | null;
       /** @description Raw reason stored; phones masked in the answer. */
@@ -6525,6 +8172,8 @@ export interface components {
         | components['schemas']['ConversationDayTimelineItemDto']
         | components['schemas']['InternalNoteTimelineItemDto']
         | components['schemas']['ClinicalTimelineItemDto']
+        | components['schemas']['OrderReturnTimelineItemDto']
+        | components['schemas']['PackageConversionTimelineItemDto']
       )[];
       /** @description null: last page. */
       nextCursor: string | null;
@@ -7058,6 +8707,87 @@ export interface components {
       /** @description ISO, 1 = Monday. */
       weekday: number;
     };
+    OrderReturnDto: {
+      lines: components['schemas']['OrderReturnLineDto'][];
+      /** Format: uuid */
+      orderId: string;
+      /** @description Balance granted by this return; not a cash refund. */
+      totalValueVnd: number;
+    };
+    OrderReturnEntryDto: {
+      actorName: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /**
+       * @description null for a service line.
+       * @enum {string|null}
+       */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      orderItemId: string;
+      quantity: number;
+      /** @description Raw reason stored; phones masked in the answer. */
+      reason: string;
+      /** @description Total value of the whole line, not per unit. */
+      valueVnd: number;
+    };
+    OrderReturnLineDto: {
+      /**
+       * Format: uuid
+       * @description The balance grant of this line; null when valueVnd is 0.
+       */
+      grantId: string | null;
+      /**
+       * @description null for a service line.
+       * @enum {string|null}
+       */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Position in the request, from 1. */
+      lineNo: number;
+      /** Format: uuid */
+      orderItemId: string;
+      quantity: number;
+      /** @description Total value of the whole line, not per unit. */
+      valueVnd: number;
+    };
+    OrderReturnListDto: {
+      /**
+       * @description Why a cancel is refused: a line was returned, or package sessions were turned into balance and not undone. null otherwise, and on a cancelled order.
+       * @enum {string|null}
+       */
+      cancelBlockedBy: 'returned' | 'converted' | null;
+      items: components['schemas']['OrderReturnEntryDto'][];
+      nextCursor: string | null;
+      /** @description Over every return of the order, whatever the page; lines never returned are absent. */
+      returned: components['schemas']['OrderReturnedLineDto'][];
+    };
+    OrderReturnTimelineItemDto: {
+      /** Format: date-time */
+      at: string;
+      /** @enum {string|null} */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Phones always masked. */
+      itemName: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'OrderReturnTimelineItemDto';
+      quantity: number;
+      valueVnd: number;
+    };
+    OrderReturnedLineDto: {
+      /** Format: uuid */
+      orderItemId: string;
+      /** @description Returned so far, over every return. */
+      quantity: number;
+    };
     OtpResendRequestDto: {
       /** Format: uuid */
       challengeId: string;
@@ -7070,6 +8800,25 @@ export interface components {
       challengeId: string;
       /** @description The six-digit code, leading zeroes kept. */
       code: string;
+    };
+    PackageConversionTimelineItemDto: {
+      /** @enum {string} */
+      action: 'converted' | 'reversed';
+      /** Format: date-time */
+      at: string;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'PackageConversionTimelineItemDto';
+      /** @description Phones always masked. */
+      packageTitle: string;
+      /** @description Phones always masked. */
+      serviceName: string;
+      sessions: number;
+      valueVnd: number;
     };
     PageDto: {
       items: unknown[];
@@ -7147,9 +8896,11 @@ export interface components {
         | 'customer.import'
         | 'customer.export'
         | 'customer.portal_invite'
+        | 'customer.portal_code_view'
         | 'customer.package'
         | 'customer.order'
         | 'customer.payment'
+        | 'customer.refund'
         | 'conversation.delete'
         | 'appointment.approve'
         | 'appointment.create'
@@ -7165,6 +8916,7 @@ export interface components {
         | 'inventory.view'
         | 'inventory.consume'
         | 'inventory.manage'
+        | 'inventory.cost_view'
         | 'tenant.settings'
         | 'subscription.manage'
         | 'audit.view';
@@ -7401,9 +9153,12 @@ export interface components {
       code: string;
       /** @description Only on a 4xx carrying a business code. */
       detail?: string;
-      /** @description Business extras of a 4xx (e.g. the dates of a SHIFT_OVERLAP); nothing else passes. */
+      /** @description Business extras of a 4xx: the dates of a SHIFT_OVERLAP or the shortages of an ORDER_INSUFFICIENT_STOCK; nothing else passes. */
       details?: {
         dates?: string[];
+        shortages?: {
+          [key: string]: unknown;
+        }[];
       };
       /** @description Route pattern of the request (never raw ids), or /:unmatched. */
       instance: string;
@@ -7428,11 +9183,19 @@ export interface components {
       code: string;
       /** Format: date-time */
       createdAt: string;
+      hasImage: boolean;
       /** Format: uuid */
       id: string;
+      /**
+       * Format: uri
+       * @description Short-lived signed read URL of the image; null without an image.
+       */
+      imageUrl: string | null;
       /** @enum {string} */
       kind: 'retail' | 'consumable';
       name: string;
+      /** @description Present only for inventory.manage holders */
+      salePriceVnd?: number | null;
       /** @enum {string} */
       status: 'active' | 'archived';
       units: components['schemas']['ProductUnitDto'][];
@@ -7672,12 +9435,38 @@ export interface components {
       /** Format: uuid */
       branchId: string;
       /** @enum {string} */
-      method: 'cash' | 'transfer' | 'card';
+      method: 'cash' | 'transfer' | 'card' | 'credit';
       /**
        * Format: uuid
-       * @description Absent or null: a general payment not linked to an order.
+       * @description Absent or null: a general payment not linked to an order. Required when method is credit.
        */
       orderId?: string | null;
+    };
+    RecordedCustomerPaymentDto: {
+      actorName: string | null;
+      /** Format: uuid */
+      actorUserId: string;
+      /** @description Only for method credit: how the amount was spent (grants first, then cash), matching the ledger rows. amountVnd is the whole amount; id is the first row. */
+      allocations?: components['schemas']['CreditAllocationDto'][];
+      amountVnd: number;
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind: 'payment' | 'reversal' | 'credit';
+      /** @enum {string} */
+      method: 'cash' | 'transfer' | 'card' | 'credit';
+      /** Format: uuid */
+      orderId: string | null;
+      /** @description Raw reason stored; phones masked in the answer. */
+      reason: string | null;
+      reversed: boolean;
+      /** Format: uuid */
+      reversesPaymentId: string | null;
     };
     RejectAppointmentDto: {
       note?: string;
@@ -7775,6 +9564,50 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
+    ReturnsConversionsReportBranchDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description VND. */
+      conversionValueVnd: number;
+      convertedSessions: number;
+      discardedQuantity: number;
+      restockedQuantity: number;
+      /** @description VND. */
+      returnValueVnd: number;
+      reversedSessions: number;
+      /** @description VND. */
+      reversedValueVnd: number;
+      serviceQuantity: number;
+    };
+    ReturnsConversionsReportDto: {
+      byBranch: components['schemas']['ReturnsConversionsReportBranchDto'][];
+      /** @description VND. */
+      conversionValueVnd: number;
+      convertedSessions: number;
+      discardedQuantity: number;
+      /** Format: date */
+      from: string;
+      restockedQuantity: number;
+      /** @description VND. */
+      returnValueVnd: number;
+      reversedSessions: number;
+      /** @description VND. */
+      reversedValueVnd: number;
+      serviceQuantity: number;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
+    };
+    RevenueReportBestSellerDto: {
+      /** @description VND; may be negative (reversals). */
+      collectedVnd: number;
+      name: string;
+      /** Format: uuid */
+      productId: string;
+      soldQuantity: number;
+    };
     RevenueReportBranchDto: {
       /** Format: uuid */
       branchId: string;
@@ -7783,16 +9616,42 @@ export interface components {
       netVnd: number;
     };
     RevenueReportDto: {
+      bestSellers: components['schemas']['RevenueReportBestSellerDto'][];
       byBranch: components['schemas']['RevenueReportBranchDto'][];
+      /** @description Always service, package, product, voucher in this order. */
+      byKind: components['schemas']['RevenueReportKindDto'][];
       byStaff: components['schemas']['RevenueReportStaffDto'][];
       /** Format: date */
       from: string;
+      /** @description present only with inventory.cost_view covering every branch of the report scope */
+      productProfit?: components['schemas']['RevenueReportProductProfitDto'];
       /** @enum {string} */
       timeZone: 'Asia/Ho_Chi_Minh';
       /** Format: date */
       to: string;
       /** @description VND; may be negative (reversals). */
       totalVnd: number;
+      /** @description Net cash of payments without an order or priced line. */
+      unallocatedVnd: number;
+    };
+    RevenueReportKindDto: {
+      /** @enum {string} */
+      kind: 'service' | 'package' | 'product' | 'voucher';
+      /** @description VND; may be negative (reversals). */
+      netVnd: number;
+    };
+    RevenueReportProductProfitDto: {
+      /** @description VND; may be negative (reversals). */
+      costVnd: number;
+      /** @description VND; may be negative (reversals). */
+      grossProfitVnd: number;
+      linesWithoutCost: number;
+      /** @description VND; may be negative (reversals). */
+      returnedCostVnd: number;
+      /** @description VND; may be negative (reversals). */
+      revenueWithCostVnd: number;
+      /** @description VND; may be negative (reversals). */
+      revenueWithoutCostVnd: number;
     };
     RevenueReportStaffDto: {
       name: string;
@@ -7800,6 +9659,14 @@ export interface components {
       netVnd: number;
       /** Format: uuid */
       userId: string;
+    };
+    ReverseCustomerPackageConversionBodyDto: {
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
+    };
+    ReverseCustomerPackageUsageBodyDto: {
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
     };
     ReverseCustomerPaymentBodyDto: {
       /** @description Trimmed; 1-300 characters. */
@@ -7857,9 +9724,11 @@ export interface components {
         | 'customer.import'
         | 'customer.export'
         | 'customer.portal_invite'
+        | 'customer.portal_code_view'
         | 'customer.package'
         | 'customer.order'
         | 'customer.payment'
+        | 'customer.refund'
         | 'conversation.delete'
         | 'appointment.approve'
         | 'appointment.create'
@@ -7875,6 +9744,7 @@ export interface components {
         | 'inventory.view'
         | 'inventory.consume'
         | 'inventory.manage'
+        | 'inventory.cost_view'
         | 'tenant.settings'
         | 'subscription.manage'
         | 'audit.view';
@@ -8030,6 +9900,12 @@ export interface components {
         machine?: number;
         room?: number;
       };
+    };
+    ShiftBulkResultDto: {
+      affectedAppointmentIds: string[];
+      appliedCells: number;
+      created: number;
+      removed: number;
     };
     ShiftCopyResultDto: {
       affectedAppointmentIds: string[];
@@ -8271,6 +10147,7 @@ export interface components {
       kind:
         | 'receipt'
         | 'sale_issue'
+        | 'sale_return'
         | 'consumption'
         | 'transfer'
         | 'stocktake'
@@ -8298,6 +10175,8 @@ export interface components {
       lotCode?: string;
       /** Format: uuid */
       productId: string;
+      /** @description Receipt lines only: integer VND per base unit; requires inventory.cost_view. */
+      unitCostVnd?: number | null;
     };
     StockMovementDto: {
       countedQuantity: string | null;
@@ -8311,6 +10190,7 @@ export interface components {
       kind:
         | 'receipt'
         | 'sale_issue'
+        | 'sale_return'
         | 'consumption'
         | 'transfer_out'
         | 'transfer_in'
@@ -8324,6 +10204,8 @@ export interface components {
       quantity: string;
       /** Format: uuid */
       reversesMovementId: string | null;
+      supplierLotCode?: string | null;
+      unitCostVnd?: number | null;
       unitFactor: string;
       /** Format: uuid */
       warehouseId: string;
@@ -8413,7 +10295,9 @@ export interface components {
       settings: components['schemas']['TenantSettingsDto'];
       /** @description Immutable. */
       slug: string;
-      warnings: 'BRAND_COLOR_DARKENED'[];
+      warnings: (
+        'BRAND_COLOR_DARKENED' | 'LOGO_TOO_SMALL' | 'LOGO_NOT_SQUARE' | 'LOGO_LOW_CONTRAST'
+      )[];
     };
     TenantSettingsDto: {
       brandColor: string | null;
@@ -8575,6 +10459,8 @@ export interface components {
       customFields?: {
         [key: string]: (string | number | boolean) | null;
       };
+      /** @description Trimmed; blank or null clears it. */
+      customerCode?: string | null;
       /** @description Trimmed; 1-200 characters. */
       fullName?: string;
       /** @enum {string} */
@@ -8596,6 +10482,22 @@ export interface components {
       /** @description Version last read. */
       version: number;
     };
+    UpdateCustomerPackageBodyDto: {
+      /** Format: uuid */
+      branchId?: string | null;
+      /**
+       * Format: date
+       * @description A time package refuses a change.
+       */
+      expiresOn?: string | null;
+      internalNote?: string | null;
+      /** @description Replaces the lines (at most 5 for a template package); refused once any session was used or reversed, or when the lines are priced. */
+      items?: components['schemas']['CustomerPackageItemInputDto'][];
+      referencePriceVnd?: number | null;
+      title?: string;
+      /** @description The version being edited. */
+      version: number;
+    };
     UpdateCustomerTagBodyDto: {
       /** @description false restores. */
       archived?: boolean;
@@ -8608,6 +10510,7 @@ export interface components {
       category?: string | null;
       expectedVersion: number;
       name?: string;
+      salePriceVnd?: number | null;
       units?: components['schemas']['ProductUnitBodyDto'][];
     };
     UpdateQuickReplyBodyDto: {
@@ -8628,6 +10531,19 @@ export interface components {
     UpdateWarehouseBodyDto: {
       expectedVersion: number;
       name: string;
+    };
+    UseCustomerPackageBodyDto: {
+      /**
+       * Format: uuid
+       * @description A line of this package.
+       */
+      itemId: string;
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
+    };
+    VoidBalanceAdjustmentBodyDto: {
+      /** @description Trimmed; 1-300 characters. Kept in the ledger, never returned. */
+      reason: string;
     };
     WarehouseDto: {
       /** Format: date-time */
@@ -8905,6 +10821,7 @@ export interface operations {
   listAppointmentAvailability: {
     parameters: {
       query: {
+        includeNow?: 'true';
         excludeAppointmentId?: unknown;
         performerUserId?: unknown;
         date: string;
@@ -12589,6 +14506,107 @@ export interface operations {
       };
     };
   };
+  bulkPutShifts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['BulkPutShiftsBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ShiftBulkResultDto'];
+        };
+      };
+      /** @description Invalid body, date range (at most 62 days), Monday or repeat count (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing the route permission (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission shift.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch or template missing, outside scope or tenant; malformed path (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT, or tenant-wide SHIFT_OVERLAP with details: {dates: [YYYY-MM-DD]}. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERFORMER_NOT_ELIGIBLE (not an active user with a role at the branch) or TEMPLATE_ARCHIVED. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   copyShiftWeek: {
     parameters: {
       query?: never;
@@ -13722,6 +15740,121 @@ export interface operations {
       };
     };
   };
+  brandIcon: {
+    parameters: {
+      query?: {
+        v?: string;
+      };
+      header?: never;
+      path: {
+        name: 'favicon-32' | 'icon-192' | 'icon-512' | 'icon-512-maskable' | 'apple-touch-icon-180';
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'image/png': string;
+        };
+      };
+      /** @description The ETag still matches. */
+      304: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description NOT_FOUND Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMITED */
+      429: {
+        headers: {
+          /** @description Seconds until admission. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMIT_UNAVAILABLE Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  brandInfo: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            brandColor: string | null;
+            iconVersion: string | null;
+            name: string | null;
+          };
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMITED */
+      429: {
+        headers: {
+          /** @description Seconds until admission. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMIT_UNAVAILABLE Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   listCampaigns: {
     parameters: {
       query?: {
@@ -14417,7 +16550,8 @@ export interface operations {
           | 'rebooked'
           | 'campaign_ended'
           | 'campaign_cancelled'
-          | 'steps_changed';
+          | 'steps_changed'
+          | 'package_changed';
         status?: 'active' | 'completed' | 'stopped';
         currentStep?: number;
       };
@@ -15966,12 +18100,102 @@ export interface operations {
       };
     };
   };
+  syncChannelAccountMessages: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ChannelAccountDto'];
+        };
+      };
+      /** @description Invalid id (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing channel.connect (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission channel.connect at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Account not visible (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The account is not connected (CHANNEL_SYNC_NOT_CONNECTED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   listConversations: {
     parameters: {
       query?: {
         /** @description Needs customer.view; narrowed to the caller's customer.view scope. */
         tagId?: string;
         assigneeUserId?: string;
+        /** @description Case-insensitive text in the conversation name or the last message preview. */
+        q?: string;
         unread?: 'true';
         queue?: 'unassigned' | 'exclude';
         sla?: 'overdue';
@@ -17536,6 +19760,123 @@ export interface operations {
       };
     };
   };
+  issueConversationPortalCode: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          /** Format: uuid */
+          confirmedCustomerId: string;
+          /** Format: uuid */
+          phoneIdentityId?: string;
+          /** @enum {string} */
+          purpose: 'register' | 'reset';
+        };
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: uuid */
+            codeId: string;
+            /** @enum {string} */
+            delivery: 'sent' | 'not_sent' | 'unknown';
+            /** Format: date-time */
+            expiresAt: string;
+            /** @enum {string} */
+            masked: 'XXXXXX';
+          };
+        };
+      };
+      /** @description BAD_REQUEST. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or PORTAL_DISABLED. Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.portal_invite at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND or PORTAL_UNAVAILABLE. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_CONFIRM_MISMATCH, PORTAL_CONVERSATION_NOT_ELIGIBLE, PORTAL_CHANNEL_UNAVAILABLE, PORTAL_CUSTOMER_NO_PHONE, PORTAL_PHONE_REQUIRED or PORTAL_CODE_NOT_APPLICABLE. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description TOO_MANY_REQUESTS. */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   listConversationQuickReplies: {
     parameters: {
       query?: never;
@@ -17901,6 +20242,81 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomerPackageTemplates: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              /** Format: uuid */
+              id: string;
+              items: {
+                /** Format: uuid */
+                serviceId: string;
+                serviceName: string;
+                sessionsIncluded: number | null;
+              }[];
+              /** @enum {string} */
+              kind: 'sessions' | 'time';
+              name: string;
+              referencePriceVnd: number | null;
+              validDays: number | null;
+            }[];
+          };
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.package (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -19208,6 +21624,191 @@ export interface operations {
       };
     };
   };
+  adjustCustomerBalance: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AdjustCustomerBalanceBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BalanceAdjustmentDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.refund or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BRANCH_UNAVAILABLE: the branch is archived or unknown. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  voidCustomerBalanceAdjustment: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        gid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['VoidBalanceAdjustmentBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BalanceAdjustmentDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.refund or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description GRANT_IN_USE (some of it was spent), GRANT_ALREADY_CLOSED, GRANT_NOT_ADJUSTMENT (balance from a voucher, a session conversion or a return). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   getCustomerBilling: {
     parameters: {
       query?: never;
@@ -19947,6 +22548,191 @@ export interface operations {
       };
     };
   };
+  saveCustomerClinicalSessionMetrics: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        appointmentId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ClinicalMetricsPutDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalMetricsWriteDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also an appointment outside the customer's merge lineage or malformed. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). SESSION_NOT_STARTED: the appointment is not checked in. VERSION_CONFLICT: the metrics changed since they were read. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  setCustomerClinicalVisibility: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ClinicalVisibilityPutDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalVisibilityWriteDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also an item outside the customer's merge lineage. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   listCustomerConsents: {
     parameters: {
       query?: never;
@@ -20446,7 +23232,9 @@ export interface operations {
   createCustomerOrder: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        'Idempotency-Key'?: string;
+      };
       path: {
         id: string;
       };
@@ -20458,6 +23246,15 @@ export interface operations {
       };
     };
     responses: {
+      /** @description Idempotent replay: same Idempotency-Key and body as an earlier create by the same user. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerOrderDto'];
+        };
+      };
       201: {
         headers: {
           [name: string]: unknown;
@@ -20466,7 +23263,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerOrderDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST). Also 0 or 21 lines, or a unit price outside 0..2147483647. */
+      /** @description Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647 (a voucher line: 1..2147483647), a repeated productId, a quantity outside 1..999, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -20486,7 +23283,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing customer.order or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing customer.order or customer.view (PERMISSION_DENIED); a product line also needs inventory.view or inventory.manage (PERMISSION_DENIED) and an inventory plan (INVENTORY_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -20495,8 +23292,17 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also a product line whose inventory coverage lacks the order branch. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. ORDER_VOUCHER_PRICE_CHANGED: a voucher line's unitPriceVnd differs from the catalogue sale price (the server copies the name, face value and validity into the line). Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. IDEMPOTENCY_KEY_REUSED: the key was used with another body. */
+      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -20513,7 +23319,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH */
+      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE, ORDER_VOUCHER_UNAVAILABLE, ORDER_VOUCHER_MIXED (voucher lines cannot share an order with other lines), ORDER_WAREHOUSE_REQUIRED, ORDER_WAREHOUSE_UNAVAILABLE, ORDER_INSUFFICIENT_STOCK (details.shortages lists other in-scope warehouses), ORDER_TOO_MANY_LOTS */
       422: {
         headers: {
           [name: string]: unknown;
@@ -20579,7 +23385,108 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing customer.order or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED); voiding a voucher grant also needs customer.refund (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also an order whose branch is outside the caller's inventory coverage, or a linked payment branch outside the caller's payment write scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description ORDER_NOT_EDITABLE: the order is already cancelled, has a returned line or has package sessions converted to balance and not undone. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: the sold product or warehouse is archived; unarchive it first, the order stays active. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomerOrderReturns: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+        oid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['OrderReturnListDto'];
+        };
+      };
+      /** @description Invalid query or cursor (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -20597,7 +23504,1082 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_NOT_EDITABLE: the order is already cancelled. */
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createCustomerOrderReturn: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path: {
+        id: string;
+        oid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateOrderReturnBodyDto'];
+      };
+    };
+    responses: {
+      /** @description Idempotent replay: same Idempotency-Key, order and body as an earlier return by the same user; nothing is written. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['OrderReturnDto'];
+        };
+      };
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['OrderReturnDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). Also 0 or more than 40 lines, a quantity outside 1..999, a value outside 0..2147483647, or an Idempotency-Key that is missing or outside 1..100 printable ASCII. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.refund or customer.view (PERMISSION_DENIED); a restock line also needs inventory.view or inventory.manage (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also a restock line when the caller's inventory coverage lacks the order branch. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description ORDER_NOT_EDITABLE: the order is cancelled. ORDER_RETURN_UNPAID: the order is not fully paid. RETURN_QUANTITY_EXCEEDED: more than was bought, counting earlier returns. IDEMPOTENCY_KEY_REUSED: the key was used for another return. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RETURN_ITEM_NOT_FOUND: not a line of this order. RETURN_ITEM_NOT_RETURNABLE: a package or voucher line. RETURN_HANDLING_INVALID: a product line without handling or a service line with one. WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: unarchive it first, or discard the goods. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createCustomerPackageSale: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CustomerPackageSaleBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageSaleDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). Also an unknown field or an order id in the body. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.package, customer.order, customer.view, or customer.payment when a payment is sent (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description ORDER_PACKAGE_ALREADY_SOLD, or a package conflict of POST /customers/{id}/packages. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BRANCH_UNAVAILABLE, or a package refusal of POST /customers/{id}/packages. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomerPackages: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageListDto'];
+        };
+      };
+      /** @description Invalid query or cursor (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createCustomerPackage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateCustomerPackageBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). Also 0 or too many lines, a line price, a duplicate service, sessions outside 1..100, an expiry before today, neither a template nor title and items, or lines whose services differ from the template's. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.package or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BRANCH_UNAVAILABLE, PACKAGE_SERVICE_UNAVAILABLE */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getCustomerPackage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  updateCustomerPackage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdateCustomerPackageBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). Also nothing to change or an expiry before today. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.package or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PACKAGE_NOT_ACTIVE, VERSION_CONFLICT, PACKAGE_IN_USE, PACKAGE_PRICED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BRANCH_UNAVAILABLE, PACKAGE_SERVICE_UNAVAILABLE */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  cancelCustomerPackage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CancelCustomerPackageBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.package or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PACKAGE_NOT_ACTIVE, VERSION_CONFLICT */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  reverseCustomerPackageConversion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        pid: string;
+        uid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ReverseCustomerPackageConversionBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.refund or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PACKAGE_NOT_ACTIVE, PACKAGE_USAGE_NOT_REVERSIBLE, PACKAGE_USAGE_ALREADY_REVERSED, PACKAGE_CONVERSION_BALANCE_USED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  convertCustomerPackageSessions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ConvertCustomerPackageBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.refund or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT, PACKAGE_NOT_ACTIVE, PACKAGE_NOT_CONVERTIBLE, PACKAGE_SESSIONS_INSUFFICIENT, PACKAGE_ORDER_UNPAID */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BRANCH_UNAVAILABLE */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomerPackageUsages: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageUsageListDto'];
+        };
+      };
+      /** @description Invalid query or cursor (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  useCustomerPackageSession: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UseCustomerPackageBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.package or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PACKAGE_NOT_ACTIVE, PACKAGE_EXHAUSTED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  reverseCustomerPackageUsage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        pid: string;
+        uid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ReverseCustomerPackageUsageBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.package or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PACKAGE_NOT_ACTIVE, PACKAGE_USAGE_NOT_REVERSIBLE, PACKAGE_USAGE_ALREADY_REVERSED */
       409: {
         headers: {
           [name: string]: unknown;
@@ -20721,10 +24703,10 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json': components['schemas']['CustomerPaymentDto'];
+          'application/json': components['schemas']['RecordedCustomerPaymentDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST). Also an amount outside 1..42949672940, an unknown method or an unknown field. */
+      /** @description Invalid body (BAD_REQUEST). Also an amount outside 1..42949672940, an unknown method, a credit without orderId or an unknown field. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -20762,7 +24744,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_NOT_EDITABLE: the linked order is already cancelled. */
+      /** @description ORDER_NOT_EDITABLE: the linked order is already cancelled. VOUCHER_VOIDED: the voucher of this order was voided; cancel it and sell a new one. VOUCHER_EXPIRED: the voucher is past its last day, so no balance can be granted. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -20780,7 +24762,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BRANCH_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH */
+      /** @description BRANCH_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, CREDIT_INSUFFICIENT, CREDIT_EXCEEDS_REMAINING */
       422: {
         headers: {
           [name: string]: unknown;
@@ -20846,7 +24828,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing customer.payment or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.payment at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing customer.payment or customer.view (PERMISSION_DENIED); voiding a voucher grant also needs customer.refund (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.payment at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -20864,7 +24846,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE */
+      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE (not a payment, or the order has a returned line or package sessions converted to balance and not undone, and would no longer be fully paid), PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent). VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -21333,9 +25315,12 @@ export interface operations {
         };
         content: {
           'application/json': {
-            code: string;
+            /** Format: uuid */
+            codeId: string;
             /** Format: date-time */
             expiresAt: string;
+            /** @enum {string} */
+            masked: 'XXXXXX';
             phoneMasked: string;
             /** @enum {string} */
             purpose: 'register' | 'reset';
@@ -21400,6 +25385,90 @@ export interface operations {
       };
       /** @description TOO_MANY_REQUESTS. */
       429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  revealCustomerPortalCode: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        codeId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            code: string;
+            /** Format: date-time */
+            expiresAt: string;
+          };
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or PORTAL_DISABLED. Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.portal_code_view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND or PORTAL_UNAVAILABLE. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_CODE_UNAVAILABLE. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
         headers: {
           [name: string]: unknown;
         };
@@ -21695,6 +25764,100 @@ export interface operations {
       };
       /** @description Another tenant's, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createCustomerWalkIn: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateWalkInDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AppointmentWriteResultDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing appointment.create, customer.view or branch appointment.approve; a package line also needs customer.package and a plan with the customer app. Not a same-origin request (FORBIDDEN). The user lacks the functional permission appointment.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Customer, branch or package line outside scope, or malformed id. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description SLOT_TAKEN, OUTSIDE_OPENING_HOURS, PERFORMER_OFF_SHIFT, PACKAGE_NOT_ACTIVE or PACKAGE_EXHAUSTED. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid body or key, OVERLAP_OVERRIDE_DISABLED, IDEMPOTENCY_KEY_REUSED, PERFORMER_NOT_QUALIFIED, RESOURCE_REQUIRED or BRANCH_UNAVAILABLE. */
+      422: {
         headers: {
           [name: string]: unknown;
         };
@@ -22182,6 +26345,7 @@ export interface operations {
             kind:
               | 'receipt'
               | 'sale_issue'
+              | 'sale_return'
               | 'consumption'
               | 'transfer'
               | 'stocktake'
@@ -22199,6 +26363,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer_out'
                 | 'transfer_in'
@@ -22212,6 +26377,8 @@ export interface operations {
               quantity: string;
               /** Format: uuid */
               reversesMovementId: string | null;
+              supplierLotCode?: string | null;
+              unitCostVnd?: number | null;
               unitFactor: string;
               /** Format: uuid */
               warehouseId: string;
@@ -22248,6 +26415,7 @@ export interface operations {
             kind:
               | 'receipt'
               | 'sale_issue'
+              | 'sale_return'
               | 'consumption'
               | 'transfer'
               | 'stocktake'
@@ -22265,6 +26433,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer_out'
                 | 'transfer_in'
@@ -22278,6 +26447,8 @@ export interface operations {
               quantity: string;
               /** Format: uuid */
               reversesMovementId: string | null;
+              supplierLotCode?: string | null;
+              unitCostVnd?: number | null;
               unitFactor: string;
               /** Format: uuid */
               warehouseId: string;
@@ -22578,6 +26749,8 @@ export interface operations {
   listStockBalances: {
     parameters: {
       query?: {
+        /** @description Case-insensitive substring of product code or name. */
+        q?: string;
         /** @description Empty string selects balances without a lot. */
         lotCode?: string;
         productId?: string;
@@ -22607,6 +26780,8 @@ export interface operations {
               productId: string;
               productName: string;
               quantity: string;
+              supplierLotCode?: string | null;
+              unitCostVnd?: number | null;
               /** Format: date-time */
               updatedAt: string;
               /** Format: uuid */
@@ -22673,6 +26848,7 @@ export interface operations {
         kind?:
           | 'receipt'
           | 'sale_issue'
+          | 'sale_return'
           | 'consumption'
           | 'transfer'
           | 'stocktake'
@@ -22714,6 +26890,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer'
                 | 'stocktake'
@@ -22854,7 +27031,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line) or LOT_EXPIRY_MISMATCH. */
+      /** @description IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line), LOT_EXPIRY_MISMATCH or LOT_COST_MISMATCH. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -22872,7 +27049,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED, QUANTITY_INVALID or TRANSFER_SAME_WAREHOUSE. */
+      /** @description WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED, QUANTITY_INVALID, TRANSFER_SAME_WAREHOUSE, LOT_CODE_RESERVED or LOT_CODE_TOO_LONG. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -22926,6 +27103,7 @@ export interface operations {
             kind:
               | 'receipt'
               | 'sale_issue'
+              | 'sale_return'
               | 'consumption'
               | 'transfer'
               | 'stocktake'
@@ -22943,6 +27121,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer_out'
                 | 'transfer_in'
@@ -22956,6 +27135,8 @@ export interface operations {
               quantity: string;
               /** Format: uuid */
               reversesMovementId: string | null;
+              supplierLotCode?: string | null;
+              unitCostVnd?: number | null;
               unitFactor: string;
               /** Format: uuid */
               warehouseId: string;
@@ -23074,7 +27255,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH or REVERSAL_NOT_ALLOWED. */
+      /** @description ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH, LOT_COST_MISMATCH or REVERSAL_NOT_ALLOWED. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -23326,6 +27507,7 @@ export interface operations {
         kind?:
           | 'receipt'
           | 'sale_issue'
+          | 'sale_return'
           | 'consumption'
           | 'transfer_out'
           | 'transfer_in'
@@ -23374,6 +27556,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer_out'
                 | 'transfer_in'
@@ -23389,6 +27572,8 @@ export interface operations {
               reversesMovementId: string | null;
               /** @enum {string} */
               source: 'manual' | 'auto_deduct' | 'auto_retry' | 'purchase_receipt';
+              supplierLotCode?: string | null;
+              unitCostVnd?: number | null;
               unitFactor: string;
               /** Format: uuid */
               warehouseId: string;
@@ -23796,6 +27981,454 @@ export interface operations {
       };
     };
   };
+  previewProductImport: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': string;
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            errors: {
+              /** @enum {string} */
+              code:
+                | 'code_invalid'
+                | 'name_invalid'
+                | 'category_invalid'
+                | 'kind_invalid'
+                | 'base_unit_invalid'
+                | 'price_invalid'
+                | 'price_on_consumable'
+                | 'quantity_invalid'
+                | 'warehouse_required'
+                | 'warehouse_not_found'
+                | 'warehouse_ambiguous'
+                | 'cost_invalid'
+                | 'cost_forbidden'
+                | 'lot_invalid'
+                | 'expiry_invalid'
+                | 'product_archived'
+                | 'kind_mismatch'
+                | 'base_unit_mismatch'
+                | 'product_conflict';
+              row: number;
+            }[];
+            /** Format: date-time */
+            fileExpiresAt: string;
+            /** Format: uuid */
+            id: string;
+            rowCount: number;
+            /** @enum {string} */
+            status: 'previewed';
+            summary: {
+              documents: number;
+              existingProducts: number;
+              invalid: number;
+              linesWithoutCost: number;
+              newProducts: number;
+              repeatOpeningWarehouses: number;
+              stockLines: number;
+              valid: number;
+            };
+          };
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or INVENTORY_DISABLED. Not a same-origin request (FORBIDDEN). The user lacks the functional permission inventory.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description IMPORT_LIMIT: 20 previews of this spa today. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description IMPORT_FILE_INVALID; detail is a reason code, never cell text. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getProductImportTemplate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': string;
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or INVENTORY_DISABLED. The user lacks the functional permission inventory.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getProductImport: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            completedAt: string | null;
+            /** Format: date-time */
+            confirmedAt: string | null;
+            created: number;
+            /** Format: date-time */
+            createdAt: string;
+            documents: number;
+            errors: {
+              /** @enum {string} */
+              code:
+                | 'code_invalid'
+                | 'name_invalid'
+                | 'category_invalid'
+                | 'kind_invalid'
+                | 'base_unit_invalid'
+                | 'price_invalid'
+                | 'price_on_consumable'
+                | 'quantity_invalid'
+                | 'warehouse_required'
+                | 'warehouse_not_found'
+                | 'warehouse_ambiguous'
+                | 'cost_invalid'
+                | 'cost_forbidden'
+                | 'lot_invalid'
+                | 'expiry_invalid'
+                | 'product_archived'
+                | 'kind_mismatch'
+                | 'base_unit_mismatch'
+                | 'product_conflict';
+              row: number;
+            }[];
+            /** Format: date-time */
+            fileExpiresAt: string;
+            /** Format: uuid */
+            id: string;
+            invalid: number;
+            processedRows: number;
+            rowCount: number;
+            /** @enum {string} */
+            status: 'previewed' | 'completed' | 'expired';
+            stockLines: number;
+            summary: {
+              documents: number;
+              existingProducts: number;
+              invalid: number;
+              linesWithoutCost: number;
+              newProducts: number;
+              repeatOpeningWarehouses: number;
+              stockLines: number;
+              valid: number;
+            };
+            updated: number;
+          };
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The user lacks the functional permission inventory.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Absent, another creator's or another tenant's (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  confirmProductImport: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            completedAt: string | null;
+            /** Format: date-time */
+            confirmedAt: string | null;
+            created: number;
+            /** Format: date-time */
+            createdAt: string;
+            documents: number;
+            errors: {
+              /** @enum {string} */
+              code:
+                | 'code_invalid'
+                | 'name_invalid'
+                | 'category_invalid'
+                | 'kind_invalid'
+                | 'base_unit_invalid'
+                | 'price_invalid'
+                | 'price_on_consumable'
+                | 'quantity_invalid'
+                | 'warehouse_required'
+                | 'warehouse_not_found'
+                | 'warehouse_ambiguous'
+                | 'cost_invalid'
+                | 'cost_forbidden'
+                | 'lot_invalid'
+                | 'expiry_invalid'
+                | 'product_archived'
+                | 'kind_mismatch'
+                | 'base_unit_mismatch'
+                | 'product_conflict';
+              row: number;
+            }[];
+            /** Format: date-time */
+            fileExpiresAt: string;
+            /** Format: uuid */
+            id: string;
+            invalid: number;
+            processedRows: number;
+            rowCount: number;
+            /** @enum {string} */
+            status: 'previewed' | 'completed' | 'expired';
+            stockLines: number;
+            summary: {
+              documents: number;
+              existingProducts: number;
+              invalid: number;
+              linesWithoutCost: number;
+              newProducts: number;
+              repeatOpeningWarehouses: number;
+              stockLines: number;
+              valid: number;
+            };
+            updated: number;
+          };
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). The user lacks the functional permission inventory.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Absent, another creator's or another tenant's (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description IMPORT_EXPIRED, IMPORT_ALREADY_APPLIED, VERSION_CONFLICT, PRODUCT_CODE_TAKEN, LOT_EXPIRY_MISMATCH, LOT_COST_MISMATCH or INSUFFICIENT_STOCK. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description IMPORT_NOTHING_TO_APPLY, PRODUCT_ARCHIVED or WAREHOUSE_ARCHIVED. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   listProducts: {
     parameters: {
       query?: {
@@ -23947,8 +28580,101 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description UNIT_NAME_DUPLICATE. */
+      /** @description UNIT_NAME_DUPLICATE or SALE_PRICE_CONSUMABLE. */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createProductImageUpload: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          /** @enum {string} */
+          contentType: 'image/png' | 'image/jpeg' | 'image/webp';
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            expiresAt: string;
+            fields: {
+              [key: string]: string;
+            };
+            uploadKey: string;
+            /** Format: uri */
+            url: string;
+          };
+        };
+      };
+      /** @description BAD_REQUEST: invalid body. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or INVENTORY_DISABLED; catalogue writes require inventory.manage all. Not a same-origin request (FORBIDDEN). The user lacks the functional permission inventory.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
         headers: {
           [name: string]: unknown;
         };
@@ -24109,7 +28835,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description UNIT_NAME_DUPLICATE. */
+      /** @description UNIT_NAME_DUPLICATE or SALE_PRICE_CONSUMABLE. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -24180,6 +28906,204 @@ export interface operations {
         };
       };
       /** @description VERSION_CONFLICT. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  associateProductImage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          expectedVersion: number;
+          uploadKey: string;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProductDto'];
+        };
+      };
+      /** @description BAD_REQUEST: invalid body; or PRODUCT_IMAGE_INVALID for an upload key that is not this tenant's. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or INVENTORY_DISABLED; catalogue writes require inventory.manage all. Not a same-origin request (FORBIDDEN). The user lacks the functional permission inventory.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: malformed, missing or foreign product. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT, PRODUCT_ARCHIVED, or PRODUCT_IMAGE_NOT_UPLOADED (nothing under the upload key). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PRODUCT_IMAGE_INVALID: not a usable image (type, size, 600 x 400). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  removeProductImage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          expectedVersion: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProductDto'];
+        };
+      };
+      /** @description BAD_REQUEST: invalid body. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or INVENTORY_DISABLED; catalogue writes require inventory.manage all. Not a same-origin request (FORBIDDEN). The user lacks the functional permission inventory.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: malformed, missing or foreign product. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT or PRODUCT_ARCHIVED. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -25364,6 +30288,7 @@ export interface operations {
             /** Format: uuid */
             lineId: string;
             lotCode?: string;
+            unitCostVnd?: number | null;
           }[];
           note?: string;
         };
@@ -25393,6 +30318,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer'
                 | 'stocktake'
@@ -25410,6 +30336,7 @@ export interface operations {
                 kind:
                   | 'receipt'
                   | 'sale_issue'
+                  | 'sale_return'
                   | 'consumption'
                   | 'transfer_out'
                   | 'transfer_in'
@@ -25423,6 +30350,8 @@ export interface operations {
                 quantity: string;
                 /** Format: uuid */
                 reversesMovementId: string | null;
+                supplierLotCode?: string | null;
+                unitCostVnd?: number | null;
                 unitFactor: string;
                 /** Format: uuid */
                 warehouseId: string;
@@ -25508,6 +30437,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer'
                 | 'stocktake'
@@ -25525,6 +30455,7 @@ export interface operations {
                 kind:
                   | 'receipt'
                   | 'sale_issue'
+                  | 'sale_return'
                   | 'consumption'
                   | 'transfer_out'
                   | 'transfer_in'
@@ -25538,6 +30469,8 @@ export interface operations {
                 quantity: string;
                 /** Format: uuid */
                 reversesMovementId: string | null;
+                supplierLotCode?: string | null;
+                unitCostVnd?: number | null;
                 unitFactor: string;
                 /** Format: uuid */
                 warehouseId: string;
@@ -25639,7 +30572,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description INVALID_TRANSITION, IDEMPOTENCY_KEY_REUSED or LOT_EXPIRY_MISMATCH. */
+      /** @description INVALID_TRANSITION, IDEMPOTENCY_KEY_REUSED, LOT_EXPIRY_MISMATCH or LOT_COST_MISMATCH. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -25657,7 +30590,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description RECEIVE_EXCEEDS_ORDERED, QUANTITY_INVALID, PRODUCT_ARCHIVED or WAREHOUSE_ARCHIVED. */
+      /** @description RECEIVE_EXCEEDS_ORDERED, QUANTITY_INVALID, PRODUCT_ARCHIVED, WAREHOUSE_ARCHIVED, LOT_CODE_RESERVED or LOT_CODE_TOO_LONG. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -27847,6 +32780,81 @@ export interface operations {
       };
     };
   };
+  listBranchOrders: {
+    parameters: {
+      query: {
+        limit?: number;
+        cursor?: string;
+        createdBy?: string;
+        to?: string;
+        from?: string;
+        branchId: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BranchOrderListDto'];
+        };
+      };
+      /** @description Invalid query or cursor (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   listPermissions: {
     parameters: {
       query?: never;
@@ -29122,6 +34130,27 @@ export interface operations {
               version: number;
               zaloUrl: string | null;
             }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            products: {
+              category: string | null;
+              name: string;
+              /** Format: uuid */
+              productId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
             services: {
               category: string | null;
               name: string;
@@ -29239,6 +34268,27 @@ export interface operations {
               sortOrder: number;
               version: number;
               zaloUrl: string | null;
+            }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            products: {
+              category: string | null;
+              name: string;
+              /** Format: uuid */
+              productId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
             }[];
             services: {
               category: string | null;
@@ -29471,6 +34521,27 @@ export interface operations {
               version: number;
               zaloUrl: string | null;
             }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            products: {
+              category: string | null;
+              name: string;
+              /** Format: uuid */
+              productId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
             services: {
               category: string | null;
               name: string;
@@ -29587,6 +34658,27 @@ export interface operations {
               sortOrder: number;
               version: number;
               zaloUrl: string | null;
+            }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            products: {
+              category: string | null;
+              name: string;
+              /** Format: uuid */
+              productId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
             }[];
             services: {
               category: string | null;
@@ -29709,6 +34801,27 @@ export interface operations {
               version: number;
               zaloUrl: string | null;
             }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            products: {
+              category: string | null;
+              name: string;
+              /** Format: uuid */
+              productId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
             services: {
               category: string | null;
               name: string;
@@ -29820,6 +34933,324 @@ export interface operations {
       };
     };
   };
+  putPortalPackage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        packageId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          publicDescription?: string | null;
+          published: boolean;
+          sortOrder: number;
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branches: {
+              /** Format: uuid */
+              branchId: string;
+              name: string;
+              publicPhoneE164: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+              zaloUrl: string | null;
+            }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            products: {
+              category: string | null;
+              name: string;
+              /** Format: uuid */
+              productId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            services: {
+              category: string | null;
+              name: string;
+              publicDescription: string | null;
+              published: boolean;
+              /** Format: uuid */
+              serviceId: string;
+              sortOrder: number;
+              version: number;
+            }[];
+            settings: {
+              clinicalDefaultNotesVisible: boolean;
+              clinicalDefaultPhotosVisible: boolean;
+              consentTextVersion: string | null;
+              /** Format: uri */
+              coverUrl: string | null;
+              displayName: string;
+              enabled: boolean;
+              intro: string | null;
+              /** Format: uri */
+              logoUrl: string | null;
+              primaryColor: string;
+              /** Format: uuid */
+              senderChannelAccountId: string | null;
+              showPrices: boolean;
+              termsVersion: string | null;
+              version: number;
+              visitReminderText: string | null;
+            };
+            warnings: 'PRIMARY_COLOR_DARKENED'[];
+          };
+        };
+      };
+      /** @description BAD_REQUEST. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or PORTAL_DISABLED; all scope required. Not a same-origin request (FORBIDDEN). The user lacks the functional permission portal.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: missing or archived package in this tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  putPortalProduct: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        productId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          publicDescription?: string | null;
+          published: boolean;
+          sortOrder: number;
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branches: {
+              /** Format: uuid */
+              branchId: string;
+              name: string;
+              publicPhoneE164: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+              zaloUrl: string | null;
+            }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            products: {
+              category: string | null;
+              name: string;
+              /** Format: uuid */
+              productId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            services: {
+              category: string | null;
+              name: string;
+              publicDescription: string | null;
+              published: boolean;
+              /** Format: uuid */
+              serviceId: string;
+              sortOrder: number;
+              version: number;
+            }[];
+            settings: {
+              clinicalDefaultNotesVisible: boolean;
+              clinicalDefaultPhotosVisible: boolean;
+              consentTextVersion: string | null;
+              /** Format: uri */
+              coverUrl: string | null;
+              displayName: string;
+              enabled: boolean;
+              intro: string | null;
+              /** Format: uri */
+              logoUrl: string | null;
+              primaryColor: string;
+              /** Format: uuid */
+              senderChannelAccountId: string | null;
+              showPrices: boolean;
+              termsVersion: string | null;
+              version: number;
+              visitReminderText: string | null;
+            };
+            warnings: 'PRIMARY_COLOR_DARKENED'[];
+          };
+        };
+      };
+      /** @description BAD_REQUEST. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or PORTAL_DISABLED; all scope required. Not a same-origin request (FORBIDDEN). The user lacks the functional permission portal.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: missing or archived retail product in this tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   putPortalService: {
     parameters: {
       query?: never;
@@ -29855,6 +35286,27 @@ export interface operations {
               sortOrder: number;
               version: number;
               zaloUrl: string | null;
+            }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            products: {
+              category: string | null;
+              name: string;
+              /** Format: uuid */
+              productId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
             }[];
             services: {
               category: string | null;
@@ -29949,6 +35401,98 @@ export interface operations {
       503: {
         headers: {
           /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalAuthChangePassword: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          currentPassword: string;
+          newPassword: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Password changed; other sessions revoked. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description BAD_REQUEST, PORTAL_CURRENT_PASSWORD_INVALID: a wrong current password counts toward the login lockout (never 401: that means signed out). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMITED */
+      429: {
+        headers: {
+          /** @description Seconds until admission. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMIT_UNAVAILABLE Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
           'Retry-After'?: number;
           [name: string]: unknown;
         };
@@ -30519,6 +36063,1626 @@ export interface operations {
       };
     };
   };
+  portalAppointmentList: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+        tab?: 'upcoming' | 'history';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              branchName: string;
+              /** @enum {string|null} */
+              closedReason: 'past_due' | null;
+              /** Format: date-time */
+              endsAt: string;
+              /** Format: uuid */
+              id: string;
+              proposal: {
+                /** Format: date-time */
+                endsAt: string;
+                /** Format: date-time */
+                expiresAt: string;
+                /** Format: date-time */
+                startsAt: string;
+              } | null;
+              serviceName: string;
+              /** Format: date-time */
+              startsAt: string;
+              /** @enum {string} */
+              status:
+                | 'pending'
+                | 'proposed'
+                | 'confirmed'
+                | 'rejected'
+                | 'checked_in'
+                | 'in_progress'
+                | 'completed'
+                | 'cancelled'
+                | 'no_show';
+              version: number;
+            }[];
+            nextCursor: string | null;
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BAD_REQUEST (query or cursor) */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalAppointmentCreate: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          /** Format: uuid */
+          holdId: string;
+          note?: string;
+          /** Format: uuid */
+          serviceId: string;
+        };
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branchName: string;
+            /** @enum {string|null} */
+            closedReason: 'past_due' | null;
+            /** Format: date-time */
+            endsAt: string;
+            /** Format: uuid */
+            id: string;
+            proposal: {
+              /** Format: date-time */
+              endsAt: string;
+              /** Format: date-time */
+              expiresAt: string;
+              /** Format: date-time */
+              startsAt: string;
+            } | null;
+            serviceName: string;
+            /** Format: date-time */
+            startsAt: string;
+            /** @enum {string} */
+            status:
+              | 'pending'
+              | 'proposed'
+              | 'confirmed'
+              | 'rejected'
+              | 'checked_in'
+              | 'in_progress'
+              | 'completed'
+              | 'cancelled'
+              | 'no_show';
+            version: number;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND (service no longer published), PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description HOLD_EXPIRED, SLOT_TAKEN, TOO_MANY_PENDING */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description START_NOT_ON_STEP */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalAppointmentGet: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branchName: string;
+            /** @enum {string|null} */
+            closedReason: 'past_due' | null;
+            /** Format: date-time */
+            endsAt: string;
+            /** Format: uuid */
+            id: string;
+            proposal: {
+              /** Format: date-time */
+              endsAt: string;
+              /** Format: date-time */
+              expiresAt: string;
+              /** Format: date-time */
+              startsAt: string;
+            } | null;
+            serviceName: string;
+            /** Format: date-time */
+            startsAt: string;
+            /** @enum {string} */
+            status:
+              | 'pending'
+              | 'proposed'
+              | 'confirmed'
+              | 'rejected'
+              | 'checked_in'
+              | 'in_progress'
+              | 'completed'
+              | 'cancelled'
+              | 'no_show';
+            version: number;
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalAppointmentAcceptProposal: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            startsAt: string;
+            /** @enum {string} */
+            status: 'confirmed';
+            version: number;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT, PROPOSAL_EXPIRED, SLOT_TAKEN */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description START_NOT_ON_STEP */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalMeBalanceHistory: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              amountVnd: number;
+              /** Format: date-time */
+              at: string;
+              branchName: string;
+              /** Format: date */
+              expiresOn: string | null;
+              /** Format: uuid */
+              id: string;
+              /** @enum {string} */
+              kind: 'grant' | 'spend' | 'expired' | 'voided';
+              orderCancelled: boolean;
+              /** @enum {string|null} */
+              source:
+                | 'voucher'
+                | 'session_conversion'
+                | 'service_return'
+                | 'product_return'
+                | 'adjustment'
+                | null;
+            }[];
+            nextCursor: string | null;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalConsentsGet: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            clinicalDataGranted: boolean;
+            clinicalViewAllowed: boolean;
+            currentTextVersion: string | null;
+            portalClinicalView: {
+              /** Format: date-time */
+              recordedAt: string;
+              /** @enum {string} */
+              status: 'granted' | 'withdrawn';
+              textVersion: string;
+            } | null;
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalConsentRecord: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json':
+          | {
+              /** @enum {string} */
+              kind: 'portal_clinical_view';
+              /** @enum {string} */
+              status: 'granted';
+              textVersion: string;
+            }
+          | {
+              /** @enum {string} */
+              kind: 'portal_clinical_view';
+              /** @enum {string} */
+              status: 'withdrawn';
+            };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            clinicalDataGranted: boolean;
+            clinicalViewAllowed: boolean;
+            currentTextVersion: string | null;
+            portalClinicalView: {
+              /** Format: date-time */
+              recordedAt: string;
+              /** @enum {string} */
+              status: 'granted' | 'withdrawn';
+              textVersion: string;
+            } | null;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_TEXT_CHANGED, CONSENT_TEXT_NOT_CONFIGURED, CONFLICT */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalHoldCreate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          /** Format: uuid */
+          branchId: string;
+          /** Format: uuid */
+          serviceId: string;
+          /** Format: date-time */
+          startsAt: string;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            endsAt: string;
+            /** Format: date-time */
+            expiresAt: string;
+            /** Format: uuid */
+            holdId: string;
+            /** Format: date-time */
+            startsAt: string;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND (branch or service not published), PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description SLOT_TAKEN, TOO_MANY_PENDING */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description START_NOT_ON_STEP */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalMeOrders: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+        tab?: 'treatment' | 'product';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            cashCreditVnd: number;
+            creditAvailableVnd: number;
+            grantCreditVnd: number;
+            items: {
+              branchName: string;
+              /** Format: date-time */
+              createdAt: string;
+              /** Format: uuid */
+              id: string;
+              items: {
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                kind: 'service' | 'package' | 'product' | 'voucher';
+                name: string | null;
+                quantity: number;
+                unitPriceVnd: number;
+              }[];
+              paidVnd: number;
+              payments: {
+                amountVnd: number;
+                branchName: string;
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                kind: 'payment' | 'reversal' | 'credit';
+                /** @enum {string} */
+                method: 'cash' | 'transfer' | 'card' | 'credit';
+                /** Format: uuid */
+                orderId: string | null;
+                orderItems: {
+                  /** @enum {string} */
+                  kind: 'service' | 'package' | 'product' | 'voucher';
+                  name: string | null;
+                  quantity: number;
+                }[];
+                reversed: boolean;
+              }[];
+              remainingVnd: number;
+              /** @enum {string} */
+              status: 'active' | 'cancelled';
+              totalVnd: number;
+            }[];
+            nextCursor: string | null;
+            totalSpentVnd: number;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPackageList: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              branchName: string | null;
+              daysLeft: number | null;
+              /** @enum {string} */
+              displayStatus: 'active' | 'near_empty' | 'expired' | 'completed';
+              /** Format: date */
+              expiresOn: string | null;
+              /** Format: uuid */
+              id: string;
+              items: {
+                /** Format: uuid */
+                id: string;
+                remaining: number | null;
+                serviceName: string;
+                sessionsIncluded: number | null;
+                used: number;
+              }[];
+              /** Format: date-time */
+              nextSessionAt: string | null;
+              remainingSessions: number | null;
+              title: string;
+              totalSessions: number | null;
+              usedSessions: number;
+            }[];
+            nextCursor: string | null;
+            summary: {
+              activeCount: number;
+              totalSessions: number;
+              usedSessions: number;
+            };
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BAD_REQUEST */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPackageGet: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branchName: string | null;
+            daysLeft: number | null;
+            /** @enum {string} */
+            displayStatus: 'active' | 'near_empty' | 'expired' | 'completed';
+            /** Format: date */
+            expiresOn: string | null;
+            /** Format: uuid */
+            id: string;
+            items: {
+              /** Format: uuid */
+              id: string;
+              remaining: number | null;
+              serviceName: string;
+              sessionsIncluded: number | null;
+              used: number;
+            }[];
+            /** Format: date-time */
+            nextSessionAt: string | null;
+            remainingSessions: number | null;
+            reminderText: string | null;
+            title: string;
+            totalSessions: number | null;
+            upcoming: {
+              branchName: string;
+              /** Format: uuid */
+              id: string;
+              serviceName: string;
+              /** Format: date-time */
+              startsAt: string;
+            }[];
+            usedSessions: number;
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPackageClinical: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: uuid */
+            packageId: string;
+            profile: {
+              allergies: string | null;
+              contraindications: string | null;
+              skinCondition: string | null;
+              /** Format: date-time */
+              updatedAt: string;
+            } | null;
+            sessions: {
+              /** Format: uuid */
+              appointmentId: string;
+              metrics: {
+                /** @enum {string} */
+                pigmentLevel: 'low' | 'medium' | 'high';
+                skinScore: number;
+              } | null;
+              notes: {
+                body: string;
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                kind: 'doctor_note' | 'session_note';
+              }[];
+              photos: {
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: date-time */
+                expiresAt: string;
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                kind: 'before' | 'after';
+                /** Format: date */
+                takenOn: string | null;
+                /** Format: uri */
+                url: string;
+              }[];
+              /** Format: date-time */
+              startsAt: string;
+            }[];
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPackageSessions: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              /** Format: date-time */
+              at: string;
+              /** Format: uuid */
+              id: string;
+              serviceName: string;
+              /** @enum {string} */
+              source: 'auto' | 'manual';
+            }[];
+            nextCursor: string | null;
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BAD_REQUEST */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalMePayments: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              amountVnd: number;
+              branchName: string;
+              /** Format: date-time */
+              createdAt: string;
+              /** Format: uuid */
+              id: string;
+              /** @enum {string} */
+              kind: 'payment' | 'reversal' | 'credit';
+              /** @enum {string} */
+              method: 'cash' | 'transfer' | 'card' | 'credit';
+              /** Format: uuid */
+              orderId: string | null;
+              orderItems: {
+                /** @enum {string} */
+                kind: 'service' | 'package' | 'product' | 'voucher';
+                name: string | null;
+                quantity: number;
+              }[];
+              reversed: boolean;
+            }[];
+            nextCursor: string | null;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPushStatus: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            subscribed: boolean;
+            vapidPublicKey: string | null;
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPushSubscribe: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          subscription: {
+            endpoint: string;
+            expirationTime?: number | null;
+            keys: {
+              auth: string;
+              p256dh: string;
+            };
+          };
+        };
+      };
+    };
+    responses: {
+      /** @description Registered. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONFLICT: a concurrent registration of the same endpoint; retry. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPushUnsubscribe: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Removed (or there was none). */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalMeTreatmentHistory: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            cashCreditVnd: number;
+            creditAvailableVnd: number;
+            grantCreditVnd: number;
+            items: {
+              /** Format: date-time */
+              at: string;
+              branchName: string;
+              /** Format: uuid */
+              id: string;
+              /** @enum {string} */
+              kind: 'package' | 'appointment';
+              name: string | null;
+              /** Format: uuid */
+              packageId: string | null;
+              priceVnd: number | null;
+              /** @enum {string} */
+              status: 'active' | 'cancelled' | 'completed' | 'expired';
+            }[];
+            nextCursor: string | null;
+            totalSpentVnd: number;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   portalPublicBranches: {
     parameters: {
       query?: never;
@@ -30615,6 +37779,8 @@ export interface operations {
               durationMinutes: number;
               /** Format: uuid */
               id: string;
+              /** Format: uri */
+              imageUrl: string | null;
               name: string;
               referencePriceVnd?: number;
             }[];
@@ -30677,12 +37843,17 @@ export interface operations {
               id: string;
               name: string;
             }[];
+            features: {
+              phase2: boolean;
+            };
             serviceGroups: {
               category: string | null;
               services: {
                 durationMinutes: number;
                 /** Format: uuid */
                 id: string;
+                /** Format: uri */
+                imageUrl: string | null;
                 name: string;
                 referencePriceVnd?: number;
               }[];
@@ -30752,28 +37923,15 @@ export interface operations {
             background_color: string;
             /** @enum {string} */
             display: 'standalone';
-            icons: (
-              | {
-                  /** @enum {string} */
-                  purpose: 'any';
-                  /** @enum {string} */
-                  sizes: '512x512';
-                  /** Format: uri */
-                  src: string;
-                  /** @enum {string} */
-                  type: 'image/png' | 'image/jpeg' | 'image/webp';
-                }
-              | {
-                  /** @enum {string} */
-                  purpose: 'any' | 'maskable';
-                  /** @enum {string} */
-                  sizes: '192x192' | '512x512';
-                  /** @enum {string} */
-                  src: '/khach/icons/icon-192.png' | '/khach/icons/icon-512.png';
-                  /** @enum {string} */
-                  type: 'image/png';
-                }
-            )[];
+            icons: {
+              /** @enum {string} */
+              purpose: 'any' | 'maskable';
+              /** @enum {string} */
+              sizes: '192x192' | '512x512';
+              src: string;
+              /** @enum {string} */
+              type: 'image/png';
+            }[];
             /** @enum {string} */
             id: '/khach/';
             name: string;
@@ -30783,6 +37941,196 @@ export interface operations {
             /** @enum {string} */
             start_url: '/khach/';
             theme_color: string;
+          };
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMITED */
+      429: {
+        headers: {
+          /** @description Seconds until admission. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMIT_UNAVAILABLE Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPublicPackages: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            packages: {
+              description: string | null;
+              /** Format: uuid */
+              id: string;
+              /** Format: uri */
+              imageUrl: string | null;
+              items: {
+                serviceName: string;
+                sessionsIncluded: number | null;
+              }[];
+              name: string;
+              referencePriceVnd?: number;
+            }[];
+          };
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMITED */
+      429: {
+        headers: {
+          /** @description Seconds until admission. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMIT_UNAVAILABLE Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPublicPackage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            description: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: uri */
+            imageUrl: string | null;
+            items: {
+              serviceName: string;
+              sessionsIncluded: number | null;
+            }[];
+            name: string;
+            referencePriceVnd?: number;
+          };
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE, NOT_FOUND Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMITED */
+      429: {
+        headers: {
+          /** @description Seconds until admission. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMIT_UNAVAILABLE Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPublicProducts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            products: {
+              category: string | null;
+              description: string | null;
+              /** Format: uuid */
+              id: string;
+              /** Format: uri */
+              imageUrl: string | null;
+              name: string;
+              referencePriceVnd?: number;
+              unit: string;
+            }[];
           };
         };
       };
@@ -30839,6 +38187,8 @@ export interface operations {
               durationMinutes: number;
               /** Format: uuid */
               id: string;
+              /** Format: uri */
+              imageUrl: string | null;
               name: string;
               referencePriceVnd?: number;
             }[];
@@ -30904,6 +38254,8 @@ export interface operations {
             durationMinutes: number;
             /** Format: uuid */
             id: string;
+            /** Format: uri */
+            imageUrl: string | null;
             name: string;
             publicDescription: string | null;
             referencePriceVnd?: number;
@@ -32582,11 +39934,85 @@ export interface operations {
       };
     };
   };
+  getCustomerBalanceReport: {
+    parameters: {
+      query?: {
+        /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
+        branchIds?: string;
+        to?: string;
+        from?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerBalanceReportDto'];
+        };
+      };
+      /** @description Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing report.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   getCustomerDebtReport: {
     parameters: {
       query?: {
         /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
         branchIds?: string;
+        asOf?: string;
         /** @description Page size (default 30). */
         limit?: number;
         cursor?: string;
@@ -32605,7 +40031,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerDebtReportDto'];
         };
       };
-      /** @description Unknown key, malformed cursor or limit (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      /** @description Unknown key, malformed cursor, limit or asOf (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
       400: {
         headers: {
           [name: string]: unknown;
@@ -32676,6 +40102,79 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['ResponseTimeReportDto'];
+        };
+      };
+      /** @description Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing report.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getReturnsConversionsReport: {
+    parameters: {
+      query?: {
+        /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
+        branchIds?: string;
+        to?: string;
+        from?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ReturnsConversionsReportDto'];
         };
       };
       /** @description Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
@@ -33662,6 +41161,1118 @@ export interface operations {
       };
     };
   };
+  listServicePackages: {
+    parameters: {
+      query?: {
+        includeArchived?: 'true' | 'false';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              description: string | null;
+              hasImage: boolean;
+              /** Format: uuid */
+              id: string;
+              imageUrl: string | null;
+              items: {
+                /** Format: uuid */
+                serviceId: string;
+                serviceName: string;
+                serviceStatus: string;
+                sessionsIncluded: number | null;
+              }[];
+              /** @enum {string} */
+              kind: 'sessions' | 'time';
+              name: string;
+              referencePriceVnd: number | null;
+              sortOrder: number;
+              /** @enum {string} */
+              status: 'active' | 'archived';
+              /** Format: date-time */
+              updatedAt: string;
+              validDays: number | null;
+              version: number;
+            }[];
+          };
+        };
+      };
+      /** @description includeArchived not true/false (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createServicePackage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          description?: string | null;
+          items: {
+            /** Format: uuid */
+            serviceId: string;
+            sessionsIncluded: number | null;
+          }[];
+          /** @enum {string} */
+          kind?: 'sessions' | 'time';
+          name: string;
+          referencePriceVnd?: number | null;
+          sortOrder?: number;
+          validDays?: number | null;
+        };
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            description: string | null;
+            hasImage: boolean;
+            /** Format: uuid */
+            id: string;
+            imageUrl: string | null;
+            items: {
+              /** Format: uuid */
+              serviceId: string;
+              serviceName: string;
+              serviceStatus: string;
+              sessionsIncluded: number | null;
+            }[];
+            /** @enum {string} */
+            kind: 'sessions' | 'time';
+            name: string;
+            referencePriceVnd: number | null;
+            sortOrder: number;
+            /** @enum {string} */
+            status: 'active' | 'archived';
+            /** Format: date-time */
+            updatedAt: string;
+            validDays: number | null;
+            version: number;
+          };
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description 100 active packages (SERVICE_PACKAGE_LIMIT_REACHED), or the name is taken (SERVICE_PACKAGE_NAME_TAKEN). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description A service is missing or not active (SERVICE_PACKAGE_SERVICE_INVALID). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createServicePackageImageUpload: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          /** @enum {string} */
+          contentType: 'image/png' | 'image/jpeg' | 'image/webp';
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            expiresAt: string;
+            fields: {
+              [key: string]: string;
+            };
+            uploadKey: string;
+            /** Format: uri */
+            url: string;
+          };
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  previewServicePackageImport: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': string;
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            duplicate: number;
+            errors: {
+              /** @enum {string} */
+              code:
+                | 'package_name_invalid'
+                | 'description_too_long'
+                | 'price_invalid'
+                | 'service_not_found'
+                | 'sessions_invalid'
+                | 'service_duplicate'
+                | 'too_many_services'
+                | 'package_field_conflict'
+                | 'package_archived'
+                | 'package_limit'
+                | 'package_skipped'
+                | 'kind_invalid'
+                | 'valid_days_invalid';
+              row: number;
+            }[];
+            /** Format: date-time */
+            fileExpiresAt: string;
+            /** Format: uuid */
+            id: string;
+            invalid: number;
+            rowCount: number;
+            /** @enum {string} */
+            status: 'previewed';
+            valid: number;
+          };
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description IMPORT_LIMIT: 20 previews of this spa today. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description IMPORT_FILE_INVALID; detail is a reason code, never cell text. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getServicePackageImportTemplate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': string;
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getServicePackageImport: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            completedAt: string | null;
+            /** Format: date-time */
+            confirmedAt: string | null;
+            created: number;
+            /** Format: date-time */
+            createdAt: string;
+            errors: {
+              /** @enum {string} */
+              code:
+                | 'package_name_invalid'
+                | 'description_too_long'
+                | 'price_invalid'
+                | 'service_not_found'
+                | 'sessions_invalid'
+                | 'service_duplicate'
+                | 'too_many_services'
+                | 'package_field_conflict'
+                | 'package_archived'
+                | 'package_limit'
+                | 'package_skipped'
+                | 'kind_invalid'
+                | 'valid_days_invalid';
+              row: number;
+            }[];
+            failureCode: string | null;
+            /** Format: date-time */
+            fileExpiresAt: string;
+            /** Format: uuid */
+            id: string;
+            invalid: number;
+            preview: {
+              duplicate: number;
+              invalid: number;
+              valid: number;
+            };
+            processedRows: number;
+            rowCount: number;
+            /** @enum {string} */
+            status: 'previewed' | 'running' | 'completed' | 'failed' | 'expired';
+            updated: number;
+          };
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Absent, another creator's or another tenant's (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  confirmServicePackageImport: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            completedAt: string | null;
+            /** Format: date-time */
+            confirmedAt: string | null;
+            created: number;
+            /** Format: date-time */
+            createdAt: string;
+            errors: {
+              /** @enum {string} */
+              code:
+                | 'package_name_invalid'
+                | 'description_too_long'
+                | 'price_invalid'
+                | 'service_not_found'
+                | 'sessions_invalid'
+                | 'service_duplicate'
+                | 'too_many_services'
+                | 'package_field_conflict'
+                | 'package_archived'
+                | 'package_limit'
+                | 'package_skipped'
+                | 'kind_invalid'
+                | 'valid_days_invalid';
+              row: number;
+            }[];
+            failureCode: string | null;
+            /** Format: date-time */
+            fileExpiresAt: string;
+            /** Format: uuid */
+            id: string;
+            invalid: number;
+            preview: {
+              duplicate: number;
+              invalid: number;
+              valid: number;
+            };
+            processedRows: number;
+            rowCount: number;
+            /** @enum {string} */
+            status: 'previewed' | 'running' | 'completed' | 'failed' | 'expired';
+            updated: number;
+          };
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Absent, another creator's or another tenant's (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description IMPORT_EXPIRED, SERVICE_PACKAGE_NAME_TAKEN or VERSION_CONFLICT. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  updateServicePackage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          description?: string | null;
+          items?: {
+            /** Format: uuid */
+            serviceId: string;
+            sessionsIncluded: number | null;
+          }[];
+          name?: string;
+          referencePriceVnd?: number | null;
+          sortOrder?: number;
+          /** @enum {string} */
+          status?: 'active' | 'archived';
+          validDays?: number | null;
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            description: string | null;
+            hasImage: boolean;
+            /** Format: uuid */
+            id: string;
+            imageUrl: string | null;
+            items: {
+              /** Format: uuid */
+              serviceId: string;
+              serviceName: string;
+              serviceStatus: string;
+              sessionsIncluded: number | null;
+            }[];
+            /** @enum {string} */
+            kind: 'sessions' | 'time';
+            name: string;
+            referencePriceVnd: number | null;
+            sortOrder: number;
+            /** @enum {string} */
+            status: 'active' | 'archived';
+            /** Format: date-time */
+            updatedAt: string;
+            validDays: number | null;
+            version: number;
+          };
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT). The package is archived (SERVICE_PACKAGE_ARCHIVED). Restore: SERVICE_PACKAGE_LIMIT_REACHED or SERVICE_PACKAGE_NAME_TAKEN. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description A service is missing or not active (SERVICE_PACKAGE_SERVICE_INVALID). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  associateServicePackageImage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          uploadKey: string;
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            description: string | null;
+            hasImage: boolean;
+            /** Format: uuid */
+            id: string;
+            imageUrl: string | null;
+            items: {
+              /** Format: uuid */
+              serviceId: string;
+              serviceName: string;
+              serviceStatus: string;
+              sessionsIncluded: number | null;
+            }[];
+            /** @enum {string} */
+            kind: 'sessions' | 'time';
+            name: string;
+            referencePriceVnd: number | null;
+            sortOrder: number;
+            /** @enum {string} */
+            status: 'active' | 'archived';
+            /** Format: date-time */
+            updatedAt: string;
+            validDays: number | null;
+            version: number;
+          };
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). Or an upload key that is not this tenant's (SERVICE_PACKAGE_IMAGE_INVALID). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT). The package is archived (SERVICE_PACKAGE_ARCHIVED). Or nothing was uploaded (SERVICE_PACKAGE_IMAGE_NOT_UPLOADED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a usable image (SERVICE_PACKAGE_IMAGE_INVALID). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  removeServicePackageImage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            description: string | null;
+            hasImage: boolean;
+            /** Format: uuid */
+            id: string;
+            imageUrl: string | null;
+            items: {
+              /** Format: uuid */
+              serviceId: string;
+              serviceName: string;
+              serviceStatus: string;
+              sessionsIncluded: number | null;
+            }[];
+            /** @enum {string} */
+            kind: 'sessions' | 'time';
+            name: string;
+            referencePriceVnd: number | null;
+            sortOrder: number;
+            /** @enum {string} */
+            status: 'active' | 'archived';
+            /** Format: date-time */
+            updatedAt: string;
+            validDays: number | null;
+            version: number;
+          };
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT). The package is archived (SERVICE_PACKAGE_ARCHIVED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   listServices: {
     parameters: {
       query?: {
@@ -33822,6 +42433,99 @@ export interface operations {
       };
     };
   };
+  createServiceImageUpload: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          /** @enum {string} */
+          contentType: 'image/png' | 'image/jpeg' | 'image/webp';
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            expiresAt: string;
+            fields: {
+              [key: string]: string;
+            };
+            uploadKey: string;
+            /** Format: uri */
+            url: string;
+          };
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings with scope all (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   updateService: {
     parameters: {
       query?: never;
@@ -33903,6 +42607,204 @@ export interface operations {
       };
       /** @description requiresDoctor while a non-doctor holds it (PERFORMER_NOT_QUALIFIED). */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  associateServiceImage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          uploadKey: string;
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingServiceDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). Or an upload key that is not this tenant's (SERVICE_IMAGE_INVALID). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings with scope all (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT), archived (SERVICE_ARCHIVED), or nothing was uploaded (SERVICE_IMAGE_NOT_UPLOADED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a usable image (SERVICE_IMAGE_INVALID). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  removeServiceImage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingServiceDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings with scope all (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT) or archived (SERVICE_ARCHIVED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
         headers: {
           [name: string]: unknown;
         };
@@ -35871,6 +44773,385 @@ export interface operations {
         };
       };
       /** @description SELF_TARGET (disabling or unlocking your own account is refused for everyone) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listVoucherOptions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              faceValueVnd: number;
+              /** Format: uuid */
+              id: string;
+              name: string;
+              salePriceVnd: number;
+              validDays: number | null;
+            }[];
+          };
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.order (PERMISSION_DENIED). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listVouchers: {
+    parameters: {
+      query?: {
+        includeArchived?: 'true' | 'false';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              faceValueVnd: number;
+              /** Format: uuid */
+              id: string;
+              name: string;
+              salePriceVnd: number;
+              sortOrder: number;
+              /** @enum {string} */
+              status: 'active' | 'archived';
+              /** Format: date-time */
+              updatedAt: string;
+              validDays: number | null;
+              version: number;
+              warnings: 'SALE_PRICE_ABOVE_FACE_VALUE'[];
+            }[];
+          };
+        };
+      };
+      /** @description includeArchived not true/false (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createVoucher: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          faceValueVnd: number;
+          name: string;
+          salePriceVnd: number;
+          sortOrder?: number;
+          validDays?: number | null;
+        };
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            faceValueVnd: number;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            salePriceVnd: number;
+            sortOrder: number;
+            /** @enum {string} */
+            status: 'active' | 'archived';
+            /** Format: date-time */
+            updatedAt: string;
+            validDays: number | null;
+            version: number;
+            warnings: 'SALE_PRICE_ABOVE_FACE_VALUE'[];
+          };
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description 100 active vouchers (VOUCHER_LIMIT_REACHED), or the name is taken (VOUCHER_NAME_TAKEN). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  updateVoucher: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          faceValueVnd?: number;
+          name?: string;
+          salePriceVnd?: number;
+          sortOrder?: number;
+          /** @enum {string} */
+          status?: 'active' | 'archived';
+          validDays?: number | null;
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            faceValueVnd: number;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            salePriceVnd: number;
+            sortOrder: number;
+            /** @enum {string} */
+            status: 'active' | 'archived';
+            /** Format: date-time */
+            updatedAt: string;
+            validDays: number | null;
+            version: number;
+            warnings: 'SALE_PRICE_ABOVE_FACE_VALUE'[];
+          };
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT). The voucher is archived (VOUCHER_ARCHIVED). Restore: VOUCHER_LIMIT_REACHED or VOUCHER_NAME_TAKEN. */
       409: {
         headers: {
           [name: string]: unknown;

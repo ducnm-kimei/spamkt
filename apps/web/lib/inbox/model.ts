@@ -44,6 +44,8 @@ export interface InboxFilters {
   readonly overdue?: true;
   readonly assignee?: string;
   readonly tag?: string;
+  /** Text search over the conversation name and last message (1..100 chars). */
+  readonly q?: string;
 }
 export interface ConversationPage {
   readonly items: ConversationListItem[];
@@ -75,7 +77,7 @@ const isStatus = (value: string | null): value is ConversationStatus =>
 const uuidParam = (value: string | null): string | undefined =>
   value !== null && UUID.test(value) ? value.toLowerCase() : undefined;
 
-/** `?tab=&status=&account=&unread=1&sla=overdue&assignee=&tag=`; anything not allowed or not valid
+/** `?tab=&status=&account=&unread=1&sla=overdue&assignee=&tag=&q=`; anything not allowed or not valid
  * falls back or is dropped. */
 export function parseInboxFilters(
   params: URLSearchParams,
@@ -87,6 +89,9 @@ export function parseInboxFilters(
   const account = params.get('account');
   const assignee = uuidParam(params.get('assignee'));
   const tag = uuidParam(params.get('tag'));
+  const q = Array.from(params.get('q')?.trim() ?? '')
+    .slice(0, 100)
+    .join('');
   return {
     tab,
     ...(isStatus(status) ? { status } : {}),
@@ -95,6 +100,7 @@ export function parseInboxFilters(
     ...(params.get('sla') === 'overdue' ? { overdue: true as const } : {}),
     ...(assignee ? { assignee } : {}),
     ...(tag ? { tag } : {}),
+    ...(q ? { q } : {}),
   };
 }
 
@@ -107,6 +113,7 @@ export function inboxQueryString(filters: InboxFilters): string {
   if (filters.overdue) params.set('sla', 'overdue');
   if (filters.assignee) params.set('assignee', filters.assignee);
   if (filters.tag) params.set('tag', filters.tag);
+  if (filters.q) params.set('q', filters.q);
   return params.toString();
 }
 
@@ -118,7 +125,8 @@ export const hasNarrowingFilter = (filters: InboxFilters): boolean =>
     filters.unread ||
     filters.overdue ||
     filters.assignee ||
-    filters.tag,
+    filters.tag ||
+    filters.q,
   );
 
 /** Whole minutes since the wait began (never below 0: a clock a little behind shows 0). */

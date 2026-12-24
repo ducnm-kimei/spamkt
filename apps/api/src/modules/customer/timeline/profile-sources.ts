@@ -113,6 +113,7 @@ export const consentSource: TimelineSource = {
       JOIN users u ON u.tenant_id = c.tenant_id AND u.id = c.recorded_by
       JOIN branches b ON b.tenant_id = c.tenant_id AND b.id = c.branch_id
       WHERE c.customer_id = ANY(${ctx.lineage})
+        AND c.kind = 'clinical_data'
         AND ${ctx.olderThan(sql`c.created_at`, sql`c.id::text`)}
       ORDER BY c.created_at DESC, c.id::text COLLATE "C" DESC LIMIT ${ctx.limit}`);
     return rows.map((r) => ({

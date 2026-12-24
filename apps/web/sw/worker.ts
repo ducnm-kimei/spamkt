@@ -73,7 +73,7 @@ export const NON_PAGE =
   /^\/(?:api(?:\/|$)|dat-lich(?:\/|$)|healthz$|readyz$|sw\.js$|dist\/|_next\/)/;
 export const STATIC_CACHE = 'next-static';
 const STATIC_EXPIRATION = { maxEntries: 200, maxAgeSeconds: 30 * 86_400, purgeOnQuotaError: true };
-const ICON_URL = '/icons/icon-192.png';
+const ICON_URL = '/api/brand/icon/icon-192';
 /** The five business kinds: same order as PUSH_SETTING_KINDS (test/service-worker.test.ts checks it). */
 export const BUSINESS_KINDS: readonly string[] = [
   'message',
@@ -205,8 +205,8 @@ function readPayload(data: PushEventLike['data']): unknown {
 
 /** Title and options for a push. Notification data holds only the revalidated kind and id. */
 export function notificationFor(payload: unknown): { title: string; options: Options } {
-  // No monochrome badge asset yet: the app icon, as ref/sw.js does.
-  const base = { icon: ICON_URL, badge: ICON_URL, lang: 'vi' };
+  // No monochrome (white on transparent) badge asset exists, so none is sent; Android shows its default.
+  const base = { icon: ICON_URL, lang: 'vi' };
   const known = target(payload);
   if (!known || (payload as Record<string, unknown>).v !== PUSH_PAYLOAD_VERSION) {
     return { title: GENERIC_PUSH_TITLE, options: { ...base, body: GENERIC_PUSH_BODY } };

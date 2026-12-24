@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import * as inventory from './inventory.ts';
 import {
+  allocateSaleReturn,
   INVENTORY_ERROR_CODES,
   PURCHASE_ORDER_LINES_MAX,
   PURCHASE_ORDER_STATUSES,
@@ -41,9 +42,15 @@ import {
   stockDocumentBodySchema,
   stockConsumptionBodySchema,
   stockDocumentCode,
+  stockReceiptBodySchema,
   stockTransferBodySchema,
   stockStocktakeBodySchema,
   stockReversalBodySchema,
+  purchaseOrderReceiptBodySchema,
+  lotDatePart,
+  resolveReceiptLot,
+  saleLineCostVnd,
+  type LotCandidate,
 } from './inventory.ts';
 
 const P1 = '0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b';
@@ -56,6 +63,7 @@ describe('document kinds and movement signs', () => {
     expect([...STOCK_DOCUMENT_KINDS]).toEqual([
       'receipt',
       'sale_issue',
+      'sale_return',
       'consumption',
       'transfer',
       'stocktake',
@@ -70,10 +78,12 @@ describe('document kinds and movement signs', () => {
       disposal: 'HU',
       reversal: 'DP',
       sale_issue: 'XB',
+      sale_return: 'TH',
     });
     expect([...STOCK_MOVEMENT_KINDS]).toEqual([
       'receipt',
       'sale_issue',
+      'sale_return',
       'consumption',
       'transfer_out',
       'transfer_in',
@@ -83,6 +93,7 @@ describe('document kinds and movement signs', () => {
     ]);
     expect(movementKindsOf('transfer')).toEqual(['transfer_out', 'transfer_in']);
     expect(movementKindsOf('receipt')).toEqual(['receipt']);
+    expect(movementKindsOf('sale_return')).toEqual(['sale_return']);
   });
   it('generates kind-prefixed codes using Ho Chi Minh dates and the first 20 random bits', () => {
     expect(
@@ -110,6 +121,9 @@ describe('document kinds and movement signs', () => {
     ['transfer_out', '2', false],
     ['sale_issue', '-2', true],
     ['sale_issue', '2', false],
+    ['sale_return', '2', true],
+    ['sale_return', '-2', false],
+    ['sale_return', '0', false],
     ['stocktake', '-3', true],
     ['stocktake', '3', true],
     ['stocktake', '0', false],
@@ -404,6 +418,9 @@ describe('schemas', () => {
       'WAREHOUSE_NAME_TAKEN',
       'WAREHOUSE_ARCHIVED',
       'LOT_EXPIRY_MISMATCH',
+      'LOT_CODE_RESERVED',
+      'LOT_CODE_TOO_LONG',
+      'LOT_COST_MISMATCH',
       'IDEMPOTENCY_KEY_REUSED',
       'TRANSFER_SAME_WAREHOUSE',
       'WAREHOUSE_NOT_EMPTY',
@@ -534,6 +551,8 @@ describe('product responses', () => {
     kind: 'consumable',
     baseUnit: 'ml',
     units: [{ id: P2, name: 'ống', factor: '5.000000' }],
+    imageUrl: null,
+    hasImage: false,
     status: 'active',
     archivedAt: null,
     version: 1,
@@ -563,8 +582,18 @@ describe('product responses', () => {
     { units: [{ id: P2, name: 'ống', factor: 5 }] },
     { units: [{ id: 'bad', name: 'ống', factor: '5.000000' }] },
     { units: [{ id: P2, name: 'ống', factor: '0' }] },
+    { imageUrl: 'not a url' },
+    { imageUrl: undefined },
+    { hasImage: undefined },
+    { hasImage: 'yes' },
   ])('rejects an invalid response %j', (patch) => {
     expect(productSchema.safeParse({ ...product, ...patch }).success).toBe(false);
+  });
+  it('accepts an image URL and never passes an image key through', () => {
+    const withImage = { ...product, imageUrl: 'https://s3.test/a.png?sig=1', hasImage: true };
+    expect(productSchema.parse(withImage)).toEqual(withImage);
+    const parsed = productSchema.parse({ ...withImage, imageKey: 'tenants/x/portal/a.png' });
+    expect(parsed).not.toHaveProperty('imageKey');
   });
   it('requires a nullable next cursor', () => {
     expect(productPageSchema.safeParse({ items: [] }).success).toBe(false);
@@ -996,5 +1025,351 @@ describe('purchase order receipt-lot contracts', () => {
     ['unknown key', { exists: false, expiryDate: null, extra: true }],
   ])('rejects an invalid receipt-lot result: %s', (_name, result) => {
     expect(schema('purchaseOrderReceiptLotSchema').safeParse(result).success).toBe(false);
+  });
+});
+
+describe('receipt lots and costs (S25-01b)', () => {
+  it('formats the lot date part in Asia/Ho_Chi_Minh', () => {
+    expect(lotDatePart(new Date('2026-12-18T17:00:00Z'))).toBe('261219');
+    expect(lotDatePart(new Date('2026-12-18T16:59:59Z'))).toBe('261218');
+  });
+
+  const candidate = (overrides: Partial<LotCandidate> = {}): LotCandidate => ({
+    lotCode: 'A1',
+    supplierLotCode: 'A1',
+    expiryDate: '2027-01-31',
+    unitCostVnd: 1000,
+    ...overrides,
+  });
+  const resolve = (
+    lotCode: string | null,
+    expiryDate: string | null,
+    unitCostVnd: number | null,
+    candidates: LotCandidate[],
+    datePart = '261219',
+  ) => resolveReceiptLot({ lotCode, expiryDate, unitCostVnd, candidates, datePart });
+
+  it('creates a new explicit lot, merges equal expiry and cost, and splits otherwise', () => {
+    // no candidate -> explicit new lot
+    expect(resolve('A1', '2027-01-31', 1000, [])).toEqual({
+      lotCode: 'A1',
+      supplierLotCode: 'A1',
+      created: true,
+    });
+    // same expiry and cost -> merge
+    expect(resolve('A1', '2027-01-31', 1000, [candidate()])).toEqual({
+      lotCode: 'A1',
+      supplierLotCode: 'A1',
+      created: false,
+    });
+    // other cost -> child #2
+    expect(resolve('A1', '2027-01-31', 1200, [candidate()])).toEqual({
+      lotCode: 'A1#2',
+      supplierLotCode: 'A1',
+      created: true,
+    });
+    // then other expiry -> child #3
+    const twoLots = [candidate(), candidate({ lotCode: 'A1#2', unitCostVnd: 1200 })];
+    expect(resolve('A1', '2027-02-01', 1000, twoLots)).toEqual({
+      lotCode: 'A1#3',
+      supplierLotCode: 'A1',
+      created: true,
+    });
+    // values of #2 merge into #2 even when the input names the parent code
+    expect(resolve('A1', '2027-01-31', 1200, twoLots)).toEqual({
+      lotCode: 'A1#2',
+      supplierLotCode: 'A1',
+      created: false,
+    });
+  });
+
+  it('treats null cost and null expiry as equal only to null', () => {
+    expect(resolve('A1', '2027-01-31', null, [candidate()]).lotCode).toBe('A1#2');
+    expect(resolve('A1', null, null, [candidate({ expiryDate: null, unitCostVnd: null })])).toEqual(
+      {
+        lotCode: 'A1',
+        supplierLotCode: 'A1',
+        created: false,
+      },
+    );
+    expect(
+      resolve('A1', '2027-01-31', null, [candidate({ expiryDate: null, unitCostVnd: null })]),
+    ).toEqual({
+      lotCode: 'A1#2',
+      supplierLotCode: 'A1',
+      created: true,
+    });
+  });
+
+  it('keeps the user code as supplier code when merging a legacy lot without supplier code', () => {
+    expect(resolve('A1', '2027-01-31', 1000, [candidate({ supplierLotCode: null })])).toEqual({
+      lotCode: 'A1',
+      supplierLotCode: 'A1',
+      created: false,
+    });
+  });
+
+  it('generates NB- codes per date and ignores other dates', () => {
+    expect(resolve(null, null, null, [], '261219')).toEqual({
+      lotCode: 'NB-261219-001',
+      supplierLotCode: null,
+      created: true,
+    });
+    const candidates = [
+      candidate({ lotCode: 'NB-261219-001', supplierLotCode: null }),
+      candidate({ lotCode: 'NB-261219-002', supplierLotCode: null }),
+      candidate({ lotCode: 'NB-261219-003', supplierLotCode: null }),
+      candidate({ lotCode: 'NB-261218-009', supplierLotCode: null }),
+    ];
+    expect(resolve(null, null, null, candidates, '261219')).toEqual({
+      lotCode: 'NB-261219-004',
+      supplierLotCode: null,
+      created: true,
+    });
+  });
+
+  it('rejects a child code longer than 40 characters', () => {
+    const code = 'A'.repeat(40);
+    expect(() =>
+      resolve(code, '2027-01-31', 1200, [candidate({ lotCode: code, supplierLotCode: code })]),
+    ).toThrow('LOT_CODE_TOO_LONG');
+  });
+
+  it('counts a legacy child candidate without a supplier code when picking the next suffix', () => {
+    const orphan = candidate({ lotCode: 'A1#2', supplierLotCode: null });
+    expect(resolve('A1', '2027-01-31', 1200, [orphan])).toEqual({
+      lotCode: 'A1#3',
+      supplierLotCode: 'A1',
+      created: true,
+    });
+  });
+
+  it('validates reserved lot codes, lengths, costs and expiry on receipts', () => {
+    const line = { productId: P1, enteredUnit: 'ea', enteredQuantity: '1' };
+    for (const lotCode of ['NB-1', 'nb-1', 'A#1']) {
+      const result = stockReceiptBodySchema.safeParse({
+        warehouseId: W1,
+        lines: [{ ...line, lotCode }],
+      });
+      expect(result.success).toBe(false);
+      expect(result.error?.issues.some((issue) => issue.message === 'lot code reserved')).toBe(
+        true,
+      );
+      expect(
+        purchaseOrderReceiptBodySchema.safeParse({
+          lines: [{ lineId: P1, enteredUnit: 'ea', enteredQuantity: '1', lotCode }],
+        }).success,
+      ).toBe(false);
+    }
+    const tooLong = stockReceiptBodySchema.safeParse({
+      warehouseId: W1,
+      lines: [{ ...line, lotCode: 'x'.repeat(41) }],
+    });
+    expect(tooLong.success).toBe(false);
+    expect(tooLong.error?.issues.some((issue) => issue.message === 'lot code too long')).toBe(true);
+    expect(
+      stockReceiptBodySchema.safeParse({
+        warehouseId: W1,
+        lines: [{ ...line, lotCode: 'x'.repeat(40) }],
+      }).success,
+    ).toBe(true);
+    expect(
+      stockReceiptBodySchema.safeParse({
+        warehouseId: W1,
+        lines: [{ ...line, lotCode: 'x'.repeat(32) }],
+      }).success,
+    ).toBe(true);
+    for (const unitCostVnd of [-1, 1.5, 2147483648]) {
+      expect(
+        stockReceiptBodySchema.safeParse({ warehouseId: W1, lines: [{ ...line, unitCostVnd }] })
+          .success,
+      ).toBe(false);
+      expect(
+        purchaseOrderReceiptBodySchema.safeParse({
+          lines: [{ lineId: P1, enteredUnit: 'ea', enteredQuantity: '1', unitCostVnd }],
+        }).success,
+      ).toBe(false);
+    }
+    for (const unitCostVnd of [null, undefined, 0, 2147483647]) {
+      expect(
+        stockReceiptBodySchema.safeParse({ warehouseId: W1, lines: [{ ...line, unitCostVnd }] })
+          .success,
+      ).toBe(true);
+    }
+    // expiry without a lot code is accepted and left to lot code generation
+    expect(
+      stockReceiptBodySchema.safeParse({
+        warehouseId: W1,
+        lines: [{ ...line, expiryDate: '2027-02-28' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      purchaseOrderReceiptBodySchema.safeParse({
+        lines: [{ lineId: P1, enteredUnit: 'ea', enteredQuantity: '1', expiryDate: '2027-02-28' }],
+      }).success,
+    ).toBe(true);
+    // non-receipt lines refuse unit cost
+    expect(
+      stockDocumentBodySchema.safeParse({
+        warehouseId: W1,
+        lines: [{ ...line, unitCostVnd: 1000 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      stockTransferBodySchema.safeParse({
+        warehouseId: W1,
+        destWarehouseId: W2,
+        lines: [{ ...line, unitCostVnd: 1000 }],
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('saleLineCostVnd (S25-03b)', () => {
+  const costs = (entries: [string, string | null][]) => new Map(entries);
+  const one = (quantity: string, cost: string | null) =>
+    saleLineCostVnd([{ lotCode: 'L1', quantity }], costs([['L1', cost]]));
+
+  it('multiplies quantity by the lot unit cost', () => {
+    expect(one('2.000', '12000')).toBe(24000);
+    expect(
+      saleLineCostVnd(
+        [
+          { lotCode: 'L1', quantity: '1.000' },
+          { lotCode: 'L2', quantity: '2.000' },
+        ],
+        costs([
+          ['L1', '10000'],
+          ['L2', '12500'],
+        ]),
+      ),
+    ).toBe(35000);
+    expect(one('3.000', '0')).toBe(0);
+  });
+
+  it('rounds half-up to whole VND at 3 quantity decimals', () => {
+    expect(one('0.500', '1')).toBe(1);
+    expect(one('0.499', '1')).toBe(0);
+    expect(one('1.500', '3')).toBe(5);
+  });
+
+  it('is null when any lot has no known cost, or there are no lines', () => {
+    expect(one('1.000', null)).toBeNull();
+    expect(
+      saleLineCostVnd([{ lotCode: 'L9', quantity: '1.000' }], costs([['L1', '5']])),
+    ).toBeNull();
+    expect(saleLineCostVnd([{ lotCode: '', quantity: '1.000' }], costs([['L1', '5']]))).toBeNull();
+    expect(
+      saleLineCostVnd(
+        [
+          { lotCode: 'L1', quantity: '1.000' },
+          { lotCode: 'L2', quantity: '1.000' },
+        ],
+        costs([
+          ['L1', '5'],
+          ['L2', null],
+        ]),
+      ),
+    ).toBeNull();
+    expect(saleLineCostVnd([], costs([]))).toBeNull();
+  });
+
+  it('throws on a malformed quantity or unit cost', () => {
+    expect(() => one('abc', '5')).toThrow('invalid quantity');
+    expect(() => one('1.000', '-1')).toThrow('invalid unit cost');
+  });
+});
+
+describe('product image contracts (S28-02a)', () => {
+  const ok = { uploadKey: 'tenants/x/portal/uploads/y', expectedVersion: 1 };
+
+  it('checks the associate body', () => {
+    expect(inventory.productImageAssociateSchema.safeParse(ok).success).toBe(true);
+    for (const body of [
+      { ...ok, expectedVersion: 0 },
+      { ...ok, expectedVersion: 1.5 },
+      { ...ok, uploadKey: 'k'.repeat(201) },
+      { ...ok, extra: 1 },
+      { expectedVersion: 1 },
+    ])
+      expect(inventory.productImageAssociateSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('checks the remove body', () => {
+    expect(inventory.productImageRemoveSchema.safeParse({ expectedVersion: 2 }).success).toBe(true);
+    for (const body of [{}, { expectedVersion: 0 }, { expectedVersion: 1, uploadKey: 'x' }])
+      expect(inventory.productImageRemoveSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('adds two distinct error codes', () => {
+    expect(INVENTORY_ERROR_CODES.PRODUCT_IMAGE_INVALID).toBe('PRODUCT_IMAGE_INVALID');
+    expect(INVENTORY_ERROR_CODES.PRODUCT_IMAGE_NOT_UPLOADED).toBe('PRODUCT_IMAGE_NOT_UPLOADED');
+    const values = Object.values(INVENTORY_ERROR_CODES);
+    expect(new Set(values).size).toBe(values.length);
+  });
+});
+
+describe('allocateSaleReturn (S33-03b)', () => {
+  const lot = (lotCode: string, quantity: string) => ({ lotCode, quantity });
+  const sold = [lot('L1', '2'), lot('L2', '1')];
+
+  it.each([
+    { name: 'the first lot sold', need: '1', lots: sold, lines: [lot('L1', '1.000')] },
+    {
+      name: 'every lot when all of it comes back',
+      need: '3',
+      lots: sold,
+      lines: [lot('L1', '2.000'), lot('L2', '1.000')],
+    },
+    {
+      name: 'the next lot when the first is used up',
+      need: '1',
+      lots: [lot('L1', '0'), lot('L2', '1')],
+      lines: [lot('L2', '1.000')],
+    },
+    {
+      name: 'the next lot when the first is below zero',
+      need: '1',
+      lots: [lot('L1', '-1.000'), lot('L2', '1')],
+      lines: [lot('L2', '1.000')],
+    },
+    {
+      name: 'fractions of two lots',
+      need: '1',
+      lots: [lot('L1', '0.500'), lot('L2', '0.500')],
+      lines: [lot('L1', '0.500'), lot('L2', '0.500')],
+    },
+    {
+      name: 'the lot without a code',
+      need: '1',
+      lots: [lot('', '1')],
+      lines: [lot('', '1.000')],
+    },
+    {
+      name: 'the given order, never sorted by code',
+      need: '2',
+      lots: [lot('L2', '1'), lot('L1', '2')],
+      lines: [lot('L2', '1.000'), lot('L1', '1.000')],
+    },
+    {
+      name: 'every lot, and reports what is left over',
+      need: '4',
+      lots: sold,
+      lines: [lot('L1', '2.000'), lot('L2', '1.000')],
+      shortage: '1.000',
+    },
+    { name: 'nothing without lots', need: '1', lots: [], lines: [], shortage: '1.000' },
+  ])('gives back to $name', ({ need, lots, lines, shortage = null }) => {
+    const before = structuredClone(lots);
+    expect(allocateSaleReturn(need, lots)).toEqual({ lines, shortage });
+    expect(lots).toEqual(before);
+  });
+
+  it.each(['0', '0.000', '-1', 'abc', '', '1.0001'])('refuses the quantity %j', (need) => {
+    expect(() => allocateSaleReturn(need, sold)).toThrow('invalid quantity');
+  });
+
+  it('refuses a malformed lot quantity', () => {
+    expect(() => allocateSaleReturn('1', [lot('L1', 'abc')])).toThrow('invalid quantity');
   });
 });

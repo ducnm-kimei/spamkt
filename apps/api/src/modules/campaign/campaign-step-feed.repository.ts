@@ -9,6 +9,7 @@ import {
   type CampaignRules,
   decideStepSend,
   planNextStep,
+  utcMsToLocal,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
@@ -126,6 +127,47 @@ export async function advanceEnrollment(
       version = version + 1, updated_at = clock_timestamp()
     WHERE id = ${input.enrollmentId}::uuid AND current_step = ${p.stepNo}`);
   return (result.rowCount ?? 0) === 1 ? 'created' : 'gone';
+}
+
+/** Decision 100: one package reminder per customer per campaign per Vietnam day, for the package
+ * expiring first. True when today's reminder is already taken, or another due recipient of this
+ * campaign has a nearer package. Callers hold the account feed lock. */
+async function packageReminderSuppressed(
+  tx: Tx,
+  input: { campaignId: string; customerId: string; recipientId: string; now: number },
+): Promise<boolean> {
+  const { campaignId, customerId, recipientId, now } = input;
+  const today = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (
+      SELECT 1 FROM campaign_recipients q
+      JOIN customers c ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
+      WHERE q.campaign_id = ${campaignId}::uuid
+        AND coalesce(c.merged_into_id, c.id) = ${customerId}::uuid
+        AND q.id <> ${recipientId}::uuid AND ${COUNTS_AS_SENT('q.')}
+        AND ((q.status = 'queued' AND q.message_id IS NULL)
+          OR (coalesce(q.message_sent_at, q.queued_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+            = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
+    ) AS found`);
+  if (today.rows[0]?.found === true) return true;
+
+  // A nearer package counts only while its own recipient can still send: same mark, not expired.
+  const nearer = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (
+      SELECT 1 FROM campaign_recipients mine
+      JOIN campaign_enrollments me ON me.id = mine.enrollment_id
+      JOIN customer_packages mp ON mp.id = CASE WHEN me.source_key LIKE 'package:%'
+        THEN split_part(me.source_key, ':', 2)::uuid END
+      JOIN campaign_recipients q ON q.campaign_id = mine.campaign_id
+        AND q.customer_id = mine.customer_id AND q.id <> mine.id AND q.status = 'pending'
+        AND q.due_at <= ${iso(now)}::timestamptz
+        AND q.due_at >= ${iso(now)}::timestamptz - interval '24 hours'
+      JOIN campaign_enrollments e ON e.id = q.enrollment_id AND e.status = 'active'
+        AND split_part(e.source_key, ':', 3) = split_part(me.source_key, ':', 3)
+      JOIN customer_packages p ON p.id = CASE WHEN e.source_key LIKE 'package:%'
+        THEN split_part(e.source_key, ':', 2)::uuid END
+      WHERE mine.id = ${recipientId}::uuid AND mine.campaign_id = ${campaignId}::uuid
+        AND p.status = 'active' AND p.expires_on >= ${utcMsToLocal(now).date}::date
+        AND (p.expires_on, p.id) < (mp.expires_on, mp.id)
+    ) AS found`);
+  return nearer.rows[0]?.found === true;
 }
 
 export async function feedStepOne(
@@ -246,6 +288,12 @@ export async function feedStepOne(
   });
   if (decision.action === 'skip') return skipPendingRecipient(tx, recipientId, decision.reason);
   if (decision.action === 'defer') return { defer: decision.until };
+  // Checked only once a message would really go out: a deferred day suppresses nothing.
+  if (
+    c.trigger?.type === 'package_expiring' &&
+    (await packageReminderSuppressed(tx, { campaignId, customerId, recipientId, now }))
+  )
+    return skipPendingRecipient(tx, recipientId, 'frequency_cap');
 
   const conversation = thread.rows[0]?.id;
   const queued = await tx.execute<{

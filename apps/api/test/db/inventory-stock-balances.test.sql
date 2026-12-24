@@ -42,13 +42,13 @@ BEGIN
   END IF;
   SELECT string_agg(attname,',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid=to_regclass('public.' || role_name) AND attnum>0 AND NOT attisdropped;
-  IF role_name='stock_lots' AND got IS DISTINCT FROM 'tenant_id,product_id,lot_code,expiry_date,created_at' OR
+  IF role_name='stock_lots' AND got IS DISTINCT FROM 'tenant_id,product_id,lot_code,expiry_date,created_at,unit_cost_vnd,supplier_lot_code' OR
      role_name='stock_balances' AND got IS DISTINCT FROM 'tenant_id,warehouse_id,product_id,lot_code,quantity,last_movement_id,updated_at' THEN
    RAISE EXCEPTION '% columns are %',role_name,got;
   END IF;
   SELECT string_agg(conname,',' ORDER BY conname COLLATE "C") INTO got FROM pg_constraint
    WHERE conrelid=to_regclass('public.' || role_name);
-  IF role_name='stock_lots' AND got IS DISTINCT FROM 'stock_lots_lot_code_nonempty,stock_lots_pkey,stock_lots_product_fk' OR
+  IF role_name='stock_lots' AND got IS DISTINCT FROM 'stock_lots_lot_code_nonempty,stock_lots_pkey,stock_lots_product_fk,stock_lots_supplier_lot_code_length,stock_lots_unit_cost_range' OR
      role_name='stock_balances' AND got IS DISTINCT FROM 'stock_balances_pkey,stock_balances_product_fk,stock_balances_quantity_nonneg,stock_balances_warehouse_fk' THEN
    RAISE EXCEPTION '% constraints are %',role_name,got;
   END IF;
@@ -61,7 +61,7 @@ BEGIN
  END LOOP;
  SELECT string_agg(tgname, ',' ORDER BY tgname COLLATE "C") INTO got FROM pg_trigger
   WHERE tgrelid='public.stock_movements'::regclass AND NOT tgisinternal AND tgenabled='O';
- IF got IS DISTINCT FROM 'append_only,apply,no_truncate,prepare,product_lock,reversal_guard,transfer_pair' THEN
+ IF got IS DISTINCT FROM 'append_only,apply,no_truncate,prepare,product_lock,reversal_guard,sale_return_guard,transfer_pair' THEN
   RAISE EXCEPTION 'stock movement triggers are %', got;
  END IF;
  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='public.stock_movements'::regclass

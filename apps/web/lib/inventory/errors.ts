@@ -10,12 +10,15 @@ export type InventoryErrorKey =
   | 'versionConflict'
   | 'baseUnitLocked'
   | 'productArchived'
+  | 'imageInvalid'
+  | 'imageNotUploaded'
   | 'branchArchived'
   | 'warehouseNameTaken'
   | 'purchaseOrderOpen'
   | 'warehouseNotEmpty'
   | 'insufficientStock'
   | 'lotExpiryMismatch'
+  | 'lotCostMismatch'
   | 'idempotencyKeyReused'
   | 'transferSameWarehouse'
   | 'warehouseArchived'
@@ -47,10 +50,13 @@ const BY_CODE: Readonly<Record<string, InventoryErrorKey>> = {
   [INVENTORY_ERROR_CODES.VERSION_CONFLICT]: 'versionConflict',
   [INVENTORY_ERROR_CODES.BASE_UNIT_LOCKED]: 'baseUnitLocked',
   [INVENTORY_ERROR_CODES.PRODUCT_ARCHIVED]: 'productArchived',
+  [INVENTORY_ERROR_CODES.PRODUCT_IMAGE_INVALID]: 'imageInvalid',
+  [INVENTORY_ERROR_CODES.PRODUCT_IMAGE_NOT_UPLOADED]: 'imageNotUploaded',
   [INVENTORY_ERROR_CODES.BRANCH_ARCHIVED]: 'branchArchived',
   [INVENTORY_ERROR_CODES.WAREHOUSE_NAME_TAKEN]: 'warehouseNameTaken',
   [INVENTORY_ERROR_CODES.INSUFFICIENT_STOCK]: 'insufficientStock',
   [INVENTORY_ERROR_CODES.LOT_EXPIRY_MISMATCH]: 'lotExpiryMismatch',
+  [INVENTORY_ERROR_CODES.LOT_COST_MISMATCH]: 'lotCostMismatch',
   [INVENTORY_ERROR_CODES.IDEMPOTENCY_KEY_REUSED]: 'idempotencyKeyReused',
   [INVENTORY_ERROR_CODES.TRANSFER_SAME_WAREHOUSE]: 'transferSameWarehouse',
   [INVENTORY_ERROR_CODES.WAREHOUSE_ARCHIVED]: 'warehouseArchived',

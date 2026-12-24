@@ -1,5 +1,5 @@
 {
-  "_doc": "wfcoc model policy (owner 12/12/2026). A cheap OpenCode/DeepSeek-Flash coordinator dispatches every role through scripts/wfcoc/router.py, which reads this file and picks one backend (claude -> `claude -p`, opencode-go -> opencode.sh) plus a cross-provider fallback order. default/fallback entries are [provider, model]. Budgets are only charged for Claude (opencode-go bills through the owner's OpenCode Go login); effort, max_budget_usd and timeout_s are per Claude complexity, reduced after the first fix round. Edit here (a gate file): never inside a run.",
+  "_doc": "wfcoc model policy (owner 12/12/2026; Jev brief v2/Haiku brainstorm 19/12/2026). A cheap OpenCode/DeepSeek-Flash coordinator dispatches every role through scripts/wfcoc/router.py, which reads this file and picks one backend (claude -> `claude -p`, opencode-go -> opencode.sh) plus a cross-provider fallback order. default/fallback entries are [provider, model]. Budgets are only charged for Claude (opencode-go bills through the owner's OpenCode Go login); effort, max_budget_usd and timeout_s are per Claude complexity, reduced after the first fix round. Plan at low/medium complexity uses effort low when its risk is listed in plan_low_effort_max_risk (R3 or missing risk keeps the complexity effort). Brainstorm low defaults to Haiku; brainstorm medium/high use Sonnet and Opus is not a brainstorm candidate. Jev profiles carry cost_tier; a choice above the baseline tier needs jev_upgrade_min_confidence and a novel/safety brief. Edit here (a gate file): never inside a run.",
   "providers": {
     "claude": "claude",
     "opencode-go": "opencode",
@@ -8,23 +8,27 @@
     "codex": "codex"
   },
   "jev_profiles": {
-    "go_flash": {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
-    "go_glm53": {"provider": "opencode-go", "model": "glm-5.3", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
-    "openai_sol": {"provider": "openai", "model": "gpt-6.1-sol", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["opencode-go", "glm-5.3"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
-    "openai_astra": {"provider": "openai", "model": "gpt-6.3-astra", "roles": ["review", "review_pinned"], "enabled": true, "fallback": [], "quota_rescue_roles": ["brainstorm", "plan", "code"]},
-    "openai_sol_r3": {"provider": "openai", "model": "gpt-6.1-sol", "roles": ["review", "review_pinned"], "enabled": true, "fallback": []},
-    "codex_sol61": {"provider": "codex", "model": "gpt-6.1-sol", "roles": ["brainstorm", "plan", "code", "review", "review_pinned"], "enabled": true, "rescue_only": true, "fallback": []},
-    "codex_sol62": {"provider": "codex", "model": "gpt-6.2-sol", "roles": ["brainstorm", "plan", "code", "review", "review_pinned"], "enabled": true, "rescue_only": true, "fallback": []},
-    "codex_astra": {"provider": "codex", "model": "gpt-6.2-astra", "roles": ["brainstorm", "plan", "code", "review", "review_pinned"], "enabled": true, "rescue_only": true, "fallback": []},
-    "xingchi_sol_reserve": {"provider": "xingchi", "model": "gpt-6.1-sol", "roles": ["orchestrate", "brainstorm", "plan", "code", "review", "review_pinned"], "enabled": true, "fallback_only": true},
-    "claude_haiku55": {"provider": "claude", "model": "haiku", "roles": ["brainstorm", "plan"], "enabled": false, "readiness": "narrow non-code qualification required"},
-    "claude_sonnet55": {"provider": "claude", "model": "sonnet", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
-    "claude_opus55": {"provider": "claude", "model": "opus", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
+    "go_flash": {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "roles": ["brainstorm", "plan", "code"], "enabled": true, "cost_tier": 1, "fallback": [["openai", "gpt-6-luna"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
+    "go_glm53": {"provider": "opencode-go", "model": "glm-5.3", "roles": ["brainstorm", "plan", "code"], "enabled": true, "cost_tier": 1, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
+    "openai_sol": {"provider": "openai", "model": "gpt-6.1-sol", "roles": ["brainstorm", "plan", "code"], "enabled": true, "cost_tier": 2, "fallback": [["opencode-go", "glm-5.3"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
+    "openai_luna": {"provider": "openai", "model": "gpt-6-luna", "roles": ["code"], "quota_rescue_roles": ["brainstorm", "plan", "review"], "enabled": true, "cost_tier": 2, "fallback": [["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
+    "openai_astra": {"provider": "openai", "model": "gpt-6.3-astra", "roles": ["review", "review_pinned"], "enabled": true, "cost_tier": 3, "fallback": [], "quota_rescue_roles": ["brainstorm", "plan", "code"]},
+    "openai_sol_r3": {"provider": "openai", "model": "gpt-6.1-sol", "roles": ["review", "review_pinned"], "enabled": true, "cost_tier": 3, "fallback": []},
+    "codex_sol61": {"provider": "codex", "model": "gpt-6.1-sol", "roles": ["brainstorm", "plan", "code", "review", "review_pinned"], "enabled": true, "cost_tier": 2, "rescue_only": true, "fallback": []},
+    "codex_sol62": {"provider": "codex", "model": "gpt-6.2-sol", "roles": ["brainstorm", "plan", "code", "review", "review_pinned"], "enabled": true, "cost_tier": 2, "rescue_only": true, "fallback": []},
+    "codex_astra": {"provider": "codex", "model": "gpt-6.2-astra", "roles": ["brainstorm", "plan", "code", "review", "review_pinned"], "enabled": true, "cost_tier": 2, "rescue_only": true, "fallback": []},
+    "xingchi_sol_reserve": {"provider": "xingchi", "model": "gpt-6.1-sol", "roles": ["orchestrate", "brainstorm", "plan", "code", "review", "review_pinned"], "enabled": true, "cost_tier": 4, "fallback_only": true},
+    "claude_haiku55": {"provider": "claude", "model": "haiku", "roles": ["brainstorm", "plan"], "enabled": true, "cost_tier": 1, "readiness": "narrow non-code qualified: low-risk brainstorm and docs/test-only plan only"},
+    "claude_sonnet55": {"provider": "claude", "model": "sonnet", "roles": ["brainstorm", "plan", "code"], "quota_rescue_roles": ["review"], "enabled": true, "cost_tier": 3, "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
+    "claude_opus55": {"provider": "claude", "model": "opus", "roles": ["brainstorm", "plan", "code"], "enabled": true, "cost_tier": 5, "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
   },
-  "quota_rescue_profiles": {"brainstorm": ["go_flash", "go_glm53", "claude_sonnet55", "claude_opus55", "openai_sol", "openai_astra", "codex_sol61", "codex_sol62", "codex_astra"], "plan": ["go_flash", "go_glm53", "claude_sonnet55", "claude_opus55", "openai_sol", "openai_astra", "codex_sol61", "codex_sol62", "codex_astra"], "code": ["go_flash", "go_glm53", "claude_sonnet55", "claude_opus55", "openai_sol", "openai_astra", "codex_sol61", "codex_sol62", "codex_astra"], "review": ["openai_astra", "openai_sol_r3", "codex_sol61", "codex_sol62", "codex_astra"], "review_pinned": ["openai_astra", "openai_sol_r3", "codex_sol61", "codex_sol62", "codex_astra"]},
+  "quota_rescue_profiles": {"brainstorm": ["go_flash", "go_glm53", "claude_sonnet55", "openai_luna", "openai_sol", "openai_astra", "codex_sol61", "codex_sol62", "codex_astra"], "plan": ["go_flash", "go_glm53", "claude_sonnet55", "claude_opus55", "openai_luna", "openai_sol", "openai_astra", "codex_sol61", "codex_sol62", "codex_astra"], "code": ["go_flash", "go_glm53", "openai_luna", "claude_sonnet55", "claude_opus55", "openai_sol", "openai_astra", "codex_sol61", "codex_sol62", "codex_astra"], "review": ["claude_sonnet55", "openai_luna", "openai_astra", "openai_sol_r3", "codex_sol61", "codex_sol62", "codex_astra"], "review_pinned": ["openai_astra", "openai_sol_r3", "codex_sol61", "codex_sol62", "codex_astra"]},
   "quota_equivalents": {"opus": ["claude_opus55", "openai_astra", "openai_sol_r3", "xingchi_sol_reserve", "codex_sol61", "codex_sol62", "codex_astra"]},
+  "quota_auto_rescue": {"enabled": true, "order": {"brainstorm": ["claude_sonnet55", "openai_luna", "openai_sol", "go_glm53"], "plan": ["claude_sonnet55", "openai_luna", "openai_sol", "go_glm53"], "code": ["claude_sonnet55", "openai_luna", "openai_sol", "go_glm53"], "review": ["claude_sonnet55", "openai_luna", "openai_sol_r3", "openai_astra"]}},
   "code_escalate_opus_from_fix_round": 2,
   "code_risk_opus_at": null,
+  "plan_low_effort_max_risk": ["R0", "R1", "R2"],
+  "jev_upgrade_min_confidence": 0.65,
   "area_globs": {
     "ui": ["apps/web/", "apps/web", "apps/admin/", "apps/admin", "packages/ui/", ".tsx", ".jsx", ".css", ".scss", ".sass", "tailwind.config"],
     "logic": ["apps/api/", "apps/zalo-gateway/", "packages/core/", "packages/db/", "packages/shared/", "apps/worker/", "db/migrations/", ".sql"]
@@ -32,12 +36,13 @@
   "roles": {
     "orchestrate": {
       "default": ["opencode-go", "deepseek-v4.1-flash"],
+      "quota_alt": ["openai", "gpt-6-luna"],
       "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]
     },
     "brainstorm": {
-      "low": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
+      "low": {"default": ["claude", "haiku"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
       "medium": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
-      "high": {"default": ["claude", "opus"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
+      "high": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
     },
     "plan": {
       "low": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
@@ -45,9 +50,9 @@
       "high": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
     },
     "code": {
-      "ui": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
-      "low": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
-      "medium": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
+      "ui": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["openai", "gpt-6-luna"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
+      "low": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["openai", "gpt-6-luna"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
+      "medium": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["openai", "gpt-6-luna"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
       "high": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
     },
     "review": {

@@ -20,6 +20,11 @@ COPY --parents package.json package-lock.json packages/*/package.json apps/*/pac
 
 FROM manifests AS deps
 RUN --mount=type=cache,target=/root/.npm npm ci --loglevel=error
+# zca-js 2.4.0 lacks one wasm import of Zalo's new libzproto (phone sync); see the patch header.
+COPY apps/zalo-gateway/patches /tmp/patches
+# ...and its phone sync asks for every batch at once and returns nothing until the last one.
+RUN node /tmp/patches/zca-zproto.mjs /app/node_modules \
+  && node /tmp/patches/zca-sync-batches.mjs /app/node_modules
 
 FROM deps AS dev
 # The sessions' directory for the non-root user: a new named volume mounted here takes this owner
@@ -48,6 +53,9 @@ FROM manifests AS runtime
 ENV NODE_ENV=production
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev --workspace @spamkt/zalo-gateway --loglevel=error
+COPY apps/zalo-gateway/patches /tmp/patches
+RUN node /tmp/patches/zca-zproto.mjs /app/node_modules \
+  && node /tmp/patches/zca-sync-batches.mjs /app/node_modules && rm -rf /tmp/patches
 COPY --from=build --parents /app/./packages/*/dist /app/./apps/zalo-gateway/dist ./
 # Files stay owned by root: the service user can read them but not change them.
 USER node

@@ -28,6 +28,8 @@ import {
 import { DaySchedule, PendingSchedule, WeekSchedule } from './schedule-views';
 import { AppointmentSheet } from './appointment-sheet';
 import { AppointmentForm } from './appointment-form';
+import { WalkInButton } from './walk-in-button';
+import { WalkInDialog } from './walk-in-dialog';
 import type { AppointmentDetail } from '@/lib/appointments/detail';
 
 const todayInVietnam = () =>
@@ -51,6 +53,7 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
   const rawTab = search.get('tab');
   const appointmentId = search.get('id');
   const [form, setForm] = useState<'create' | AppointmentDetail | null>(null);
+  const [walkingIn, setWalkingIn] = useState(false);
   const edit = form !== 'create' && form?.id === appointmentId ? form : null;
   const canApprove = can(me, 'appointment.approve');
   const tab = parseTab(search.get('tab'), canApprove);
@@ -95,10 +98,13 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
         title={t('title')}
         actions={
           can(me, 'appointment.create') ? (
-            <Button onClick={() => setForm('create')}>
-              <Plus aria-hidden="true" />
-              {t('create')}
-            </Button>
+            <>
+              {tab === 'ngay' ? <WalkInButton me={me} onOpen={() => setWalkingIn(true)} /> : null}
+              <Button onClick={() => setForm('create')}>
+                <Plus aria-hidden="true" />
+                {t('create')}
+              </Button>
+            </>
           ) : null
         }
       />
@@ -214,6 +220,14 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
           branches={me.branches}
           onClose={closeSheet}
           onEdit={setForm}
+        />
+      ) : null}
+      {/* Not gated by the tab: unmounting loses the key needed to resend an uncertain write. */}
+      {walkingIn ? (
+        <WalkInDialog
+          me={me}
+          onDone={() => updateUrl({ tab: 'ngay', date: todayInVietnam() })}
+          onClose={() => setWalkingIn(false)}
         />
       ) : null}
       {form === 'create' || edit ? (

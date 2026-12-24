@@ -4,6 +4,7 @@ const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
 export const PORTAL_PUBLIC_FIXTURE_PATTERNS = ['**/api/portal/public/**'];
 export const PORTAL_FIXTURE_BRANCH_ID = id('c001');
 export const PORTAL_FIXTURE_SERVICE_ID = id('c101');
+export const PORTAL_FIXTURE_PACKAGE_ID = id('c301');
 
 /** @param {string} fill @param {string} label */
 const svg = (fill, label) =>
@@ -38,6 +39,7 @@ const brandA = {
       name: 'Dịch vụ mẫu A',
       category: 'Chăm sóc da',
       durationMinutes: 60,
+      imageUrl: null,
       referencePriceVnd: 500000,
     },
     {
@@ -45,6 +47,7 @@ const brandA = {
       name: 'Dịch vụ mẫu B',
       category: 'Chăm sóc da',
       durationMinutes: 45,
+      imageUrl: null,
       referencePriceVnd: 350000,
     },
     {
@@ -52,7 +55,37 @@ const brandA = {
       name: 'Dịch vụ mẫu C',
       category: 'Thư giãn',
       durationMinutes: 90,
+      imageUrl: null,
       referencePriceVnd: 700000,
+    },
+  ],
+  packages: [
+    {
+      id: PORTAL_FIXTURE_PACKAGE_ID,
+      name: 'Gói chăm da mẫu',
+      description: 'Mô tả mẫu của gói.',
+      imageUrl: svg('#b6457f', 'Gói'),
+      referencePriceVnd: 5000000,
+      items: [
+        { serviceName: 'Dịch vụ mẫu A', sessionsIncluded: 10 },
+        { serviceName: 'Dịch vụ mẫu B', sessionsIncluded: 2 },
+      ],
+    },
+    {
+      id: id('c302'),
+      name: 'Gói thư giãn mẫu',
+      description: 'Mô tả mẫu của gói.',
+      imageUrl: null,
+      referencePriceVnd: 3000000,
+      items: [{ serviceName: 'Dịch vụ mẫu C', sessionsIncluded: 5 }],
+    },
+    {
+      id: id('c303'),
+      name: 'Gói trẻ hóa mẫu',
+      description: null,
+      imageUrl: svg('#b6457f', 'Gói'),
+      referencePriceVnd: 4200000,
+      items: [{ serviceName: 'Dịch vụ mẫu A', sessionsIncluded: 6 }],
     },
   ],
 };
@@ -73,26 +106,41 @@ const brandB = {
       name: 'Dịch vụ mẫu A',
       category: 'Chăm sóc da',
       durationMinutes: 60,
+      imageUrl: null,
     },
-    { id: id('c102'), name: 'Dịch vụ mẫu B', category: null, durationMinutes: 45 },
+    { id: id('c102'), name: 'Dịch vụ mẫu B', category: null, durationMinutes: 45, imageUrl: null },
+  ],
+  packages: [
+    {
+      id: PORTAL_FIXTURE_PACKAGE_ID,
+      name: 'Gói chăm da mẫu',
+      description: 'Mô tả mẫu của gói.',
+      imageUrl: svg('#b6457f', 'Gói'),
+      items: [{ serviceName: 'Dịch vụ mẫu A', sessionsIncluded: 10 }],
+    },
   ],
 };
 const empty = {
   spa: { ...brandB.spa, displayName: 'Spa mẫu trống', coverUrl: null },
   branches: [],
   services: [],
+  packages: [],
 };
 
 /**
- * @typedef {{ id: string; name: string; category: string | null; durationMinutes: number; referencePriceVnd?: number }} FixtureService
- * @typedef {{ spa: Omit<typeof brandA.spa, 'coverUrl' | 'termsVersion'> & { coverUrl: string | null; termsVersion: string | null }; branches: typeof brandA.branches; services: FixtureService[] }} FixtureBrand
+ * @typedef {{ id: string; name: string; category: string | null; durationMinutes: number; imageUrl: string | null; referencePriceVnd?: number }} FixtureService
+ * @typedef {{ id: string; name: string; description: string | null; imageUrl: string | null; referencePriceVnd?: number; items: { serviceName: string; sessionsIncluded: number }[] }} FixturePackage
+ * @typedef {{ spa: Omit<typeof brandA.spa, 'coverUrl' | 'termsVersion'> & { coverUrl: string | null; termsVersion: string | null }; branches: typeof brandA.branches; services: FixtureService[]; packages: FixturePackage[] }} FixtureBrand
  */
 /** @param {FixtureBrand} data */
-const build = (data) => {
+const build = (data, phase2 = false) => {
   const { spa, branches } = data;
   const strip = (/** @type {FixtureService} */ service) =>
     spa.showPrices ? service : { ...service, referencePriceVnd: undefined };
   const services = data.services.map(strip);
+  const packages = data.packages.map((pack) =>
+    spa.showPrices ? pack : { ...pack, referencePriceVnd: undefined },
+  );
   const groups = [...new Set(services.map((service) => service.category))].map((category) => ({
     category,
     services: services
@@ -107,9 +155,15 @@ const build = (data) => {
     zaloUrl: null,
   });
   return {
-    home: { spa, branches, serviceGroups: services.length === 0 ? [] : groups },
+    home: {
+      spa,
+      features: { phase2 },
+      branches,
+      serviceGroups: services.length === 0 ? [] : groups,
+    },
     branches: branches.map(branchSummary),
     services,
+    packages,
     detail: (/** @type {typeof branches[number]} */ branch) => ({
       ...branchSummary(branch),
       openingHours: hours,
@@ -126,16 +180,27 @@ const build = (data) => {
       background_color: '#ffffff',
       theme_color: spa.primaryColor,
       icons: [
-        { src: '/khach/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/api/brand/icon/icon-192', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/api/brand/icon/icon-512', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        {
+          src: '/api/brand/icon/icon-512-maskable',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable',
+        },
       ],
     },
   };
 };
-const built = { brandA: build(brandA), brandB: build(brandB), empty: build(empty) };
+const built = {
+  brandA: build(brandA),
+  brandAPhase2: build(brandA, true),
+  brandB: build(brandB),
+  empty: build(empty),
+};
 
 /**
- * @param {'brandA' | 'brandB' | 'empty' | 'error' | 'off'} variant
+ * @param {'brandA' | 'brandAPhase2' | 'brandB' | 'empty' | 'error' | 'off'} variant
  * @param {string} path
  * @param {string} method
  */
@@ -161,6 +226,12 @@ export function portalPublicFixture(variant, path, method) {
       exactStartAllowed: false,
       slotStepMinutes: 15,
     });
+  }
+  if (pathname === '/api/portal/public/packages') return ok({ packages: data.packages });
+  const packageMatch = /^\/api\/portal\/public\/packages\/([^/]+)$/.exec(pathname);
+  if (packageMatch) {
+    const pack = data.packages.find((one) => one.id === packageMatch[1]);
+    return pack ? ok(pack) : notFound;
   }
   const branchMatch = /^\/api\/portal\/public\/branches\/([^/]+)$/.exec(pathname);
   if (branchMatch) {

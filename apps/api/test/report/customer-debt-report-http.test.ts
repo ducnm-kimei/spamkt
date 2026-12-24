@@ -1,5 +1,5 @@
-// S19-05b; invariants 1, 2, 7: real HTTP, scopes, RLS, masked names and totals of the customer
-// debt report.
+// S19-05b, S32-08a; invariants 1, 2, 7: real HTTP, scopes, RLS, masked names and totals of the
+// customer debt report, grant balance spent on orders and the as-of day.
 import { customerDebtReportSchema, maskPhonesInText } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -62,10 +62,15 @@ async function ownerOrder(
     price?: number;
     status?: 'active' | 'cancelled';
     cancelReason?: string;
+    /** Inserts a product line (kind 'product') instead of the service line. */
+    productLine?: { productId: string; quantity: number; price: number };
+    createdAt?: string;
+    /** The cancel time of a cancelled order; defaults to `createdAt`. */
+    updatedAt?: string;
   },
 ): Promise<string> {
   const id = uuidv7();
-  const createdAt = new Date().toISOString();
+  const createdAt = input.createdAt ?? new Date().toISOString();
   const status = input.status ?? 'active';
   const reason = status === 'cancelled' ? (input.cancelReason ?? 'Cancel') : null;
   await asOwnerTenant(w.tenantId, async (client) => {
@@ -73,7 +78,7 @@ async function ownerOrder(
       `INSERT INTO customer_orders
         (id, tenant_id, customer_id, branch_id, status, cancel_reason, version, created_by,
          created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $9::timestamptz)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $10::timestamptz)`,
       [
         id,
         w.tenantId,
@@ -84,8 +89,26 @@ async function ownerOrder(
         status === 'cancelled' ? 2 : 1,
         w.ownerId,
         createdAt,
+        input.updatedAt ?? createdAt,
       ],
     );
+    if (input.productLine) {
+      await client.query(
+        `INSERT INTO customer_order_items
+          (id, tenant_id, order_id, kind, product_id, quantity, unit_price_vnd, created_at)
+         VALUES ($1, $2, $3, 'product', $4, $5, $6, $7::timestamptz)`,
+        [
+          uuidv7(),
+          w.tenantId,
+          id,
+          input.productLine.productId,
+          input.productLine.quantity,
+          input.productLine.price,
+          createdAt,
+        ],
+      );
+      return;
+    }
     await client.query(
       `INSERT INTO customer_order_items
         (id, tenant_id, order_id, kind, service_id, unit_price_vnd, created_at)
@@ -98,7 +121,14 @@ async function ownerOrder(
 
 async function ownerPayment(
   tenantId: string,
-  input: { customerId: string; branchId: string; amountVnd: number; actorUserId: string },
+  input: {
+    customerId: string;
+    branchId: string;
+    amountVnd: number;
+    actorUserId: string;
+    orderId?: string;
+    createdAt?: string;
+  },
 ): Promise<string> {
   const id = uuidv7();
   await asOwnerTenant(tenantId, (client) =>
@@ -106,21 +136,84 @@ async function ownerPayment(
       `INSERT INTO customer_payments
         (id, tenant_id, customer_id, order_id, branch_id, amount_vnd, method, kind,
          reverses_payment_id, reason, actor_user_id, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'payment', $8, $9, $10, now())`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'payment', $8, $9, $10,
+               coalesce($11::timestamptz, now()))`,
       [
         id,
         tenantId,
         input.customerId,
-        null,
+        input.orderId ?? null,
         input.branchId,
         input.amountVnd,
         'cash',
         null,
         null,
         input.actorUserId,
+        input.createdAt ?? null,
       ],
     ),
   );
+  return id;
+}
+
+interface LedgerRow {
+  branchId: string;
+  amountVnd: number;
+  actorUserId: string;
+  createdAt?: string;
+}
+
+/** Balance given to a customer (kind `grant`, source `adjustment`). */
+async function ownerGrant(tenantId: string, input: LedgerRow & { customerId: string }) {
+  const id = uuidv7();
+  await asOwnerTenant(tenantId, (client) =>
+    client.query(
+      `INSERT INTO customer_payments
+        (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, grant_source, reason,
+         actor_user_id, created_at)
+       VALUES ($1, $2, $3, $4, $5, 'grant', 'grant', 'adjustment', 'Test grant', $6,
+               coalesce($7::timestamptz, now()))`,
+      [
+        id,
+        tenantId,
+        input.customerId,
+        input.branchId,
+        input.amountVnd,
+        input.actorUserId,
+        input.createdAt ?? null,
+      ],
+    ),
+  );
+  return id;
+}
+
+/** Balance spent on an order: from `grantId`, or from the customer's cash when it is null. */
+async function ownerCredit(
+  tenantId: string,
+  input: LedgerRow & { orderId: string; grantId: string | null },
+) {
+  const id = uuidv7();
+  await asOwnerTenant(tenantId, async (client) => {
+    const inserted = await client.query(
+      `INSERT INTO customer_payments
+        (id, tenant_id, customer_id, order_id, branch_id, amount_vnd, method, kind, grant_id,
+         actor_user_id, created_at)
+       SELECT $1::uuid, o.tenant_id, o.customer_id, o.id, $4::uuid, $5::bigint, 'credit', 'credit',
+              $6::uuid, $7::uuid, coalesce($8::timestamptz, now())
+         FROM customer_orders o WHERE o.tenant_id = $2::uuid AND o.id = $3::uuid`,
+      [
+        id,
+        tenantId,
+        input.orderId,
+        input.branchId,
+        input.amountVnd,
+        input.grantId,
+        input.actorUserId,
+        input.createdAt ?? null,
+      ],
+    );
+    expect(inserted.rowCount).toBe(1);
+  });
   return id;
 }
 
@@ -216,13 +309,56 @@ async function fixture() {
     branchId: string,
     price = 100_000,
     status: 'active' | 'cancelled' = 'active',
+    at: { createdAt?: string; updatedAt?: string } = {},
   ) =>
     ownerOrder(
       { tenantId, serviceId, ownerId: owner.userId },
-      { customerId, branchId, price, status },
+      { customerId, branchId, price, status, ...at },
     );
-  const payment = (customerId: string, branchId: string, amountVnd: number) =>
-    ownerPayment(tenantId, { customerId, branchId, amountVnd, actorUserId: owner.userId });
+  /** A product line of `quantity` x `price`; the retail product is created first. */
+  const productOrder = async (
+    customerId: string,
+    branchId: string,
+    line: { price: number; quantity: number },
+    status: 'active' | 'cancelled' = 'active',
+  ) => {
+    const productId = uuidv7();
+    await asOwnerTenant(tenantId, (client) =>
+      client.query(
+        `INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+         VALUES ($1, $2, $3, 'Serum Vitamin C', 'retail', 'cai', $4)`,
+        [productId, tenantId, `R-${productId.slice(-12)}`, owner.userId],
+      ),
+    );
+    return ownerOrder(
+      { tenantId, serviceId, ownerId: owner.userId },
+      { customerId, branchId, status, productLine: { productId, ...line } },
+    );
+  };
+  const actorUserId = owner.userId;
+  const payment = (
+    customerId: string,
+    branchId: string,
+    amountVnd: number,
+    more: { orderId?: string; createdAt?: string } = {},
+  ) => ownerPayment(tenantId, { customerId, branchId, amountVnd, actorUserId, ...more });
+  const grant = (customerId: string, amountVnd: number, createdAt?: string) =>
+    ownerGrant(tenantId, {
+      customerId,
+      branchId: a,
+      amountVnd,
+      actorUserId,
+      ...(createdAt === undefined ? {} : { createdAt }),
+    });
+  const credit = (orderId: string, grantId: string | null, amountVnd: number, createdAt?: string) =>
+    ownerCredit(tenantId, {
+      orderId,
+      grantId,
+      branchId: a,
+      amountVnd,
+      actorUserId,
+      ...(createdAt === undefined ? {} : { createdAt }),
+    });
   const get = (token = owner.token, query = '') =>
     call(
       server,
@@ -256,9 +392,21 @@ async function fixture() {
     get,
     parsed,
     order,
+    productOrder,
     payment,
+    grant,
+    credit,
   };
 }
+
+const EMPTY = { items: [], nextCursor: null, count: 0, totalDebtVnd: 0 };
+/** The report of exactly one debtor. */
+const only = (customerId: string, name: string, debtVnd: number) => ({
+  items: [{ customerId, name, debtVnd }],
+  nextCursor: null,
+  count: 1,
+  totalDebtVnd: debtVnd,
+});
 
 describe('GET /reports/customer-debt', () => {
   it('owner sees 200 no-store, debt DESC with count/total matching customerBalance', async () => {
@@ -394,6 +542,24 @@ describe('GET /reports/customer-debt', () => {
     });
   });
 
+  it('counts a product line as price times quantity and omits a cancelled product order', async () => {
+    const f = await fixture();
+    await f.productOrder(f.cA, f.a, { price: 150_000, quantity: 3 });
+    await f.productOrder(f.cancelledOnly, f.a, { price: 150_000, quantity: 3 }, 'cancelled');
+    await f.order(f.cAB, f.a, 300_000);
+    await f.productOrder(f.cAB, f.a, { price: 150_000, quantity: 3 });
+    await f.payment(f.cAB, f.a, 200_000);
+    expect(await f.parsed(f.owner.token)).toEqual({
+      items: [
+        { customerId: f.cAB, name: 'Customer AB', debtVnd: 550_000 },
+        { customerId: f.cA, name: 'Customer A', debtVnd: 450_000 },
+      ],
+      nextCursor: null,
+      count: 2,
+      totalDebtVnd: 1_000_000,
+    });
+  });
+
   it('groups a merged customer under the kept id in one row', async () => {
     const f = await fixture();
     await f.order(f.merged, f.a, 120_000);
@@ -430,7 +596,7 @@ describe('GET /reports/customer-debt', () => {
 
   it('refuses malformed cursor, limit and extra date keys with 400', async () => {
     const f = await fixture();
-    for (const query of ['cursor=abc', 'limit=0', 'limit=51', 'from=2026-01-01']) {
+    for (const query of ['cursor=abc', 'limit=0', 'limit=51', 'from=2026-01-01', 'asOf=abc']) {
       expect(codeOf(await f.get(f.owner.token, query)), query).toBe('400 BAD_REQUEST');
     }
   });
@@ -450,5 +616,142 @@ describe('GET /reports/customer-debt', () => {
     expect(byId.get(f.displayOnly)?.name).toBe('Display Only');
     expect(report.count).toBe(3);
     expect(report.totalDebtVnd).toBe(65_000);
+  });
+});
+
+describe('GET /reports/customer-debt: grant balance spent on orders', () => {
+  it('omits a customer whose order is fully paid from a grant', async () => {
+    const f = await fixture();
+    const order = await f.order(f.cA, f.a, 30_000);
+    await f.credit(order, await f.grant(f.cA, 30_000), 30_000);
+    expect(await f.parsed()).toEqual(EMPTY);
+  });
+
+  it('subtracts grant spend and payments, matching customerBalance', async () => {
+    const f = await fixture();
+    const order = await f.order(f.cA, f.a, 100_000);
+    await f.credit(order, await f.grant(f.cA, 30_000), 30_000);
+    await f.payment(f.cA, f.a, 20_000, { orderId: order });
+    expect(await f.parsed()).toEqual(only(f.cA, 'Customer A', 50_000));
+    const balance = await withTenant(f.tenantId, (tx) => customerBalance(tx, f.ownerAccess, f.cA));
+    expect(balance.debtVnd).toBe(50_000);
+  });
+
+  it('does not subtract cash credit twice', async () => {
+    const f = await fixture();
+    const order = await f.order(f.cA, f.a, 100_000);
+    await f.payment(f.cA, f.a, 40_000);
+    await f.credit(order, null, 40_000);
+    expect(await f.parsed()).toEqual(only(f.cA, 'Customer A', 60_000));
+  });
+
+  it('ignores grant spend on a cancelled order', async () => {
+    const f = await fixture();
+    const cancelled = await f.order(f.cA, f.a, 30_000, 'cancelled');
+    await f.credit(cancelled, await f.grant(f.cA, 30_000), 30_000);
+    await f.order(f.cA, f.a, 10_000);
+    expect(await f.parsed()).toEqual(only(f.cA, 'Customer A', 10_000));
+  });
+
+  it('counts a grant of the merged profile spent on an order of the kept one', async () => {
+    const f = await fixture();
+    const order = await f.order(f.kept, f.a, 50_000);
+    await f.credit(order, await f.grant(f.merged, 20_000), 20_000);
+    expect(await f.parsed()).toEqual(only(f.kept, 'Kept', 30_000));
+  });
+});
+
+describe('GET /reports/customer-debt?asOf', () => {
+  const DEC_5 = '2026-12-05T03:00:00.000Z';
+  const DEC_12 = '2026-12-12T03:00:00.000Z';
+  const DEC_15 = '2026-12-15T03:00:00.000Z';
+
+  it('leaves out a payment made after the day', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 100_000, 'active', { createdAt: DEC_5 });
+    await f.payment(f.cA, f.a, 40_000, { createdAt: DEC_12 });
+    const owner = f.owner.token;
+    expect(await f.parsed(owner, 'asOf=2026-12-10')).toEqual(only(f.cA, 'Customer A', 100_000));
+    expect(await f.parsed(owner, 'asOf=2026-12-12')).toEqual(only(f.cA, 'Customer A', 60_000));
+    expect(await f.parsed(owner)).toEqual(only(f.cA, 'Customer A', 60_000));
+  });
+
+  it('counts an order until the day it was cancelled', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 50_000, 'cancelled', { createdAt: DEC_5, updatedAt: DEC_15 });
+    const owner = f.owner.token;
+    expect(await f.parsed(owner, 'asOf=2026-12-10')).toEqual(only(f.cA, 'Customer A', 50_000));
+    expect(await f.parsed(owner, 'asOf=2026-12-15')).toEqual(EMPTY);
+  });
+
+  it('leaves out grant spend made after the day', async () => {
+    const f = await fixture();
+    const order = await f.order(f.cA, f.a, 30_000, 'active', { createdAt: DEC_5 });
+    await f.credit(order, await f.grant(f.cA, 30_000, DEC_5), 30_000, DEC_12);
+    expect(await f.parsed(f.owner.token, 'asOf=2026-12-10')).toEqual(
+      only(f.cA, 'Customer A', 30_000),
+    );
+    expect(await f.parsed()).toEqual(EMPTY);
+  });
+
+  it('ends the day at midnight in Vietnam', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 1_000, 'active', { createdAt: '2026-12-10T16:59:59.999Z' });
+    await f.order(f.cA, f.a, 2_000, 'active', { createdAt: '2026-12-10T17:00:00.000Z' });
+    const owner = f.owner.token;
+    expect(await f.parsed(owner, 'asOf=2026-12-10')).toEqual(only(f.cA, 'Customer A', 1_000));
+    expect(await f.parsed(owner, 'asOf=2026-12-11')).toEqual(only(f.cA, 'Customer A', 3_000));
+  });
+
+  it('answers a future day with the current debt', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 100_000);
+    await f.payment(f.cA, f.a, 40_000);
+    const now = await f.parsed();
+    expect(now).toEqual(only(f.cA, 'Customer A', 60_000));
+    expect(await f.parsed(f.owner.token, 'asOf=2100-01-01')).toEqual(now);
+  });
+
+  it('keeps the branch scope: manager of A never sees a customer of B only', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 10_000, 'active', { createdAt: DEC_5 });
+    await f.order(f.cB, f.b, 40_000, 'active', { createdAt: DEC_5 });
+    const manager = f.manager.token;
+    expect(await f.parsed(manager, 'asOf=2026-12-10')).toEqual(only(f.cA, 'Customer A', 10_000));
+    expect(await f.parsed(manager, `asOf=2026-12-10&branchIds=${f.b}`)).toEqual(EMPTY);
+  });
+
+  it('keeps tenants apart', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 10_000, 'active', { createdAt: DEC_5 });
+    const g = await fixture();
+    const order = await g.order(g.cA, g.a, 90_000, 'active', { createdAt: DEC_5 });
+    await g.credit(order, await g.grant(g.cA, 20_000, DEC_5), 20_000, DEC_5);
+    expect(await f.parsed(f.owner.token, 'asOf=2026-12-10')).toEqual(
+      only(f.cA, 'Customer A', 10_000),
+    );
+    expect(await g.parsed(g.owner.token, 'asOf=2026-12-10')).toEqual(
+      only(g.cA, 'Customer A', 70_000),
+    );
+  });
+
+  it('pages equal debts with the same count and total', async () => {
+    const f = await fixture();
+    for (const id of [f.eq1, f.eq2]) {
+      await f.order(id, f.a, 50_000, 'active', { createdAt: DEC_5 });
+      await f.payment(id, f.a, 50_000, { createdAt: DEC_12 });
+    }
+    const expected = [f.eq1, f.eq2].sort();
+    const query = 'limit=1&asOf=2026-12-10';
+    const first = await f.parsed(f.owner.token, query);
+    expect(first.items.map((item) => item.customerId)).toEqual([expected[0]]);
+    expect(first).toMatchObject({ count: 2, totalDebtVnd: 100_000 });
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const second = await f.parsed(
+      f.owner.token,
+      `${query}&cursor=${encodeURIComponent(first.nextCursor!)}`,
+    );
+    expect(second.items.map((item) => item.customerId)).toEqual([expected[1]]);
+    expect(second).toMatchObject({ count: 2, totalDebtVnd: 100_000, nextCursor: null });
   });
 });

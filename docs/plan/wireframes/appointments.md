@@ -12,7 +12,7 @@ Brief: §8, §9 · Story: US-BKG-04, -08, -09, -10, -11, -13, -14, -15, -16, -17
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────┐
-│ [1] Lịch hẹn                                          [ + Tạo lịch hẹn ]   │
+│ [1] Lịch hẹn            [Khách đến, dùng dịch vụ]     [ + Tạo lịch hẹn ]   │
 │ [2] [Theo ngày] [Theo tuần] [Chờ duyệt (2)]                                │
 │ [3] [<]  Thứ bảy, 15/11/2026  [>]  [📅]                                    │
 │ ┌──────────────┬──────────────┬──────────────┬──────────────┐              │
@@ -26,7 +26,7 @@ Brief: §8, §9 · Story: US-BKG-04, -08, -09, -10, -11, -13, -14, -15, -16, -17
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
-1. Nút "Tạo lịch hẹn" chỉ hiện khi có `appointment.create` (KTV, Bác sỹ không thấy).
+1. Nút "Tạo lịch hẹn" chỉ hiện khi có `appointment.create` (KTV, Bác sỹ không thấy). Nút "Khách đến, dùng dịch vụ" chỉ có ở "Theo ngày", mở hộp thoại tại quầy: xem [customer-profile.md, "S30: Khách đến, dùng dịch vụ (tại quầy)"](customer-profile.md#s30-khách-đến-dùng-dịch-vụ-tại-quầy).
 2. Tab "Chờ duyệt" chỉ hiện với `appointment.approve`; số trong ngoặc do server tính trong phạm vi, cùng số trên menu.
 3. Chọn ngày; khoảng truy vấn tối đa 7 ngày mỗi lần (US-BKG-15).
 4. Cột = người làm có lịch trong ngày, thêm cột "Chưa gán" cho lịch `pending` chưa có người. Hàng = giờ, bước 15 phút. Người `own` chỉ có đúng một cột của mình.
@@ -85,7 +85,7 @@ Brief: §8, §9 · Story: US-BKG-04, -08, -09, -10, -11, -13, -14, -15, -16, -17
 
 9. Tên khách theo `customer.view` (không xem được → "Khách"); SĐT luôn qua component che (`09xx xxx 123`), không có nút hiện đầy đủ ở đây. Giờ theo `Asia/Ho_Chi_Minh`, kèm giờ dọn phòng ở phần chi tiết (`blocked_until`).
 10. Lịch sử đọc từ `appointment_status_history`: lúc, người (hoặc "Hệ thống", "Khách"), từ → tới, lý do theo mã (câu tiếng Việt, không lộ ghi chú nội bộ cho người không xem được).
-11. Nút chỉ hiện khi cạnh hợp lệ **và** người xem đủ quyền theo `permissions.md` §7.2 mục 4: Duyệt / Đề xuất giờ / Từ chối / Sửa lịch cần `appointment.approve`; Check-in, Vắng mặt, Hủy cần `appointment.approve` hoặc `appointment.create` phủ lịch; Đang làm, Hoàn thành chỉ người làm được gán hoặc `appointment.approve`. Hủy bắt buộc lý do; Vắng mặt chỉ sau giờ bắt đầu. Hoàn thành mở thêm ô ghi chú buổi làm khi có `customer.clinical.note` và đồng ý hiệu lực (US-BKG-14); thiếu thì vẫn hoàn thành được, không có ô ghi chú. Cạnh sai → `INVALID_TRANSITION` 409, hộp thoại tải lại trạng thái hiện tại.
+11. Nút chỉ hiện khi cạnh hợp lệ **và** người xem đủ quyền theo `permissions.md` §7.2 mục 4: Duyệt / Đề xuất giờ / Từ chối / Sửa lịch cần `appointment.approve`; Check-in cần `appointment.approve` hoặc `appointment.create` phủ lịch **hoặc** người làm được gán; Vắng mặt, Hủy cần `appointment.approve` hoặc `appointment.create` phủ lịch; Đang làm, Hoàn thành chỉ người làm được gán hoặc `appointment.approve`. Hủy bắt buộc lý do; Vắng mặt chỉ sau giờ bắt đầu. Khi được phép Hủy có thêm nút "Xóa lịch hẹn" (xác nhận nhanh, `notifyCustomer: false`): cùng trạng thái `cancelled`, lịch sử/audit được giữ nhưng không gửi thông báo cho khách. Hoàn thành mở thêm ô ghi chú buổi làm khi có `customer.clinical.note` và đồng ý hiệu lực (US-BKG-14); thiếu thì vẫn hoàn thành được, không có ô ghi chú. Cạnh sai → `INVALID_TRANSITION` 409, hộp thoại tải lại trạng thái hiện tại.
 
 ## Khối duyệt (Duyệt...)
 
@@ -101,7 +101,7 @@ Brief: §8, §9 · Story: US-BKG-04, -08, -09, -10, -11, -13, -14, -15, -16, -17
 └──────────────────────────────────────────────────────┘
 ```
 
-12. Danh sách người có kỹ năng của dịch vụ ở cơ sở, kèm rảnh/bận ở đúng khung giờ (API US-BKG-04, không tính chính lịch này). Người bận hiện nhưng chọn được chỉ khi server báo còn hợp lệ; mặc định không chọn được người bận.
+12. Danh sách người có kỹ năng của dịch vụ ở cơ sở, kèm rảnh/bận ở đúng khung giờ (API US-BKG-04, không tính chính lịch này). Mặc định chọn sẵn người làm đã đặt trên lịch để duyệt giữ đúng người đó; người bận hiện nhưng chọn được chỉ khi server báo còn hợp lệ; mặc định không chọn được người bận.
 13. Bắt buộc có người làm; tài nguyên bắt buộc khi dịch vụ cần. Server kiểm lại khả dụng trong transaction: `SLOT_TAKEN` → báo "Giờ này vừa có người đặt, chọn giờ khác", tải lại danh sách rảnh/bận; `VERSION_CONFLICT` → "Lịch vừa được người khác cập nhật" và tải lại; `PERFORMER_NOT_QUALIFIED`, `RESOURCE_IN_USE` hiện dưới ô tương ứng.
 
 ## Đề xuất giờ và Từ chối
@@ -201,7 +201,7 @@ Theo ngày thành danh sách dọc theo giờ (không cột người làm; thêm
 
 ## Người chỉ `own` (KTV, Bác sỹ)
 
-Một cột của mình; không tab "Chờ duyệt", không nút "Tạo lịch hẹn"; thẻ chỉ dùng nút Đang làm / Hoàn thành cho lịch được gán (US-BKG-14); không có "Sửa lịch", "Duyệt", "Từ chối". Tên khách theo `customer.view` của họ; không xem được → "Khách".
+Một cột của mình; không tab "Chờ duyệt", không nút "Tạo lịch hẹn"; thẻ chỉ dùng nút Check-in / Đang làm / Hoàn thành cho lịch được gán (US-BKG-14); không có "Sửa lịch", "Duyệt", "Từ chối". Tên khách theo `customer.view` của họ; không xem được → "Khách".
 
 ## Trạng thái rỗng, tải, lỗi
 
@@ -218,7 +218,7 @@ Một cột của mình; không tab "Chờ duyệt", không nút "Tạo lịch h
 | Chủ sở hữu (`all`) | mọi cơ sở, tab Chờ duyệt | tạo (kể cả "Xác nhận luôn"), duyệt, đề xuất, từ chối, sửa/dời, check-in, hủy, vắng mặt, hoàn thành |
 | Quản lý (`branch`) | lịch cơ sở được gán, tab Chờ duyệt | như Chủ sở hữu trong cơ sở của mình |
 | Sale (`assigned`) | lịch của khách mình phụ trách | tạo (luôn `pending`), check-in, hủy, vắng mặt lịch khách mình; không duyệt |
-| KTV, Bác sỹ (`own`) | lịch mình làm | Đang làm, Hoàn thành lịch mình được gán; không tạo, không duyệt |
+| KTV, Bác sỹ (`own`) | lịch mình làm | Check-in, Đang làm, Hoàn thành lịch mình được gán; không tạo, không duyệt |
 | Không có `appointment.view` | không có mục menu "Lịch hẹn" | gọi API trực tiếp → 403 |
 
 Bảng này chỉ minh họa theo template hiện tại; quyền thật lấy từ `/api/me` và server kiểm từng request (`permissions.md` §7.2).

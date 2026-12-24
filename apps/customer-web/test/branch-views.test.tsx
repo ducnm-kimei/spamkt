@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // @vitest-environment-options { "url": "http://localhost/" }
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import BranchesPage from '../app/co-so/[[...id]]/page';
 import { BranchDetail, BranchList } from '../components/branch-views';
+import { clearDraft, loadDraft } from '../lib/return-flow';
 import { PortalQueryProvider, type PublicBranchDetail } from '../lib/portal/public';
 
 const { notFound } = vi.hoisted(() => ({
@@ -37,7 +38,15 @@ function detailFixture(overrides: Partial<PublicBranchDetail> = {}): PublicBranc
       { weekday: 7, opensAt: '09:00', closesAt: '18:00' },
     ],
     closures: [{ date: '2027-01-01' }],
-    services: [{ id: uid(5), name: 'Trị nám Melasma', category: 'Điều trị', durationMinutes: 60 }],
+    services: [
+      {
+        id: uid(5),
+        name: 'Trị nám Melasma',
+        category: 'Điều trị',
+        imageUrl: null,
+        durationMinutes: 60,
+      },
+    ],
     ...overrides,
   };
 }
@@ -115,11 +124,16 @@ it('shows hours, closures, contact and services, today in bold', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   // Monday 07/12/2026, 10:00 in Vietnam.
   vi.setSystemTime(new Date('2026-12-07T10:00:00+07:00'));
-  const urls = stubFetch(() => jsonResponse(detailFixture()));
+  const urls = stubFetch((url) =>
+    url.endsWith('/api/portal/public/home') ? jsonResponse({}) : jsonResponse(detailFixture()),
+  );
   withProvider(<BranchDetail id={uid(1)} />);
 
   expect(await screen.findByRole('heading', { level: 1, name: 'Cơ sở Quận 1' })).toBeTruthy();
-  expect(urls).toEqual([`http://localhost/api/portal/public/branches/${uid(1)}`]);
+  expect(urls.filter((u) => !u.endsWith('/api/portal/public/home'))).toEqual([
+    `http://localhost/api/portal/public/branches/${uid(1)}`,
+  ]);
+  expect(urls).toContain('http://localhost/api/portal/public/home');
   expect(screen.getByText('123 Nguyễn Huệ, Q.1, TP.HCM')).toBeTruthy();
 
   const today = screen.getByText('T2–T7');
@@ -177,4 +191,28 @@ it('offers a retry on another failure', async () => {
   stubFetch(() => problemResponse('RATE_LIMITED', 429));
   withProvider(<BranchDetail id={uid(1)} />);
   expect(await screen.findByRole('button', { name: 'Thử lại' })).toBeTruthy();
+});
+
+it('booking CTA: links to /dat-lich and saves only the branch', async () => {
+  clearDraft();
+  stubFetch(() => jsonResponse(detailFixture()));
+  withProvider(<BranchDetail id={uid(1)} />);
+  const link = await screen.findByRole('link', { name: 'Đặt lịch' });
+  expect(link.getAttribute('href')).toBe('/dat-lich');
+  fireEvent.click(link);
+  const draft = loadDraft();
+  expect(draft?.branchId).toBe(uid(1));
+  expect(draft?.serviceId).toBeUndefined();
+  clearDraft();
+});
+
+it.each([
+  ['NOT_FOUND', 404],
+  ['PORTAL_UNAVAILABLE', 404],
+  ['BOOM', 500],
+])('booking CTA: absent when the branch answers %s', async (code, status) => {
+  stubFetch(() => problemResponse(code, status));
+  withProvider(<BranchDetail id={uid(1)} />);
+  await screen.findByRole(status === 500 ? 'alert' : 'status', {}, { timeout: 4000 });
+  expect(screen.queryByRole('link', { name: 'Đặt lịch' })).toBeNull();
 });

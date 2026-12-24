@@ -140,6 +140,8 @@ const TENANT_TABLES = [
   'shift_templates',
   'shift_template_segments',
   'staff_weekly_schedules',
+  // Default warehouse `Kho chính` of the first branch (S27-03, migration 0120).
+  'warehouses',
 ] as const;
 
 /** Row count of every table the function touches (and the sessions it must not), for one tenant. */
@@ -274,6 +276,7 @@ describe('provision_tenant: a new tenant', () => {
                   template_id = (SELECT id FROM shift_templates WHERE preset_key = 'full_day') AS full
              FROM staff_weekly_schedules ORDER BY weekday`,
         ),
+        warehouses: await q(`SELECT branch_id, name, is_default, status, version FROM warehouses`),
         beds: await q(
           `SELECT branch_id, name, kind, capacity, status FROM resources ORDER BY name`,
         ),
@@ -294,6 +297,10 @@ describe('provision_tenant: a new tenant', () => {
       { id: a.tenant, tenant_id: a.tenant, name: a.name, slug: a.slug, status: 'active' },
     ]);
     expect(state.branches).toEqual([{ id: a.branch, name: a.branchName, status: 'active' }]);
+    // S27-03: the first branch gets the default warehouse, even without the inventory feature.
+    expect(state.warehouses).toEqual([
+      { branch_id: a.branch, name: 'Kho chính', is_default: true, status: 'active', version: 1 },
+    ]);
     // The default booking frame of the first branch (B2, B3): never published to the customer app.
     expect(state.settings).toEqual([
       {
@@ -615,6 +622,7 @@ describe('provision_tenant: a new tenant', () => {
       users: 1,
       user_branch_roles: 1,
       user_credential_tokens: 1,
+      warehouses: 1,
       audit_logs: 2,
       outbox_events: 2,
       platformAudit: 2,
@@ -706,6 +714,7 @@ describe('provision_tenant: never modifies an existing tenant', () => {
       roles: 0,
       users: 0,
       subscriptions: 0,
+      warehouses: 0,
       audit_logs: 0,
     });
     expect(c.domains).toBe(0);
@@ -769,6 +778,7 @@ describe('provision_tenant: never modifies an existing tenant', () => {
       tenants: 1,
       roles: 5,
       users: 1,
+      warehouses: 1,
       audit_logs: 2,
       platformAudit: 2,
       domains: 1,

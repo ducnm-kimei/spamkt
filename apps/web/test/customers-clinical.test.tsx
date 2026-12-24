@@ -68,6 +68,7 @@ const profile = {
   identities: [],
   conversations: [],
   canEdit: false,
+  avatarUrl: null,
   canRevealPhone: false,
   optedOut: false,
   optedOutAt: null,
@@ -121,6 +122,8 @@ const clinical = {
       body: NOTE,
       branchId: uid(2),
       author: { id: uid(5), name: 'BS Lan' },
+      appointmentId: null,
+      visibility: 'internal',
       createdAt: '2026-10-21T02:00:00.000Z',
     },
   ],
@@ -134,9 +137,12 @@ const clinical = {
       sizeBytes: 1000,
       takenOn: '2026-10-01',
       uploadedBy: { id: uid(5), name: 'BS Lan' },
+      appointmentId: null,
+      visibility: 'internal',
       createdAt: '2026-10-01T02:00:00.000Z',
     },
   ],
+  metrics: [],
 };
 
 interface Options {

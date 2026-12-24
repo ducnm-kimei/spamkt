@@ -16,6 +16,10 @@ import {
 } from './ui-shots-appointments-fixtures.mjs';
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { CONSUMPTION_FIXTURE_APPOINTMENT_ID } from './ui-shots-appointment-consumption-fixtures.mjs';
+import { PORTAL_FIXTURE_PACKAGE_ID } from './ui-shots-portal-public-fixtures.mjs';
+import { ROLE_FIXTURE_ID, STAFF_FIXTURE_ID } from './ui-shots-staff-fixtures.mjs';
+import { PLATFORM_FIXTURE_TENANT_ID } from './ui-shots-platform-fixtures.mjs';
+import { PORTAL_ME_PACKAGE_ID } from './ui-shots-portal-me-fixtures.mjs';
 import { parseArgs, planShots, routes, validateShotStep } from './ui-shots-plan.mjs';
 
 const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
@@ -101,6 +105,12 @@ const inventoryRoutes = [
     [],
     null,
   ],
+  [
+    'kho-san-pham-import',
+    '/kho/san-pham',
+    [{ side: 'product', role: 'button', name: '^Nhập từ Excel' }],
+    null,
+  ],
 ] as const;
 const inventoryRouteIds = inventoryRoutes.map(([id]) => id).join(',');
 
@@ -114,6 +124,48 @@ describe('ui-shots planner', () => {
     ['khach-dang-ky', '/khach/dang-nhap', 'không có trong demo'],
     ['khach-dieu-khoan', '/khach/dieu-khoan', 'không có trong demo'],
   ] as const;
+
+  it.each([
+    ['khach-lieu-trinh-danh-sach', '/khach/lieu-trinh', 'portalMeTreatments'],
+    ['khach-lieu-trinh-trong', '/khach/lieu-trinh', 'portalMeTreatmentsEmpty'],
+    ['khach-lieu-trinh-loi', '/khach/lieu-trinh', 'portalMeTreatmentsError'],
+    [
+      'khach-lieu-trinh-chi-tiet',
+      `/khach/lieu-trinh/${PORTAL_ME_PACKAGE_ID}`,
+      'portalMeTreatments',
+    ],
+  ] as const)('registers the treatments screenshot route %s', (id, productPath, fixture) => {
+    expect(routes.find((item) => item.id === id)).toMatchObject({
+      productPath,
+      demoHash: null,
+      auth: 'none',
+      fixture,
+      steps: [],
+    });
+  });
+
+  it.each([
+    ['khach-dong-y', '/khach/dong-y', 'portalMeConsent'],
+    [
+      'khach-lieu-trinh-da-khoa',
+      `/khach/lieu-trinh/${PORTAL_ME_PACKAGE_ID}`,
+      'portalMeClinicalLocked',
+    ],
+    ['khach-lieu-trinh-da', `/khach/lieu-trinh/${PORTAL_ME_PACKAGE_ID}`, 'portalMeClinical'],
+    ['khach-tai-khoan-dong-y', '/khach/tai-khoan', 'portalMeAccount'],
+    ['khach-trang-chu-dang-nhap', '/khach/', 'portalMeHome'],
+    ['khach-trang-chu-phase2', '/khach/', 'portalMeHomePhase2'],
+    ['khach-don-hang-phase2', '/khach/don-hang', 'portalMeHomePhase2'],
+    ['khach-tai-khoan-phase2', '/khach/tai-khoan', 'portalMeAccountPhase2'],
+  ] as const)('registers the consent screenshot route %s', (id, productPath, fixture) => {
+    expect(routes.find((item) => item.id === id)).toMatchObject({
+      productPath,
+      demoHash: null,
+      auth: 'none',
+      fixture,
+      steps: [],
+    });
+  });
 
   it.each(customerAppRoutes)(
     'registers the public customer app route %s',
@@ -131,6 +183,17 @@ describe('ui-shots planner', () => {
       expect(route?.productPath.startsWith('/khach/')).toBe(true);
     },
   );
+
+  it('has the S12-05c Account notification route', () => {
+    const route = routes.find((item) => item.id === 'khach-tai-khoan-thong-bao');
+    expect(route).toMatchObject({
+      productPath: '/khach/tai-khoan',
+      auth: 'none',
+      fixture: 'portalMeAccount',
+      steps: [],
+    });
+    expect(route?.fixture?.startsWith('portal')).toBe(true);
+  });
 
   it('opens the register form on the khach-dang-ky screenshot route', () => {
     expect(routes.find((item) => item.id === 'khach-dang-ky')?.steps).toEqual([
@@ -209,15 +272,15 @@ describe('ui-shots planner', () => {
     },
   );
 
-  it('plans all 19 Group V routes as 76 product and 12 demo shots with stable per-ID variants', () => {
-    expect(inventoryRoutes).toHaveLength(19);
+  it('plans all 20 Group V routes as 80 product and 12 demo shots with stable per-ID variants', () => {
+    expect(inventoryRoutes).toHaveLength(20);
     const options = parseArgs(['--routes', inventoryRouteIds, '--require-auth'], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(88);
-    expect(shots.filter(({ side }) => side === 'product')).toHaveLength(76);
+    expect(shots).toHaveLength(92);
+    expect(shots.filter(({ side }) => side === 'product')).toHaveLength(80);
     expect(shots.filter(({ side }) => side === 'demo')).toHaveLength(12);
     expect(shots.every((shot) => !shot.skipped)).toBe(true);
-    expect(new Set(shots.map(({ file }) => file)).size).toBe(88);
+    expect(new Set(shots.map(({ file }) => file)).size).toBe(92);
     expect(planShots(options)).toEqual(shots);
     for (const [id, , , demoHash] of inventoryRoutes) {
       const expected = [
@@ -256,11 +319,11 @@ describe('ui-shots planner', () => {
     {},
     { UI_SHOTS_EMAIL: credentials.UI_SHOTS_EMAIL },
     { UI_SHOTS_PASSWORD: credentials.UI_SHOTS_PASSWORD },
-  ])('skips precisely 76 Group V product shots without complete credentials: %j', (env) => {
+  ])('skips precisely 80 Group V product shots without complete credentials: %j', (env) => {
     const args = ['--routes', inventoryRouteIds];
     const shots = planShots(parseArgs(args, env));
-    expect(shots).toHaveLength(88);
-    expect(shots.filter((shot) => shot.skipped === 'missing credentials')).toHaveLength(76);
+    expect(shots).toHaveLength(92);
+    expect(shots.filter((shot) => shot.skipped === 'missing credentials')).toHaveLength(80);
     expect(shots.filter(({ side }) => side === 'demo').every((shot) => !shot.skipped)).toBe(true);
     expect(() => planShots(parseArgs([...args, '--require-auth'], env))).toThrow(
       'missing credentials',
@@ -285,11 +348,93 @@ describe('ui-shots planner', () => {
     expect(shots.every((shot) => shot.side === 'product')).toBe(true);
   });
 
+  it('plans 20 public package shots for the customer app (S14-02a)', () => {
+    const packageRoutes = [
+      ['khach-goi-dich-vu', '/khach/goi-dich-vu', 'portalBrandA'],
+      ['khach-goi-dich-vu-trong', '/khach/goi-dich-vu', 'portalEmpty'],
+      ['khach-goi-dich-vu-loi', '/khach/goi-dich-vu', 'portalError'],
+      [
+        'khach-goi-dich-vu-chi-tiet',
+        `/khach/goi-dich-vu/${PORTAL_FIXTURE_PACKAGE_ID}`,
+        'portalBrandA',
+      ],
+      [
+        'khach-goi-dich-vu-khong-co',
+        '/khach/goi-dich-vu/0199f000-0000-7000-8000-00000000ffff',
+        'portalBrandA',
+      ],
+    ] as const;
+    for (const [routeId, productPath, fixture] of packageRoutes) {
+      expect(routes.find((route) => route.id === routeId)).toMatchObject({
+        productPath,
+        demoHash: null,
+        auth: 'none',
+        fixture,
+      });
+    }
+    const ids = packageRoutes.map(([routeId]) => routeId).join(',');
+    const shots = planShots(parseArgs(['--routes', ids, '--require-auth'], credentials));
+    expect(shots).toHaveLength(20);
+    expect(
+      shots.every((shot) => shot.side === 'product' && !('skipped' in shot && shot.skipped)),
+    ).toBe(true);
+    expect(new Set(shots.map((shot) => shot.file)).size).toBe(20);
+    const small = planShots(
+      parseArgs(['--routes', ids, '--widths', '390', '--modes', 'dark'], credentials),
+    );
+    expect(small).toHaveLength(5);
+  });
+
+  const staffRoutes: [string, string, string, string | undefined, string | null][] = [
+    ['thong-bao', '/thong-bao', 'tenant', undefined, null],
+    ['lich-lam-viec-nghi', '/lich-lam-viec/nghi', 'tenant', undefined, null],
+    ['cai-dat-tin-mau', '/cai-dat/tin-mau', 'tenant', undefined, null],
+    ['cai-dat-ung-dung', '/cai-dat/ung-dung', 'tenant', undefined, null],
+    ['kenh-zalo-huong-dan', '/cai-dat/kenh-zalo/huong-dan', 'tenant', undefined, null],
+    ['kho-nha-cung-cap', '/kho/nha-cung-cap', 'tenant', 'settings', null],
+    ['nhan-vien-chi-tiet', `/nhan-vien/${STAFF_FIXTURE_ID}`, 'tenant', 'staffDetail', null],
+    ['vai-tro-chi-tiet', `/vai-tro/${ROLE_FIXTURE_ID}`, 'tenant', 'staffDetail', null],
+    ['quan-tri-dang-nhap', '/quan-tri/dang-nhap', 'none', undefined, null],
+    ['quan-tri', '/quan-tri', 'none', 'platform', '#/admin'],
+    ['quan-tri-tenant', `/quan-tri/tenant/${PLATFORM_FIXTURE_TENANT_ID}`, 'none', 'platform', null],
+    ['quan-tri-tenant-moi', '/quan-tri/tenant/moi', 'none', 'platform', null],
+  ];
+  const staffIds = staffRoutes.map(([id]) => id).join(',');
+
+  it.each(staffRoutes)(
+    'plans the %s route (S14-02b)',
+    (id, productPath, auth, fixture, demoHash) => {
+      const route = routes.find((item) => item.id === id);
+      expect(route).toMatchObject({ id, productPath, auth, demoHash, steps: [] });
+      expect(route?.fixture).toBe(fixture);
+      expect(route?.host).toBe(id.startsWith('quan-tri') ? 'platform' : undefined);
+    },
+  );
+
+  it('plans the 12 staff and platform routes with credentials (S14-02b)', () => {
+    const shots = planShots(parseArgs(['--require-auth', '--routes', staffIds], credentials));
+    expect(shots.filter((shot) => shot.side === 'product')).toHaveLength(48);
+    expect(shots.filter((shot) => shot.side === 'demo')).toHaveLength(4);
+    expect(shots.filter((shot) => shot.id === 'quan-tri' && shot.side === 'demo')).toHaveLength(4);
+    expect(shots.some((shot) => 'skipped' in shot && shot.skipped)).toBe(false);
+  });
+
+  it('skips tenant staff routes without credentials and fails with --require-auth (S14-02b)', () => {
+    const shots = planShots(parseArgs(['--routes', staffIds], {}));
+    const tenantIds = staffRoutes.filter(([, , auth]) => auth === 'tenant').map(([id]) => id);
+    for (const shot of shots.filter((s) => s.side === 'product' && tenantIds.includes(s.id))) {
+      expect(shot).toMatchObject({ skipped: 'missing credentials' });
+    }
+    expect(() => planShots(parseArgs(['--require-auth', '--routes', staffIds], {}))).toThrow(
+      /missing credentials/,
+    );
+  });
+
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots).
-    expect(shots).toHaveLength(612);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots) + 16 S24-03b2 portal code product-only shots (4 routes × 4 shots) + 20 S14-02a public package shots (5 routes × 4 shots) + 52 S14-02b staff/platform shots (11 product-only routes × 4 + quan-tri 8) + 4 S25-06 product import dialog shots (1 product-only route × 4) + 16 S25-05 retail shots (4 routes × 4 shots) + 12 S30-03d walk-in shots (1 demo-paired route × 8, 1 product-only × 4).
+    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16 + 16 + 20 + 52 + 4 + 16 + 12);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -555,6 +700,23 @@ describe('ui-shots planner', () => {
     expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
   });
 
+  it('registers the retail screenshot routes', () => {
+    for (const id of ['ban-le', 'ban-le-gio-hang', 'ban-le-bien-lai', 'ban-le-don-gan-day']) {
+      expect(routes.find((route) => route.id === id)).toMatchObject({
+        productPath: '/ban-le',
+        demoHash: null,
+        auth: 'tenant',
+        fixture: 'retail',
+      });
+    }
+    expect(routes.find((route) => route.id === 'ban-le-bien-lai')?.waitFor).toBe(
+      'h2:has-text("Đã tạo đơn")',
+    );
+    const shots = planShots(parseArgs(['--routes', 'ban-le'], credentials));
+    expect(shots.length).toBeGreaterThan(0);
+    expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+  });
+
   it('settles delayed UI results after every step even when network idle already resolved', async () => {
     const runner = await readFile(
       new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
@@ -655,6 +817,36 @@ describe('ui-shots planner', () => {
       routes.find((route) => route.id === 'inbox-panel')?.steps,
     );
     expect(planShots(parseArgs(['--routes', 'inbox-appointments'], credentials))).toHaveLength(8);
+    const panel = { side: 'both', role: 'button', name: '^Thông tin khách', maxWidth: 1100 };
+    const open = { side: 'product', role: 'button', name: '^Gửi mã app khách' };
+    const send = { side: 'product', role: 'button', name: '^Gửi mã$' };
+    const view = { side: 'product', role: 'button', name: '^Xem mã$' };
+    const portalRoutes = [
+      ['inbox-portal-code', 'inbox', [panel, open]],
+      ['inbox-portal-code-sent', 'inbox', [panel, open, send]],
+      ['inbox-portal-code-reveal', 'inbox', [panel, open, send, view]],
+    ] as const;
+    for (const [id, fixture, steps] of portalRoutes) {
+      expect(routes.find((route) => route.id === id)).toMatchObject({
+        productPath: `/hop-chat/${fixtureId}`,
+        demoHash: null,
+        auth: 'tenant',
+        fixture,
+        steps,
+        note: 'không có trong demo; dữ liệu giả',
+      });
+      expect(planShots(parseArgs(['--routes', id], credentials))).toHaveLength(4);
+    }
+    const codeSteps = routes.find((route) => route.id === 'ho-so-app-khach-ma')?.steps ?? [];
+    expect(routes.find((route) => route.id === 'ho-so-app-khach-xem-ma')).toMatchObject({
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [...codeSteps, view],
+    });
+    expect(planShots(parseArgs(['--routes', 'ho-so-app-khach-xem-ma'], credentials))).toHaveLength(
+      4,
+    );
     expect(routes.find((route) => route.id === 'cai-dat-dat-lich')).toMatchObject({
       productPath: '/cai-dat/dat-lich',
       demoHash: null,
@@ -675,7 +867,17 @@ describe('ui-shots planner', () => {
           'inbox-thread',
           'inbox-panel',
           'inbox-appointments',
+          'inbox-portal-code',
+          'inbox-portal-code-sent',
+          'inbox-portal-code-reveal',
+          'ho-so-app-khach-xem-ma',
           'cai-dat-dat-lich',
+          'kho-nha-cung-cap',
+          'nhan-vien-chi-tiet',
+          'vai-tro-chi-tiet',
+          'quan-tri',
+          'quan-tri-tenant',
+          'quan-tri-tenant-moi',
           'kho-san-pham',
           'kho-ton',
           'kho-phieu',
@@ -699,6 +901,7 @@ describe('ui-shots planner', () => {
           'lich-hen-cho-duyet',
           'lich-hen-chi-tiet',
           'lich-hen-form',
+          'lich-hen-tai-quay',
           'lich-hen-form-gio-chinh-xac',
           'lich-hen-xuat-vat-tu',
           'lich-cua-toi-xuat-vat-tu',
@@ -726,11 +929,29 @@ describe('ui-shots planner', () => {
           'ho-so-don-thu',
           'ho-so-tao-don',
           'ho-so-thu-tien',
+          'ho-so-lieu-trinh',
+          'ho-so-lieu-trinh-trong',
+          'ho-so-lieu-trinh-loi',
+          'ho-so-tao-goi',
+          'ho-so-sua-goi',
+          'ho-so-tru-buoi',
+          'ho-so-hoan-buoi',
+          'ho-so-huy-goi',
+          'ho-so-tao-goi',
+          'ho-so-sua-goi',
+          'ho-so-tru-buoi',
+          'ho-so-hoan-buoi',
+          'ho-so-huy-goi',
+          'ho-so-tai-quay',
           'khach-dang-no',
           'ho-so-app-khach',
           'ho-so-app-khach-ma',
           'quan-tri-kenh-zalo',
           'quan-tri-kenh-zalo-tenant',
+          'ban-le',
+          'ban-le-gio-hang',
+          'ban-le-bien-lai',
+          'ban-le-don-gan-day',
         ].includes(route.id) &&
         !route.fixture?.startsWith('portal')
       ) {
@@ -783,7 +1004,23 @@ describe('ui-shots planner', () => {
       });
       expect(new URL(productPath, 'http://product.test').pathname).toBe('/lich-hen');
     }
-    expect(routes.filter((route) => route.id.startsWith('lich-hen-'))).toHaveLength(7);
+    expect(routes.filter((route) => route.id.startsWith('lich-hen-'))).toHaveLength(8);
+  });
+
+  it('plans the walk-in routes on their own fixture (S30-03d)', () => {
+    for (const [id, demoHash, count] of [
+      ['lich-hen-tai-quay', '#/appointments', 8],
+      ['ho-so-tai-quay', null, 4],
+    ] as const) {
+      expect(routes.find((route) => route.id === id)).toMatchObject({
+        demoHash,
+        auth: 'tenant',
+        fixture: 'walkIn',
+      });
+      expect(planShots(parseArgs(['--require-auth', '--routes', id], credentials))).toHaveLength(
+        count,
+      );
+    }
   });
 
   it.each([
@@ -969,9 +1206,31 @@ describe('ui-shots planner', () => {
       null,
       'product',
     ],
+    [
+      'ho-so-app-khach-xem-ma',
+      '/khach-hang/0199f000-0000-7000-8000-00000000e101',
+      null,
+      null,
+      'product',
+    ],
     ['ho-so-don-thu', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
     ['ho-so-tao-don', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
     ['ho-so-thu-tien', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
+    ['ho-so-lieu-trinh', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
+    [
+      'ho-so-lieu-trinh-trong',
+      '/khach-hang/0199f000-0000-7000-8000-00000000e102',
+      null,
+      null,
+      'product',
+    ],
+    [
+      'ho-so-lieu-trinh-loi',
+      '/khach-hang/0199f000-0000-7000-8000-00000000e103',
+      null,
+      null,
+      'product',
+    ],
     ['khach-dang-no', '/khach-hang', null, null, 'product'],
   ] as const)('plans the customer route (%s)', (id, productPath, demoHash, _name, side) => {
     const route = routes.find((item) => item.id === id);

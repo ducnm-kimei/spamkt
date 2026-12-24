@@ -13,9 +13,9 @@ BEGIN
  -- Exact relation owner, RLS, policy, privileges, columns, constraints, indexes and triggers.
  FOR r IN SELECT * FROM (VALUES
   ('public.products'::regclass, 'spa_app:INSERT,spa_app:SELECT',
-   'id,tenant_id,code,name,category,kind,base_unit,status,archived_at,version,created_by,created_at,updated_at',
-   'archived_at:spa_app:UPDATE,base_unit:spa_app:UPDATE,category:spa_app:UPDATE,code:spa_app:UPDATE,name:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
-    'products_archived_at_matches_status,products_base_unit_length,products_category_length,products_code_length,products_created_by_fk,products_kind,products_name_length,products_pkey,products_status,products_tenant_id_id_key',
+   'id,tenant_id,code,name,category,kind,base_unit,status,archived_at,version,created_by,created_at,updated_at,sale_price_vnd,image_key',
+   'archived_at:spa_app:UPDATE,base_unit:spa_app:UPDATE,category:spa_app:UPDATE,code:spa_app:UPDATE,image_key:spa_app:UPDATE,name:spa_app:UPDATE,sale_price_vnd:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
+    'products_archived_at_matches_status,products_base_unit_length,products_category_length,products_code_length,products_created_by_fk,products_image_key_format,products_kind,products_name_length,products_pkey,products_sale_price_range,products_sale_price_retail_only,products_status,products_tenant_id_id_key',
     4, 'base_unit_guard,no_truncate'),
   ('public.product_units'::regclass, 'spa_app:DELETE,spa_app:INSERT,spa_app:SELECT',
    'id,tenant_id,product_id,name,factor,created_at,updated_at', '',

@@ -18,6 +18,7 @@ export const SETTINGS_TABS: readonly NavTab[] = [
   { key: 'channel', href: '/cai-dat/kenh-zalo', permission: 'channel.view' },
   { key: 'booking', href: '/cai-dat/dat-lich', permission: 'booking.settings' },
   { key: 'shifts', href: '/cai-dat/ca-lam', permission: 'shift.manage' },
+  { key: 'voucher', href: '/cai-dat/voucher', permission: 'booking.settings' },
   { key: 'quickReplies', href: '/cai-dat/tin-mau', permission: 'chat.assign' },
   // S3-18l: the tab follows tenant.settings; the page also needs customer.view (the API checks both).
   { key: 'customerData', href: '/cai-dat/du-lieu-khach', permission: 'tenant.settings' },
@@ -103,6 +104,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'inbox', href: '/hop-chat', permission: 'chat.view', group: 'workspace' },
   // Display only: the API scopes the customer list to what the user may see (S3-18a).
   { key: 'customers', href: '/khach-hang', permission: 'customer.view', group: 'workspace' },
+  // Display only: the API checks customer.order and scope on every call.
+  { key: 'retail', href: '/ban-le', permission: 'customer.order', group: 'workspace' },
   { key: 'appointments', href: '/lich-hen', permission: 'appointment.view', group: 'workspace' },
   // Own schedule needs shift.view; the appointment part is checked in the page.
   { key: 'myDay', href: '/lich-cua-toi', permission: 'shift.view', group: 'workspace' },

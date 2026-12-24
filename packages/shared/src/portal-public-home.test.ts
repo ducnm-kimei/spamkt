@@ -12,6 +12,7 @@ const spa = {
 
 const home = (spaFields: Record<string, unknown>) => ({
   spa: spaFields,
+  features: { phase2: false },
   branches: [],
   serviceGroups: [],
 });
@@ -43,5 +44,21 @@ describe('portalPublicHomeSchema termsVersion', () => {
 
   it('rejects an extra key in spa', () => {
     expect(parses({ ...spa, termsVersion: 'draft-1', extra: true })).toBe(false);
+  });
+});
+
+describe('portalPublicHomeSchema features', () => {
+  const full = home({ ...spa, termsVersion: null });
+  it('requires features.phase2 as a boolean and refuses extra keys', () => {
+    expect(portalPublicHomeSchema.safeParse(full).success).toBe(true);
+    const without: Record<string, unknown> = { ...full };
+    delete without.features;
+    expect(portalPublicHomeSchema.safeParse(without).success).toBe(false);
+    expect(portalPublicHomeSchema.safeParse({ ...full, features: { phase2: 'yes' } }).success).toBe(
+      false,
+    );
+    expect(
+      portalPublicHomeSchema.safeParse({ ...full, features: { phase2: true, extra: 1 } }).success,
+    ).toBe(false);
   });
 });

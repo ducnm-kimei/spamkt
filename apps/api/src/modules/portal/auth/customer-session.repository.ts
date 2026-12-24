@@ -13,6 +13,13 @@ import { AuditWriter } from '../../audit/audit-writer.js';
 const audit = new AuditWriter();
 const TENANT = sql`current_setting('app.tenant_id')::uuid`;
 
+/** A live session: aliases `s` customer_sessions, `cu` customers, `t` tenants (S12-03b: shared with the push API). */
+export const LIVE_SESSION_SQL = sql`s.revoked_at IS NULL
+       AND s.expires_at > now()
+       AND t.status = 'active'
+       AND (t.session_cutoff_at IS NULL OR s.created_at > t.session_cutoff_at)
+       AND cu.merged_into_id IS NULL`;
+
 export type PortalSessionRevokeReason =
   'logout' | 'staff' | 'password_reset' | 'merged' | 'tenant_cutoff';
 
@@ -35,12 +42,9 @@ export async function insertSession(
   return rows[0]!.id;
 }
 
-/** The live session of a cookie digest, or undefined: unknown, revoked, expired, the tenant not
+/** The live session matching `match`, or undefined: unknown, revoked, expired, the tenant not
  * active or cut off after the session began, or the customer merged into another. */
-export async function resolveSession(
-  tx: Tx,
-  tokenDigest: Buffer,
-): Promise<ResolvedPortalSession | undefined> {
+async function resolveWhere(tx: Tx, match: SQL): Promise<ResolvedPortalSession | undefined> {
   const { rows } = await tx.execute<{
     id: string;
     customer_account_id: string;
@@ -52,17 +56,27 @@ export async function resolveSession(
       JOIN customers AS cu ON (cu.tenant_id, cu.id) = (a.tenant_id, a.customer_id)
       JOIN tenants AS t ON t.id = s.tenant_id
      WHERE s.tenant_id = ${TENANT}
-       AND s.token_digest = ${tokenDigest}
-       AND s.revoked_at IS NULL
-       AND s.expires_at > now()
-       AND t.status = 'active'
-       AND (t.session_cutoff_at IS NULL OR s.created_at > t.session_cutoff_at)
-       AND cu.merged_into_id IS NULL`);
+       AND ${match}
+       AND ${LIVE_SESSION_SQL}`);
   const row = rows[0];
   return row === undefined
     ? undefined
     : { sessionId: row.id, accountId: row.customer_account_id, customerId: row.customer_id };
 }
+
+/** The live session of a cookie digest, or undefined. */
+export const resolveSession = (
+  tx: Tx,
+  tokenDigest: Buffer,
+): Promise<ResolvedPortalSession | undefined> =>
+  resolveWhere(tx, sql`s.token_digest = ${tokenDigest}`);
+
+/** The live session with this id (S12-01c: a write re-checks the guard's session inside its own
+ * transaction), or undefined under the same conditions as resolveSession. */
+export const resolveSessionById = (
+  tx: Tx,
+  sessionId: string,
+): Promise<ResolvedPortalSession | undefined> => resolveWhere(tx, sql`s.id = ${sessionId}::uuid`);
 
 /** Records activity at most every 5 minutes (a read path must not write on every request). */
 export async function touchSession(tx: Tx, sessionId: string): Promise<void> {
@@ -83,11 +97,15 @@ export async function revokeSession(
     UPDATE customer_sessions
        SET revoked_at = now(), revoke_reason = ${reason}, updated_at = now()
      WHERE tenant_id = ${TENANT} AND id = ${sessionId}::uuid AND revoked_at IS NULL`);
+  // S12-03b: a push device dies with its session (the revoking flow audits; no row of its own).
+  await tx.execute(sql`
+    DELETE FROM customer_push_subscriptions
+     WHERE tenant_id = ${TENANT} AND customer_session_id = ${sessionId}::uuid`);
   return result.rowCount === 1;
 }
 
 export type PortalSessionTarget =
-  | { readonly accountId: string }
+  | { readonly accountId: string; readonly exceptSessionId?: string }
   | { readonly customerId: string }
   | { readonly sessionIds: readonly string[] };
 
@@ -106,7 +124,10 @@ export async function revokeSessions(
   const { where } = input;
   let filter: SQL;
   if ('accountId' in where) {
-    filter = sql`s.customer_account_id = ${where.accountId}::uuid`;
+    filter =
+      where.exceptSessionId === undefined
+        ? sql`s.customer_account_id = ${where.accountId}::uuid`
+        : sql`s.customer_account_id = ${where.accountId}::uuid AND s.id <> ${where.exceptSessionId}::uuid`;
   } else if ('customerId' in where) {
     filter = sql`s.customer_account_id IN (
       SELECT a.id FROM customer_accounts AS a
@@ -133,6 +154,16 @@ export async function revokeSessions(
          sql`, `,
        )})
      RETURNING id, customer_account_id`);
+  if (revoked.rows.length > 0) {
+    // S12-03b: the push devices of exactly the sessions this call revoked (portal.sessions_revoked covers them).
+    await tx.execute(sql`
+      DELETE FROM customer_push_subscriptions
+       WHERE tenant_id = ${TENANT}
+         AND customer_session_id IN (${sql.join(
+           revoked.rows.map((r) => sql`${r.id}::uuid`),
+           sql`, `,
+         )})`);
+  }
   const perAccount = new Map<string, number>();
   for (const row of revoked.rows) {
     perAccount.set(row.customer_account_id, (perAccount.get(row.customer_account_id) ?? 0) + 1);

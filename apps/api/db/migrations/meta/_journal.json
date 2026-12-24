@@ -750,6 +750,258 @@
       "when": 1794240000027,
       "tag": "0106_s19_customer_orders_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1794240000028,
+      "tag": "0107_s12_portal_booking",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1794240000029,
+      "tag": "0108_s13_customer_packages",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1794240000030,
+      "tag": "0109_s13_clinical_metrics_visibility",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1794240000031,
+      "tag": "0110_s12_customer_push_subscriptions",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1794240000032,
+      "tag": "0111_s13_service_package_catalog",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1794240000033,
+      "tag": "0112_s24_customer_code_lookup_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1794240000034,
+      "tag": "0113_s24_portal_code_view",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1794240000035,
+      "tag": "0114_s25_product_sale_price_lot_cost",
+      "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1794240000036,
+      "tag": "0115_s25_order_item_product",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1794240000037,
+      "tag": "0116_s25_sale_issue_order_link",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1794240000038,
+      "tag": "0117_s25_product_imports",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1794240000039,
+      "tag": "0118_s26_channel_avatars",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1794240000040,
+      "tag": "0119_billing_credit_apply",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1794240000041,
+      "tag": "0120_s27_branch_default_warehouse",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1794240000042,
+      "tag": "0121_portal_products",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1794240000043,
+      "tag": "0122_s28_catalog_images",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1797922200000,
+      "tag": "0123_s29_customer_nickname_code",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1797922300000,
+      "tag": "0124_s29_alias_changed_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1797922400000,
+      "tag": "0125_s29_customer_nickname_fold",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1797922500000,
+      "tag": "0126_s29_nickname_fold_keeps_codes",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1797922600000,
+      "tag": "0127_s29_nickname_fold_no_phone",
+      "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1797922700000,
+      "tag": "0128_s29_nickname_fold_code_marker",
+      "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1797922800000,
+      "tag": "0129_s29_nickname_fold_code_appended",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1797926400000,
+      "tag": "0130_s32_customer_ledger_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1797930000000,
+      "tag": "0131_s32_vouchers",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1798012800000,
+      "tag": "0132_s31_package_item_price",
+      "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1798099200000,
+      "tag": "0133_s31_package_kind",
+      "breakpoints": true
+    },
+    {
+      "idx": 134,
+      "version": "7",
+      "when": 1798185600000,
+      "tag": "0134_s31_package_expiry",
+      "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1798272000000,
+      "tag": "0135_s32_customer_refund_grant",
+      "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1798358400000,
+      "tag": "0136_s31_package_expiring",
+      "breakpoints": true
+    },
+    {
+      "idx": 137,
+      "version": "7",
+      "when": 1798444800000,
+      "tag": "0137_s31_campaign_package_trigger",
+      "breakpoints": true
+    },
+    {
+      "idx": 138,
+      "version": "7",
+      "when": 1798531200000,
+      "tag": "0138_s33_customer_order_returns",
+      "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1798617600000,
+      "tag": "0139_s30_walk_in_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1798704000000,
+      "tag": "0140_s33_sale_return",
+      "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1798704000001,
+      "tag": "0141_contact_phone",
+      "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1798790400000,
+      "tag": "0142_s33_package_conversion",
+      "breakpoints": true
     }
   ]
 }

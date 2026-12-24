@@ -11,10 +11,10 @@ BEGIN
  IF current_user <> 'spa_migrator' THEN RAISE EXCEPTION 'suite must run as spa_migrator'; END IF;
  FOR r IN SELECT * FROM (VALUES
   ('customer_verification_codes',
-   'id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,code_digest,digest_key_version,expires_at,resend_after,failed_count,consumed_at,invalidated_at,created_at,updated_at',
-   'id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,code_digest,digest_key_version,expires_at,resend_after',
-   'failed_count,consumed_at,invalidated_at,updated_at',6,
-   'account_fk,code_digest_length,consumed_after_created,consumed_in_time,counter_shape,customer_fk,digest_key_version_positive,failed_count_invalidates,failed_count_range,invalidated_after_created,issued_by_fk,key_version_positive,lifetime,lookup_global_id_length,lookup_uid_length,phone_bidx_length,phone_envelope,pkey,proof_key,purpose,remote_shape,resend_window,reset_account,sender_fk,single_outcome,source,tenant_id_id_key'),
+   'id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,code_digest,digest_key_version,expires_at,resend_after,failed_count,consumed_at,invalidated_at,created_at,updated_at,lookup_at,code_enc',
+   'id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,code_digest,digest_key_version,expires_at,resend_after,lookup_at,code_enc',
+   'failed_count,consumed_at,invalidated_at,code_enc,updated_at',6,
+   'account_fk,code_digest_length,code_enc_envelope,code_enc_shape,consumed_after_created,consumed_in_time,counter_shape,customer_fk,digest_key_version_positive,failed_count_invalidates,failed_count_range,invalidated_after_created,issued_by_fk,key_version_positive,lifetime,lookup_at_shape,lookup_global_id_length,lookup_uid_length,phone_bidx_length,phone_envelope,pkey,proof_key,purpose,remote_shape,resend_window,reset_account,sender_fk,single_outcome,source,tenant_id_id_key'),
   ('customer_verification_tickets',
    'id,tenant_id,verification_code_id,purpose,phone_bidx,token_digest,expires_at,consumed_at,invalidated_at,created_at,updated_at',
    'id,tenant_id,verification_code_id,purpose,phone_bidx,token_digest,expires_at',
@@ -53,13 +53,13 @@ BEGIN
   END IF;
   SELECT string_agg(tgname,',' ORDER BY tgname COLLATE "C") INTO got FROM pg_trigger
    WHERE tgrelid=('public.'||r.tbl)::regclass AND NOT tgisinternal;
-  expected := CASE r.tbl WHEN 'customer_verification_codes' THEN 'attempts,bindings_final,delete_guard,no_truncate,proof_final'
+  expected := CASE r.tbl WHEN 'customer_verification_codes' THEN 'attempts,bindings_final,code_scrub,delete_guard,no_truncate,proof_final'
    ELSE 'bindings_final,delete_guard,no_truncate,proof_final' END;
   IF got IS DISTINCT FROM expected OR EXISTS (SELECT FROM pg_trigger WHERE tgrelid=('public.'||r.tbl)::regclass AND NOT tgisinternal AND tgenabled<>'O') THEN
    RAISE EXCEPTION '% triggers: %',r.tbl,got;
   END IF;
   SELECT string_agg(quote_literal(s),', ' ORDER BY ord) INTO expected
-   FROM unnest(string_to_array(r.ins||',created_at',',')) WITH ORDINALITY AS args(s,ord);
+   FROM unnest(string_to_array(r.ins||',created_at',',')) WITH ORDINALITY AS args(s,ord) WHERE s<>'code_enc';
   FOR col IN SELECT * FROM (VALUES
    ('bindings_final',format('CREATE TRIGGER bindings_final BEFORE UPDATE ON public.%I FOR EACH ROW EXECUTE FUNCTION refuse_column_change(%s)',r.tbl,expected)),
    ('proof_final',format('CREATE TRIGGER proof_final BEFORE UPDATE ON public.%I FOR EACH ROW EXECUTE FUNCTION customer_proof_final()',r.tbl)),
@@ -73,6 +73,10 @@ BEGIN
    SELECT pg_get_triggerdef(oid) INTO got FROM pg_trigger WHERE tgrelid=('public.'||r.tbl)::regclass AND tgname='attempts';
    IF got IS DISTINCT FROM 'CREATE TRIGGER attempts BEFORE UPDATE ON public.customer_verification_codes FOR EACH ROW EXECUTE FUNCTION customer_verification_codes_attempts()' THEN
     RAISE EXCEPTION 'attempts trigger differs: %',got;
+   END IF;
+   SELECT pg_get_triggerdef(oid) INTO got FROM pg_trigger WHERE tgrelid=('public.'||r.tbl)::regclass AND tgname='code_scrub';
+   IF got IS DISTINCT FROM 'CREATE TRIGGER code_scrub BEFORE UPDATE ON public.customer_verification_codes FOR EACH ROW EXECUTE FUNCTION customer_verification_codes_scrub()' THEN
+    RAISE EXCEPTION 'code_scrub trigger differs: %',got;
    END IF;
   END IF;
   FOR col IN SELECT attname,pg_get_expr(adbin,adrelid) AS def FROM pg_attribute
@@ -106,7 +110,7 @@ BEGIN
   SELECT pg_get_indexdef(('public.'||r.idx)::regclass) INTO got;
   IF got NOT LIKE r.def THEN RAISE EXCEPTION '% index: %',r.idx,got; END IF;
  END LOOP;
- FOR r IN SELECT * FROM (VALUES ('customer_proof_final'),('customer_verification_codes_attempts'),('refuse_recent_delete')) AS v(fn) LOOP
+ FOR r IN SELECT * FROM (VALUES ('customer_proof_final'),('customer_verification_codes_attempts'),('customer_verification_codes_scrub'),('refuse_recent_delete')) AS v(fn) LOOP
   IF NOT EXISTS (SELECT FROM pg_proc WHERE oid=('public.'||r.fn||'()')::regprocedure
    AND pg_get_userbyid(proowner)='spa_migrator' AND NOT prosecdef AND proconfig=ARRAY['search_path=pg_catalog']
    AND prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')) OR
@@ -127,11 +131,11 @@ BEGIN
  -- Owner cannot change ANY binding, including creation timestamps.
  FOR r IN SELECT unnest(ARRAY['customer_verification_codes','customer_verification_tickets']) AS tbl LOOP
   FOR col IN SELECT attname,atttypid FROM pg_attribute WHERE attrelid=('public.'||r.tbl)::regclass
-   AND attnum>0 AND NOT attisdropped AND attname NOT IN ('failed_count','consumed_at','invalidated_at','updated_at') LOOP
+   AND attnum>0 AND NOT attisdropped AND attname NOT IN ('failed_count','consumed_at','invalidated_at','updated_at','code_enc') LOOP
    stmt := format('UPDATE %I SET %I=%s',r.tbl,col.attname,CASE col.atttypid
     WHEN 'uuid'::regtype THEN 'gen_random_uuid()' WHEN 'bytea'::regtype THEN 'decode(repeat(''05'',32),''hex'')'
     WHEN 'integer'::regtype THEN '2' WHEN 'text'::regtype THEN '''changed'''
-    ELSE format('%I + interval ''1 second''',col.attname) END);
+    ELSE format('coalesce(%I, now()) + interval ''1 second''',col.attname) END);
    BEGIN EXECUTE stmt; RAISE EXCEPTION 'expected binding refusal: %',stmt;
    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   END LOOP;
@@ -140,6 +144,34 @@ BEGIN
   BEGIN EXECUTE format('DELETE FROM %I',r.tbl); RAISE EXCEPTION 'expected live retention refusal';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  END LOOP;
+ -- S24-03a1 (0113): code_enc is written at INSERT only and scrubbed on every terminal state.
+ c := gen_random_uuid();
+ INSERT INTO customer_verification_codes (id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,customer_id,code_digest,digest_key_version,expires_at,resend_after,code_enc)
+  VALUES (c,a,decode(repeat('01',33),'hex'),decode(repeat('06',32),'hex'),1,'register','counter',u,cu,decode(repeat('03',32),'hex'),1,now()+interval '15 minutes',now(),decode(repeat('07',40),'hex'));
+ -- Setting a new non-NULL value by UPDATE is refused, even to the same value of another row's size.
+ BEGIN UPDATE customer_verification_codes SET code_enc=decode(repeat('08',40),'hex') WHERE id=c; RAISE EXCEPTION 'expected code_enc update refusal';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ -- A non-terminal update keeps it; each terminal state nulls it in the same statement.
+ UPDATE customer_verification_codes SET failed_count=1 WHERE id=c;
+ IF (SELECT code_enc IS NULL FROM customer_verification_codes WHERE id=c) THEN RAISE EXCEPTION 'code_enc scrubbed too early'; END IF;
+ FOREACH marker IN ARRAY ARRAY['consumed_at','invalidated_at','failed_count'] LOOP
+  c := gen_random_uuid();
+  INSERT INTO customer_verification_codes (id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,customer_id,code_digest,digest_key_version,expires_at,resend_after,code_enc)
+   VALUES (c,a,decode(repeat('01',33),'hex'),decode(replace(c::text,'-','')||replace(c::text,'-',''),'hex'),1,'register','counter',u,cu,decode(repeat('03',32),'hex'),1,now()+interval '15 minutes',now(),decode(repeat('07',40),'hex'));
+  EXECUTE format('UPDATE customer_verification_codes SET %I=%s WHERE id=$1',marker,CASE marker WHEN 'failed_count' THEN '5' ELSE 'now()' END) USING c;
+  IF (SELECT code_enc IS NOT NULL FROM customer_verification_codes WHERE id=c) THEN RAISE EXCEPTION 'code_enc kept after %',marker; END IF;
+ END LOOP;
+ -- Shape and envelope CHECKs.
+ BEGIN
+  INSERT INTO customer_verification_codes (id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,customer_id,code_digest,digest_key_version,expires_at,resend_after,code_enc)
+   VALUES (gen_random_uuid(),a,decode(repeat('01',33),'hex'),decode(repeat('09',32),'hex'),1,'register','counter',u,cu,decode(repeat('03',32),'hex'),1,now()+interval '15 minutes',now(),decode(repeat('07',32),'hex'));
+  RAISE EXCEPTION 'expected envelope violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  INSERT INTO customer_verification_codes (id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,customer_id,code_digest,digest_key_version,expires_at,resend_after,consumed_at,code_enc)
+   VALUES (gen_random_uuid(),a,decode(repeat('01',33),'hex'),decode(repeat('0a',32),'hex'),1,'register','counter',u,cu,decode(repeat('03',32),'hex'),1,now()+interval '15 minutes',now(),now(),decode(repeat('07',40),'hex'));
+  RAISE EXCEPTION 'expected shape violation (consumed counter)';
+ EXCEPTION WHEN check_violation THEN NULL; END;
  -- LEAST picks the earliest non-null terminal/expiry time; exact 30-day boundary is allowed.
  FOREACH age IN ARRAY ARRAY[interval '29 days',interval '31 days',interval '30 days',interval '30 days' - interval '1 second'] LOOP
   FOREACH marker IN ARRAY ARRAY['consumed_at','invalidated_at','expired'] LOOP

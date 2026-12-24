@@ -9,7 +9,10 @@ import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { CustomerOrderService } from '../../src/modules/customer/billing/customer-order.service.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
+import { insertSubscription } from '../support/bare-tenant-fixture.js';
+import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { buildProfileWorld, type Key, type ProfileWorld } from './customer-profile-fixture.js';
+import { saleRowsOf, seedStock, seedWarehouse } from './sale-stock-fixture.js';
 
 let w: ProfileWorld;
 let service: CustomerOrderService;
@@ -586,5 +589,358 @@ describe('CustomerOrderService', () => {
       403,
       'PERMISSION_DENIED',
     );
+  });
+});
+
+describe('CustomerOrderService package lines (S20-03a)', () => {
+  it('masks a phone inside the package title in the answer', async () => {
+    const packageId = uuidv7();
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
+        VALUES (${packageId}, ${w.ta}, ${w.k.kB}, 'Combo 0912345678', ${w.actors.owner.userId})`),
+    );
+    const created = await service.create(actorOf('owner'), w.k.kB, {
+      branchId: w.B,
+      items: [{ kind: 'package', customerPackageId: packageId, unitPriceVnd: 100_000 }],
+    });
+    expect(created.items[0]!.packageTitle).toBe(maskPhonesInText('Combo 0912345678'));
+    expect(created.items[0]!.packageTitle).not.toContain('0912345678');
+    await expectFailure(
+      () =>
+        service.create(actorOf('owner'), w.k.kB, {
+          branchId: w.B,
+          items: [{ kind: 'package', customerPackageId: packageId, unitPriceVnd: 100_000 }],
+        }),
+      409,
+      'ORDER_PACKAGE_ALREADY_SOLD',
+    );
+  });
+});
+
+describe('CustomerOrderService product lines (S25-02c)', () => {
+  let productId: string;
+  let warehouseId: string;
+
+  beforeAll(async () => {
+    productId = uuidv7();
+    const planId = await createTestPlan(3, 10, { features: ['inventory'] });
+    await insertSubscription(w.ta, { planId, branchQuota: 3, userQuota: 10 });
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+        VALUES (${productId}, ${w.ta}, ${`R-${productId.slice(-12)}`}, 'Secret Serum', 'retail',
+          'cai', ${w.actors.owner.userId})`),
+    );
+    warehouseId = await seedWarehouse(w.ta, {
+      branchId: w.B,
+      name: 'Service default',
+      isDefault: true,
+    });
+    await seedStock(w.ta, w.actors.owner.userId, {
+      warehouseId,
+      productId,
+      lots: [{ lotCode: 'L1', quantity: '50', unitCostVnd: 12_000 }],
+    });
+  });
+
+  it('audits a mixed order in the same transaction with counts and totals only', async () => {
+    const before = await counts();
+    const created = await service.create(actorOf('owner'), w.k.kB, {
+      branchId: w.B,
+      items: [
+        serviceItem(300_000),
+        { kind: 'product', productId, quantity: 2, unitPriceVnd: 150_000 },
+      ],
+    });
+    expect(created.totalVnd).toBe(600_000);
+    expect(created.items.find((item) => item.kind === 'product')).toMatchObject({
+      productId,
+      quantity: 2,
+      unitPriceVnd: 150_000,
+    });
+    const after = await counts();
+    expect(after.orders - before.orders).toBe(1);
+    expect(after.items - before.items).toBe(2);
+    expect(after.audits - before.audits).toBe(2);
+    expect(after.outbox - before.outbox).toBe(2);
+    const [audit] = await query<AuditRow>(
+      sql`SELECT id, outbox_event_id, action, actor_kind, actor_id, object_type, object_id,
+          before, after FROM audit_logs
+        WHERE object_id = ${created.id} AND action = 'customer.order_created'`,
+    );
+    const rows = await saleRowsOf(w.ta, created.id);
+    expect(rows.documents).toHaveLength(1);
+    const stockDocumentId = rows.documents[0]!.id;
+    expect(audit?.after).toEqual({
+      customerId: w.k.kB,
+      branchId: w.B,
+      itemCount: 2,
+      totalVnd: 600_000,
+      stockDocumentId,
+      warehouseId,
+    });
+    const [posted] = await query<AuditRow>(
+      sql`SELECT id, outbox_event_id, action, actor_kind, actor_id, object_type, object_id,
+          before, after FROM audit_logs
+        WHERE object_id = ${stockDocumentId} AND action = 'inventory.document_posted'`,
+    );
+    expect(posted?.after).toEqual({
+      documentId: stockDocumentId,
+      kind: 'sale_issue',
+      source: 'manual',
+      lineCount: 1,
+      warehouseIds: [warehouseId],
+      customerOrderId: created.id,
+    });
+    expect(JSON.stringify(audit)).not.toContain('Secret Serum');
+    expect(JSON.stringify(audit)).not.toContain(productId);
+  });
+
+  it.each(['product', 'package'] as const)(
+    'refuses a voucher mixed with a %s line and writes no order, line or stock document',
+    async (kind) => {
+      const voucherId = uuidv7();
+      const customerPackageId = uuidv7();
+      await withTenant(w.ta, async (tx) => {
+        await tx.execute(sql`INSERT INTO vouchers
+            (id, tenant_id, name, face_value_vnd, sale_price_vnd, created_by, updated_by)
+          VALUES (${voucherId}, ${w.ta}, ${`Voucher ${voucherId}`}, 7000000, 7000000,
+            ${w.actors.owner.userId}, ${w.actors.owner.userId})`);
+        await tx.execute(sql`INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
+          VALUES (${customerPackageId}, ${w.ta}, ${w.k.kB}, 'Mixed package',
+            ${w.actors.owner.userId})`);
+      });
+      const other =
+        kind === 'product'
+          ? { kind, productId, quantity: 1, unitPriceVnd: 150_000 }
+          : { kind, customerPackageId, unitPriceVnd: 150_000 };
+      const stockDocuments = () =>
+        query<{ n: number }>(sql`SELECT count(*)::int AS n FROM stock_documents`);
+      const before = await counts();
+      const documentsBefore = await stockDocuments();
+      await expectFailure(
+        () =>
+          service.create(actorOf('owner'), w.k.kB, {
+            branchId: w.B,
+            items: [other, { kind: 'voucher', voucherId, unitPriceVnd: 7_000_000 }],
+          }),
+        422,
+        'ORDER_VOUCHER_MIXED',
+      );
+      expect(await counts()).toEqual(before);
+      expect(await stockDocuments()).toEqual(documentsBefore);
+    },
+  );
+
+  it('refuses a product line without inventory permission and writes nothing', async () => {
+    const before = await counts();
+    await expectFailure(
+      () =>
+        service.create(actorOf('saleB'), w.k.kSale, {
+          branchId: w.B,
+          items: [{ kind: 'product', productId, quantity: 1, unitPriceVnd: 1000 }],
+        }),
+      403,
+      'PERMISSION_DENIED',
+    );
+    expect(await counts()).toEqual(before);
+  });
+});
+
+describe('CustomerOrderService voucher lines (S32-04)', () => {
+  const owner = () => actorOf('owner');
+  async function seedVoucher(
+    tenantId: string,
+    createdBy: string,
+    patch: { name?: string; face?: number; price?: number; validDays?: number } = {},
+  ) {
+    const id = uuidv7();
+    await withTenant(tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO vouchers
+          (id, tenant_id, name, face_value_vnd, sale_price_vnd, valid_days, created_by, updated_by)
+        VALUES (${id}, ${tenantId}, ${patch.name ?? `Voucher ${id}`}, ${patch.face ?? 10_000_000},
+          ${patch.price ?? 7_000_000}, ${patch.validDays ?? 90}, ${createdBy}, ${createdBy})`),
+    );
+    return id;
+  }
+  const mine = (patch: Parameters<typeof seedVoucher>[2] = {}) =>
+    seedVoucher(w.ta, w.actors.owner.userId, patch);
+  const line = (voucherId: string, unitPriceVnd = 7_000_000) => ({
+    kind: 'voucher' as const,
+    voucherId,
+    unitPriceVnd,
+  });
+  const body = (...items: unknown[]) => ({ branchId: w.B, items });
+
+  it('snapshots the sale, owes the sale price and keeps the old order after the catalogue moves on', async () => {
+    const voucherId = await mine({ name: 'Voucher gốc', face: 10_000_000, price: 7_000_000 });
+    const created = await service.create(owner(), w.k.kB, body(line(voucherId)));
+    expect(created.totalVnd).toBe(7_000_000);
+    expect(created.items).toEqual([
+      expect.objectContaining({
+        kind: 'voucher',
+        voucherId,
+        voucherName: 'Voucher gốc',
+        faceValueVnd: 10_000_000,
+        validDays: 90,
+        unitPriceVnd: 7_000_000,
+        quantity: 1,
+      }),
+    ]);
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`UPDATE vouchers SET sale_price_vnd = 8000000, face_value_vnd = 12000000,
+        version = version + 1 WHERE id = ${voucherId}`),
+    );
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`UPDATE vouchers SET status = 'archived', archived_at = now(),
+        version = version + 1 WHERE id = ${voucherId}`),
+    );
+    const listed = await service.list(owner(), w.k.kB, { limit: 50 });
+    expect(listed.items.find((o) => o.id === created.id)?.items).toEqual(created.items);
+    await expectFailure(
+      () => service.create(owner(), w.k.kB, body(line(voucherId, 8_000_000))),
+      422,
+      'ORDER_VOUCHER_UNAVAILABLE',
+    );
+  });
+
+  it('refuses a stale price with 409 and writes nothing', async () => {
+    const voucherId = await mine({ price: 7_000_000 });
+    const before = await counts();
+    await expectFailure(
+      () => service.create(owner(), w.k.kB, body(line(voucherId, 6_000_000))),
+      409,
+      'ORDER_VOUCHER_PRICE_CHANGED',
+    );
+    expect(await counts()).toEqual(before);
+  });
+
+  it('refuses another tenant voucher and an unknown id with 422', async () => {
+    const foreign = await seedVoucher(w.tb, w.actors.ownerT2.userId);
+    for (const id of [foreign, uuidv7()])
+      await expectFailure(
+        () => service.create(owner(), w.k.kB, body(line(id))),
+        422,
+        'ORDER_VOUCHER_UNAVAILABLE',
+      );
+  });
+
+  it('refuses an order mixing a voucher with a service and writes nothing', async () => {
+    const voucherId = await mine({ price: 5_000_000 });
+    const before = await counts();
+    await expectFailure(
+      () => service.create(owner(), w.k.kB, body(serviceItem(200_000), line(voucherId, 5_000_000))),
+      422,
+      'ORDER_VOUCHER_MIXED',
+    );
+    expect(await counts()).toEqual(before);
+  });
+
+  it('answers 403 or 404, not 422, to a mixed order without permission or out of scope', async () => {
+    const voucherId = await mine();
+    const mixed = body(serviceItem(200_000), line(voucherId));
+    await expectFailure(
+      () => service.create(actorOf('ktvB'), w.k.kB, mixed),
+      403,
+      'PERMISSION_DENIED',
+    );
+    await expectFailure(() => service.create(actorOf('editB'), w.k.kC, mixed), 404, 'NOT_FOUND');
+    await expectFailure(
+      () => service.create(actorOf('ownerT2', w.tb), w.k.kB, mixed),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('sells the same voucher twice as two snapshot lines', async () => {
+    const voucherId = await mine({ price: 5_000_000, face: 6_000_000 });
+    const twice = await service.create(
+      owner(),
+      w.k.kB,
+      body(line(voucherId, 5_000_000), line(voucherId, 5_000_000)),
+    );
+    expect(twice.totalVnd).toBe(10_000_000);
+    expect(twice.items).toHaveLength(2);
+    for (const item of twice.items)
+      expect(item).toMatchObject({ quantity: 1, faceValueVnd: 6_000_000, voucherId });
+  });
+
+  it('needs customer.order (403), the customer in scope (404) and a still-granted permission', async () => {
+    const voucherId = await mine();
+    await expectFailure(
+      () => service.create(actorOf('ktvB'), w.k.kB, body(line(voucherId))),
+      403,
+      'PERMISSION_DENIED',
+    );
+    await expectFailure(
+      () => service.create(actorOf('editB'), w.k.kC, body(line(voucherId))),
+      404,
+      'NOT_FOUND',
+    );
+    await expectFailure(
+      () => service.create(actorOf('ownerT2', w.tb), w.k.kB, body(line(voucherId))),
+      404,
+      'NOT_FOUND',
+    );
+    // saleB lost customer.order in the revocation test above: the very next request is 403.
+    await expectFailure(
+      () => service.create(actorOf('saleB'), w.k.kSale, body(line(voucherId))),
+      403,
+      'PERMISSION_DENIED',
+    );
+  });
+
+  it('needs no inventory permission when the order has only voucher lines', async () => {
+    const voucherId = await mine();
+    const created = await service.create(actorOf('editB'), w.k.kB, body(line(voucherId)));
+    expect(created.status).toBe('active');
+    expect(created.items[0]).toMatchObject({ kind: 'voucher', voucherId });
+  });
+
+  it('replays an Idempotency-Key without reading the catalogue again', async () => {
+    const voucherId = await mine({ name: 'Voucher replay' });
+    const key = `voucher-${uuidv7()}`;
+    const first = await service.createKeyed(owner(), w.k.kB, body(line(voucherId)), key);
+    expect(first.replayed).toBe(false);
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`UPDATE vouchers SET sale_price_vnd = 9000000, version = version + 1
+        WHERE id = ${voucherId}`),
+    );
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`UPDATE vouchers SET status = 'archived', archived_at = now(),
+        version = version + 1 WHERE id = ${voucherId}`),
+    );
+    const before = await counts();
+    const again = await service.createKeyed(owner(), w.k.kB, body(line(voucherId)), key);
+    expect(again.replayed).toBe(true);
+    expect(again.order).toEqual(first.order);
+    expect(await counts()).toEqual(before);
+    await expectFailure(
+      () => service.createKeyed(owner(), w.k.kB, body(line(voucherId, 7_000_001)), key),
+      409,
+      'IDEMPOTENCY_KEY_REUSED',
+    );
+  });
+
+  it('masks a phone number in the voucher name in the answer and in lists', async () => {
+    const voucherId = await mine({ name: 'Voucher 0912345678' });
+    const created = await service.create(owner(), w.k.kB, body(line(voucherId)));
+    const masked = maskPhonesInText('Voucher 0912345678');
+    expect(created.items[0]!.voucherName).toBe(masked);
+    expect(created.items[0]!.voucherName).not.toContain('0912345678');
+    const listed = await service.list(owner(), w.k.kB, { limit: 50 });
+    expect(JSON.stringify(listed.items.find((o) => o.id === created.id))).not.toContain(
+      '0912345678',
+    );
+  });
+
+  it('cancels an unpaid voucher order like any order and records no payment', async () => {
+    const voucherId = await mine();
+    const created = await service.create(owner(), w.k.kB, body(line(voucherId)));
+    const cancelled = await service.cancel(owner(), w.k.kB, created.id, { reason: 'Sai voucher' });
+    expect(cancelled.status).toBe('cancelled');
+    const [row] = await query<{ n: number }>(
+      sql`SELECT count(*)::int AS n FROM customer_payments WHERE order_id = ${created.id}`,
+    );
+    expect(row!.n).toBe(0);
   });
 });

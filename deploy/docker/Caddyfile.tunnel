@@ -1,0 +1,84 @@
+# This server only (mounted by compose.tunnel.yaml over deploy/docker/Caddyfile): the dev routing plus
+# the hostnames of the Cloudflare Tunnel that reaches Caddy. Keep the routes in step with Caddyfile.
+# Hostnames come from .env, none is written here. An unset variable falls back to a `.invalid` name
+# (never resolves) so it can not turn a site into a catch-all; compose.tunnel.yaml also refuses to start:
+#   PLATFORM_HOST        Super Admin host (also read by api and web)
+#   TUNNEL_ROOT_DOMAIN   tenants are <slug>.TUNNEL_ROOT_DOMAIN
+#   MEDIA_HOST           browser-facing object storage host (same host as STORAGE_PUBLIC_ENDPOINT)
+{
+	auto_https off
+	# cloudflared connects from a private address. Trusting it keeps its X-Forwarded-Proto: the API's
+	# same-origin guard compares the browser's https Origin with it, and every write is a 403 otherwise.
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+# Every reverse_proxy below sets X-Forwarded-Host: once the proxy in front is trusted Caddy would pass a
+# client-sent value through (the API and web read only Host, so it is defence in depth).
+# The dev hosts stay: the container healthcheck sends Host: spa.localhost.
+http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost, http://{$TUNNEL_ROOT_DOMAIN:tunnel.invalid}, http://*.{$TUNNEL_ROOT_DOMAIN:tunnel.invalid} {
+	@probe path /healthz /readyz
+	handle @probe {
+		reverse_proxy api:3000 {
+			header_up X-Forwarded-Host {http.request.host}
+		}
+	}
+	@api path /api /api/*
+	handle @api {
+		uri strip_prefix /api
+		reverse_proxy api:3000 {
+			header_up X-Forwarded-Host {http.request.host}
+		}
+	}
+	@platformKhach {
+		host admin.spa.localhost {$PLATFORM_HOST:admin.invalid}
+		path /khach /khach/*
+	}
+	handle @platformKhach {
+		respond 404
+	}
+	@khach path /khach /khach/*
+	handle @khach {
+		reverse_proxy customer-web:3000 {
+			header_up X-Forwarded-Host {http.request.host}
+		}
+	}
+	handle {
+		reverse_proxy web:3000 {
+			header_up X-Forwarded-Host {http.request.host}
+		}
+	}
+}
+
+# Presigned URLs are signed for this host, so Host is kept. CORS is MinIO's own. An exact name beats
+# the wildcard above. Never a plain pass-through: S3 and admin calls are refused unless they are a
+# presigned read (GET/HEAD with X-Amz-Signature), a presigned POST form to a bucket root, or its CORS
+# preflight.
+http://{$MEDIA_HOST:media.invalid} {
+	# Only the S3 API is for browsers; never the admin API.
+	@minioAdmin path /minio/admin /minio/admin/*
+	handle @minioAdmin {
+		respond 404
+	}
+	@read {
+		method GET HEAD
+		not path /minio /minio/*
+		query X-Amz-Signature=*
+	}
+	handle @read {
+		reverse_proxy minio:9000
+	}
+	@post {
+		method POST OPTIONS
+		not path /minio /minio/*
+		path_regexp ^/[^/]+/?$
+		expression {http.request.uri.query} == ''
+	}
+	handle @post {
+		reverse_proxy minio:9000
+	}
+	handle {
+		respond "forbidden" 403
+	}
+}

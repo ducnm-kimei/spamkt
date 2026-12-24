@@ -21,6 +21,8 @@ const draftOf = (settings: PortalSettings) => ({
   showPrices: settings.showPrices,
   visitReminderText: settings.visitReminderText ?? '',
   senderChannelAccountId: settings.senderChannelAccountId,
+  clinicalDefaultPhotosVisible: settings.clinicalDefaultPhotosVisible,
+  clinicalDefaultNotesVisible: settings.clinicalDefaultNotesVisible,
 });
 type TextKey = 'displayName' | 'intro' | 'visitReminderText';
 
@@ -66,6 +68,12 @@ export function BrandForm({
     senderChannelAccountId: me.isOwner
       ? draft.senderChannelAccountId
       : settings.senderChannelAccountId,
+    clinicalDefaultPhotosVisible: me.isOwner
+      ? draft.clinicalDefaultPhotosVisible
+      : settings.clinicalDefaultPhotosVisible,
+    clinicalDefaultNotesVisible: me.isOwner
+      ? draft.clinicalDefaultNotesVisible
+      : settings.clinicalDefaultNotesVisible,
   };
   const nameValid = draft.displayName.trim().length > 0 && draft.displayName.trim().length <= 80;
   const colorValid = BRAND_HEX_PATTERN.test(draft.primaryColor);
@@ -215,6 +223,36 @@ export function BrandForm({
         </div>
       ) : (
         <p className="text-sm text-ink-muted">{t('sender.ownerOnly')}</p>
+      )}
+      {me.isOwner ? (
+        <fieldset className="flex flex-col gap-1">
+          <legend className="font-medium">{t('clinicalDefaults.title')}</legend>
+          <p className="text-sm text-ink-muted">{t('clinicalDefaults.hint')}</p>
+          {(
+            [
+              ['clinicalDefaultPhotosVisible', 'photos'],
+              ['clinicalDefaultNotesVisible', 'notes'],
+            ] as const
+          ).map(([key, name]) => (
+            <label key={key} className="flex min-h-11 items-center gap-3">
+              <input
+                type="checkbox"
+                className="size-5 accent-brand focus-visible:outline-2 focus-visible:outline-brand"
+                checked={draft[key]}
+                disabled={locked}
+                onChange={(e) => setDraft({ ...draft, [key]: e.target.checked })}
+              />
+              {t(`clinicalDefaults.${name}`)}
+            </label>
+          ))}
+        </fieldset>
+      ) : (
+        <p className="text-sm text-ink-muted">
+          {t('clinicalDefaults.ownerOnly', {
+            photos: t(`clinicalDefaults.${settings.clinicalDefaultPhotosVisible ? 'on' : 'off'}`),
+            notes: t(`clinicalDefaults.${settings.clinicalDefaultNotesVisible ? 'on' : 'off'}`),
+          })}
+        </p>
       )}
       <div className="flex flex-wrap gap-3">
         <Button type="submit" disabled={locked || !changed || !valid}>

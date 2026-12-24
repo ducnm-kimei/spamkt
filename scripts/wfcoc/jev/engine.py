@@ -14,7 +14,74 @@ from .routing import eligible, ordinary_routes, policy_hash
 from .state import Store
 
 SUPPORTED_SCOPES = {"model", "code_model", "phase", "leader", "planning_return"}
+MIN_CONFIDENCE = 0.5   # WFC_JEV_MIN_CONFIDENCE overrides; below it Jev's pick is treated as an abstention (router default)
+UPGRADE_CONFIDENCE = 0.65  # WFC_JEV_UPGRADE_CONFIDENCE overrides; costlier-than-baseline pick needs novel/safety evidence
 REASONS = {"abstain": "abstained", "unavailable": "Jev unavailable or invalid", "invalid": "Jev unavailable or invalid"}
+TASK_KINDS = {"docs", "test_fix", "ui_text", "ui_feature", "api_crud", "db_migration", "algorithm", "security_sensitive", "other"}
+WORK_NATURES = {"routine", "narrow_fix", "feature", "novel_design", "safety_critical", "other"}
+BRIEF_V2_LISTS = ("settled_decisions", "expected_files", "pattern_refs", "verification", "risk_controls", "acceptance", "evidence")
+
+
+def _below_floor(response):
+    try:
+        floor = float(os.environ.get("WFC_JEV_MIN_CONFIDENCE", MIN_CONFIDENCE))
+    except ValueError:
+        floor = MIN_CONFIDENCE
+    confidence = response.get("confidence")
+    return type(confidence) in (int, float) and confidence < floor
+
+
+def _validate_brief(brief):
+    """v1 briefs stay compatible; schema v2 adds bounded, structured scope facts for a calibrated Jev choice."""
+    if not isinstance(brief, dict):
+        raise ValueError("task brief must be an object")
+    version = brief.get("schema_version", 1)
+    if version == 1:
+        return
+    if version != 2:
+        raise ValueError("unsupported task brief schema")
+    if brief.get("task_kind") not in TASK_KINDS:
+        raise ValueError("task brief v2 needs a valid task_kind")
+    if brief.get("work_nature") not in WORK_NATURES:
+        raise ValueError("task brief v2 needs a valid work_nature")
+    questions = brief.get("open_design_questions")
+    if type(questions) is not int or questions < 0 or questions > 100:
+        raise ValueError("task brief v2 needs open_design_questions 0..100")
+    for key in BRIEF_V2_LISTS:
+        value = brief.get(key)
+        if (not isinstance(value, list) or len(value) > 64
+                or any(not isinstance(item, str) or len(item) > 1000 for item in value)):
+            raise ValueError("task brief v2 needs a bounded string list for " + key)
+
+
+def _profile_tier(profile):
+    tier = profile.get("cost_tier") if isinstance(profile, dict) else None
+    return tier if type(tier) in (int, float) else None
+
+
+def _baseline_tier(policy, baseline):
+    for profile in policy.get("jev_profiles", {}).values():
+        if profile.get("provider") == baseline.get("provider") and profile.get("model") == baseline.get("model"):
+            return _profile_tier(profile)
+    return None
+
+
+def _upgrade_floor(policy):
+    raw = os.environ.get("WFC_JEV_UPGRADE_CONFIDENCE", policy.get("jev_upgrade_min_confidence", UPGRADE_CONFIDENCE))
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return UPGRADE_CONFIDENCE
+
+
+def _upgrade_justified(brief, response, policy):
+    confidence = response.get("confidence")
+    if type(confidence) not in (int, float) or confidence < _upgrade_floor(policy):
+        return False
+    if brief.get("work_nature") in ("novel_design", "safety_critical"):
+        return True
+    questions = brief.get("open_design_questions", 0)
+    return type(questions) is int and questions > 0
 
 
 def settings(directory):
@@ -100,6 +167,7 @@ def _resolve_run(policy, opts, client_factory=None, clock=None):
     brief = read_json(brief_path)
     if not isinstance(brief, dict) or brief.get("task_id") != task:
         raise ValueError("brief does not belong to this task")
+    _validate_brief(brief)
     scope_hash = policy_hash(brief)
     suitability = {k: opts.get(k) for k in ("complexity", "risk", "area")}
     identity = policy_hash({"task": task, "stage": role, "scope": scope_hash,
@@ -129,11 +197,25 @@ def _resolve_run(policy, opts, client_factory=None, clock=None):
                 response = client.choose({"task": brief, "stage": role, "complexity": opts.get("complexity"),
                                           "risk": opts.get("risk"), "area": opts.get("area")},
                                          {k: json.dumps(v, sort_keys=True) for k, v in choices.items()},
-                                         "Assess this task's actual scope, novelty, dependencies and reasoning needs. "
+                                         "Assess this task's actual scope, novelty, dependencies and reasoning needs from the brief. "
                                          "Choose a sufficient permitted model; minimize accepted-work cost including rework. "
-                                         "Do not always choose the cheapest model. Abstain if evidence is insufficient.")
+                                         "Prefer go_flash or go_glm53 for routine pattern-following work with settled decisions and deterministic tests; "
+                                         "prefer claude_haiku55 for narrow docs/test-only brainstorm or plan at risk R0-R1 with no open design questions; "
+                                         "use claude_sonnet55 only when cross-file reasoning is needed; use claude_opus55 only for genuinely novel or safety-critical reasoning. "
+                                         "Do not always choose the cheapest model; do not choose a costlier profile (higher cost_tier) than the task needs. "
+                                         "Abstain if evidence is insufficient.")
                 failure = None if response.get("choice") in choices else (
                     "abstain" if response.get("choice") == "ABSTAIN" else "invalid")
+                if failure is None and _below_floor(response):
+                    # S22-01, 17/12/2026: Jev sent a UI task to Sonnet at confidence 0.42, against the router's Flash.
+                    failure, detail = "abstain", "low_confidence"
+                if failure is None:
+                    chosen = choices.get(response.get("choice")) or {}
+                    chosen_tier = _profile_tier(chosen)
+                    baseline_tier = _baseline_tier(policy, baseline)
+                    if (type(chosen_tier) in (int, float) and type(baseline_tier) in (int, float)
+                            and chosen_tier > baseline_tier and not _upgrade_justified(brief, response, policy)):
+                        failure, detail = "abstain", "upgrade_not_justified"
             except JevError as exc:
                 failure, detail = "unavailable", str(exc)  # static client messages; never key or response content
             ledger.record_request(directory, "model_assessment", request_id, now, task_id=task, stage=role,

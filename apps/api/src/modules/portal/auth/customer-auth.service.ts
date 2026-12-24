@@ -10,8 +10,10 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
   maskPhone,
+  maskPhonesInText,
   normalizePhone,
   PORTAL_AUTH_ERROR_CODES,
+  type PortalAuthChangePasswordRequest,
   type PortalAuthLoginRequest,
   type PortalAuthRegisterRequest,
   type PortalAuthResetRequest,
@@ -70,7 +72,12 @@ import {
   verifyCode,
 } from './customer-proof.repository.js';
 import { PortalAuthLimiter, PortalAuthLimiterError } from './portal-auth-limiter.js';
-import { insertSession, revokeSession, revokeSessions } from './customer-session.repository.js';
+import {
+  insertSession,
+  resolveSessionById,
+  revokeSession,
+  revokeSessions,
+} from './customer-session.repository.js';
 import type { CustomerPrincipal } from './customer-session.guard.js';
 
 /** Target of the row lock and the UPDATE when there is no account or credential (matches no row). */
@@ -90,6 +97,9 @@ export type RegisterOutcome =
   | { kind: 'conflict' }
   | { kind: 'exists' }
   | { kind: 'terms' };
+
+export type ChangePasswordOutcome =
+  { kind: 'ok' } | { kind: 'invalid' } | { kind: 'limited'; retryAfter: number };
 
 @Injectable()
 export class CustomerAuthService {
@@ -187,6 +197,85 @@ export class CustomerAuthService {
         objectId: locked.accountId,
       });
       return { token };
+    });
+  }
+
+  /**
+   * A signed-in customer changes the password: the current one is the proof and a wrong one counts
+   * toward the same lockout as login. Same shape as login: argon2 slot, a short read transaction,
+   * verify and hash outside any transaction, then one write transaction that re-checks the session
+   * and the hash read, stores the new hash and revokes every OTHER session (this one stays).
+   */
+  async changePassword(
+    principal: CustomerPrincipal,
+    ip: string | undefined,
+    input: PortalAuthChangePasswordRequest,
+    signal?: AbortSignal,
+  ): Promise<ChangePasswordOutcome> {
+    const { tenantId } = principal;
+    if (!ip) throw new PortalAuthLimiterError();
+    const admitted = await this.limiter.admit(tenantId, 'change', { kind: 'ip', ip });
+    if (!admitted.ok) return { kind: 'limited', retryAfter: admitted.retryAfter };
+    const release = await ARGON2_SLOTS.acquire(signal);
+    let seen: LoginState | undefined;
+    let verified: boolean;
+    let hash: string | undefined;
+    try {
+      seen = await withTenant(tenantId, (tx) => lockLoginState(tx, principal.accountId));
+      const lockedAtRead = seen !== undefined && isLocked(seen, seen.now);
+      verified = await this.passwords.verify(
+        seen !== undefined && !lockedAtRead ? seen.passwordHash : undefined,
+        input.currentPassword,
+      );
+      if (verified) hash = await this.passwords.hash(input.newPassword);
+    } finally {
+      release();
+    }
+    const lockedAtRead = seen !== undefined && isLocked(seen, seen.now);
+    return withTenant(tenantId, async (tx): Promise<ChangePasswordOutcome> => {
+      await requirePortalAvailable(tx);
+      await assignTransactionId(tx);
+      if ((await resolveSessionById(tx, principal.sessionId)) === undefined)
+        throw new AppException(401, PORTAL_AUTH_ERROR_CODES.PORTAL_SESSION_INVALID);
+      const locked = await lockLoginState(tx, principal.accountId);
+      if (seen === undefined || locked === undefined) return { kind: 'invalid' };
+      const { state } = clearExpiredLock(locked, locked.now);
+      const stillLocked = isLocked(state, locked.now);
+      const ok =
+        verified &&
+        hash !== undefined &&
+        !lockedAtRead &&
+        locked.passwordHash === seen.passwordHash;
+      if (!ok || stillLocked) {
+        if (!lockedAtRead && !stillLocked) {
+          const next = nextFailureState(state, locked.now, this.config.auth!.lockout);
+          await recordLoginFailure(tx, locked.accountId, next.state);
+          if (next.locked) {
+            await this.audit.record(tx, {
+              action: 'portal.login_failed',
+              actor: { kind: 'anonymous' },
+              objectId: locked.accountId,
+              after: { reason: 'locked' },
+            });
+          }
+        } else {
+          await recordLoginFailure(tx, locked.accountId, locked);
+        }
+        return { kind: 'invalid' };
+      }
+      if (!(await resetPassword(tx, principal.accountId, hash!))) return { kind: 'invalid' };
+      const actor = { kind: 'customer', id: principal.customerId } as const;
+      await revokeSessions(tx, {
+        where: { accountId: principal.accountId, exceptSessionId: principal.sessionId },
+        reason: 'password_reset',
+        actor,
+      });
+      await this.audit.record(tx, {
+        action: 'portal.password_changed',
+        actor,
+        objectId: principal.accountId,
+      });
+      return { kind: 'ok' };
     });
   }
 
@@ -457,7 +546,7 @@ export class CustomerAuthService {
         terms_version: string;
         full_name: string | null;
       }>(sql`
-        SELECT a.phone_enc, a.terms_version, cu.full_name
+        SELECT a.phone_enc, a.terms_version, coalesce(cu.full_name, cu.display_name) AS full_name
           FROM customer_accounts AS a
           JOIN customers AS cu ON (cu.tenant_id, cu.id) = (a.tenant_id, a.customer_id)
          WHERE a.tenant_id = current_setting('app.tenant_id')::uuid
@@ -476,7 +565,9 @@ export class CustomerAuthService {
       bytes.fill(0);
       return {
         account: { phoneMasked: maskPhone(phone), termsVersion: row.terms_version },
-        customer: { displayName: row.full_name },
+        customer: {
+          displayName: row.full_name === null ? null : maskPhonesInText(row.full_name),
+        },
       };
     });
   }

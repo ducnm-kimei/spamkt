@@ -53,6 +53,7 @@ const detailOf = (over: Record<string, unknown> = {}) =>
     name: 'Chị Thu Hà',
     status: 'open',
     awaitingReplySince: null,
+    avatarUrl: null,
     slaOverdue: false,
     lastMessageAt: '2026-11-02T02:41:00.000Z',
     lastMessagePreview: 'Chị ơi',

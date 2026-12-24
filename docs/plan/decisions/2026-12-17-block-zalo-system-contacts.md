@@ -12,4 +12,13 @@
 3. Mọi đường ghi tin gửi đi (`writeQueued`: chat tay, hệ thống, campaign): hội thoại bị chặn là 404 với nhân viên, `not_found` với tin hệ thống.
 4. Campaign: khách bị chặn không vào đối tượng (`matchingCustomerIds`, xem trước) và người nhận đã đăng ký bị bỏ qua `opted_out` lúc gửi (`campaign-send.repository.ts`).
 
+**Bổ sung (chủ dự án, 24/12/2026): tin quảng cáo và tin hệ thống không hiện trong danh sách.**
+
+5. Danh sách chặn thêm 7 trang (Official Account) thấy ở `demospa`: Báo Mới, Thời Tiết, Golden Gate Rewards, HaoChi Dimsum Taipei, Nhà Thuốc Long Châu, VIB trên Zalo, Highlands Coffee. `globalId` của mỗi trang giống nhau ở mọi tài khoản Zalo của spa.
+6. Hội thoại và khách đã tạo trước khi chặn được giữ trong DB nhưng ẩn khỏi mọi danh sách và chi tiết (`conversationScopeWhere`, `customerScopeWhere`), kể cả với Chủ sở hữu.
+7. Người lạ nhắn tin đầu tiên: nếu hồ sơ Zalo đi kèm đã có `globalId` bị chặn thì chặn ngay, không tạo hồ sơ tạm.
+8. Thẻ do Zalo tự tạo (`chat.ecard` mà mọi hành động là `action.open.sendsticker`: sinh nhật, kết bạn mới) chỉ lưu ở `channel_events_raw`: không mở hội thoại, không tính chưa đọc, không push. Thẻ do người tạo (nhắc hẹn) vẫn vào hội thoại như cũ.
+
+Chưa làm: tự nhận ra trang mới qua trường `oaInfo` của hồ sơ Zalo (cần kiểm với dữ liệu thật); các hội thoại cũ chỉ có thẻ tự động vẫn hiện.
+
 **Giới hạn đã biết.** Người gửi hệ thống không nằm trong danh sách bạn bè và chưa có `globalId` khi tin đầu tới vẫn tạo hồ sơ tạm trước khi tra hồ sơ; từ lúc có `globalId` thì mọi đường gửi đều bị chặn. Hai tài khoản hệ thống hiện biết cùng là bạn bè nên không rơi vào trường hợp này.

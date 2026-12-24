@@ -8,6 +8,8 @@ import { MAX_ZALO_QR_IMAGE_CHARS, ZALO_QR_IMAGE_PATTERN } from './zalo-streams.t
 export const CHANNEL_ACCOUNT_ERROR_CODES = {
   CHANNEL_ACCOUNT_LIMIT: 'CHANNEL_ACCOUNT_LIMIT',
   CHANNEL_RESCAN_CONFIRM_REQUIRED: 'CHANNEL_RESCAN_CONFIRM_REQUIRED',
+  /** A phone history sync needs a live (connected) session. */
+  CHANNEL_SYNC_NOT_CONNECTED: 'CHANNEL_SYNC_NOT_CONNECTED',
   /** S15-03b (ADR 0003 M9): an active account would lose its last branch. */
   CHANNEL_ACCOUNT_NEEDS_BRANCH: 'CHANNEL_ACCOUNT_NEEDS_BRANCH',
   /** S15-03b: the default is not one of the branch's requested active accounts. */

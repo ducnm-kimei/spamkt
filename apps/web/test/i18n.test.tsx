@@ -8,12 +8,15 @@ import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { useFormatter, useLocale, useTimeZone, useTranslations } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import RootLayout, { metadata } from '../app/layout';
+import RootLayout, { generateMetadata } from '../app/layout';
 import { ToastProvider } from '../components/ui/toast';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
 import { I18nProvider } from '../lib/i18n-provider';
 import { translator } from '../lib/i18n.server';
 import { QueryProvider } from '../lib/query-provider';
+
+// The default brand: no Host header, so no brand lookup is made.
+vi.mock('next/headers', () => ({ headers: async () => new Headers() }));
 
 const MACHINE_TZ = process.env.TZ;
 afterEach(() => {
@@ -131,8 +134,9 @@ describe('root layout', () => {
     }>[];
   };
 
-  it('declares Vietnamese on <html> and keeps the translated metadata', () => {
+  it('declares Vietnamese on <html> and keeps the translated metadata', async () => {
     expect(layout().props.lang).toBe('vi');
+    const metadata = await generateMetadata();
     expect(metadata.title).toBe(messages.meta.title);
     expect(metadata.description).toBe(messages.meta.description);
     expect(metadata.applicationName).toBe(messages.meta.title);

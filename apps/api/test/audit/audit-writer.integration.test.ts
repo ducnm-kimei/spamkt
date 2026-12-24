@@ -238,11 +238,19 @@ describe('AuditWriter.record (S0-07b)', () => {
     });
 
     it('returns created_at exactly: (tenant_id, created_at, id) finds the audit row', async () => {
-      // Several events so at least one has non-zero microseconds below the millisecond.
-      const events = await withTenant(tenantA, async (tx) => [
-        await writer.record(tx, roleUpdated()),
-        await writer.record(tx, roleUpdated()),
-      ]);
+      const spy = spyClientQueries();
+      const { events, sent, txNow } = await withTenant(tenantA, async (tx) => {
+        const before = spy.calls.length;
+        const events = [
+          await writer.record(tx, roleUpdated()),
+          await writer.record(tx, roleUpdated()),
+        ];
+        const sent = spy.calls.slice(before).map((call) => call.text);
+        const { rows } = await tx.execute<{ at: string }>(sql`
+          SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`);
+        return { events, sent, txNow: rows[0]!.at };
+      });
+      spy.restore();
       const found = await withTenant(tenantA, async (tx) =>
         Promise.all(
           events.map(async (e) => {
@@ -261,8 +269,28 @@ describe('AuditWriter.record (S0-07b)', () => {
         [1, 1],
         [1, 1],
       ]);
-      // A millisecond-truncated timestamp would miss the row unless created_at fell on a whole ms.
-      expect(events.some((e) => !e.createdAt.endsWith('000Z'))).toBe(true);
+      // Both events share the transaction timestamp (DEFAULT now()), so it is the exact expected value.
+      expect(events.map((e) => e.createdAt)).toEqual([txNow, txNow]);
+      // The clock can land on a whole millisecond, so precision is also pinned without depending on
+      // it: the writer returns the column itself with microseconds (US), and both columns keep them.
+      expect(sent).toHaveLength(2);
+      for (const text of sent) {
+        expect(text).toMatch(
+          /to_char\(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS\.US"Z"'\)\s+AS created_at/,
+        );
+      }
+      const { rows: columns } = await withTenant(tenantA, (tx) =>
+        tx.execute<{ table: string; precision: number }>(sql`
+          SELECT table_name AS "table", datetime_precision::int AS precision
+            FROM information_schema.columns
+           WHERE table_schema = 'public' AND column_name = 'created_at'
+             AND table_name IN ('audit_logs', 'outbox_events')
+           ORDER BY table_name`),
+      );
+      expect(columns).toEqual([
+        { table: 'audit_logs', precision: 6 },
+        { table: 'outbox_events', precision: 6 },
+      ]);
     });
 
     it('a failure after record rolls back all three', async () => {
@@ -522,6 +550,62 @@ describe('AuditWriter.record (S0-07b)', () => {
             out.push({ action, id });
             continue;
           }
+          if (action === 'customer.consent_granted' || action === 'customer.consent_withdrawn') {
+            // S13-04a: the customer records the portal clinical-view consent on themselves.
+            const objectId = realV7();
+            const { id } = await writer.record(tx, {
+              action,
+              actor: { kind: 'customer' as const, id: objectId },
+              objectId,
+              after: {
+                consentId: realV7(),
+                kind: 'portal_clinical_view' as const,
+                method: 'customer_app' as const,
+                textVersion: 'v1',
+              },
+            });
+            out.push({ action, id });
+            continue;
+          }
+          if (action === 'appointment.requested') {
+            // S12-01b: only the customer actor may request an appointment from the portal.
+            const { id } = await writer.record(tx, {
+              action,
+              actor: { kind: 'customer' as const, id: realV7() },
+              objectId: realV7(),
+              after: { source: 'customer_app' as const },
+            });
+            out.push({ action, id });
+            continue;
+          }
+          if (action === 'customer.package_auto_used') {
+            // S13-01a: only the system actor records an automatic package usage.
+            const { id } = await writer.record(tx, {
+              action,
+              actor: { kind: 'system' as const },
+              objectId: realV7(),
+              after: {
+                appointmentId: realV7(),
+                customerId: realV7(),
+                itemId: realV7(),
+                usageId: realV7(),
+                completed: true,
+              },
+            });
+            out.push({ action, id });
+            continue;
+          }
+          if (action === 'customer.package_expired') {
+            // S31-04: only the system actor records a package expiry.
+            const { id } = await writer.record(tx, {
+              action,
+              actor: { kind: 'system' as const },
+              objectId: realV7(),
+              after: { customerId: realV7(), itemCount: 1, expiredSessions: 2 },
+            });
+            out.push({ action, id });
+            continue;
+          }
           if (action === 'inventory.auto_deducted') {
             const objectId = realV7();
             const { id } = await writer.record(tx, {
@@ -543,7 +627,9 @@ describe('AuditWriter.record (S0-07b)', () => {
           if (
             action.startsWith('portal.') &&
             action !== 'portal.settings_changed' &&
-            action !== 'portal.code_issued'
+            action !== 'portal.code_issued' &&
+            action !== 'portal.code_revealed' &&
+            action !== 'portal.code_delivered'
           ) {
             // S11-03a: customer-portal actions carry their own actor kinds and closed-enum fields.
             const proof = { purpose: 'reset' as const, source: 'remote' as const };
@@ -570,7 +656,15 @@ describe('AuditWriter.record (S0-07b)', () => {
                         }
                       : action === 'portal.sessions_revoked'
                         ? { actor, after: { reason: 'staff' as const, count: 1 } }
-                        : { actor: { kind: 'customer' as const, id: realV7() }, after: undefined };
+                        : action === 'portal.push_subscription_changed'
+                          ? {
+                              actor: { kind: 'customer' as const, id: realV7() },
+                              after: { action: 'registered' as const },
+                            }
+                          : {
+                              actor: { kind: 'customer' as const, id: realV7() },
+                              after: undefined,
+                            };
             const { id } = await writer.record(tx, {
               action,
               objectId: realV7(),
@@ -591,8 +685,13 @@ describe('AuditWriter.record (S0-07b)', () => {
                         purpose: 'register' as const,
                         source: 'counter' as const,
                         customerId: realV7(),
+                        origin: 'customer' as const,
                       }
-                    : undefined;
+                    : action === 'portal.code_revealed'
+                      ? { customerId: realV7() }
+                      : action === 'portal.code_delivered'
+                        ? { origin: 'conversation' as const, delivery: 'sent' as const }
+                        : undefined;
           const who = action === 'user.password_set' ? { kind: 'anonymous' } : actor;
           const entry = { action, actor: who, objectId: realV7(), after } as Parameters<
             typeof writer.record

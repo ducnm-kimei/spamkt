@@ -23,7 +23,12 @@ import { cutOf } from '../../chat/content-mask.js';
 import { scopedNotFound } from '../../rbac/scope-sql.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import { permissionsOf } from '../customer.service.js';
-import { clinicalBranchCovered, clinicalCustomer, requireConsent } from './clinical-access.js';
+import {
+  clinicalBranchCovered,
+  clinicalCustomer,
+  requireConsent,
+  sessionAppointment,
+} from './clinical-access.js';
 import * as repo from './clinical.repository.js';
 
 type Actor = { tenantId: string; userId: string };
@@ -47,6 +52,15 @@ function commonKeyVersion(sealed: repo.SealedProfile): number | undefined {
   const versions = new Set(Object.values(sealed).flatMap((b) => (b ? [readKeyVersion(b)] : [])));
   if (versions.size > 1) throw new Error('CLINICAL_KEY_VERSION_MISMATCH');
   return [...versions][0];
+}
+
+/** The metrics of a decrypted envelope; a malformed one fails without echoing any content. */
+function metricsValueOf(text: string): shared.ClinicalMetricsValue {
+  try {
+    return shared.clinicalMetricsValueSchema.parse(JSON.parse(text));
+  } catch {
+    throw new Error('CLINICAL_METRICS_UNREADABLE');
+  }
 }
 
 @Injectable()
@@ -77,9 +91,21 @@ export class ClinicalService {
           updatedBy: masked(row.updatedBy),
         });
       }
+      const metrics: shared.ClinicalMetrics[] = [];
+      for (const { metricsEnc, ...row } of await repo.listMetrics(
+        tx,
+        lineage,
+        shared.CLINICAL_METRICS_MAX,
+      )) {
+        const text = await open(
+          `customer_clinical_session_metrics.metrics_enc:${row.id}`,
+          metricsEnc,
+        );
+        metrics.push({ ...row, ...metricsValueOf(text), updatedBy: masked(row.updatedBy) });
+      }
       const recordedBy = masked(await repo.findStaff(tx, consent.recordedBy));
-      const itemIds = [...page.items, ...photos].map((item) => item.id);
-      const sections: Viewed['sections'] = ['profile', 'notes', 'photos'];
+      const itemIds = [...page.items, ...photos, ...metrics].map((item) => item.id);
+      const sections: Viewed['sections'] = ['profile', 'notes', 'photos', 'metrics'];
       await this.viewed(tx, actor, keptId, { sections, itemIds }, context);
       return shared.customerClinicalSchema.parse({
         customerId: keptId,
@@ -89,6 +115,7 @@ export class ClinicalService {
         notes: page.items,
         notesNextCursor: page.nextCursor,
         photos,
+        metrics,
       });
     });
   }
@@ -140,6 +167,88 @@ export class ClinicalService {
     });
   }
 
+  /** Creates (version 0) or edits (the version read) the metrics of one session; values never audited. */
+  async putMetrics(
+    actor: Actor,
+    id: string,
+    appointmentId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.ClinicalMetricsWrite> {
+    const parsed = shared.clinicalMetricsPutSchema.safeParse(rawBody ?? {});
+    if (!parsed.success) throw badRequest();
+    const { version, ...value } = parsed.data;
+    return withTenant(actor.tenantId, async (tx) => {
+      const { keptId } = await this.writable(tx, actor, id);
+      await requireConsent(tx, keptId);
+      const session = await sessionAppointment(tx, keptId, appointmentId);
+      // A row on a merged-away customer is updated in place (its customer_id stays).
+      const current = await repo.lockMetrics(tx, session);
+      if ((current?.version ?? 0) !== version)
+        throw new AppException(409, shared.CLINICAL_ERROR_CODES.VERSION_CONFLICT);
+      const metricsId = current?.id ?? uuidv7();
+      const binding = `customer_clinical_session_metrics.metrics_enc:${metricsId}`;
+      const metricsEnc = await this.seal(tx, actor.tenantId, binding, JSON.stringify(value));
+      const row = { id: metricsId, metricsEnc, keyVersion: readKeyVersion(metricsEnc) };
+      const sealed = { ...row, userId: actor.userId };
+      const written =
+        current === undefined
+          ? await repo.insertMetrics(tx, { ...sealed, customerId: keptId, appointmentId: session })
+          : await repo.updateMetrics(tx, sealed, version);
+      await this.audit.record(tx, {
+        action: 'customer.clinical_metrics_saved',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: keptId,
+        after: {
+          appointmentId: session,
+          metricsId,
+          action: current === undefined ? 'created' : 'updated',
+        },
+        ...(context === undefined ? {} : { context }),
+      });
+      return shared.clinicalMetricsWriteSchema.parse(written);
+    });
+  }
+
+  /** Shows a note or photo of the lineage to the customer in the app, or keeps it internal. */
+  async setVisibility(
+    actor: Actor,
+    id: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.ClinicalVisibilityWrite> {
+    const parsed = shared.clinicalVisibilityPutSchema.safeParse(rawBody ?? {});
+    if (!parsed.success) throw badRequest();
+    const { itemKind, visibility } = parsed.data;
+    const itemId = parsed.data.itemId.toLowerCase();
+    return withTenant(actor.tenantId, async (tx) => {
+      const { keptId } = await this.writable(tx, actor, id);
+      await requireConsent(tx, keptId);
+      const lineage = customerLineage(sql`${keptId}::uuid`);
+      const customerId = await repo.itemCustomer(tx, lineage, itemKind, itemId);
+      if (customerId === undefined) throw scopedNotFound();
+      const from = (await repo.lockVisibility(tx, itemKind, itemId)) ?? 'internal';
+      const answer = { itemKind, itemId, visibility };
+      if (from === visibility)
+        return shared.clinicalVisibilityWriteSchema.parse({ ...answer, changed: false });
+      await repo.upsertVisibility(tx, {
+        itemKind,
+        itemId,
+        customerId,
+        visibility,
+        userId: actor.userId,
+      });
+      await this.audit.record(tx, {
+        action: 'customer.clinical_visibility_changed',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: keptId,
+        after: { itemKind, itemId, from, to: visibility },
+        ...(context === undefined ? {} : { context }),
+      });
+      return shared.clinicalVisibilityWriteSchema.parse({ ...answer, changed: true });
+    });
+  }
+
   async addNote(
     actor: Actor,
     id: string,
@@ -181,6 +290,12 @@ export class ClinicalService {
       keyVersion: readKeyVersion(bodyEnc),
       authorUserId: actor.userId,
       ...(appointmentId === undefined ? {} : { appointmentId }),
+    });
+    await repo.insertDefaultVisibility(tx, {
+      itemKind: 'note',
+      itemId: noteId,
+      customerId: keptId,
+      userId: actor.userId,
     });
     const after = { section: 'note', action: 'created', itemId: noteId } as const;
     await this.changed(tx, actor, keptId, after, context);

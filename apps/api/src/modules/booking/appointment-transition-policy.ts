@@ -11,7 +11,7 @@ export const TRANSITION_POLICY = {
   confirm: { to: 'confirmed', permissions: approval, performerMay: false },
   propose: { to: 'proposed', permissions: approval, performerMay: false },
   reject: { to: 'rejected', permissions: approval, performerMay: false },
-  'check-in': { to: 'checked_in', permissions: desk, performerMay: false },
+  'check-in': { to: 'checked_in', permissions: desk, performerMay: true },
   'no-show': { to: 'no_show', permissions: desk, performerMay: false },
   cancel: { to: 'cancelled', permissions: desk, performerMay: false },
   start: { to: 'in_progress', permissions: approval, performerMay: true },

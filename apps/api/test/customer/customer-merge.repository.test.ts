@@ -134,7 +134,15 @@ async function fixture() {
       VALUES (${enrollmentCampaignId},${tenantId},${b},${account2},'Synthetic continuous campaign',
         'event','{"type":"new_customer"}','[{"delayDays":0,"template":"Synthetic template"}]',${u1})`);
     const envelope = Buffer.alloc(40, 0xab);
+    // Portal holds need an active performer at branch b (appointment_holds_performer_fk).
+    await tx.execute(sql`INSERT INTO branch_performers (tenant_id,branch_id,user_id)
+      VALUES (${tenantId},${b},${u1}) ON CONFLICT DO NOTHING`);
     for (const id of [k, m, child]) {
+      // S12-01a: one open portal hold per customer (lineage table, open_customer_key is per customer).
+      await tx.execute(sql`INSERT INTO appointment_holds
+        (id,tenant_id,kind,customer_id,branch_id,performer_user_id,starts_at,ends_at,blocked_until,expires_at)
+        VALUES (${uuidv7()},${tenantId},'portal',${id},${b},${u1},now(),now() + interval '30 minutes',
+          now() + interval '30 minutes',now() + interval '10 minutes')`);
       await tx.execute(sql`INSERT INTO customer_verification_codes
         (id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,customer_id,
          code_digest,digest_key_version,expires_at,resend_after)
@@ -155,9 +163,10 @@ async function fixture() {
           lastMessageAt: new Date(),
         });
       // Cancelled staff appointments need no performer; the branch-service FK still applies.
+      const appointmentId = uuidv7();
       await tx.execute(sql`INSERT INTO appointments
         (id,tenant_id,customer_id,branch_id,service_id,starts_at,ends_at,blocked_until,status,source,created_by)
-        VALUES (${uuidv7()},${tenantId},${id},${b},${serviceId},now(),
+        VALUES (${appointmentId},${tenantId},${id},${b},${serviceId},now(),
           now() + interval '30 minutes',now() + interval '30 minutes','cancelled','staff',${u1})`);
       await tx.execute(sql`INSERT INTO booking_links
         (id,tenant_id,customer_id,branch_id,conversation_id,purpose,appointment_id,token_digest,expires_at,created_by)
@@ -174,6 +183,9 @@ async function fixture() {
       );
       await tx.execute(
         sql`INSERT INTO customer_payments (id,tenant_id,customer_id,branch_id,amount_vnd,method,kind,actor_user_id) VALUES (${uuidv7()},${tenantId},${id},${b},1000,'cash','payment',${u1})`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customer_packages (id,tenant_id,customer_id,title,created_by) VALUES (${uuidv7()},${tenantId},${id},'Synthetic package',${u1})`,
       );
       await tx.execute(
         sql`INSERT INTO customer_notes (id,tenant_id,customer_id,author_user_id,body) VALUES (${uuidv7()},${tenantId},${id},${u1},'Synthetic note')`,
@@ -193,8 +205,16 @@ async function fixture() {
       await tx.execute(
         sql`INSERT INTO customer_clinical_profiles (id,tenant_id,customer_id,skin_condition_enc,key_version,updated_by) VALUES (${uuidv7()},${tenantId},${id},${envelope},1,${u1})`,
       );
+      const noteId = uuidv7();
       await tx.execute(
-        sql`INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id) VALUES (${uuidv7()},${tenantId},${id},${b},'doctor_note',${envelope},1,${u1})`,
+        sql`INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id) VALUES (${noteId},${tenantId},${id},${b},'doctor_note',${envelope},1,${u1})`,
+      );
+      // S13-03a: one metrics row per appointment and one visibility row per item, per lineage customer.
+      await tx.execute(
+        sql`INSERT INTO customer_clinical_session_metrics (id,tenant_id,customer_id,appointment_id,metrics_enc,key_version,recorded_by,updated_by) VALUES (${uuidv7()},${tenantId},${id},${appointmentId},${envelope},1,${u1},${u1})`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customer_clinical_visibility (tenant_id,item_kind,item_id,customer_id,visibility,updated_by) VALUES (${tenantId},'note',${noteId},${id},'customer',${u1})`,
       );
       await tx.execute(
         sql`INSERT INTO customer_clinical_photos (id,tenant_id,customer_id,kind,storage_key,mime_type,size_bytes,uploaded_by) VALUES (${uuidv7()},${tenantId},${id},'before',${`tenants/${tenantId}/clinical/${id}/${uuidv7()}.jpg`},'image/jpeg',1024,${u1})`,

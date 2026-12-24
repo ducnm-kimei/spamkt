@@ -116,6 +116,67 @@ const list = {
   nextCursor: null,
 };
 
+const pid = (/** @type {string} */ suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
+const CREATED = '2026-10-01T02:00:00.000Z';
+/** @type {import('@spamkt/shared').PlatformTenantSummary} */
+const summaryA = {
+  id: tenantA.id,
+  slug: tenantA.slug,
+  name: tenantA.name,
+  status: tenantA.status,
+  defaultHostname: 'spa-mau-a.spa.localhost',
+  subscription: {
+    planId: pid('e401'),
+    planCode: 'basic',
+    branchQuota: 3,
+    userQuota: 10,
+    usedBranches: 2,
+    usedUsers: 6,
+  },
+  createdAt: CREATED,
+};
+/** @type {import('@spamkt/shared').PlatformTenantSummary} */
+const summaryB = {
+  id: tenantB.id,
+  slug: tenantB.slug,
+  name: tenantB.name,
+  status: 'suspended',
+  defaultHostname: null,
+  subscription: null,
+  createdAt: CREATED,
+};
+/** @type {import('@spamkt/shared').PlatformTenantDetail} */
+const tenantDetailA = {
+  ...summaryA,
+  domains: [
+    { id: pid('e411'), hostname: 'spa-mau-a.spa.localhost', isDefault: true, createdAt: CREATED },
+  ],
+  warnings: [],
+};
+/** @type {import('@spamkt/shared').PlatformPlanListResponse} */
+const plans = {
+  items: [
+    {
+      id: pid('e401'),
+      code: 'basic',
+      name: 'Cơ bản',
+      branchQuota: 3,
+      userQuota: 10,
+      priceNote: null,
+      active: true,
+    },
+    {
+      id: pid('e402'),
+      code: 'pro',
+      name: 'Nâng cao',
+      branchQuota: 10,
+      userQuota: 50,
+      priceNote: null,
+      active: true,
+    },
+  ],
+};
+
 /**
  * @param {string} path
  * @param {string} method
@@ -134,5 +195,12 @@ export function platformFixture(path, method) {
   if (url.pathname === `/api/platform/channel-health/tenants/${tenantB.id}`) {
     return { status: 200, body: detailB };
   }
+  if (url.pathname === '/api/platform/tenants') {
+    return { status: 200, body: { items: [summaryA, summaryB], nextCursor: null } };
+  }
+  if (url.pathname === `/api/platform/tenants/${tenantA.id}`) {
+    return { status: 200, body: tenantDetailA };
+  }
+  if (url.pathname === '/api/platform/plans') return { status: 200, body: plans };
   return undefined;
 }

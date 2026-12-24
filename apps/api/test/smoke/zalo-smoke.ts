@@ -93,6 +93,11 @@ import { CUSTOMER_EXPORT_HEADERS } from '../../src/modules/customer/customer-exp
 import { readXlsx } from '../../src/platform/xlsx/read.js';
 import { writeXlsx } from '../../src/platform/xlsx/write.js';
 import { inventoryE2eFixture } from './inventory-e2e.fixture.js';
+import { s12E2eFixture } from './s12-e2e.fixture.js';
+import { parseS24Handoff, s24E2eFixture } from './s24-e2e.fixture.js';
+import { leakPattern, runS24Verify } from './s24-e2e.isolation.js';
+import { runS24Scenarios } from './s24-e2e.scenarios.js';
+import { parseS25Handoff, runS25Scenarios } from './s25-e2e.scenarios.js';
 import {
   isSmokeMode,
   S3_SETUP_EXIT,
@@ -104,6 +109,12 @@ import {
   S7_ADVANCE_EXIT,
   S7_VERIFY_EXIT,
   S8_SETUP_EXIT,
+  S12_SETUP_EXIT,
+  S24_SETUP_EXIT,
+  S24_VERIFY_EXIT,
+  S24_RUN_EXIT,
+  S25_RUN_EXIT,
+  S25_SETUP_EXIT,
   setupFailureExitCode,
   type SmokeMode,
 } from './smoke-mode.js';
@@ -133,7 +144,13 @@ type Step =
   | 's7-setup'
   | 's7-advance'
   | 's7-verify'
-  | 's8-setup';
+  | 's8-setup'
+  | 's12-setup'
+  | 's24-setup'
+  | 's24-run'
+  | 's24-verify'
+  | 's25-setup'
+  | 's25-run';
 
 class StepError extends Error {
   constructor(
@@ -1209,6 +1226,101 @@ async function setupS8(
   writeHandoff('s8-setup', data);
 }
 
+/** e2e-setup-s12: the S4 fixtures plus the customer-app tenant data (branch 2, portal on, customers, a second tenant). */
+async function setupS12(
+  host: string,
+  token: string,
+  ctx: {
+    tenantId: string;
+    branchId: string;
+    accountId: string;
+    owner: { login: string; password: string };
+  },
+) {
+  const S = 's12-setup';
+  let s4: Awaited<ReturnType<typeof setupS4>>;
+  try {
+    s4 = await setupS4(host, token, ctx, false);
+  } catch (err) {
+    if (err instanceof StepError && err.step === 's4-setup') throw new StepError(S, err.reason);
+    throw err;
+  }
+  const other = await setupTenant();
+  const otherLogin = await loginOwner(other.host, other.tenant.activation.token, other.email);
+  const data = await s12E2eFixture(
+    {
+      tenantId: ctx.tenantId,
+      host,
+      accountId: ctx.accountId,
+      branchId: ctx.branchId,
+      controlDir: CONTROL_DIR,
+      other: {
+        tenantId: other.tenant.tenantId,
+        host: other.host,
+        owner: { login: other.email, password: otherLogin.password },
+      },
+    },
+    (method, path, body, status = 200) =>
+      expectStatus(S, call(host, method, path, body, token), status),
+    (assignment, name) => createStaff(host, token, assignment, name, S),
+    s4,
+  );
+  say('e2e setup S12', `branches ${data.branch1.id}, ${data.branch2.id}`);
+  writeHandoff(S, data);
+}
+
+/** e2e-setup-s24: tenant B, a second Zalo account on the branch, then the S24 fixture data. */
+async function setupS24(
+  host: string,
+  token: string,
+  ctx: {
+    tenantId: string;
+    branchId: string;
+    accountId: string;
+    owner: { login: string; password: string };
+  },
+) {
+  const S = 's24-setup';
+  const other = await setupTenant({ customerApp: true });
+  const otherLogin = await loginOwner(other.host, other.tenant.activation.token, other.email);
+  const second = await connectAccount(host, token);
+  // The fake SDK reports one self uid per control dir; a tenant needs a distinct one per active account.
+  await waitQr(host, token, second.accountId);
+  writeFileSync(join(CONTROL_DIR, second.accountId, 'self-uid'), '7100000000000000002');
+  await scanConnected(host, token, second.accountId);
+  const data = await s24E2eFixture(
+    {
+      tenantId: ctx.tenantId,
+      host,
+      branchId: ctx.branchId,
+      accountA1: ctx.accountId,
+      accountA2: second.accountId,
+      controlDir: CONTROL_DIR,
+      owner: ctx.owner,
+      other: {
+        tenantId: other.tenant.tenantId,
+        host: other.host,
+        owner: { login: other.email, password: otherLogin.password },
+      },
+    },
+    {
+      request: (method, path, body, status = 200) =>
+        expectStatus(S, call(host, method, path, body, token), status),
+      requestB: (method, path, body, status = 200) =>
+        expectStatus(S, call(other.host, method, path, body, otherLogin.token), status),
+      as: async (person, method, path, body) => {
+        const personToken = await logIn(S, host, person.login, person.password);
+        const r = await call(host, method, path, body, personToken);
+        return { status: r.status, body: r.body };
+      },
+      staff: (assignment, name) => createStaff(host, token, assignment, name, S),
+      until: (probe, ms) => until(S, probe, ms),
+    },
+  );
+  say('e2e setup S24');
+  writeHandoff(S, data);
+}
+
 /** 10 lookup: the core client asks the gateway for a synthetic number on the run's account. */
 async function checkLookup(dir: string, account: { tenantId: string; channelAccountId: string }) {
   const phone = '+16502530000';
@@ -1397,7 +1509,156 @@ async function checkAccount(
   }
 }
 
+/** e2e-verify-s24: K5b, cross-tenant staff calls, the leak scan and the cleanup. */
+async function verifyS24() {
+  const h = parseS24Handoff(JSON.parse(readFileSync(HANDOFF, 'utf8')));
+  try {
+    await runS24Verify(h, {
+      call,
+      codeOfUid: async (tenantId, uid) => {
+        const r = await withTenant(tenantId, (tx) =>
+          tx.execute<{ lookupAt: string | null; sender: string; purpose: string }>(sql`
+            SELECT lookup_at::text AS "lookupAt", sender_channel_account_id::text AS sender, purpose
+            FROM customer_verification_codes WHERE lookup_uid = ${uid}
+            ORDER BY created_at DESC, id DESC LIMIT 1`),
+        );
+        return r.rows[0];
+      },
+      leakCount: async (tenantId, codes) => {
+        let total = 0;
+        for (const code of codes) {
+          const p = leakPattern(code);
+          const r = await withTenant(tenantId, (tx) =>
+            tx.execute<{ n: number }>(sql`
+              SELECT (SELECT count(*) FROM channel_events_raw WHERE payload::text ~ ${p})::int
+                + (SELECT count(*) FROM messages m WHERE m::text ~ ${p})::int
+                + (SELECT count(*) FROM audit_logs a WHERE a::text ~ ${p})::int AS n`),
+          );
+          total += r.rows[0]?.n ?? 0;
+        }
+        return total;
+      },
+      maskedEchoes: async (tenantId) => {
+        const r = await withTenant(tenantId, (tx) =>
+          tx.execute<{ anchored: number; unmasked: number }>(sql`
+            SELECT count(*)::int AS anchored,
+              (count(*) FILTER (WHERE payload::text NOT LIKE ${`%${PORTAL_CODE_MASK}%`}))::int AS unmasked
+            FROM channel_events_raw WHERE payload::text LIKE ${`%${PORTAL_CODE_ANCHOR}%`}`),
+        );
+        return r.rows[0] ?? { anchored: 0, unmasked: 0 };
+      },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      until: (probe, ms) => until('s24-verify', probe, ms),
+      say,
+      controlDir: CONTROL_DIR,
+    });
+  } catch (e) {
+    throw new StepError('s24-verify', e instanceof Error ? e.message : 'error');
+  }
+}
+
 /** Resolves `true` after all the smoke steps, `false` after an e2e setup alone. */
+/** e2e-run-s24: the S24 API scenarios against the stack the setup built (SDK is the fake one). */
+async function runS24() {
+  const h = parseS24Handoff(JSON.parse(readFileSync(HANDOFF, 'utf8')));
+  try {
+    await runS24Scenarios(h, {
+      call,
+      codeRows: async (tenantId) => {
+        const r = await withTenant(tenantId, (tx) =>
+          tx.execute<{ n: number }>(
+            sql`SELECT count(*)::int AS n FROM customer_verification_codes`,
+          ),
+        );
+        return r.rows[0]?.n ?? 0;
+      },
+      codeOfUid: async (tenantId, uid) => {
+        const r = await withTenant(tenantId, (tx) =>
+          tx.execute<{ lookupAt: string | null; sender: string; purpose: string }>(sql`
+            SELECT lookup_at::text AS "lookupAt", sender_channel_account_id::text AS sender, purpose
+            FROM customer_verification_codes WHERE lookup_uid = ${uid}
+            ORDER BY created_at DESC, id DESC LIMIT 1`),
+        );
+        return r.rows[0];
+      },
+      lookup: async (tenantId, channelAccountId, phone) => {
+        const redis = new Redis({
+          host: env('REDIS_HOST', 'redis'),
+          port: Number(env('REDIS_PORT', '6379')),
+          db: Number(env('REDIS_DB', '0')),
+          ...(process.env.REDIS_PASSWORD ? { password: process.env.REDIS_PASSWORD } : {}),
+          lazyConnect: true,
+        });
+        redis.on('error', () => undefined);
+        try {
+          return (await requestPhoneLookup(redis, { tenantId, channelAccountId, phone })).result;
+        } finally {
+          redis.disconnect();
+        }
+      },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      until: (probe, ms) => until('s24-run', probe, ms),
+      say,
+      password: newPassword,
+      controlDir: CONTROL_DIR,
+    });
+  } catch (e) {
+    throw new StepError('s24-run', e instanceof Error ? e.message : 'error');
+  }
+}
+
+/** e2e-setup-s25: two fresh tenants (inventory plan), each with its owner, a branch, a warehouse and a customer. */
+async function setupS25() {
+  const S = 's25-setup';
+  const make = async () => {
+    const t = await setupTenant({ inventory: true });
+    const { token, password } = await loginOwner(t.host, t.tenant.activation.token, t.email);
+    const branches = await expectStatus(S, call(t.host, 'GET', '/branches', undefined, token), 200);
+    const branchId = items(branches)[0]?.id;
+    if (typeof branchId !== 'string') throw new StepError(S, 'no branch');
+    const warehouse = await expectStatus(
+      S,
+      call(
+        t.host,
+        'POST',
+        '/inventory/warehouses',
+        { name: `Kho ${uuidv7().slice(-8)}`, branchId },
+        token,
+      ),
+      201,
+    );
+    const customer = await expectStatus(
+      S,
+      call(t.host, 'POST', '/customers', { fullName: 'Khach S25' }, token),
+      201,
+    );
+    return {
+      host: t.host,
+      tenantId: t.tenant.tenantId,
+      owner: { login: t.email, password },
+      branchId,
+      warehouseId: String(warehouse.id),
+      customerId: String(customer.id),
+    };
+  };
+  const a = await make();
+  const b = await make();
+  say('e2e setup S25');
+  writeHandoff(S, { a, b });
+}
+
+/** e2e-run-s25: the S25 retail scenarios against the stack the setup built; removes the handoff. */
+async function runS25() {
+  try {
+    const h = parseS25Handoff(JSON.parse(readFileSync(HANDOFF, 'utf8')));
+    await runS25Scenarios(h, { call, say });
+  } catch (e) {
+    throw new StepError('s25-run', e instanceof Error ? e.message : 'error');
+  } finally {
+    rmSync(HANDOFF, { force: true });
+  }
+}
+
 async function run(): Promise<boolean> {
   readSettings();
   if (MODE === 'e2e-advance-s7') {
@@ -1408,10 +1669,30 @@ async function run(): Promise<boolean> {
     await verifyS7();
     return false;
   }
+  if (MODE === 'e2e-run-s24') {
+    await runS24();
+    return false;
+  }
+  if (MODE === 'e2e-verify-s24') {
+    await verifyS24();
+    return false;
+  }
+  if (MODE === 'e2e-setup-s25') {
+    await setupS25();
+    return false;
+  }
+  if (MODE === 'e2e-run-s25') {
+    await runS25();
+    return false;
+  }
   const { tenant, email, host } = await setupTenant({
     campaign: MODE === 'e2e-setup-s6' || MODE === 'e2e-setup-s7',
     inventory: MODE === 'e2e-setup-s8',
-    customerApp: MODE === '',
+    customerApp:
+      MODE === '' ||
+      MODE === 'e2e-setup-s8' ||
+      MODE === 'e2e-setup-s12' ||
+      MODE === 'e2e-setup-s24',
   });
   if (MODE === 'e2e-setup') {
     writeHandoff('setup', {
@@ -1447,6 +1728,28 @@ async function run(): Promise<boolean> {
     say('qr');
     const dir = await scanConnected(host, token, accountId);
     say('connected');
+
+    if (MODE === 'e2e-setup-s24') {
+      await setupS24(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false;
+    }
+
+    if (MODE === 'e2e-setup-s12') {
+      await setupS12(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false;
+    }
 
     if (MODE === 'e2e-setup-s3') {
       await setupS3(host, token, {
@@ -1616,7 +1919,26 @@ try {
   process.exitCode = 0;
 } catch (err) {
   const setupExitCode = setupFailureExitCode(MODE);
-  if (setupExitCode === S8_SETUP_EXIT) {
+  if (
+    setupExitCode === S24_SETUP_EXIT ||
+    setupExitCode === S24_RUN_EXIT ||
+    setupExitCode === S24_VERIFY_EXIT
+  ) {
+    process.stderr.write(
+      `smoke-zalo: FAILED at ${setupExitCode === S24_VERIFY_EXIT ? 's24-verify' : setupExitCode === S24_RUN_EXIT ? 's24-run' : 's24-setup'}: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S25_SETUP_EXIT || setupExitCode === S25_RUN_EXIT) {
+    process.stderr.write(
+      `smoke-zalo: FAILED at ${setupExitCode === S25_RUN_EXIT ? 's25-run' : 's25-setup'}: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S12_SETUP_EXIT) {
+    process.stderr.write(
+      `smoke-zalo: FAILED at s12-setup: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S8_SETUP_EXIT) {
     process.stderr.write('smoke-zalo: FAILED at s8-setup: driver error\n');
     process.exitCode = setupExitCode;
   } else if (

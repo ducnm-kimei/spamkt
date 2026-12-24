@@ -137,7 +137,12 @@ class FakeChannel implements MessagingChannel {
   lookupBehaviour: (phone: string) => Promise<string> = (phone) => Promise.resolve(`uid-${phone}`);
   profileArgs: string[] = [];
   profileBehaviour: (uid: string) => Promise<ZaloProfile | null> = (uid) =>
-    Promise.resolve({ phone: '+84912345678', globalId: `G-${uid}` });
+    Promise.resolve({
+      phone: '+84912345678',
+      globalId: `G-${uid}`,
+      avatarUrl: null,
+      displayName: null,
+    });
   startBehaviour = () => Promise.resolve();
   /** What the provider was asked, in call order: send, verify, lookup, profile. */
   trace: string[] = [];
@@ -196,6 +201,12 @@ class FakeChannel implements MessagingChannel {
   async lookup(request: PhoneLookupRequest): Promise<PhoneLookupResult> {
     const uid = await this.findUser(request.phone);
     return { ...request, status: 'found', uid, globalId: null };
+  }
+  async getProfiles(uids: string[]) {
+    const found = await Promise.all(uids.map(async (uid) => [uid, await this.getProfile(uid)]));
+    return found.flatMap(([uid, profile]) =>
+      profile ? [{ uid: uid as string, profile: profile as ZaloProfile }] : [],
+    );
   }
   getProfile(uid: string): Promise<ZaloProfile | null> {
     this.profileArgs.push(uid);
@@ -1497,6 +1508,7 @@ describe('with the shared FakeChannel (@spamkt/shared/testing)', () => {
     const time = fakeTime();
     class LookupFake extends SharedFakeChannel {
       getProfile = () => Promise.resolve(null);
+      getProfiles = () => Promise.resolve([]);
       sendVerification = (v: VerificationText): Promise<SendResult> =>
         Promise.resolve({
           status: 'sent',
@@ -1761,7 +1773,12 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     const { channel, fake, advance } = await setup();
     const found = channel.profile('u1');
     await advance(1);
-    await expect(found).resolves.toEqual({ phone: '+84912345678', globalId: 'G-u1' });
+    await expect(found).resolves.toEqual({
+      phone: '+84912345678',
+      globalId: 'G-u1',
+      avatarUrl: null,
+      displayName: null,
+    });
     expect(fake.profileArgs).toEqual(['u1']);
     expect(fake.sendStarts).toHaveLength(0);
     expect(fake.lookups).toBe(0);
@@ -1813,20 +1830,31 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     expect(order).toEqual(['send:manual', 'lookup:+84912345678', 'profile:u1', 'send:reminder']);
   });
 
-  it('allows 20 an hour and refuses the 21st rate_limited without calling the SDK', async () => {
+  it('refuses a profile that could only run after the core stopped waiting', async () => {
     const { channel, fake, advance } = await setup();
-    const found = Array.from({ length: 21 }, (_, i) => channel.profile(`u${i}`));
-    const all = Promise.allSettled(found);
-    await advance(HOUR / 2);
-    const settled = await all;
-    expect(fake.profileArgs).toHaveLength(20);
-    expect(fake.profileArgs).not.toContain('u20');
-    const last = settled[20];
-    expect(last?.status).toBe('rejected');
-    expect(last?.status === 'rejected' && last.reason).toBeInstanceOf(LookupRejectedError);
-    expect(last?.status === 'rejected' && (last.reason as LookupRejectedError).code).toBe(
-      'rate_limited',
-    );
+    const first = channel.profile('u0');
+    await advance(GAP);
+    await first;
+    await advance(600_000 - 30_000); // 30 s before the next slot: under maxWaitMs, over the wait
+    const refused = rejection(channel.profile('u1'));
+    await advance(30_000);
+    expect((await refused).code).toBe('rate_limited');
+    expect(fake.profileArgs).toEqual(['u0']);
+  });
+
+  it('allows one call per 10 minutes and refuses one in between without calling the SDK', async () => {
+    const { channel, fake, advance } = await setup();
+    const first = channel.profile('u0');
+    await advance(GAP);
+    await first;
+    const refused = rejection(channel.profile('u1'));
+    await advance(GAP);
+    expect((await refused).code).toBe('rate_limited');
+    await advance(600_000);
+    const later = channel.profile('u2');
+    await advance(GAP);
+    await later;
+    expect(fake.profileArgs).toEqual(['u0', 'u2']);
   });
 
   it('keeps its window apart from lookups: a full profile hour still lets a lookup run', async () => {
@@ -1847,10 +1875,10 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     const { channel, fake, advance } = await setup({
       quota: { initial: { sends: [START - 1_000], bulk: [], lookups: [] } },
     });
-    const found = Array.from({ length: 20 }, (_, i) => channel.profile(`u${i}`));
-    await advance(HOUR / 2);
-    await Promise.all(found);
-    expect(fake.profileArgs).toHaveLength(20);
+    const found = channel.profile('u0');
+    await advance(GAP);
+    await found;
+    expect(fake.profileArgs).toEqual(['u0']);
   });
 
   it('only tightens: 50 an hour stays 20, 5 an hour is 5', async () => {
@@ -1860,10 +1888,12 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
       }),
     ).toThrow(RangeError);
     const { channel, fake, advance } = await setup({ limits: { profilesPerHour: 5 } });
-    const found = Array.from({ length: 6 }, (_, i) => channel.profile(`u${i}`));
-    const all = Promise.allSettled(found);
-    await advance(HOUR / 2);
-    const settled = await all;
+    const settled: PromiseSettledResult<unknown>[] = [];
+    for (let n = 0; n < 6; n++) {
+      const all = Promise.allSettled([channel.profile(`u${n}`)]);
+      await advance(600_000);
+      settled.push(...(await all));
+    }
     expect(fake.profileArgs).toHaveLength(5);
     expect(settled[5]?.status).toBe('rejected');
   });
@@ -1904,6 +1934,7 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     expect(channel.stalled()).toBe(false);
     expect(onStall).not.toHaveBeenCalled();
     fake.profileBehaviour = () => Promise.resolve(null);
+    await advance(600_000);
     const next = channel.profile('next');
     const reply = channel.send(command());
     await advance(3 * GAP);

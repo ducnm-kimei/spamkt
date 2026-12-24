@@ -213,7 +213,8 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
 
   const conversation = detail.data;
   const customer = conversation.threadType === 'user' ? conversation.customer : null;
-  const name = conversation.name ?? t('unknownName');
+  const name =
+    conversation.name ?? t(conversation.threadType === 'group' ? 'unnamedGroup' : 'unknownName');
   const account = conversation.channelAccount.displayName;
   const avatar = conversationAvatarOf(conversation);
   const health = channelStatus.data?.find(
@@ -242,6 +243,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
           </Link>
           <Avatar
             decorative
+            src={conversation.avatarUrl}
             name={avatar.kind === 'initials' ? avatar.name : ''}
             icon={
               avatar.kind === 'group'

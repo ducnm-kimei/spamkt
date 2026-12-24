@@ -31,6 +31,15 @@ async function setup() {
   const supervisor = {
     listed: vi.fn(() => ({ tenantId, desiredState: 'running' as 'running' | 'stopped' })),
     rescan: vi.fn(async () => undefined),
+    syncMessages: vi.fn(async () => ({
+      ok: true as const,
+      conversations: 2,
+      messages: 5,
+      ingested: 4,
+      skipped: 1,
+      errors: 0,
+      types: { '0': 5 } as Record<string, number>,
+    })),
   };
   const reconcile = vi.fn(async () => undefined);
   const subscriber = new CommandSubscriber(
@@ -38,6 +47,7 @@ async function setup() {
     supervisor,
     reconcile,
     createGatewayLogger('trace', { write: (line: string) => void lines.push(line) }),
+    10, // resume delay
   );
   subscribers.push(subscriber);
   await subscriber.start();
@@ -53,6 +63,104 @@ async function setup() {
   return { supervisor, reconcile, subscriber, event, publish, lines, tenantId, channelAccountId };
 }
 describe('CommandSubscriber', () => {
+  it('logs the sync diagnosis line', async () => {
+    const s = await setup();
+    s.supervisor.syncMessages.mockResolvedValueOnce({
+      ok: false,
+      code: 'sync_sdk_failed',
+      diag: {
+        stage: 'requesting',
+        cause: 'connection_closed',
+        durationMs: 5_000,
+        conversations: 0,
+        batches: 0,
+        cmd: 590,
+        outBytes: 420,
+        closeCode: 1006,
+        socketError: 'ECONNRESET',
+      },
+    } as never);
+    // The dropped attempt is resumed; the next one succeeds.
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('messages.sync_diag'));
+    const line = s.lines.find((l) => l.includes('messages.sync_diag'))!;
+    expect(JSON.parse(line)).toMatchObject({
+      stage: 'requesting',
+      cause: 'connection_closed',
+      cmd: 590,
+      outBytes: 420,
+      closeCode: 1006,
+      code: 'ECONNRESET',
+    });
+  });
+
+  it('resumes a dropped sync with the conversations already stored', async () => {
+    const s = await setup();
+    s.supervisor.syncMessages.mockImplementationOnce(async (...args: unknown[]) => {
+      const { onProgress } = args[3] as { onProgress: (p: object) => void };
+      onProgress({ partitions: ['oneone/1'], done: 1, total: 2, messages: 3 });
+      return { ok: false, code: 'sync_messages_failed' } as never;
+    });
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(2));
+    expect(s.supervisor.syncMessages.mock.calls[1]).toMatchObject([
+      {},
+      14,
+      true,
+      { skip: ['oneone/1'] },
+    ]);
+    await eventually(() => expect(s.lines.join('')).toContain('messages.synced'));
+  });
+
+  it('stops resuming before the restart budget is at risk, and refuses a new sync', async () => {
+    const s = await setup();
+    s.supervisor.syncMessages.mockImplementation(async (...args: unknown[]) => {
+      const { onProgress } = args[3] as { onProgress: (p: object) => void };
+      const partitions = [randomUUID()]; // every attempt stores something: never "stalled"
+      onProgress({ partitions, done: 1, total: 99, messages: 1 });
+      return { ok: false, code: 'sync_messages_failed' } as never;
+    });
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('DROP_BUDGET'));
+    expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(4);
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('').match(/DROP_BUDGET/g)).toHaveLength(2));
+    expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(4);
+  });
+
+  it('remembers what a stopped sync stored, and forgets once a sync completes', async () => {
+    const s = await setup();
+    s.supervisor.syncMessages.mockImplementationOnce(async (...args: unknown[]) => {
+      const { onProgress } = args[3] as { onProgress: (p: object) => void };
+      onProgress({ partitions: ['oneone/1'], done: 1, total: 2, messages: 1 });
+      return { ok: false, code: 'sync_refused' } as never; // not resumed by itself
+    });
+    const skipped = (call: number) => (s.supervisor.syncMessages.mock.calls[call] as unknown[])[3];
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('sync_refused'));
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('messages.synced'));
+    expect(skipped(1)).toMatchObject({ skip: ['oneone/1'] });
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(3));
+    expect(skipped(2)).toMatchObject({ skip: [] });
+  });
+
+  it('counts a session found down after a timeout against the hourly budget', async () => {
+    const s = await setup();
+    const stalled = { ok: false, code: 'sync_sdk_failed', diag: undefined };
+    // Each round: a timeout, then the restarted session is not up yet, then up again.
+    let call = 0;
+    s.supervisor.syncMessages.mockImplementation(async (...args: unknown[]) => {
+      if (call++ % 2 === 1) return { ok: false, code: 'not_connected' } as never;
+      const { onProgress } = args[3] as { onProgress: (p: object) => void };
+      onProgress({ partitions: [randomUUID()], done: 1, total: 99, messages: 1 });
+      return { ...stalled, diag: { cause: 'phone_stalled' } } as never;
+    });
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('DROP_BUDGET'));
+  });
+
   it('rescans once despite duplicate delivery; start and stop reconcile immediately', async () => {
     const s = await setup(),
       event = s.event();
@@ -64,6 +172,51 @@ describe('CommandSubscriber', () => {
     await s.publish(s.event('stop'));
     await eventually(() => expect(s.reconcile).toHaveBeenCalledTimes(3));
   });
+  it('runs one 14-day phone sync per sync_messages command without blocking the queue', async () => {
+    const s = await setup();
+    let release: () => void = () => undefined;
+    s.supervisor.syncMessages.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              ok: true,
+              conversations: 0,
+              messages: 0,
+              ingested: 0,
+              skipped: 0,
+              errors: 0,
+              types: {},
+            });
+        }),
+    );
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(1));
+    expect(s.supervisor.syncMessages).toHaveBeenCalledWith(
+      { tenantId: s.tenantId, channelAccountId: s.channelAccountId },
+      14,
+      true,
+      expect.objectContaining({ skip: [] }),
+    );
+    // A command arriving while the phone has not answered is still handled.
+    await s.publish(s.event('stop'));
+    await eventually(() => expect(s.reconcile).toHaveBeenCalledTimes(2));
+    release();
+    expect(s.supervisor.rescan).not.toHaveBeenCalled();
+  });
+  it('logs the stable failure code and numeric SDK code of a failed phone sync, nothing else', async () => {
+    const s = await setup();
+    s.supervisor.syncMessages.mockResolvedValueOnce({
+      ok: false,
+      code: 'sync_refused',
+      sdkCode: 114,
+    } as never);
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('"msg":"messages.sync_failed"'));
+    const line = JSON.parse(s.lines.find((l) => l.includes('messages.sync_failed')) ?? '{}');
+    expect(line).toMatchObject({ code: 'sync_refused', sdkCode: 114 });
+  });
+
   it('drops malformed and foreign envelopes and accounts; a later valid command still acts', async () => {
     const s = await setup();
     await redis.publish(channelAccountCommandChannel(s.tenantId), '{secret malformed');

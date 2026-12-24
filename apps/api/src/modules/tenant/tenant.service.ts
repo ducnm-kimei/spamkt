@@ -25,6 +25,7 @@ import { withTenant } from '../../platform/db/index.js';
 import { BrandingStorage } from '../../platform/storage/branding-storage.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { readEffectiveBrandColor, syncPortalBrandColor } from './brand-color.repository.js';
+import { BrandIconService } from './brand-icon.service.js';
 import {
   findTenantProfile,
   findTenantSubscription,
@@ -39,15 +40,19 @@ export class TenantService {
     @Inject(LoginOtpSettingsService) private readonly otp: LoginOtpSettingsService,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(BrandingStorage) private readonly storage: BrandingStorage,
+    @Inject(BrandIconService) private readonly icons: BrandIconService,
   ) {}
 
-  async profile(tenantId: string): Promise<TenantProfileResponse> {
+  async profile(
+    tenantId: string,
+    warnings: (typeof TENANT_PROFILE_WARNINGS)[number][] = [],
+  ): Promise<TenantProfileResponse> {
     const found = await withTenant(tenantId, async (tx) => {
       const row = await findTenantProfile(tx, tenantId);
       return row === undefined ? undefined : { row, brand: await readEffectiveBrandColor(tx) };
     });
     if (found === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
-    return this.project(found.row, [], found.brand);
+    return this.project(found.row, warnings, found.brand);
   }
 
   /**
@@ -128,9 +133,13 @@ export class TenantService {
       }
       // Re-read inside the same transaction (the row is locked): the response is what was committed.
       const row = await findTenantProfile(tx, actor.tenantId);
-      return row === undefined ? undefined : { row, brand: await readEffectiveBrandColor(tx) };
+      return row === undefined
+        ? undefined
+        : { row, brand: await readEffectiveBrandColor(tx), colorChanged };
     });
     if (found === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+    // The opaque icons sit on the brand colour: a new colour renders a new set (best effort).
+    if (found.colorChanged) await this.icons.refresh(actor.tenantId);
     // Warns even when nothing was written (the same darkened colour sent again).
     return this.project(found.row, wanted?.darkened ? ['BRAND_COLOR_DARKENED'] : [], found.brand);
   }

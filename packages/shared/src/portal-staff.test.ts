@@ -3,7 +3,11 @@ import { v7 as uuidv7 } from 'uuid';
 import {
   PORTAL_STAFF_ERROR_CODES,
   PORTAL_STAFF_STATES,
+  PORTAL_DELIVERY_RESULTS,
+  portalConversationCodeBodySchema,
+  portalConversationCodeSchema,
   portalStaffCodeBodySchema,
+  portalStaffCodeRevealSchema,
   portalStaffCodeSchema,
   portalStaffRevokeSchema,
   portalStaffStatusSchema,
@@ -25,6 +29,10 @@ describe('portal staff contracts', () => {
       PORTAL_CUSTOMER_NO_PHONE: 'PORTAL_CUSTOMER_NO_PHONE',
       PORTAL_PHONE_REQUIRED: 'PORTAL_PHONE_REQUIRED',
       PORTAL_CODE_NOT_APPLICABLE: 'PORTAL_CODE_NOT_APPLICABLE',
+      PORTAL_CODE_UNAVAILABLE: 'PORTAL_CODE_UNAVAILABLE',
+      PORTAL_CONFIRM_MISMATCH: 'PORTAL_CONFIRM_MISMATCH',
+      PORTAL_CONVERSATION_NOT_ELIGIBLE: 'PORTAL_CONVERSATION_NOT_ELIGIBLE',
+      PORTAL_CHANNEL_UNAVAILABLE: 'PORTAL_CHANNEL_UNAVAILABLE',
     });
     expect(PORTAL_STAFF_STATES).toEqual(['available', 'disabled', 'suspended']);
   });
@@ -69,23 +77,37 @@ describe('portal staff contracts', () => {
       expect(portalStaffCodeBodySchema.safeParse(bad).success).toBe(false);
   });
 
-  it('accepts a six-digit code response only', () => {
+  it('accepts the masked issue reply only, never a code', () => {
     const code = {
-      code: '012345',
+      codeId: uuidv7(),
       purpose: 'register',
       expiresAt: '2026-12-17T03:19:05.000Z',
+      masked: 'XXXXXX',
       phoneMasked: '09xx xxx 321',
     };
     expect(portalStaffCodeSchema.parse(code)).toEqual(code);
     for (const bad of [
-      { ...code, code: '12345' },
-      { ...code, code: '1234567' },
-      { ...code, code: '12345a' },
+      { ...code, code: '012345' },
+      { ...code, masked: '123456' },
+      { ...code, codeId: 'not-a-uuid' },
       { ...code, purpose: 'login' },
       { ...code, expiresAt: 'tomorrow' },
       { ...code, extra: true },
     ])
       expect(portalStaffCodeSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('accepts a six-digit reveal reply only', () => {
+    const reveal = { code: '012345', expiresAt: '2026-12-17T03:19:05.000Z' };
+    expect(portalStaffCodeRevealSchema.parse(reveal)).toEqual(reveal);
+    for (const bad of [
+      { ...reveal, code: '12345' },
+      { ...reveal, code: '1234567' },
+      { ...reveal, code: '12345a' },
+      { ...reveal, expiresAt: 'tomorrow' },
+      { ...reveal, extra: true },
+    ])
+      expect(portalStaffCodeRevealSchema.safeParse(bad).success).toBe(false);
   });
 
   it('accepts a non-negative integer revoked count only', () => {
@@ -99,5 +121,45 @@ describe('portal staff contracts', () => {
       { revoked: 0, x: 1 },
     ])
       expect(portalStaffRevokeSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('validates the conversation code body: strict, with the confirmed customer id', () => {
+    const confirmedCustomerId = uuidv7();
+    expect(
+      portalConversationCodeBodySchema.parse({ purpose: 'register', confirmedCustomerId }),
+    ).toEqual({ purpose: 'register', confirmedCustomerId });
+    expect(
+      portalConversationCodeBodySchema.safeParse({
+        purpose: 'reset',
+        confirmedCustomerId,
+        phoneIdentityId: uuidv7(),
+      }).success,
+    ).toBe(true);
+    for (const bad of [
+      { purpose: 'register' },
+      { purpose: 'register', confirmedCustomerId: 'not-a-uuid' },
+      { purpose: 'login', confirmedCustomerId },
+      { purpose: 'register', confirmedCustomerId, uid: '123' },
+      { purpose: 'register', confirmedCustomerId, channelAccountId: uuidv7() },
+      { purpose: 'register', confirmedCustomerId, phone: '0912345678' },
+    ])
+      expect(portalConversationCodeBodySchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('keeps the conversation code reply free of the code', () => {
+    expect(PORTAL_DELIVERY_RESULTS).toEqual(['sent', 'not_sent', 'unknown']);
+    const reply = {
+      codeId: uuidv7(),
+      expiresAt: '2026-12-18T03:04:05.000Z',
+      masked: 'XXXXXX' as const,
+      delivery: 'sent' as const,
+    };
+    expect(portalConversationCodeSchema.parse(reply)).toEqual(reply);
+    for (const bad of [
+      { ...reply, code: '123456' },
+      { ...reply, delivery: 'ok' },
+      { ...reply, masked: '123456' },
+    ])
+      expect(portalConversationCodeSchema.safeParse(bad).success).toBe(false);
   });
 });

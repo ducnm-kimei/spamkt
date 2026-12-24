@@ -2,7 +2,7 @@
 
 import { useId, type Dispatch } from 'react';
 import { useTranslations } from 'use-intl';
-import type { CampaignTriggerType } from '@spamkt/shared';
+import { PACKAGE_EXPIRING_MARKS, type CampaignTriggerType } from '@spamkt/shared';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -162,6 +162,29 @@ export function WizardStepTrigger({ draft, dispatch, errors }: Readonly<TriggerP
       ) : null}
       {c.triggerType === 'segment_entry' ? (
         <p className="text-sm text-ink-muted">{t('trigger.segmentEntryHint')}</p>
+      ) : null}
+      {c.triggerType === 'package_expiring' ? (
+        <div className="flex flex-col gap-1">
+          <label htmlFor={`${id}-before`} className="text-sm font-medium text-ink">
+            {t('trigger.daysBefore')}
+          </label>
+          <select
+            id={`${id}-before`}
+            className={SEGMENT_SELECT}
+            value={c.daysBefore ?? 7}
+            aria-describedby={`${id}-before-hint`}
+            onChange={(e) => patch({ daysBefore: e.target.value === '1' ? 1 : 7 })}
+          >
+            {PACKAGE_EXPIRING_MARKS.map((days) => (
+              <option key={days} value={days}>
+                {t('trigger.daysBeforeOption', { days })}
+              </option>
+            ))}
+          </select>
+          <p id={`${id}-before-hint`} className="text-sm text-ink-muted">
+            {t('trigger.packageHint')}
+          </p>
+        </div>
       ) : null}
     </fieldset>
   );

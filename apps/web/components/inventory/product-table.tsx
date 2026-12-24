@@ -3,6 +3,7 @@
 import { useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { CatalogThumb } from '@/components/ui/catalog-thumb';
 import { conversionHint } from '@/lib/inventory/product-form';
 import type { Product } from '@/lib/inventory/products';
 import { LowStockBadge } from './low-stock-badge';
@@ -96,10 +97,15 @@ export function ProductTable(props: Readonly<Props>) {
               <tr key={product.id} className="align-top">
                 <td className="break-words p-3 font-mono text-xs text-ink-muted">{product.code}</td>
                 <th scope="row" className="break-words p-3 font-semibold">
-                  {product.name}
-                  <div>
-                    {/* ProductDto has no stock data. S8-15 will supply lowStock from the stock API. */}
-                    <LowStockBadge lowStock={undefined} />
+                  <div className="flex items-start gap-3">
+                    <CatalogThumb imageUrl={product.imageUrl} />
+                    <div className="min-w-0">
+                      {product.name}
+                      <div>
+                        {/* ProductDto has no stock data. S8-15 will supply lowStock from the stock API. */}
+                        <LowStockBadge lowStock={undefined} />
+                      </div>
+                    </div>
                   </div>
                 </th>
                 <td className="break-words p-3">{product.category ?? t('noCategory')}</td>
@@ -125,11 +131,14 @@ export function ProductTable(props: Readonly<Props>) {
             className="min-w-0 rounded-card border border-line bg-surface-raised p-4"
           >
             <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="break-words font-mono text-xs text-ink-muted">
-                  {t('columns.code')}: {product.code}
-                </p>
-                <h2 className="break-words font-semibold">{product.name}</h2>
+              <div className="flex min-w-0 items-start gap-3">
+                <CatalogThumb imageUrl={product.imageUrl} />
+                <div className="min-w-0">
+                  <p className="break-words font-mono text-xs text-ink-muted">
+                    {t('columns.code')}: {product.code}
+                  </p>
+                  <h2 className="break-words font-semibold">{product.name}</h2>
+                </div>
               </div>
               {status(product)}
             </div>

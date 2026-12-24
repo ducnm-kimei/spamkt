@@ -1,13 +1,17 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
+  APPOINTMENT_SOURCES,
   APPOINTMENT_STATUSES,
+  type AppointmentSource,
   maskPhone,
   NO_SLOT_REASONS,
   type NoSlotReason,
   REMINDER_KINDS,
   START_MODES,
   type StartMode,
+  WALK_IN_REFUSALS,
+  type WalkInRefusal,
 } from '@spamkt/shared';
 import { cutOf, nameOf } from '../chat/content-mask.js';
 import { APPOINTMENT_ACTIONS } from './appointment-actions.js';
@@ -23,6 +27,7 @@ export class AppointmentDto {
   @ApiProperty({ format: 'date-time' }) blockedUntil!: string;
   @ApiProperty({ type: 'integer' }) version!: number;
   @ApiProperty() status!: string;
+  @ApiProperty({ enum: APPOINTMENT_SOURCES }) source!: AppointmentSource;
   @ApiProperty() serviceName!: string;
   @ApiProperty({ nullable: true }) performerName!: string | null;
   @ApiProperty({ nullable: true }) contactName!: string | null;
@@ -59,7 +64,8 @@ export class AppointmentDetailDto extends AppointmentDto {
   @ApiProperty({
     type: [String],
     enum: APPOINTMENT_ACTIONS,
-    description: 'Actions allowed for the current caller.',
+    description:
+      'Actions allowed for the current caller. delete means POST /appointments/:id/cancel with notifyCustomer=false.',
   })
   allowedActions!: string[];
 }
@@ -68,6 +74,11 @@ export class AppointmentAvailabilityPerformerDto {
   @ApiProperty() name!: string;
   // This reports staff availability only; room/resource availability is reflected by slot.free.
   @ApiProperty() free!: boolean;
+  @ApiProperty({
+    description:
+      'Not free but on shift, blocked only by another appointment: the one case a staff overlap override can use (an off-shift performer is never overlappable).',
+  })
+  overlappable!: boolean;
 }
 export class AppointmentAvailabilitySlotDto {
   @ApiProperty({ format: 'date-time' }) startsAt!: string;
@@ -80,6 +91,20 @@ export class AppointmentAvailabilityStaffDto {
   @ApiProperty({ format: 'uuid' }) userId!: string;
   @ApiProperty() name!: string;
 }
+export class AppointmentAvailabilityNowDto {
+  @ApiProperty({ format: 'date-time' }) startsAt!: string;
+  @ApiProperty({
+    type: String,
+    enum: WALK_IN_REFUSALS,
+    nullable: true,
+    description:
+      'Why a walk-in with any performer and any room is refused now; null when possible.',
+  })
+  refusal!: WalkInRefusal | null;
+  @ApiProperty({ type: [AppointmentAvailabilityPerformerDto] })
+  performers!: AppointmentAvailabilityPerformerDto[];
+  @ApiProperty({ type: [String], format: 'uuid' }) freeResourceIds!: string[];
+}
 export class AppointmentAvailabilityDto {
   @ApiProperty({ type: [AppointmentAvailabilitySlotDto] }) slots!: AppointmentAvailabilitySlotDto[];
   @ApiProperty({ type: String, enum: NO_SLOT_REASONS, nullable: true })
@@ -90,6 +115,12 @@ export class AppointmentAvailabilityDto {
   @ApiProperty({ enum: START_MODES }) startMode!: StartMode;
   @ApiProperty() exactStartAllowed!: boolean;
   @ApiProperty({ type: Number, minimum: 1 }) slotStepMinutes!: number;
+  @ApiPropertyOptional({
+    type: AppointmentAvailabilityNowDto,
+    description:
+      "Only with includeNow=true and today's date in Vietnam: the state at the current minute.",
+  })
+  now?: AppointmentAvailabilityNowDto;
 }
 export const appointmentAvailabilityQuerySchema = z.strictObject({
   branchId: z.uuid(),
@@ -97,6 +128,7 @@ export const appointmentAvailabilityQuerySchema = z.strictObject({
   date: z.iso.date(),
   performerUserId: z.uuid().optional(),
   excludeAppointmentId: z.uuid().optional(),
+  includeNow: z.literal('true').optional(),
 });
 export const appointmentQuerySchema = z.object({
   from: z.coerce.date().optional(),
@@ -117,6 +149,7 @@ export type AppointmentProjection = {
   blockedUntil: Date;
   version: number;
   status: string;
+  source: string;
   serviceName: string;
   performerName: string | null;
   customerId: string;
@@ -142,6 +175,7 @@ export const maskAppointment = (row: AppointmentProjection) => {
     blockedUntil: row.blockedUntil.toISOString(),
     version: row.version,
     status: row.status,
+    source: row.source as AppointmentSource,
     serviceName: row.serviceName,
     performerName: row.performerName,
     contactName: nameOf(row.contactName, full),

@@ -111,6 +111,34 @@ describe('shift template contracts', () => {
     ).toBe(false);
     expect(shared.shiftPutSchema.safeParse({ version: 0, templateId: first }).success).toBe(false);
   });
+  it('validates the bulk shift body', () => {
+    const user = '0190a000-0000-7000-8000-000000000001';
+    const first = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const date = '2026-12-21';
+    const ok = (b: unknown) => shared.shiftBulkPutSchema.safeParse(b).success;
+    expect(ok({ dates: [date], templateIds: [] })).toBe(true);
+    expect(ok({ userIds: [user], dates: [date], templateIds: [first] })).toBe(true);
+    expect(ok({ userIds: [], dates: [date], templateIds: [] })).toBe(false);
+    expect(ok({ userIds: [user, user.toUpperCase()], dates: [date], templateIds: [] })).toBe(false);
+    expect(ok({ userIds: Array(201).fill(user), dates: [date], templateIds: [] })).toBe(false);
+    expect(ok({ userIds: ['nope'], dates: [date], templateIds: [] })).toBe(false);
+    expect(ok({ dates: [], templateIds: [] })).toBe(false);
+    const week = Array.from({ length: 8 }, (_, i) => `2026-12-${String(i + 1).padStart(2, '0')}`);
+    expect(ok({ dates: week, templateIds: [] })).toBe(false);
+    expect(ok({ dates: week.slice(0, 7), templateIds: [] })).toBe(true);
+    expect(ok({ dates: [date, date], templateIds: [] })).toBe(false);
+    expect(ok({ dates: ['2026-02-30'], templateIds: [] })).toBe(false);
+    expect(ok({ dates: [date], templateIds: Array(7).fill(first) })).toBe(false);
+    expect(ok({ dates: [date], templateIds: [first, first.toUpperCase()] })).toBe(false);
+    expect(ok({ dates: [date], templateIds: [], version: 0 })).toBe(false);
+    expect(
+      shared.shiftBulkPutSchema.parse({
+        userIds: [user.toUpperCase()],
+        dates: [date],
+        templateIds: [],
+      }).userIds,
+    ).toEqual([user]);
+  });
   it('provides the four Vietnamese suggestions with valid segments', () => {
     expect(shared.SUGGESTED_SHIFT_TEMPLATES).toEqual([
       { name: 'Sáng', segments: [morning] },

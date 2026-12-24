@@ -327,10 +327,10 @@ describe('AppShell', () => {
     expect(screen.queryByRole('link', { name: 'Kênh Zalo' })).toBeNull();
   });
 
-  it('shows "Hộp chat Zalo" in the menu only with chat.view', async () => {
+  it('shows "Inbox" in the menu only with chat.view', async () => {
     mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }], { 'chat.view': ALL }) });
     const first = renderShell();
-    const link = await screen.findByRole('link', { name: 'Hộp chat Zalo' });
+    const link = await screen.findByRole('link', { name: 'Inbox' });
     expect(link.getAttribute('href')).toBe('/hop-chat');
     expect(link.getAttribute('aria-current')).toBeNull();
     first.unmount();
@@ -338,17 +338,17 @@ describe('AppShell', () => {
     mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
     renderShell();
     expect(await screen.findByText('Nội dung trang')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Hộp chat Zalo' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Inbox' })).toBeNull();
   });
 
-  it('keeps "Hộp chat Zalo" current on an open conversation, and only that item', async () => {
+  it('keeps "Inbox" current on an open conversation, and only that item', async () => {
     pathname = `/hop-chat/${B}`;
     mockApi({
       refresh: 200,
       me: me([{ id: A, name: 'Cơ sở Q1' }], { 'chat.view': ALL, 'channel.view': ALL }),
     });
     renderShell();
-    const link = await screen.findByRole('link', { name: 'Hộp chat Zalo' });
+    const link = await screen.findByRole('link', { name: 'Inbox' });
     expect(link.getAttribute('aria-current')).toBe('page');
     expect(
       within(screen.getByRole('navigation', { name: 'Menu chính' }))
@@ -458,6 +458,65 @@ describe('demo sidebar', () => {
     expect(second.querySelector('img')).toBeNull();
   });
 
+  const LOGO = 'https://x.test/l.png';
+  const tenantApi = (body: unknown) =>
+    mockApi({
+      refresh: 200,
+      me: me([]),
+      extra: (path) => (path === '/api/tenant' ? json(body) : undefined),
+    });
+
+  it('links the spa brand to the home page with a single name in the sidebar', async () => {
+    tenantApi({ name: 'Spa Hoa Mai', logoUrl: LOGO, settings: {} });
+    renderShell();
+    const sidebar = await screen.findByRole('complementary');
+    const link = await within(sidebar).findByRole('link', { name: 'Spa Hoa Mai, về trang đầu' });
+    expect(link.getAttribute('href')).toBe('/');
+    expect(within(sidebar).getAllByText('Spa Hoa Mai')).toHaveLength(1);
+  });
+
+  it('shows no spamkt branding in the sidebar or the topbar', async () => {
+    tenantApi({ name: 'Spa Hoa Mai', logoUrl: LOGO, settings: {} });
+    renderShell();
+    const sidebar = await screen.findByRole('complementary');
+    await within(sidebar).findByText('Spa Hoa Mai');
+    const banner = screen.getByRole('banner');
+    for (const root of [sidebar, banner]) {
+      expect(root.textContent?.toLowerCase()).not.toContain('spamkt');
+      expect(root.textContent).not.toContain('SPA MARKETING');
+      for (const el of root.querySelectorAll('[aria-label]')) {
+        expect(el.getAttribute('aria-label')?.toLowerCase()).not.toContain('spamkt');
+      }
+    }
+  });
+
+  it('falls back to a nameless home link while the tenant is not loaded', async () => {
+    mockApi({
+      refresh: 200,
+      me: me([]),
+      extra: (path) => (path === '/api/tenant' ? json({}, 500) : undefined),
+    });
+    renderShell();
+    const sidebar = await screen.findByRole('complementary');
+    expect(await within(sidebar).findByRole('link', { name: 'Về trang đầu' })).toBeTruthy();
+  });
+
+  it('shows the tenant logo as the home link in the topbar', async () => {
+    tenantApi({ name: 'Spa Hoa Mai', logoUrl: LOGO, settings: {} });
+    renderShell();
+    const banner = await screen.findByRole('banner');
+    const link = await within(banner).findByRole('link', { name: 'Spa Hoa Mai, về trang đầu' });
+    expect(link.getAttribute('href')).toBe('/');
+    expect(banner.querySelector('img')?.getAttribute('src')).toBe(LOGO);
+  });
+
+  it('shows the tenant initials in the topbar without a logo', async () => {
+    tenantApi({ name: 'Spa Hoa Mai', settings: {} });
+    renderShell();
+    const banner = await screen.findByRole('banner');
+    expect(await within(banner).findByText('HM')).toBeTruthy();
+  });
+
   it('marks <html> with the tenant brand colour and clears it when the shell leaves', async () => {
     mockApi({
       refresh: 200,
@@ -494,7 +553,7 @@ describe('demo sidebar', () => {
     expect(screen.getByRole('complementary')).toBeTruthy();
     expect(
       within(screen.getByRole('complementary'))
-        .getByRole('link', { name: 'spamkt, về trang đầu' })
+        .getByRole('link', { name: 'Về trang đầu' })
         .getAttribute('href'),
     ).toBe('/');
     expect(screen.getByRole('contentinfo').textContent).toBe('Được chăm chút bởi spamkt');
@@ -505,8 +564,9 @@ describe('demo sidebar', () => {
       'owner',
       [
         'Tổng quan',
-        'Hộp chat Zalo',
+        'Inbox',
         'Khách hàng',
+        'Bán lẻ',
         'Lịch hẹn',
         'Lịch của tôi',
         'Lịch làm việc',
@@ -522,8 +582,9 @@ describe('demo sidebar', () => {
       'manager',
       [
         'Tổng quan',
-        'Hộp chat Zalo',
+        'Inbox',
         'Khách hàng',
+        'Bán lẻ',
         'Lịch hẹn',
         'Lịch của tôi',
         'Lịch làm việc',
@@ -538,8 +599,9 @@ describe('demo sidebar', () => {
       'sale',
       [
         'Tổng quan',
-        'Hộp chat Zalo',
+        'Inbox',
         'Khách hàng',
+        'Bán lẻ',
         'Lịch hẹn',
         'Lịch của tôi',
         'Lịch làm việc',
@@ -551,7 +613,7 @@ describe('demo sidebar', () => {
       'technician',
       [
         'Tổng quan',
-        'Hộp chat Zalo',
+        'Inbox',
         'Khách hàng',
         'Lịch hẹn',
         'Lịch của tôi',
@@ -561,7 +623,7 @@ describe('demo sidebar', () => {
         'Cài đặt',
       ],
     ],
-    ['custom', ['Tổng quan', 'Hộp chat Zalo', 'Cài đặt']],
+    ['custom', ['Tổng quan', 'Inbox', 'Cài đặt']],
   ] as const)('renders the ordered groups for %s', async (role, labels) => {
     const grants =
       role === 'custom'

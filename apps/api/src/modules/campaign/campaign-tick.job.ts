@@ -23,9 +23,12 @@ import {
   appointmentCandidates,
   enrollAppointment,
   enrollNewCustomer,
+  enrollPackageExpiring,
   newCustomerCandidates,
+  packageCandidates,
   type AppointmentCandidate,
   type NewCustomerCandidate,
+  type PackageCandidate,
 } from './campaign-enroll.repository.js';
 
 const audit = new AuditWriter();
@@ -107,6 +110,7 @@ export function createCampaignTickHandlers(
       const scanAt = now();
       let after: AppointmentCandidate | undefined;
       let afterCustomer: NewCustomerCandidate | undefined;
+      let afterPackage: PackageCandidate | undefined;
       // Rejected candidates do not stay at the head of this tick's scan. Bound work to five pages;
       // the next tick starts a fresh window and retries any transaction that failed here.
       for (let page = 0; page < 5; page += 1) {
@@ -128,17 +132,27 @@ export function createCampaignTickHandlers(
               type: 'new_customer' as const,
               candidates: await newCustomerCandidates(tx, campaignId, scanAt, 200, afterCustomer),
             };
+          if (campaign.trigger?.type === 'package_expiring')
+            return {
+              type: 'package_expiring' as const,
+              candidates: await packageCandidates(tx, campaignId, scanAt, 200, afterPackage),
+            };
           return null;
         });
         if (scan === null) return;
         const { candidates } = scan;
         for (const candidate of candidates) {
           try {
-            const result = await job.inTenant((tx) =>
-              scan.type === 'new_customer'
-                ? enrollNewCustomer(tx, campaignId, candidate.id, now())
-                : enrollAppointment(tx, campaignId, candidate.id, now()),
-            );
+            const result = await job.inTenant((tx) => {
+              switch (scan.type) {
+                case 'new_customer':
+                  return enrollNewCustomer(tx, campaignId, candidate.id, now());
+                case 'package_expiring':
+                  return enrollPackageExpiring(tx, campaignId, candidate.id, now());
+                default:
+                  return enrollAppointment(tx, campaignId, candidate.id, now());
+              }
+            });
             if (result === 'cap') return;
             if (result === 'not_running' || result === 'gone') {
               const campaignStillRunning = await job.inTenant(async (tx) => {
@@ -173,6 +187,8 @@ export function createCampaignTickHandlers(
         if (candidates.length < 200) return;
         if (scan.type === 'new_customer')
           afterCustomer = scan.candidates[scan.candidates.length - 1];
+        else if (scan.type === 'package_expiring')
+          afterPackage = scan.candidates[scan.candidates.length - 1];
         else after = scan.candidates[scan.candidates.length - 1];
       }
     },

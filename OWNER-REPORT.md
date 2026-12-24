@@ -198,3 +198,203 @@
 - **PR chính:** S11-01 #1886/#1888/#1891; S11-02 #1893–#1896/#1911; S11-03 #2011/#2013/#2022/#2026/#2032/#2037; S11-04 #2068/#2077/#2088/#2094; S11-05 #2047/#2056/#2063/#2099; S11-06 #2110/#2119/#2126/#2131/#2137; S11-07 #2106/#2108/#2116/#2120/#2139; S11-08 #2145/#2148/#2152/#2156; sửa cổng #1883 (S11-09), #1900 (S11-10), #2071/#2092 (S11-11), #2123/#2127/#2132 (S11-12), #2169/#2176 (S11-13); kèm các PR docs bảng task/cổng.
 - **Ghi chú:** `e2e-zalo` có một lần đỏ ở `s4-setup` do driver chọn nhầm conversation group khi history pull tới sau tin trực tiếp (`apps/api/test/smoke/zalo-smoke.ts`), lần chạy kế tiếp qua; ghi lại để theo dõi nếu tái diễn. S11-13 giữ nguyên code.
 - **Còn lại:** các sprint app khách tiếp theo (S12…) vẫn theo thứ tự; cờ app khách spa thật tắt tới UAT/pilot S14.
+
+
+## S13-08 (brainstorm 17/12/2026) — chờ chủ dự án chốt tách task
+
+- **Đã quyết (17/12/2026, chủ dự án trong phiên leader S13): đồng ý tách.** S13-08 giữ backend 3 PR (08a migration+contracts, 08b CRUD+ảnh API, 08c import Excel API); **S13-14** (công bố + public API + customer-web, 2 PR); **S13-15** (staff web UI, 2 PR). Đã cập nhật `docs/plan/tasks/S13.md`; các mặc định U1–U8 trong brainstorm §4 được planner áp dụng (trừ khi chủ dự án đổi).
+
+- Brainstorm xong (`S13-08`): ước ≈3350 dòng viết tay > giới hạn 3 PR × 600 dòng (1800) của S13/agent-workflow §2a. Đề xuất tách: S13-08 giữ backend 3 PR (08a migration+contracts, 08b CRUD+ảnh API, 08c import Excel API); task mới cho công bố + public API + customer-web (2 PR); task mới cho staff web UI (2 PR). S13-10 đã dùng cho task sửa cổng openapi, nên task mới sẽ là S13-11/S13-12. Không có câu hỏi `open-questions.md` nào chặn. **Cần chủ dự án chốt tách trước khi lập plan/chạy code.**
+
+## S12 (đóng sprint, 18/12/2026) — báo cáo cuối
+
+- **Kết quả:** 6/6 task `done` (S12-01…S12-06).
+- **Cổng sprint:** không có lần chạy `sprint-gate.sh` nào xanh trọn. Lần cuối script ghi nhận là đỏ trên `e6dfb9d` (`test-sql`), đã sửa ở #2284. Lượt trên `8d2a09c` bị dừng theo chỉ thị chủ dự án để chỉ chạy các bước còn lại.
+- **Đã xanh:** `lint`, `migrate`, Vitest (578 + 471 file) trên `e6dfb9d`; `gen-check`, `test-sql`, `test-migrate-gate`, `web-check`, `build-images`, `smoke-zalo`, `e2e-khach` trên `8d2a09c`; `e2e-zalo` 12/12 trên `8d2a09c` kèm bản sửa ở #2299.
+- **Chấp nhận đóng:** chủ dự án chốt 18/12/2026.
+- **PR sửa cổng:** #2283, #2284 (đã merge); #2299 (chưa merge: cổng xếp R3, cần review `high` + security review). Chưa merge thì `e2e-zalo` trên `dev` còn đỏ ở kịch bản đặt lịch S12.
+- **Chưa kiểm:** code S13 đã vào `dev` sau `8d2a09c`.
+
+## S24-02a (lane S24-02, 18/12/2026) — cần chủ dự án mở vòng sửa thứ 3 (hoặc sửa 1 dòng test)
+
+- **Tình trạng:** brainstorm + plan xong (Claude Sonnet, 2 lượt); code S24-02a viết xong trên nhánh `cook2/S24-02a-code-help` (chưa commit, chưa mở PR; 3 file: `apps/customer-web/components/auth-code-steps.tsx`, `messages/vi.json`, `test/auth-code-steps.test.tsx`). `verify.sh` nhẹ xanh (gen/fmt/lint), `make web-check` xanh. OpenCode Go DeepSeek Flash bị `WFC_LEADER_RESERVE` (0 token) cả 3 lượt nên wrapper dùng fallback Claude Sonnet (đúng policy).
+- **Đã dùng 2/2 vòng sửa:** `make customer-web-test` lần đầu đỏ 6 ca (1 ca cũ thiếu `PortalQueryProvider`, 4 ca chờ fetch branches chưa flush, 1 ca bàn phím). Vòng 1 sửa provider + Escape polyfill (còn 5 đỏ); vòng 2 sửa `settle` flush (còn 1 đỏ). Hiện **22/23 ca xanh** trong `test/auth-code-steps.test.tsx`; toàn bộ test customer-web trước đó 627 xanh.
+- **Ca còn đỏ:** "opens and closes by keyboard and returns focus to the button" — timeout 5 s (treo vô hạn), nguyên nhân đã xác định: `userEvent.setup({ advanceTimers: vi.advanceTimersByTime })` với fake timers của Vitest; `wait()` của user-event chờ `setTimeout(resolve, 0)` mà `vi.advanceTimersByTime(0)` không bắn timer nên Promise không resolve. **Sửa 1 dòng:** thêm `delay: null` vào `userEvent.setup(...)` trong ca đó (hoặc `vi.useRealTimers()` sau `settle(60000)` rồi `userEvent.setup()`); không cần đổi code sản phẩm.
+- **Cần chủ dự án quyết:** cho phép vòng sửa thứ 3 theo đúng quan sát trên, hoặc chủ dự án tự thêm `delay: null` vào dòng test rồi báo tiếp tục. Sau đó: chạy `make customer-web-test`, đọc diff, `ship.sh`, review R2 (generic `dispatch.sh review`, vì diff chỉ `apps/customer-web`), `finish.sh --auto R2`, rồi `task-gate.sh S24-02`.
+- **Ghi chú quy trình:** coordinator đã chạy `make customer-web-test` trước PR nên dùng hết 2 vòng sửa; không có tiến trình nền nào còn chạy; worktree giữ nguyên thay đổi chưa commit.
+
+## S23-05 (lane S23, 18/12/2026) — đã xong; còn các nhóm đỏ thuộc sprint khác (không sửa theo phạm vi thu hẹp)
+
+- **Kết quả S23-05:** PR #2376 `test(S23-05): allow default brand routes on the platform host in the host-isolation matrix` (review `tenant-reviewer` Opus sạch; risk:R2) squash thành `598e816`; cổng task nhẹ xanh trên `598e816` (9 file test, 0 lỗi; `mark-done.sh` qua PR #2381). Nhóm S23-02 `permission-host-isolation` `GET /brand/info` đã xanh; các file test S23 còn lại đều xanh trên head `6e8d820` (15/16 file API; web 292 file/5763 ca xanh; customer-web 59/62 file, 3 ca khác thuộc S13-07b).
+- **Còn đỏ ngoài S23 (chỉ kiểm lại, không sửa, ghi theo phạm vi thu hẹp 18/12/2026):**
+  - `apps/api/test/auth/auth.guard.test.ts` — 3 ca `route access metadata` (development/test/production) thiếu `'POST /portal/auth/change-password': 'public'` trong bản đồ kỳ vọng; chủ: **S13-07a** (route `@Public() @CustomerSession()` có thật; sửa 1 dòng allowlist nếu chủ xác nhận).
+  - `apps/api/test/rbac/permission-matrix.test.ts` — 1 ca `POST /service-packages > owner@chain` (`400 BAD_REQUEST`, thiếu `okCode: 'BAD_REQUEST'` trong `apps/api/test/support/permission-specs.ts:~1322`); chủ: **S13-15**.
+  - `apps/customer-web/test/{branch-views,catalog-packages,service-detail}.test.tsx` — 3 ca khớp URL thấy thêm request `http://localhost/api/portal/public/home` (do `CustomerShell` → `useFeatures` → `usePublicHome`, S13-07b); chủ: **S13-07b**. Sửa test để chấp nhận/khử request home hợp lệ, không bỏ gọi.
+- **Đã xanh, không còn tái hiện:** `crypto.integration` và `chat-permission-matrix` (hết lỗi `53100 No space left on device`; đĩa host còn ~32 GiB), `remote-code-dispatcher` (đã sửa bởi `94163065`), toàn bộ `make web-test` (gồm nhóm `settings-*packages*` S13-15 đã xanh sau `f18e9785`).
+- **Việc kế tiếp của leader:** chạy lại `scripts/workflow-stable/sprint-gate-run.sh S23 parallel S23`; nếu còn đỏ chỉ từ ba nhóm S13 trên thì sprint S23 chưa đóng theo phạm vi thu hẹp, cần chủ dự án/S13 sửa hoặc mở task sửa mới.
+
+## S23 (đóng sprint, 18/12/2026) — báo cáo cuối
+
+- **Kết quả:** 5/5 task `done` (S23-01…S23-03; S23-04 và S23-05 là task sửa cổng).
+- **Cổng sprint trên `dev` `6e8d820`:** `gen-check`, `lint`, `migrate` xanh. `make test`: 1090/1097 file xanh, **6 file đỏ không thuộc S23**: `apps/api/test/auth/auth.guard.test.ts` (route `POST /portal/auth/change-password`, S13-07a), `apps/api/test/rbac/permission-matrix.test.ts` (`POST /service-packages` trả 400, S13-15), `apps/customer-web/test/{branch-views,catalog-packages,service-detail}.test.tsx` (request thừa `/portal/public/home`, S13-14b), `apps/api/test/realtime/push-presence.test.ts` (Redis "Command queue state error", chưa quy cho sprint nào; có thể là nhiễu hạ tầng).
+- **Phần S23 xanh:** `permission-host-isolation` (`GET /brand/info`, #2376); 28 test file do commit S23 chạm vào chạy xanh trong cổng sprint; cổng task S23-01…S23-05 đều xanh.
+- **Chấp nhận đóng:** chủ dự án chốt 18/12/2026, bỏ qua các ca đỏ của sprint khác. S13 đã có task sửa cổng riêng (S13-16, #2384).
+- **Đã kiểm sau khi đóng (18/12/2026):** trên `dev` `b6bdd7d`, `test-sql`, `test-migrate-gate`, `web-check`, `build-images`, `smoke-zalo` xanh. `e2e-khach` đỏ ở `scripts/e2e-khach/brand.spec.mjs` (S23-03c): tiêu đề app khách về "App khách hàng" thay vì tên spa. Nguyên nhân: `BrandScope` đặt `document.title` một lần, rồi tiêu đề mặc định của framework được áp lại 5 ms sau (362 ms đúng, 367 ms mặc định), nên lúc thắng lúc thua; Vitest/jsdom không thấy. Sửa ở #2404 (`MutationObserver` giữ tên spa, thêm test); `e2e-khach` xanh 3/3 trên commit sửa và xanh trên `dev` `083b9f9`.
+- **Còn đỏ ngoài S23:** `e2e-zalo` chập chờn: lần 1 11/12 xanh, đỏ `s12-customer-booking` (bước chọn khung giờ); lần 2 đỏ ở `s4-setup` ("conversation without the inbound message yet" sau 60 giây). Hai lần đỏ ở hai chỗ khác nhau trên nền Zalo giả, không có dấu hiệu liên quan logo/tiêu đề; chưa điều tra. Cổng sprint S23 chưa từng xanh trọn: 6 file Vitest của S13 (và `push-presence`) còn đỏ ở `dev` `6e8d820`.
+
+## S13 (đóng sprint, 18/12/2026) — báo cáo cuối
+
+- **Ghi nhận từ task S13-07 (đã chọn phương án an toàn, ghi để chủ dự án biết):** S13-07b PR #2356: tab Lịch hẹn ẩn khi cờ phase2 bật (lối tắt "Lịch hẹn sắp tới" ở S13-07c), tab con Gói dịch vụ của Đơn hàng để trống, hoãn sang S20-04 (US-KH-19 mức Could), không dữ liệu giả, cờ mặc định tắt. S13-07c PR #2362: giữ HomeGate chờ `/me` (không nháy giao diện); giữ nút "Quên mật khẩu hiện tại?" đăng xuất ngay theo US-KH-20 (cân nhắc bước xác nhận ở follow-up).
+- **Kết quả:** 15/15 task `done` (S13-01…S13-10, S13-13…S13-17; gồm các task sửa cổng S13-09, S13-10, S13-13, S13-16, S13-17); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ xanh (`mark-done.sh` ghi bảng).
+- **Cổng sprint:** không có lần chạy `sprint-gate.sh` nào xanh trọn. Lần đầy đủ cuối trên `dev` `b8a08c0` đỏ ở `make test` (6 file/8 ca: `auth.guard`, `permission-matrix`, `permission-host-isolation`, `branch-views`, `catalog-packages`, `service-detail`), đã sửa ở S13-16/S13-17 và các PR S23/S24. Lượt trên `2d4ede1` bị chủ dự án dừng sau `gen-check`, `lint`, `migrate` xanh (19:09, 19:41) để không chạy lại full.
+- **Đã xanh trên `2d4ede1` theo chỉ đạo chủ dự án (chỉ chạy lại các phần từng đỏ):** Vitest 5 file (`auth.guard`, `permission-matrix`, `branch-views`, `catalog-packages`, `service-detail`) 5/5 file, 823/823 ca; `make e2e-khach` toàn bộ xanh (brand-before + brand-after); `make e2e-zalo`: `s5-leave-flow`, `s7-campaign-flow` xanh; `s12-customer-booking` và `s3-inbox-flow` đỏ lần đầu rồi chạy riêng lại cùng head xanh 2/2 (2,6 phút) — flaky/timeout, không lỗi thật. Log `.cook2/S13/s13-red-vitest.log`, `s13-red-e2e-khach.log`, `s13-red-e2e-zalo.log`, `s13-red-e2e-zalo-rerun.log`.
+- **Chấp nhận đóng:** chủ dự án chỉ đạo 18/12/2026 không chạy lại full cổng sprint S13, chỉ chạy lại các phần từng đỏ; kết quả gộp xanh nên đóng S13. `.cook2/S13/sprint-gate.json` ghi `ok:true` kèm `scope` nêu rõ kết quả gộp (không phải green full); dấu đỏ `b8a08c0` đã gỡ.
+- **Chưa kiểm trên `2d4ede1` (do chỉ đạo không chạy lại full):** toàn bộ `make test` (các file còn lại), `test-sql`, `test-migrate-gate`, `web-check`, `build-images`, `smoke-zalo`. Trên `b8a08c0` các bước này cũng chưa chạy vì cổng dừng ở `make test`.
+- **Còn lại:** PREP S14 đã lập xong S14-01…S14-04, chờ `OPEN S14` sau khi S13 đóng.
+
+
+## S14-01 (blocked, 18/12/2026) — chờ S9 production
+
+- Task S14-01 (`Ghép route/image khách vào production`) bị `blocked`: trên `origin/dev` `0057b143` chưa có S9 production (không có `docs/plan/tasks/S9.md`; `deploy/server/` chỉ có README + systemd, chưa có compose/Caddyfile production; không thấy PR/nhánh S9). S9 là điều kiện đầu của S14.
+- Đã làm: brainstorm + kế hoạch 2 phase + 2 prompt (`S14-01a`, `S14-01b`) lưu ở `.cook2/lanes/S14-01-state/`. Chưa có PR code, chưa đụng production. S14-03 (phụ thuộc S14-01, S14-02) chưa mở.
+- Cần bạn quyết: làm/merge S9 production trước, hay chỉ định cách khác cho S14-01; xong thì báo để mở lại S14-01 từ kế hoạch có sẵn.
+
+## S24-07b (lane S24, 19/12/2026) — chọn phương án an toàn theo review (PR #2454)
+
+- `tenant-reviewer` (Opus, `high`) nêu "cần chủ dự án quyết": test `apps/api/test/audit/audit-entry.test.ts:396-399` cũ đòi `sanitizeAuditEntry` từ chối `portal.code_revealed` khi `after: {}`, trong khi `entrySchemaOf()` dùng `.partial()` nên `after: {}` lọt qua; bản sửa đầu của PR đổi test sang chấp nhận `after: {}`. Bất biến 8 (audit) bị nới: bản ghi xem mã nhạy cảm không có `customerId`.
+- Đã chọn phương án an toàn hơn (đúng luật tự merge `auto`, `agent-workflow.md:224`): thêm luật vào `contradicts()` của `apps/api/src/modules/audit/audit-entry.ts` buộc `portal.code_revealed` phải có `after.customerId` (như `portal.code_issued`), và giữ nguyên `rejection({ ...entry, after: {} })` trong test thay vì nới test.
+- Không ảnh hưởng nơi gọi khác: nguồn ghi thật duy nhất (`customer-portal-staff.service.ts:182-187`) luôn ghi `customerId`; các vòng lặp test khác (`audit-entry.test.ts:1210`, `audit-writer.integration.test.ts:651`) cũng đã ghi `customerId`. Đã chạy 5 file / 356 ca xanh. PR #2454 sẽ được gắn `owner-spot-check` khi merge R3.
+
+## S24 (đóng sprint, 19/12/2026) — báo cáo cuối
+
+- **Kết quả:** 8/8 task `done` (S24-01, S24-02, S24-03a, S24-03b, S24-04 + 3 task sửa cổng S24-05, S24-06, S24-07); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ xanh (`mark-done.sh` ghi bảng).
+- **Cổng sprint:** không có lần chạy `sprint-gate.sh` nào xanh trọn. Lần đầu trên `dev` `de76943` (18/12/2026): `gen-check`, `lint`, `migrate` xanh; `make test` đỏ 9 file / 19 ca Vitest trên 1102 file / 27363 ca xanh (log `.cook/local-ci/de76943888c59e24f460ce09ab714cc7ce89c2cb-S24.log`); cổng dừng ở `make test` nên `test-sql`, `test-migrate-gate`, `web-check`, `build-images`, `smoke-zalo`, `e2e-zalo`, `e2e-khach` chưa chạy trong lượt đó.
+- **Chạy bù ngoài cổng để gom hết đỏ trên `de76943`:** `web-check`, `build-images`, `smoke-zalo`, `e2e-khach` xanh; `e2e-zalo` đỏ lần đầu ở `s3-queue` (1 failed / 11 passed), chạy lại riêng cùng head xanh 12/12 (flaky/hạ tầng, không lỗi code; log `.cook/local-ci/de76943888c59e24f460ce09ab714cc7ce89c2cb-S24-remain.log`, `.cook/local-ci/de76943888c59e24f460ce09ab714cc7ce89c2cb-S24-e2e2.log`).
+- **Sửa cổng đỏ (S24-07):** PR #2451 (`f29b0a87`, 07a) sửa nhóm test portal-code; PR #2454 (`571c9fbd`, 07b) sửa 3 file test catalogue/audit + thêm luật audit `portal.code_revealed` phải có `after.customerId` (`apps/api/src/modules/audit/audit-entry.ts`); task done ở #2455 (`594881bd`). Trong lúc 07a chạy, `dev` nhận #2446/#2448 (S20-03d/e) đã xanh sẵn nhóm test package sale/order và route metadata `auth.guard` nên phase C hủy, phase B rút còn 3 file.
+- **Đã xanh theo chỉ đạo chủ dự án (chỉ chạy lại các phần từng đỏ trên `dev` `571c9fbd`):** 9 file Vitest từng đỏ (`portal-conversation-code-http`, `portal-code-reveal-http`, `customer-proof-code-enc`, `audit-entry`, `channel-connect-manager-http`, `auth.guard`, `customer-package-sale-http`, `customer-package-order.repository`, `role-editor.test.tsx`) chạy `make test-paths` xanh **9/9 file, 423/423 ca** (log `.cook/local-ci/571c9fbdea78e9eff21dd73e4ef01679d51e6228-S24-redcheck.log`).
+- **Chấp nhận đóng:** chủ dự án chỉ đạo 19/12/2026 không chạy lại full cổng sprint S24, chỉ chạy lại phần đỏ; kết quả gộp xanh nên đóng S24. `.cook2/S24/sprint-gate.json` ghi `ok:true` kèm `scope` nêu rõ kết quả gộp (không phải green full); dấu đỏ `de76943` đã gỡ.
+- **Chưa kiểm trên `571c9fbd` (do chỉ đạo không chạy lại full):** toàn bộ `make test` (các file còn lại), `test-sql`, `test-migrate-gate`, `web-check`, `build-images`, `smoke-zalo`, `e2e-zalo`, `e2e-khach`; các bước này xanh trên `de76943` trước commit S24-07 (riêng `e2e-zalo` flaky lần đầu, xanh lần hai).
+
+## S20 (đóng sprint, 19/12/2026) — báo cáo cuối
+
+- **Kết quả:** 9/9 task `done` (4 task chính S20-01…04: đơn & thu, báo cáo doanh thu, bán gói, app khách Đơn hàng; 5 task sửa cổng/không code S20-05…09); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ từng task xanh.
+- **Cổng sprint:** 4 lần chạy. Đỏ 3 lần: trên `a028fe1d` (3 test file channel-connect/audit portal.code_revealed/role-editor — đã được sửa trên dev bởi S24-07b #2454, S20-07 chỉ chạy lại và đóng); trên `099a6df` (`push-settings.test.tsx`, sửa ở S20-08 #2460); trên `37584f7` (`e2e-zalo` bước `s12-token`/`manager-two-new`, lặp lại trên `099a6df`, sửa ở S20-09 #2464 — chờ tab Chờ duyệt trước khi đếm). Lần 4 **xanh** trên `dev` `a871cfa4` lúc 08:07 +07 ngày 19/12/2026: `gen-check`, `lint`, `migrate`, `make test` (Vitest 1111 passed/1 skipped; test-sql; test-migrate-gate), `web-check`, `build-images`, `smoke-zalo`, `e2e-zalo`, `e2e-khach`; tự dọn stack lane S20 (`sprint-clean.sh`).
+- **PR chính:** S20-01 #2158/#2162/#2167/#2170/#2173/#2178; S20-02 #2157/#2161/#2165; S20-03 #2427/#2433/#2438/#2446; S20-04 #2428/#2434/#2441; sửa cổng S20-05 #2177, S20-08 #2460, S20-09 #2464; S20-03e #2448 (sửa test route inventory phát sinh ở cổng task S20-03), S24-07b #2454 (đã sửa sẵn 3 test đỏ S20-07); kèm các PR docs bảng task/cổng.
+- **Thời gian:** từ 17/12 06:29 +07 (lượt code đầu S20-01/02) đến 19/12 08:07 +07 (cổng xanh), ≈49 giờ 38 phút, gồm thời gian PREP/OPEN giữa các sprint và 3 lần cổng sprint đỏ.
+- **Viết code (wfcoc):** writer OpenCode Go (`deepseek-v4.1-flash`) bị chặn quota/leader reserve (0 token) ở nhiều lượt nên wrapper tự fallback `claude/sonnet` đúng policy; brainstorm/plan bằng `claude/sonnet`; chi phí Claude đo được trong metrics các task S20-01…05 và S20-09 (gồm brainstorm/plan/review/code fallback) ≈ 33,7 USD (S20-02 đã tính lại cả các lượt resume; S20-08 không có metrics riêng; S20-06/07 không có phase code).
+- **Review/fix:** mọi PR có review chính theo vùng (tenant-reviewer Opus khi chạm DB/RLS/RBAC/API/dữ liệu khách; generic Sonnet cho test web) và security-reviewer Opus khi cần `--auto R3`; không còn phát hiện nghiêm trọng nào chưa sửa. Vòng sửa tự sửa verify 0–1 mỗi phase; S20-09a có 1 vòng sửa (đính chính kỳ vọng `a-only-own` về 1 và chỉ giữ chờ tab Chờ duyệt). Không có can thiệp của chủ dự án trong sprint.
+- **Cổng task đỏ phát sinh:** S20-02 (test màu raw `#a1b2` của S20-01b, sửa ở S20-05); S20-03 (thiếu route portal orders/payments trong `auth.guard.test.ts`, stale trên base cũ rồi được sửa ở S20-03e #2448, đóng qua S20-06).
+- **So sánh baseline:** không có số token đo được của luồng `/cook` cũ cho cùng cỡ task (n/a); phần lớn code chạy OpenCode Go (gói, không có USD) hoặc fallback Sonnet theo metrics từng lane.
+- **Còn lại/ghi chú:** S21 đã được chuẩn bị (PREP) trong lúc S20 chạy cổng và sẽ mở ngay sau khi S20 đóng; follow-up nhỏ của từng phase nằm trong issue `follow-up` và metrics từng lane. Worktree S20-01…05/07/09 đã được dọn sau khi cổng xanh; `make clean` cho project `spamkt-cook2-s20` được chạy sau khi đóng.
+
+## S21 (đóng sprint, 19/12/2026) — báo cáo cuối
+
+- **Kết quả:** 13/13 task `done` (S21-01…07 + 5 task sửa cổng/task S21-08…12 + 1 task sửa cổng sprint S21-13); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ từng task xanh.
+- **Cổng sprint:** lần đầu đỏ ở soak `gateway-no-loss` (còn pending 1 sau SIGKILL/Redis outage), sửa ở S21-13 (#2151, đóng #2154). Chạy lại 19/12/2026 trên `dev` `76d3499`: xanh, bỏ qua chạy lại vì từ lần xanh đầy đủ gần nhất `a871cfa4` (cổng sprint S20) chỉ thay đổi tài liệu/quy trình (`.cook2/S21/sprint-gate.json`: `ok:true`, `skipped`).
+- **PR chính:** S21-01 #2035/#2038/#2041; S21-02 #2051/#2055/#2100; S21-03 #2060/#2097; S21-04 #2053/#2105; S21-05 #2093/#2096/#2101/#2135; S21-06 #2136/#2138; S21-07 #2140/#2143; sửa cổng S21-08 #2070/#2074, S21-09 #2081/#2083, S21-10 #2087/#2095, S21-11 #2111/#2115, S21-12 #2125/#2130; sửa cổng sprint S21-13 #2151/#2154; kèm các PR docs bảng task/cổng.
+- **Lượt chạy wfcoc-jev:** 15 PR phase ở 11 task; 7 vòng sửa; chi phí writer Claude ≈ $6,0; model/vòng sửa từng task ở mục "S21 (wfcoc-jev, 17/12/2026)" phía trên. Không quan sát thấy hết hạn mức hay chuyển nhà cung cấp tự động.
+- **Còn lại:** Q-87 (một giá trị màu thương hiệu chung hay theo cơ sở) còn `Mở` — S21-05 làm theo mặc định an toàn (a); upload logo S21-02 cần thử trong trình duyệt thật với object storage production; follow-up #2102, #2114, #2129.
+
+## S22 (đóng sprint, 19/12/2026) — báo cáo cuối
+
+- **Kết quả:** 1/1 task `done` (S22-01: bỏ thương hiệu spamkt ở sidebar/topbar, chỉ hiện thương hiệu spa, đổi "Hộp chat Zalo" thành "Inbox"); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ xanh.
+- **Cổng sprint:** chạy 19/12/2026 từ luồng chính S22 trên `dev` `2f595ba`: xanh, bỏ qua chạy lại vì từ lần xanh đầy đủ gần nhất `a871cfa4` (cổng sprint S20) chỉ thay đổi tài liệu/quy trình (`.cook2/S22/sprint-gate.json`: `ok:true`, `skipped`).
+- **PR chính:** S22-01a #2202 (170 thêm / 59 xóa, 9 file, R3 `needs-owner`, `owner-spot-check`); S22-01b #2211 (1/1, R1); docs #2217. Tổng 2 PR code.
+- **Số đo:** token/chi phí của task không có báo cáo riêng (n/a); lượt chạy wfcoc-jev thử nghiệm trên S22-01.
+- **Còn lại:** không có follow-up mới; docs/plan/tasks/S22.md đã `done`; S23 được mở ở chế độ chuẩn bị (PREP) trong lúc S22 chạy cổng.
+
+## S25 (đóng sprint, 20/12/2026) — báo cáo cuối
+
+- **Kết quả:** 12/12 task `done` (8 task chính S25-01…S25-08 + 4 task sửa cổng S25-09…S25-12); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ xanh (`mark-done.sh` ghi bảng).
+- **Cổng sprint:** 4 lần chạy, 3 lần đỏ rồi **xanh** ở lần 4 trên `dev` `c6f8869f` (20/12/2026 01:35 +07): `gen-check`, `lint`, `migrate`, `make test` (Vitest shard 1–3 + tail: 383 file / 28.177 ca xanh / 1 skipped; `test-sql`; `test-migrate-gate`), `web-check`, `build-images`, `smoke-zalo`, `e2e-zalo`, `e2e-khach`; tự dọn stack lane S25. Log `.cook/local-ci/c6f8869fbc2634f1402e7b0ccef570763eb75c58-S25.log`; `.cook2/S25/sprint-gate.json` `ok:true`.
+- **Sửa cổng đỏ:** lần 1 sau S25-02 (`portal-billing`, `ui-shots-customers-fixtures`) → S25-10 (#2517); lần 2 ở shard-2 (RBAC route coverage, `lot_code` L2#2, `segment-preview` 503) → S25-11 (#2521); lần 3 ở shard-3 (openapi path, EXPLAIN seq scan, `cancelOrder` fields, receipt 201 dòng) → S25-12 (#2524).
+- **Sửa cổng task đỏ:** S25-01 vướng test `customer-web-routing` của task khác → S25-09 (#2482).
+- **PR chính:** S25-01 #2473/#2477/#2479 (+ #2480 sửa fixture); S25-02 #2485 (+ #2487); S25-03 #2490; S25-04 #2493/#2495; S25-05 #2498 (+ #2502/#2503/#2504); S25-06 #2497; S25-07 #2507 (+ #2510); S25-08 #2506/#2511/#2514; sửa cổng S25-09 #2482, S25-10 #2517, S25-11 #2521, S25-12 #2524; kèm 17 PR docs bảng task/plan (tổng 40 PR S25).
+- **Viết code (wfcoc + Jev):** brainstorm/plan bằng `claude/sonnet` (Haiku/Sonnet theo policy), code UI/low/medium bằng `opencode-go/deepseek-v4.1-flash`, code high bằng `claude/sonnet`, fallback `claude/sonnet` khi OpenCode Go chặn quota/leader reserve; review tenant/zalo/security Opus, generic Sonnet. Chi phí Claude đo được trong metrics: S25-02 ≈ 11,1 USD, các task còn lại có `cost_usd` ≈ 25,5 USD (S25-01 code chủ yếu OpenCode Go theo token; S25-08 không có `metrics.md` riêng).
+- **Review/fix:** mọi PR R3 có `tenant-reviewer` + `security-reviewer` (Opus) sạch trên SHA cuối; vòng sửa tự sửa verify/review 0–3 mỗi phase; không còn phát hiện nghiêm trọng; follow-up nhỏ ghi ở issue riêng.
+- **Còn lại:** S26 (avatar Zalo) đã có bảng task (#2525), chưa mở PREP vì đang có sprint khác chuẩn bị; worktree lane S25-08 đã dọn bởi `sprint-clean.sh`; baseline `/cook` cùng cỡ n/a.
+
+## S26-06 (luồng phụ S26, 20/12/2026) — cần chủ dự án quyết cách sửa test trong vùng bảo vệ
+
+- **Đang chặn:** task sửa S26-06 (chặn cổng task S26-05) cần sửa đúng nguyên nhân gốc trong `scripts/wfcoc/test_phase_wfcoc.sh` — ca `t_r3_alone_keeps_policy` chập chờn vì `set -uo pipefail` + `plan ... | grep -qx` để grep thoát sớm, writer nhận SIGPIPE 141 và pipefail đánh fail pipeline (tái hiện `PIPESTATUS=141 0`, 2/150 lần; chạy nguyên script 2/30 lần fail ở `t_override_complexity`/`t_ui_medium_deepseek`). Đã xong brainstorm + kế hoạch 1 phase `S26-06a` + prompt tại worktree `spamkt-cook2-s26-06/.cook2/S26-06/`: capture output một lần + helper here-string grep, giữ nguyên mọi assertion, thêm ca hồi quy tất định đỏ trước/xanh sau; chỉ sửa 1 file `scripts/wfcoc/test_phase_wfcoc.sh`. Chưa sửa file nguồn, chưa có nhánh/PR code.
+- **Vì sao cần chủ dự án:** `scripts/wfcoc/` là vùng bảo vệ của luồng (§J: `task-pr.sh commit` từ chối commit; writer OpenCode trong bubblewrap chỉ đọc `scripts/`). Không có file ngoài vùng bảo vệ nào sửa được đúng nguyên nhân.
+- **Cần bạn quyết (một trong hai):**
+  1. cho phép S26-06 đi như một PR quy trình **R3 một file** qua luồng workflow-stable thường (writer Claude do complexity `high`, review cao + `security-reviewer` Opus trên SHA cuối, `finish.sh --auto R3`, gắn `owner-spot-check`), hoặc
+  2. chủ dự án tự áp bản vá từ prompt `S26-06a` (`spamkt-cook2-s26-06/.cook2/S26-06/prompt-S26-06a.md`).
+- **Sau khi chốt:** nếu cho phép, leader mở lại / giao lane S26-06 chạy phase `S26-06a` trên `cook2/S26-06` (base `origin/dev`) rồi merge; cổng task S26-06 xanh → runner tự mở lại cổng task S26-05 (đang `needs_fix`, chờ S26-06) → leader chạy lại cổng sprint S26. Các task S26-01…04 `done`; S26-05 code đã merge (#2543) chỉ còn chờ cổng task xanh.
+- **Chủ dự án chốt (20/12/2026):** đồng ý phương án 1 — cho phép S26-06 đi PR quy trình R3 một file (`owner-spot-check`); leader mở lại lane S26-06 chạy phase `S26-06a`, xong thì cổng task S26-06 xanh tự mở lại cổng task S26-05 rồi leader chạy lại cổng sprint S26.
+
+## S26 (đóng sprint, 20/12/2026) — báo cáo cuối
+
+- **Kết quả:** 6/6 task `done` (3 task chính S26-01…S26-03 + 3 task sửa cổng S26-04…S26-06); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ xanh (`mark-done.sh` ghi bảng).
+- **Cổng sprint:** 4 lần chạy. Đỏ 3 lần rồi **xanh** ở lần 4 trên `dev` `e2a92302` (20/12/2026 15:23 +07): `gen-check`, `lint`, `migrate`, `make test` (Vitest shard 1–3 + tail: 1.165 file / 28.459 ca xanh / 3 skipped; `test-sql`; `test-migrate-gate`), `web-check`, `build-images`, `smoke-zalo`, `e2e-zalo` (12/12), `e2e-khach`; tự dọn stack lane S26. Log `.cook/local-ci/e2a92302671b5b2f97b95b80d03b265fe99e4a0c-S26.log`; `.cook2/S26/sprint-gate.json` `ok:true`.
+- **Sửa cổng đỏ:** lần 1 ở shard-2 (`apps/api/test/booking/appointment-notice.test.ts` chọn nhầm `channel_account` khác chi nhánh) → S26-04 (#2540); lần 2 ở test-sql (`apps/api/test/db/channel-accounts.test.sql` TRUNCATE thiếu `channel_avatars`) → S26-05 (#2543); lần 3 cổng task S26-05 đỏ ở `make lint/hooks-test` do `scripts/wfcoc/test_phase_wfcoc.sh` chập chờn (SIGPIPE + pipefail) → S26-06 (#2548, PR quy trình R3 một file `owner-spot-check` theo chủ dự án chốt 20/12/2026).
+- **PR chính:** S26-01 #2527 (R3, 40 file, +1809/-45, `owner-spot-check`); S26-02 #2531 (+ #2533, #2534 sửa fixture/assertion test); S26-03 #2536 (+ #2537 follow-up); S26-04 #2540; S26-05 #2543; S26-06 #2548; kèm 13 PR docs bảng task/cổng/tài liệu (tổng 21 PR S26).
+- **Thời gian:** từ 20/12 00:45 +07 (lượt code đầu S26-01) đến 15:23 +07 (cổng xanh), ≈14 giờ 40 phút, gồm 3 lần cổng sprint đỏ và 1 lần chờ chủ dự án cấp key Jev.
+- **Viết code (wfcoc + Jev):** brainstorm Haiku (task low) / Sonnet, plan Sonnet; các phase code high/low phần lớn rơi về `claude/sonnet` do `opencode-go` trả "Go weekly capacity is reserved for the leader" (không phải quota; wrapper fallback đúng policy); review theo vùng Sonnet hoặc tenant/zalo/security Opus (§J), S26-01/S26-06 có `security-reviewer` Opus sạch trên SHA cuối. Chi phí Claude đo được trong metrics các lane ≈ 18 USD (S26-01 ≈ 9,4; S26-02 ≈ 5,1; S26-03 ≈ 1,2; S26-04 ≈ 0,3; S26-05 ≈ 0,15; S26-06 ≈ 1,7); brainstorm/plan một số task low không ghi riêng USD.
+- **Review/fix:** 0 phát hiện nghiêm trọng còn lại; 0 vòng sửa review; các vòng sửa chủ yếu là verify nhẹ/fixture test; follow-up nhỏ ở issue #2529 (S26-01), #2532 (S26-02), #2537 (S26-03).
+- **Chủ dự án can thiệp 2 lần:** (1) cấp key Jev lúc 08:03 để S26-02 chạy tiếp sau khi runner từ chối vì thiếu key; (2) chốt phương án 1 cho S26-06 (PR quy trình R3 một file trong vùng bảo vệ `scripts/wfcoc/`).
+- **So sánh baseline:** không có số đo `/cook` cũ cho cùng cỡ task (n/a).
+- **Còn lại:** không có follow-up chặn; S26 đã đóng, chưa có bảng S27/không có PREP khi đóng; worktree lane S26 đã dọn (`sprint-clean.sh`, 0 project); ghi chú PR ngoài sprint #2547 (`fix(web): wait for payment ledger before cancel refund choice`) merge vào `dev` sau head cổng `e2a92302`, không thuộc S26.
+
+## S27 (đóng sprint, 21/12/2026) — báo cáo cuối
+
+- **Kết quả:** 6/6 task `done` (4 task chính S27-01…S27-04 + 2 task sửa cổng sprint S27-05, S27-06); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ xanh (`mark-done.sh` ghi bảng).
+- **Cổng sprint:** 3 lần chạy. Đỏ 2 lần rồi **xanh** ở lần 3 trên `dev` `9b1a3475` (21/12/2026 08:13 +07): `gen-check`, `lint`, `migrate`, `make test` (Vitest shard 1–3: 1.169 file — 1.168 passed/1 skipped; 28.549 ca passed/3 skipped; `test-sql`; `test-migrate-gate`), `web-check`, `build-images`, `smoke-zalo`, `e2e-zalo` (12/12), `e2e-khach`; tự dọn stack lane S27. Log `.cook/local-ci/9b1a3475cf7b191643a35f86bdb31015c42938d9-S27.log`; `.cook2/S27/sprint-gate.json` `ok:true`, `carried:{}`.
+- **Sửa cổng đỏ:** lần 1 ở shard-1 (`apps/api/test/auth/auth.guard.test.ts` thiếu route `PUT /branches/:branchId/shifts/bulk`) → S27-05 (#2570); lần 2 ở shard-2 (`test/rbac/permission-matrix.test.ts`, `test/rbac/shift-permission-matrix.test.ts` thiếu route bulk) → S27-06 (#2573).
+- **PR chính:** S27-01 #2558 (+ #2564 sửa fixture test); S27-02 #2557; S27-03 #2561 (R3, migration 0120); S27-04 #2560 (+ #2565 sửa test bulk); S27-05 #2570; S27-06 #2573; kèm PR docs #2556 (kế hoạch), #2566, #2563, #2567, #2568, #2569, #2571, #2572, #2575.
+- **Thời gian:** từ 21/12 01:51 +07 (kế hoạch #2556) / 01:54 (lượt code đầu) đến 08:13 +07 (cổng xanh), ≈6 giờ 20 phút, gồm 2 lần cổng sprint đỏ.
+- **Viết code (wfcoc + Jev):** config Jev S27 bật `model`/`code_model` (không commission); brainstorm/plan qua `dispatch.sh`, code qua `phase-wfcoc.sh`; review theo vùng.
+- **Review/fix:** 0 phát hiện nghiêm trọng còn lại; vòng sửa chủ yếu fixture/test trong phase và 2 task sửa cổng S27-05/06.
+- **Chủ dự án can thiệp:** duyệt Q-96 (bộ cấu hình mặc định cơ sở mới, kho "Kho chính" theo từng cơ sở) và chỉ đạo deploy thử `dev 9b1a347` lên stack tunnel `spa-co.shop` trong lúc chờ cổng (migration 0120 + backup image/DB).
+- **So sánh baseline:** không có số đo `/cook` cũ cho cùng cỡ task (n/a).
+- **Còn lại:** không có follow-up chặn; S27 đã đóng, chưa có bảng S28/không có PREP khi đóng; worktree lane S27 đã dọn (`sprint-clean.sh`, 0 project); không có PR ngoài sprint trong lúc cổng.
+
+- 2026-12-21 S27-04 PR #2560: Cần chủ dự án quyết — thiết kế bulk không mang `version` trong body (thay thế theo phạm vi chọn, khóa nhân viên tuần tự hóa) — phương án khác: thêm version vào body (khác đặc tả S27-04) → đã chọn: giữ thiết kế không version theo đặc tả S27-04; merge `--auto R3` (tenant-reviewer sạch, security-reviewer sạch đúng SHA b1143b8d), gắn `owner-spot-check`.
+
+## US-KH-22 (PR #2582)
+- Danh sách sản phẩm trong Cài đặt › App khách hàng: người có `portal.settings` không ở phạm vi toàn spa có nên thấy mọi sản phẩm bán lẻ không. → đã chọn phương án an toàn hơn: chỉ thấy sản phẩm đã công bố.
+
+## S28-02 (22/12/2026): ảnh sản phẩm và dịch vụ
+
+- **Lưu ảnh:** thêm cột `image_key` cho `services` và `products` (migration 0122; `service_packages` đã có từ S13) cùng 6 endpoint ảnh (tải lên, gắn, gỡ cho từng loại): sản phẩm cần `inventory.manage` phạm vi `all`, dịch vụ và gói dịch vụ cần `booking.settings` phạm vi `all`.
+- **URL và kích thước:** URL ảnh có chữ ký sống 1 giờ; app khách tải ảnh gốc đã lưu (≤ 3 MB, chưa có pipeline resize), nên thumbnail dùng khung cố định và `loading="lazy"`.
+- **Dọn ảnh:** chỉ còn object mồ côi khi tiến trình chết giữa lúc commit và xóa object; chưa thêm sweeper.
+- **Công khai:** `imageUrl` chỉ trả cho dịch vụ/sản phẩm/gói đã công bố.
+- **Ảnh chụp ui-shots:** không có route mới nên bộ ui-shots không có ca riêng cho ảnh sản phẩm/dịch vụ; fixture hiện để `imageUrl: null` nên ảnh chưa xuất hiện trong ảnh chụp tự động. Hiển thị ảnh (khung cố định 3:2 và 16:9, fallback khi null/lỗi, `alt`, `loading="lazy"`) được kiểm bằng test component `apps/web/test/entity-image-field.test.tsx`, `apps/web/test/inventory-products.test.tsx`, `apps/web/test/settings-booking-services.test.tsx`, `apps/customer-web/test/showcase.test.tsx`, `apps/customer-web/test/service-detail.test.tsx`; CSS chỉ dùng token sáng/tối ở 390 và 1280 px.
+
+## S32-07 (23/12/2026): PR #2656
+
+- Voucher quá hạn thì không ai đảo thu hay hủy đơn được, kể cả Chủ sở hữu (phương án khác: cho Chủ sở hữu đảo thu mà không cấp lại số dư) → đã chọn: giữ chặn 409.
+
+## S32-08 (23/12/2026)
+
+Các điểm dưới đây là **giả định, chưa được chủ dự án xác nhận**:
+
+- Phát hành, hết hạn, hủy, còn lại của số dư cấp tính theo cơ sở bán voucher; đã tiêu tính theo cơ sở của đơn. Voucher bán ở A dùng ở B thì số từng cơ sở không tự cân, tổng toàn thương hiệu luôn cân.
+- "Đã tiêu" là số ròng: hủy đơn ghi giảm vào ngày hủy, có thể âm. Báo cáo có thêm dòng "Đã hủy" ngoài bốn số trong yêu cầu.
+- Hủy đơn sau khi voucher hết hạn: phần số dư mất tính vào "Hết hạn".
+- Công nợ cuối kỳ của một kỳ đã qua lọc cơ sở theo thành viên hiện tại của khách.
+
+## S31-10 (PR #2690, 24/12/2026) — cần chủ dự án quyết cách chạy pinned review
+
+- PR #2690 có code và targeted Docker test xanh, nhưng chưa qua review/cổng task.
+- `dispatch.sh review_pinned` thừa hưởng `WFC_MODEL=sonnet` và `WFC_PROVIDER=claude`, nên chạy `claude/sonnet` dù chính sách `zalo-reviewer` yêu cầu Opus và `never_downgrade=true`. Kết quả không được tính là pinned review hợp lệ.
+- Cần quyết: có bỏ hai override được kế thừa rồi chạy lại reviewer bằng route Opus theo policy không, hay giữ PR chờ nếu override là chủ ý. Khuyến nghị: dùng route Opus; nếu Opus không khả dụng thì giữ chờ, không hạ model.
+- Lane đã dừng ở `needs_owner`; chưa merge PR #2690, chưa chạy task gate. Báo cáo kỹ thuật: `.cook2/lanes/S31-10-state/OWNER-REPORT.md`.
+- **Chủ dự án chốt:** chấp nhận hạ xuống Sonnet cho review này. Chấp nhận báo cáo không phát hiện của `zalo-reviewer` Sonnet trên đúng SHA `b126f84d2f6a6a1b479025c1fc32781b2beed00c` như ngoại lệ một lần; chưa coi đây là cổng task xanh. Mở lại lane để hoàn tất cổng task PR #2690. Lần review sau không tự suy rộng ngoại lệ này.
+
+## S33-02a (PR #2730): trả hàng của đơn chưa trả đủ tiền
+Q-106 chưa nói tới trả hàng. Đã chọn phương án an toàn: S33-03 từ chối cấp số dư khi đơn chưa trả đủ. Cần chủ dự án xác nhận trước khi làm S33-03.
+
+## S33-02b (PR #2732): đảo thanh toán sau khi đã trả hàng
+Hiện vẫn đảo được khoản thu của đơn đã có dòng trả, nên khách có thể lấy lại tiền mà vẫn giữ số dư được cấp do trả hàng (chưa xảy ra được: chưa có màn hình/endpoint trả hàng). Đã chọn phương án an toàn: S33-03 phải từ chối đảo thanh toán khi đơn đã có dòng trả, và từ chối trả hàng lấy số dư khi đơn chưa trả đủ. Cần chủ dự án xác nhận trước khi làm S33-03.
+
+## S33-08 (PR #2811): đua giữa đảo khoản thu và gộp hồ sơ
+Lỗi có từ trước, không do S33-08: lệnh ghi tiền xác định khách trước khi lấy khóa, còn gộp hồ sơ không lấy khóa số dư. Nếu hai việc chạy đúng cùng lúc thì có thể đảo (lấy lại) khoản tiền mà khách đã tiêu; cửa sổ rất hẹp. Đã chọn sửa ở task riêng (issue #2814), không đổi code S33-08. PR #2811 (R3, tiền) đã tự merge, gắn `owner-spot-check`.
+
+## S33-08b (PR #2815): sửa khoản thu gõ nhầm có thể dừng giữa chừng
+Sửa khoản gõ nhầm gồm hai bước rời (ghi khoản đúng, rồi đảo khoản sai); bước đảo vẫn có thể bị từ chối khi phần thu dư đã được dùng cho đơn khác, hoặc khi số đúng nhỏ hơn tổng đơn đã đổi trả/quy đổi buổi. Lúc đó sổ đang thừa đúng khoản vừa ghi; đảo khoản vừa ghi là về như cũ. Câu báo lỗi hiện chưa nói điều này. Đã chọn phương án ít thay đổi nhất: giữ nguyên, sửa câu chữ ở việc theo sau.
+
+## S33-09a (PR #2816): Caddyfile của tunnel
+#2043 ghi lại host `spa-co.shop` vào Caddyfile dev; đã gỡ và khôi phục thiết kế của #2282. Trước lần deploy kế tiếp, server tunnel phải mount `deploy/docker/Caddyfile.tunnel` qua `compose.tunnel.yaml` (đặt `PLATFORM_HOST`, `TUNNEL_ROOT_DOMAIN`, `MEDIA_HOST`), nếu không các host `spa-co.shop` ngừng được phục vụ sau `make up`. Trên tunnel, host media chỉ còn nhận request presigned. MinIO trên server đó cũng phải đặt `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` riêng và truyền khoá S3 đó cho api/worker (khoá dev nằm công khai trong repo, xem `.env.example`).

@@ -27,6 +27,8 @@ type CustomValue = string | number | boolean;
 
 export interface ProfileDraft {
   fullName: string;
+  /** Nullable staff-entered code; blank clears it. */
+  customerCode?: string;
   birthDate: string;
   gender: Detail['gender'];
   address: string;
@@ -47,6 +49,11 @@ export function profilePatch(profile: Detail, draft: ProfileDraft): PatchBody | 
   const fullName = draft.fullName.trim();
   if (fullName !== '' && fullName !== (profile.fullName ?? '')) {
     body.fullName = fullName;
+    changed = true;
+  }
+  const customerCode = (draft.customerCode ?? '').trim();
+  if (customerCode !== (profile.customerCode ?? '')) {
+    body.customerCode = customerCode === '' ? null : customerCode;
     changed = true;
   }
   const birthDate = draft.birthDate.trim();

@@ -193,6 +193,114 @@ export class ShiftService {
     });
   }
 
+  bulkPut(
+    actor: Actor,
+    branchId: string,
+    raw: unknown,
+    context?: AuditContext,
+  ): Promise<shared.ShiftBulkResult> {
+    return this.inBranch(actor, branchId, 'shift.manage', async (tx) => {
+      const parsed = shared.shiftBulkPutSchema.safeParse(raw);
+      if (!parsed.success) throw bad();
+      const b = parsed.data;
+      const dates = [...b.dates].sort();
+      const ids = await this.eligible(tx, branchId, b.userIds);
+      await repo.lockStaff(tx, ids);
+      // Eligibility can change while waiting; a whole-branch call never adds unlocked users.
+      const users = await this.eligible(tx, branchId, ids);
+      const templateIds = b.templateIds.map((id) => id.toLowerCase()).sort();
+      const templates: { templateId: string; segments: shared.TemplateSegment[] }[] = [];
+      for (const templateId of templateIds) {
+        const template = await repo.segmentsOfTemplate(tx, branchId, templateId);
+        if (template === undefined) throw scopedNotFound();
+        if (template.status !== 'active') throw new AppException(422, C.TEMPLATE_ARCHIVED);
+        templates.push({ templateId, segments: template.segments });
+      }
+      const versions = await repo.shiftVersions(tx, branchId, users, dates);
+      const rows: repo.NewShift[] = [];
+      const overlapping = new Set<string>();
+      for (const userId of users)
+        for (const workDate of dates) {
+          const cell: repo.NewShift[] = [];
+          const version = (versions.get(`${userId}|${workDate}`) ?? 0) + 1;
+          for (const t of templates)
+            cell.push(
+              ...shared
+                .planShifts({
+                  userId,
+                  segments: t.segments,
+                  dates: [workDate],
+                  existingWorkDates: [],
+                })
+                .planned.map((r) => ({ ...r, templateId: t.templateId, version })),
+            );
+          for (let i = 0; i < cell.length; i += 1)
+            for (let j = i + 1; j < cell.length; j += 1)
+              if (
+                cell[i]!.templateId !== cell[j]!.templateId &&
+                cell[i]!.startsAt < cell[j]!.endsAt &&
+                cell[j]!.startsAt < cell[i]!.endsAt
+              )
+                overlapping.add(workDate);
+          rows.push(...cell);
+        }
+      rejectOverlap([...overlapping].sort());
+      const removedRows = await repo.deleteCells(tx, branchId, users, dates);
+      const inserted = await repo.insertShifts(tx, branchId, actor.userId, rows);
+      // Anything left overlapping belongs to another branch or date; roll everything back.
+      rejectOverlap(await repo.overlapDates(tx, inserted));
+      const appliedCells = users.length * dates.length;
+      const created = inserted.length;
+      const removed = removedRows.length;
+      if (created === 0 && removed === 0)
+        return { appliedCells, created: 0, removed: 0, affectedAppointmentIds: [] };
+      const changed = new Set([...inserted, ...removedRows].map((r) => r.userId));
+      // Runs of consecutive days: gaps between selected dates are never inspected.
+      const runs: [string, string][] = [];
+      for (const date of dates) {
+        const last = runs.at(-1);
+        if (last !== undefined && addDays(last[1], 1) === date) last[1] = date;
+        else runs.push([date, date]);
+      }
+      const affectedIds = new Set<string>();
+      for (const userId of [...changed].sort())
+        for (const [runStart, runEnd] of runs) {
+          const [from] = shared.localDayUtcRange(runStart);
+          const [, to] = shared.localDayUtcRange(runEnd);
+          for (const a of shared.findAffectedAppointments(
+            await repo.loadAffectedInputs(tx, branchId, userId, from, to),
+          ))
+            affectedIds.add(a.appointmentId);
+        }
+      await this.record(
+        tx,
+        actor,
+        branchId,
+        templateIds.length === 0 ? 'bulk_clear' : 'bulk_set',
+        {
+          createdCount: created,
+          removedCount: removed,
+          skippedCount: 0,
+          affectedCount: affectedIds.size,
+        },
+        dates[0]!,
+        dates.at(-1)!,
+        undefined,
+        context,
+      );
+      const affectedAppointmentIds = [...affectedIds].slice(0, 200);
+      await announceShiftChange(tx, {
+        branchId,
+        userIds: [...changed].sort(),
+        fromDate: dates[0]!,
+        toDate: dates.at(-1)!,
+        actorId: actor.userId,
+        affectedAppointmentIds,
+      });
+      return { appliedCells, created, removed, affectedAppointmentIds };
+    });
+  }
+
   copyWeek(
     actor: Actor,
     branchId: string,

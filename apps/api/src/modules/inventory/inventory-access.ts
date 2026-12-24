@@ -48,6 +48,10 @@ export function coverageOf(
 export const covers = (cov: Coverage, branchId: string | null) =>
   cov.all ||
   (branchId !== null && cov.branchIds.some((id) => id.toLowerCase() === branchId.toLowerCase()));
+export const costCoverage = (p: shared.EffectivePermissions): Coverage | null =>
+  shared.scopeOf(p, 'inventory.cost_view') === undefined
+    ? null
+    : coverageOf(p, ['inventory.cost_view']);
 export const rowsOf = async <T extends Record<string, unknown>>(tx: Tx, query: SQL) =>
   (await tx.execute<T>(query)).rows;
 export function hasPgError(

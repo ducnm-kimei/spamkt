@@ -56,6 +56,8 @@ oc_check() { bash "$SRC/scripts/workflow-stable/opencode.sh" --check >/dev/null 
 # session registry, so a route change is what renews the retained native leader session. Prints "provider model".
 oc_orch_route() {
   if orch_quota_final_active; then orch_quota_fallback_route; return $?; fi
+  # primary OpenCode provider out of quota: the policy's quota_alt OpenCode route (owner 23/12/2026: GPT Luna) leads before Claude does
+  orch_quota_alt_route && return 0
   oc_orch_primary_route
 }
 
@@ -119,6 +121,8 @@ oc_start_unlocked() { # $1 prompt, $2 explicit native session id to resume (opti
       && [ -n "$model" ] && [ -n "$rmodel" ] && [ -n "$fmodel" ] && [ -n "$pmodel" ] \
       || { log "opencode: models.json has no OpenCode models"; return 1; }
   fi
+  # wfcoc, owner 23/12/2026: while the fast reviewer's provider is out of quota it runs on the policy's quota_alt (GPT Luna)
+  local alt; if [ -z "$om" ] && alt=$(fast_quota_alt_route "$fprov"); then read -r fprov fmodel <<<"$alt"; fi
   if [ -n "${COOK2_OC_REVIEW_MODEL:-}" ]; then rmodel=$COOK2_OC_REVIEW_MODEL; fmodel=$COOK2_OC_REVIEW_MODEL; fprov=$rprov; fi
   # Coordinator-only owner pin. Never export it as COOK2_OC_MODEL/PROVIDER: those override writers/reviewers too.
   route=$(oc_orch_route) || return $?
@@ -362,6 +366,25 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
     sys.exit(1)
 ' "$1" "$2"
 }
+# wfcoc only: while the primary OpenCode provider is held and roles.orchestrate.quota_alt (policy.json) names an OpenCode route whose
+# provider is not held, the leader stays on OpenCode with that route instead of moving to Claude. Prints "provider model", else status 1.
+fast_quota_alt_route() { # $1 = an OpenCode provider (the leader's or the fast reviewer's); same quota_alt rule for both
+  [ "${WFC_FLOW:-}" = 1 ] && oc_provider_held "$1" || return 1
+  local route
+  route=$(python3 -I -c 'import json,sys
+policy = json.load(open(sys.argv[1]))
+alt = policy["roles"]["orchestrate"].get("quota_alt")
+if alt and policy["providers"].get(alt[0]) == "opencode" and alt[0] != sys.argv[2]: print(alt[0], alt[1])
+' "$SRC/scripts/wfcoc/policy.json" "$1" 2>/dev/null) && [ -n "$route" ] || return 1
+  oc_provider_held "${route%% *}" && return 1
+  printf '%s\n' "$route"
+}
+
+orch_quota_alt_route() {
+  local primary
+  primary=$(oc_orch_provider) || return 1
+  fast_quota_alt_route "$primary"
+}
 orch_quota_fallback_route() {
   local primary provider model last_only confirmed=0
   primary=$(oc_orch_provider) || return 1
@@ -426,6 +449,7 @@ orch_quota_refresh() {
   [ "$ORCH" = opencode ] || return 0
   prov=$(oc_orch_provider)
   if [ -n "$prov" ] && oc_provider_held "$prov"; then
+    if orch_quota_alt_route >/dev/null; then return 0; fi   # the OpenCode alternative (GPT Luna) is available: no move to Claude
     orch_quota_switch "$prov" "$(cat "$(oc_hold_dir)/$prov")"
     if orch_quota_final_active; then ORCH=opencode; fi
   fi

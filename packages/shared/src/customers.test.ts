@@ -31,6 +31,7 @@ const item = {
   id,
   name: 'Lan',
   phone: '09xx xxx 678',
+  avatarUrl: null,
   tags: [],
   source: 'manual',
   tier: 'new',
@@ -97,7 +98,10 @@ const detail = {
   version: 1,
   fullName: 'Lan',
   displayName: null,
+  nickname: null,
+  customerCode: null,
   phone: '09xx xxx 678',
+  avatarUrl: null,
   birthDate: '1990-02-28',
   gender: 'female',
   address: null,
@@ -184,6 +188,18 @@ describe('customer edit and create contracts (S3-10d)', () => {
       version: 1,
       fullName: 'Trần Văn Bình',
     });
+    expect(s.parse({ version: 1, customerCode: ' KH-001 ' })).toEqual({
+      version: 1,
+      customerCode: 'KH-001',
+    });
+    expect(s.parse({ version: 1, customerCode: '   ' })).toEqual({
+      version: 1,
+      customerCode: null,
+    });
+    expect(s.parse({ version: 1, customerCode: null })).toEqual({
+      version: 1,
+      customerCode: null,
+    });
     expect(s.parse({ version: 2, address: '   ' })).toEqual({ version: 2, address: null });
     expect(s.parse({ version: 2, address: null, birthDate: null })).toEqual({
       version: 2,
@@ -214,6 +230,8 @@ describe('customer edit and create contracts (S3-10d)', () => {
     ['mergedIntoId', { version: 1, mergedIntoId: id }],
     ['blank name', { version: 1, fullName: '   ' }],
     ['null name', { version: 1, fullName: null }],
+    ['51-char code', { version: 1, customerCode: 'a'.repeat(51) }],
+    ['NUL in code', { version: 1, customerCode: 'a\u0000b' }],
     ['201 code points', { version: 1, fullName: 'a'.repeat(201) }],
     ['NUL in name', { version: 1, fullName: 'a\u0000b' }],
     ['lone surrogate', { version: 1, fullName: 'a\ud800' }],
@@ -238,8 +256,9 @@ describe('customer edit and create contracts (S3-10d)', () => {
     expect(updateCustomerBodySchema.safeParse(body).success).toBe(false);
   });
   it('create: fullName required, phone 1-32 chars', () => {
-    expect(createCustomerBodySchema.parse({ fullName: ' Lan ' })).toEqual({
+    expect(createCustomerBodySchema.parse({ fullName: ' Lan ', customerCode: ' KH-1 ' })).toEqual({
       fullName: 'Lan',
+      customerCode: 'KH-1',
     });
     expect(
       createCustomerBodySchema.parse({
@@ -262,6 +281,7 @@ describe('customer edit and create contracts (S3-10d)', () => {
       { fullName: 'Lan', phone: '1'.repeat(33) },
       { fullName: 'Lan', source: 'manual' },
       { fullName: 'Lan', displayName: 'x' },
+      { fullName: 'Lan', customerCode: 'a'.repeat(51) },
       { fullName: 'Lan', tier: 'vip' },
       { fullName: 'Lan', stage: 'booked' },
       { fullName: 'Lan', customFields: {} },
@@ -452,5 +472,67 @@ describe('customer lookup contracts (S18-07a)', () => {
     ).toBe(false);
     expect(customerLookupItemSchema.safeParse({ ...item, extra: 1 }).success).toBe(false);
     expect(customerLookupSchema.safeParse({ items: Array(201).fill(item) }).success).toBe(false);
+  });
+});
+
+describe('customer avatarUrl (S26-02c)', () => {
+  const signed = 'https://s.test/a?X-Amz-Expires=300';
+  it.each([null, signed])('list item and detail accept avatarUrl %j', (avatarUrl) => {
+    expect(customerListItemSchema.parse({ ...item, avatarUrl }).avatarUrl).toBe(avatarUrl);
+    expect(customerDetailSchema.parse({ ...detail, avatarUrl }).avatarUrl).toBe(avatarUrl);
+    expect(customerListSchema.parse({ items: [{ ...item, avatarUrl }], nextCursor: null })).toEqual(
+      { items: [{ ...item, avatarUrl }], nextCursor: null },
+    );
+  });
+  it.each([
+    ['missing', undefined],
+    ['javascript scheme', 'javascript:x'],
+    ['ftp scheme', 'ftp://x'],
+    ['not a URL', 'avatar.webp'],
+  ])('rejects avatarUrl %s', (_, value) => {
+    const itemRest: Record<string, unknown> = { ...item };
+    delete itemRest.avatarUrl;
+    const detailRest: Record<string, unknown> = { ...detail };
+    delete detailRest.avatarUrl;
+    const listBody = value === undefined ? itemRest : { ...item, avatarUrl: value };
+    const detailBody = value === undefined ? detailRest : { ...detail, avatarUrl: value };
+    expect(customerListItemSchema.safeParse(listBody).success).toBe(false);
+    expect(customerDetailSchema.safeParse(detailBody).success).toBe(false);
+  });
+  it.each(['sourceUrl', 'storageKey'])('rejects an extra %s key', (key) => {
+    expect(customerListItemSchema.safeParse({ ...item, [key]: 'x' }).success).toBe(false);
+    expect(customerDetailSchema.safeParse({ ...detail, [key]: 'x' }).success).toBe(false);
+  });
+  it('the lookup item stays without an avatar', () => {
+    const lookup = { id, name: 'Lan', phone: '09xx xxx 678' };
+    expect(customerLookupItemSchema.parse(lookup)).toEqual(lookup);
+    expect(customerLookupItemSchema.safeParse({ ...lookup, avatarUrl: null }).success).toBe(false);
+  });
+});
+
+describe('customer code (S29-01)', () => {
+  const parse = (customerCode: string) =>
+    createCustomerBodySchema.safeParse({ fullName: 'A', customerCode }).success;
+
+  it('accepts dated codes and refuses a code holding a phone', () => {
+    expect(parse('KH-2026-000123')).toBe(true);
+    expect(parse('202612220001')).toBe(true);
+    expect(parse('KH-0000012345')).toBe(true);
+    expect(parse('0912/345/678')).toBe(false);
+    for (const code of [
+      '(0912) 345 678',
+      '0912 - 345 - 678',
+      '0912_345_678',
+      '0912  345 678',
+      '0084912345678',
+      '(+84) 912 345 678',
+      '02812345678',
+      'KH-02438251234',
+      '+84 28 1234 5678',
+    ]) {
+      expect(parse(code), code).toBe(false);
+    }
+    expect(parse('KH-0912345678')).toBe(false);
+    expect(parse('+84 912 345 678')).toBe(false);
   });
 });

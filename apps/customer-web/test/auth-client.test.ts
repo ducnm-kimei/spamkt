@@ -86,6 +86,41 @@ it('sends the login body exactly and posts to /api/portal/auth/login', async () 
   expect(call.body).toEqual({ phone: '0901234567', password: 'Secret123' });
 });
 
+it('logout() posts with no body and resolves on 204', async () => {
+  const { calls, fetchImpl } = captureFetch(() => new Response(null, { status: 204 }));
+  await expect(portalAuth(fetchImpl).logout()).resolves.toBeUndefined();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.method).toBe('POST');
+  expect(calls[0]!.url.pathname).toBe('/api/portal/auth/logout');
+  expect(calls[0]!.body).toBeUndefined();
+});
+
+it('changePassword() posts exactly the two password fields', async () => {
+  const { calls, fetchImpl } = captureFetch(() => new Response(null, { status: 204 }));
+  await portalAuth(fetchImpl).changePassword('Old-pass-123', 'New-pass-456');
+  expect(calls[0]!.url.pathname).toBe('/api/portal/auth/change-password');
+  expect(calls[0]!.body).toEqual({ currentPassword: 'Old-pass-123', newPassword: 'New-pass-456' });
+});
+
+it('changePassword() and logout() fail with an ApiError', async () => {
+  const { fetchImpl } = captureFetch(
+    () =>
+      new Response(problem('PORTAL_CURRENT_PASSWORD_INVALID', 400), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      }),
+  );
+  const a = await portalAuth(fetchImpl)
+    .changePassword('x', 'y')
+    .catch((error: unknown) => error);
+  expect(a).toBeInstanceOf(ApiError);
+  expect((a as ApiError).code).toBe('PORTAL_CURRENT_PASSWORD_INVALID');
+  const b = await portalAuth(fetchImpl)
+    .logout()
+    .catch((error: unknown) => error);
+  expect(b).toBeInstanceOf(ApiError);
+});
+
 describe('phoneOrNull', () => {
   it('normalizes a Vietnamese phone number to E.164', () => {
     expect(phoneOrNull('0901234567')).toBe('+84901234567');

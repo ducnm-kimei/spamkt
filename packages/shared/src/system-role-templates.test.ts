@@ -32,9 +32,11 @@ customer.phone.full     all all    -      -        -
 customer.import         all -      -      -        -
 customer.export         all -      -      -        -
 customer.portal_invite  all all    -      assigned -
+customer.portal_code_view all all  -      -        -
 customer.package        all all    -      assigned -
 customer.order          all all    -      assigned -
 customer.payment        all all    -      assigned -
+customer.refund         all all    -      -        -
 conversation.delete     all -      -      -        -
 appointment.approve     all branch -      -        -
 appointment.create      all branch -      assigned -
@@ -50,6 +52,7 @@ report.view             all branch own    own      own
 inventory.view          all branch all    -        -
 inventory.consume       all branch -      -        assigned
 inventory.manage       all branch -      -        -
+inventory.cost_view    all branch -      -        -
 tenant.settings         all -      -      -        -
 subscription.manage     all -      -      -        -
 audit.view              all -      -      -        -

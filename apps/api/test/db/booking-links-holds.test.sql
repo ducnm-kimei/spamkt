@@ -39,11 +39,11 @@ BEGIN
    'booking_links_appointment_fk,booking_links_campaign_fk,booking_links_campaign_purpose,booking_links_conversation_fk,booking_links_created_by_fk,booking_links_customer_fk,booking_links_expiry_window,booking_links_pkey,booking_links_purpose,booking_links_purpose_appointment,booking_links_tenant_id_id_branch_id_key,booking_links_tenant_id_id_key,booking_links_token_digest_key,booking_links_token_digest_length',
    9, ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']),
   ('public.appointment_holds'::regclass, 'spa_app:DELETE,spa_app:SELECT',
-   'id,tenant_id,kind,booking_link_id,appointment_id,branch_id,resource_id,performer_user_id,starts_at,ends_at,blocked_until,expires_at,released_at,created_at,updated_at',
-   'appointment_id:spa_app:INSERT,blocked_until:spa_app:INSERT,booking_link_id:spa_app:INSERT,branch_id:spa_app:INSERT,ends_at:spa_app:INSERT,expires_at:spa_app:INSERT,id:spa_app:INSERT,kind:spa_app:INSERT,performer_user_id:spa_app:INSERT,released_at:spa_app:UPDATE,resource_id:spa_app:INSERT,starts_at:spa_app:INSERT,tenant_id:spa_app:INSERT,updated_at:spa_app:UPDATE',
+   'id,tenant_id,kind,booking_link_id,appointment_id,branch_id,resource_id,performer_user_id,starts_at,ends_at,blocked_until,expires_at,released_at,created_at,updated_at,customer_id',
+   'appointment_id:spa_app:INSERT,blocked_until:spa_app:INSERT,booking_link_id:spa_app:INSERT,branch_id:spa_app:INSERT,customer_id:spa_app:INSERT,ends_at:spa_app:INSERT,expires_at:spa_app:INSERT,id:spa_app:INSERT,kind:spa_app:INSERT,performer_user_id:spa_app:INSERT,released_at:spa_app:UPDATE,resource_id:spa_app:INSERT,starts_at:spa_app:INSERT,tenant_id:spa_app:INSERT,updated_at:spa_app:UPDATE',
    'delete_guard:refuse_live_delete(),no_truncate:refuse_truncate(),released_final:keep_once_set()',
-   'appointment_holds_appointment_fk,appointment_holds_booking_link_fk,appointment_holds_branch_fk,appointment_holds_expiry_window,appointment_holds_kind,appointment_holds_kind_appointment,appointment_holds_kind_booking_link,appointment_holds_performer_fk,appointment_holds_pkey,appointment_holds_resource_fk,appointment_holds_tenant_id_id_key,appointment_holds_time_order',
-   8, ARRAY['TRUNCATE', 'REFERENCES', 'TRIGGER'])
+   'appointment_holds_appointment_fk,appointment_holds_booking_link_fk,appointment_holds_branch_fk,appointment_holds_customer_fk,appointment_holds_expiry_window,appointment_holds_kind,appointment_holds_kind_appointment,appointment_holds_kind_booking_link,appointment_holds_kind_customer,appointment_holds_performer_fk,appointment_holds_pkey,appointment_holds_resource_fk,appointment_holds_tenant_id_id_key,appointment_holds_time_order',
+   9, ARRAY['TRUNCATE', 'REFERENCES', 'TRIGGER'])
  ) AS v(tbl, acl, cols, colacl, trg, cons, idx, app_denied) LOOP
   SELECT count(*) INTO n FROM pg_class
    WHERE oid = r.tbl AND relrowsecurity AND relforcerowsecurity
@@ -117,11 +117,13 @@ BEGIN
   ('booking_links_campaign_purpose', 'CHECK (((campaign_id IS NULL) OR (purpose = ''booking''::text)))'),
   ('appointment_holds_pkey', 'PRIMARY KEY (id)'),
   ('appointment_holds_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
-  ('appointment_holds_kind', 'CHECK ((kind = ANY (ARRAY[''booking''::text, ''proposal''::text])))'),
+  ('appointment_holds_kind', 'CHECK ((kind = ANY (ARRAY[''booking''::text, ''proposal''::text, ''portal''::text])))'),
+  ('appointment_holds_kind_customer', 'CHECK (((kind = ''portal''::text) = (customer_id IS NOT NULL)))'),
   ('appointment_holds_kind_booking_link', 'CHECK (((kind = ''booking''::text) = (booking_link_id IS NOT NULL)))'),
   ('appointment_holds_kind_appointment', 'CHECK (((kind = ''proposal''::text) = (appointment_id IS NOT NULL)))'),
   ('appointment_holds_time_order', 'CHECK (((starts_at < ends_at) AND (ends_at <= blocked_until)))'),
-  ('appointment_holds_expiry_window', 'CHECK (((expires_at > created_at) AND (expires_at <= (created_at + CASE kind WHEN ''booking''::text THEN ''00:15:00''::interval ELSE ''24:00:00''::interval END))))'),
+  ('appointment_holds_expiry_window', 'CHECK (((expires_at > created_at) AND (expires_at <= (created_at + CASE kind WHEN ''booking''::text THEN ''00:15:00''::interval WHEN ''portal''::text THEN ''00:15:00''::interval ELSE ''24:00:00''::interval END))))'),
+  ('appointment_holds_customer_fk', 'FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)'),
   ('appointment_holds_booking_link_fk', 'FOREIGN KEY (tenant_id, booking_link_id, branch_id) REFERENCES booking_links(tenant_id, id, branch_id)'),
   ('appointment_holds_appointment_fk', 'FOREIGN KEY (tenant_id, appointment_id, branch_id) REFERENCES appointments(tenant_id, id, branch_id)'),
   ('appointment_holds_branch_fk', 'FOREIGN KEY (tenant_id, branch_id) REFERENCES branches(tenant_id, id)'),
@@ -142,6 +144,7 @@ BEGIN
   ('booking_links_campaign_idx', 'CREATE INDEX % USING btree (tenant_id, campaign_id, branch_id) WHERE (campaign_id IS NOT NULL)'),
   ('appointment_holds_open_link_key', 'CREATE UNIQUE INDEX % USING btree (tenant_id, booking_link_id) WHERE ((kind = ''booking''::text) AND (released_at IS NULL))'),
   ('appointment_holds_open_proposal_key', 'CREATE UNIQUE INDEX % USING btree (tenant_id, appointment_id) WHERE ((kind = ''proposal''::text) AND (released_at IS NULL))'),
+  ('appointment_holds_open_customer_key', 'CREATE UNIQUE INDEX % USING btree (tenant_id, customer_id) WHERE ((kind = ''portal''::text) AND (released_at IS NULL))'),
   ('appointment_holds_performer_idx', 'CREATE INDEX % USING btree (tenant_id, performer_user_id, starts_at)'),
   ('appointment_holds_resource_idx', 'CREATE INDEX % USING btree (tenant_id, resource_id, starts_at) WHERE (resource_id IS NOT NULL)'),
   ('appointment_holds_expiry_idx', 'CREATE INDEX % USING btree (tenant_id, expires_at)'),
@@ -380,10 +383,61 @@ BEGIN
  GET DIAGNOSTICS n = ROW_COUNT;
  IF n <> 1 THEN RAISE EXCEPTION 'expired hold not deleted'; END IF;
 
+ -- ===== S12-01a: portal holds (customer_id, no link) and customer_app appointments.
+ hbase := jsonb_build_object('tenant_id', a, 'kind', 'portal', 'customer_id', cust, 'branch_id', ba,
+  'performer_user_id', u1, 'starts_at', t0, 'ends_at', t0 + interval '1 hour',
+  'blocked_until', t0 + interval '1 hour', 'expires_at', now() + interval '15 minutes',
+  'created_at', now(), 'updated_at', now());
+ INSERT INTO appointment_holds SELECT (jsonb_populate_record(NULL::appointment_holds,
+  hbase || jsonb_build_object('id', gen_random_uuid()))).*;
+ FOR patch, code, cname IN SELECT * FROM (VALUES
+  (jsonb_build_object('customer_id', NULL), '23514', 'appointment_holds_kind_customer'),
+  (jsonb_build_object('booking_link_id', lk), '23514', 'appointment_holds_kind_booking_link'),
+  (jsonb_build_object('kind', 'booking', 'booking_link_id', lkp), '23514', 'appointment_holds_kind_customer'),
+  (jsonb_build_object('expires_at', now() + interval '15 minutes 1 second'), '23514', 'appointment_holds_expiry_window'),
+  (jsonb_build_object('customer_id', custb), '23503', 'appointment_holds_customer_fk'),
+  (jsonb_build_object('starts_at', t0 + interval '2 hours', 'ends_at', t0 + interval '3 hours',
+   'blocked_until', t0 + interval '3 hours'), '23505', 'appointment_holds_open_customer_key')
+ ) AS v(p, c, k) LOOP
+  BEGIN
+   INSERT INTO appointment_holds SELECT (jsonb_populate_record(NULL::appointment_holds,
+    hbase || jsonb_build_object('id', gen_random_uuid()) || patch)).*;
+   RAISE EXCEPTION 'expected %: %', code, patch;
+  EXCEPTION WHEN OTHERS THEN
+   GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
+   IF SQLSTATE <> code THEN RAISE EXCEPTION 'portal hold: expected %, got % (%): %', code, SQLSTATE, SQLERRM, patch; END IF;
+   IF got IS DISTINCT FROM cname THEN RAISE EXCEPTION 'portal hold: expected %, got constraint %: %', cname, got, patch; END IF;
+  END;
+ END LOOP;
+ UPDATE appointment_holds SET released_at = now(), updated_at = now()
+  WHERE kind = 'portal' AND customer_id = cust;
+ DELETE FROM appointment_holds WHERE kind = 'portal' AND customer_id = cust;
+ GET DIAGNOSTICS n = ROW_COUNT;
+ IF n <> 1 THEN RAISE EXCEPTION 'portal hold not deleted'; END IF;
+ abase := abase || jsonb_build_object('source', 'customer_app', 'booking_link_id', NULL,
+  'consent_text_version', NULL, 'consented_at', NULL, 'idempotency_key', 'portal-key-0001');
+ INSERT INTO appointments SELECT (jsonb_populate_record(NULL::appointments,
+  abase || jsonb_build_object('id', gen_random_uuid()))).*;
+ FOR patch, code, cname IN SELECT * FROM (VALUES
+  (jsonb_build_object('booking_link_id', lk, 'idempotency_key', 'portal-key-0002'), '23514', 'appointments_source_link'),
+  (jsonb_build_object('created_by', u1, 'idempotency_key', 'portal-key-0003'), '23514', 'appointments_source_creator'),
+  (jsonb_build_object('status', 'cancelled'), '23505', 'appointments_customer_app_idempotency_key')
+ ) AS v(p, c, k) LOOP
+  BEGIN
+   INSERT INTO appointments SELECT (jsonb_populate_record(NULL::appointments,
+    abase || jsonb_build_object('id', gen_random_uuid()) || patch)).*;
+   RAISE EXCEPTION 'expected %: %', code, patch;
+  EXCEPTION WHEN OTHERS THEN
+   GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
+   IF SQLSTATE <> code THEN RAISE EXCEPTION 'customer_app: expected %, got % (%): %', code, SQLSTATE, SQLERRM, patch; END IF;
+   IF got IS DISTINCT FROM cname THEN RAISE EXCEPTION 'customer_app: expected %, got constraint %: %', cname, got, patch; END IF;
+  END;
+ END LOOP;
+
  -- TRUNCATE guards for every role (42501); the statement names every referencing table.
  FOR stmt IN SELECT * FROM (VALUES
   ('TRUNCATE appointment_holds'),
-   ('TRUNCATE booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements'),
+   ('TRUNCATE booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics'),
   ('TRUNCATE booking_links CASCADE')
  ) AS v(s) LOOP
   BEGIN

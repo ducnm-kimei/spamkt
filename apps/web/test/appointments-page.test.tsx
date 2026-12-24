@@ -112,6 +112,7 @@ const makeAppt = (over: Partial<Appointment> = {}): Appointment => ({
   startsAt: '2026-11-16T02:00:00Z',
   endsAt: '2026-11-16T03:00:00Z',
   blockedUntil: '2026-11-16T03:15:00Z',
+  source: 'staff',
   customerNotNotified: false,
   contactPhoneE164: null,
   customerNote: null,
@@ -165,6 +166,7 @@ describe('appointments page shell', () => {
           startsAt: '2026-11-15T07:30:00Z',
           endsAt: '2026-11-15T08:15:00Z',
           blockedUntil: '2026-11-15T08:30:00Z',
+          source: 'staff',
           customerNotNotified: false,
           contactPhoneE164: null,
           customerNote: null,
@@ -195,6 +197,7 @@ describe('appointments page shell', () => {
       customer: { id: null, name: 'Khách' },
       performerUserId: 'p1',
       performerName: 'Lan',
+      source: 'staff' as const,
       customerNotNotified: false,
       contactPhoneE164: null,
       customerNote: null,
@@ -264,6 +267,39 @@ describe('appointments page shell', () => {
     show(makeMe(role));
     expect(screen.queryByRole('button', { name: 'Tạo lịch hẹn' })).toBeNull();
     expect(screen.queryByRole('tab', { name: /Chờ duyệt/ })).toBeNull();
+  });
+
+  describe('walk-in button', () => {
+    const walkIn = () => screen.queryByRole('button', { name: 'Khách đến, dùng dịch vụ' });
+    const withBranch = (role: 'owner' | 'sale'): Me => {
+      const me = makeMe(role);
+      return {
+        ...me,
+        branches: [{ id: 'branch-a', name: 'Cơ sở Q1' }],
+        permissions: {
+          ...me.permissions,
+          'customer.view': scope(role === 'owner' ? 'all' : 'assigned'),
+        },
+      };
+    };
+
+    it('is on the day view only', () => {
+      mocks.search = 'tab=ngay&date=2026-11-15';
+      const view = show(withBranch('owner'));
+      expect(walkIn()).toBeTruthy();
+      view.unmount();
+      mocks.search = 'tab=tuan&date=2026-11-15';
+      show(withBranch('owner'));
+      expect(walkIn()).toBeNull();
+      expect(screen.getByRole('button', { name: 'Tạo lịch hẹn' })).toBeTruthy();
+    });
+
+    it('is never shown to Sale, who cannot approve', () => {
+      mocks.search = 'tab=ngay&date=2026-11-15';
+      show(withBranch('sale'));
+      expect(screen.getByRole('button', { name: 'Tạo lịch hẹn' })).toBeTruthy();
+      expect(walkIn()).toBeNull();
+    });
   });
 
   it('shows loading and preserves the selected tab and date on an error', () => {
@@ -421,5 +457,31 @@ describe('appointments week view', () => {
     expect(screen.getByRole('heading', { name: 'Không có lịch nào trong tuần này.' })).toBeTruthy();
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.queryByRole('group', { name: 'Chọn ngày trong tuần' })).toBeNull();
+  });
+});
+
+describe('walk-in label', () => {
+  const day = (source: Appointment['source']) => {
+    mocks.search = 'tab=ngay&date=2026-11-16';
+    mocks.query.data = { items: [makeAppt({ source })], truncated: false };
+    show(makeMe('owner'));
+  };
+
+  it('shows "Tại quầy" on a walk-in card in the day view', () => {
+    day('walk_in');
+    expect(screen.getAllByText('Tại quầy').length).toBeGreaterThan(0);
+  });
+
+  it('does not label a staff appointment', () => {
+    day('staff');
+    expect(screen.queryByText('Tại quầy')).toBeNull();
+  });
+
+  it('labels a walk-in in the desktop week cell', () => {
+    weekQuery([makeAppt({ source: 'walk_in' })]);
+    show(makeMe('owner'));
+    // Before the name, so truncating a long name cannot clip the label.
+    const link = desktopTable().getByRole('link', { name: /Tại quầy · Khách/ });
+    expect(link.getAttribute('title')).toContain('Tại quầy');
   });
 });

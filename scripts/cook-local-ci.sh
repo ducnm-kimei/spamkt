@@ -12,8 +12,8 @@
 #
 # Three levels (owner decision 12/11/2026; task level made LIGHT 24/11/2026, same model as workshopman-crm): PR = fast
 # tests only; task (COOK_CI_TIER=task, task-gate.sh) = gen-check, lint, migrate (the catalog gate: RLS ENABLE/FORCE and
-# grants per role, the structural tenant guard) and the Vitest of the modules the task's OWN commits changed
-# (COOK_CI_FILES, from task-gate.sh; else the diff since COOK_CI_SINCE) + the root boundary scans + web-check. No
+# grants per role, the structural tenant guard) and the Vitest FILES the task's OWN commits added or changed
+# (not their directories; COOK_CI_FILES, from task-gate.sh; else the diff since COOK_CI_SINCE) + the root boundary scans + web-check. No
 # test-sql, no isolation/RBAC suites at the task level: they run in make test at the sprint gate (COOK_CI_TIER=sprint,
 # sprint-gate.sh) = the heavy suite (make test), build-images, the E2E smoke (make smoke-zalo) and the browser E2E
 # (make e2e-zalo, make e2e-khach). Modes: task -> gen-check lint migrate test-task web-check; sprint -> full +
@@ -71,6 +71,8 @@ if [ -n "${COOK_CI_BASE_BRANCH:-}" ]; then
 fi
 ROOT=$(git rev-parse --show-toplevel) || exit 2
 ROOT=$(git -C "$ROOT" worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}') # main checkout
+# The resume ledger paths are the caller's: make them absolute before leaving its directory.
+for v in COOK_CI_UNITS_FILE COOK_CI_UNITS_OUT; do [ -z "${!v:-}" ] || [[ ${!v} = /* ]] || export "$v=$PWD/${!v}"; done
 cd "$ROOT" || exit 2
 git fetch -q origin || { echo "FAIL: git fetch"; exit 2; }
 if [[ "$REF" =~ ^[0-9]+$ ]]; then
@@ -87,7 +89,10 @@ if [ -n "${COOK_CI_OUT:-}" ]; then
   OUT=$COOK_CI_OUT
 fi
 mkdir -p "$OUT"
-LOG="$OUT/$SHA.log"
+# COOK_CI_LOGTAG (task or sprint id, set by task-gate.sh and sprint-gate.sh): the log is <sha>-<tag>.log, so two gates on the
+# same sha (S13-05 and S13-08, 18/12/2026) do not overwrite each other's evidence. Unset = <sha>.log, as before.
+case "${COOK_CI_LOGTAG:-}" in *[!0-9A-Za-z._-]*) echo "FAIL: COOK_CI_LOGTAG may only hold letters, digits, . _ -"; exit 2 ;; esac
+LOG="$OUT/$SHA${COOK_CI_LOGTAG:+-$COOK_CI_LOGTAG}.log"
 
 # <json> [mode]: ok=true and, with a mode, a run that covered at least that mode. Results written before the
 # tiers have no mode (a full run when they list a test step) or mode "reused" (unknown: covers docs only).
@@ -147,7 +152,9 @@ fi
 # Fast tier test selection, by directory like workshopman-crm selects changed Go packages: the API tests boot the
 # whole AppModule, so Vitest's module graph (--changed) reaches almost every test file from any module change
 # (302 of 353 files for #598). Read from the commit itself (git, before any clone), so COOK_CI_PLAN shows it.
-# Cross-module breakage that this misses fails the typecheck in lint, or the full suite at the task gate.
+# Cross-module breakage that this misses fails the typecheck in lint, or the full suite at the sprint gate.
+# TASK tier (COOK_CI_TIER=task) does NOT use the directory mapping below: it selects only the test files the task's own
+# commits added or changed, plus the root boundary scans (test/*.test.ts).
 #   changed *.test.ts(x)                       -> that file
 #   apps/api/src/modules/<m>/, platform/<p>/   -> apps/api/test/<m>/ when that directory exists, else the
 #                                                 top-level apps/api/test/<m>*.test.ts files (push-*, config, ...)
@@ -167,6 +174,17 @@ fast_tests() {
     elif git ls-tree --name-only "$SHA" apps/api/test/ | grep -qE "^apps/api/test/$1[^/]*\.test\.ts$"; then add "apps/api/test/$1"
     fi
   }
+  # Task level: ONLY the test files the task's own commits added or changed, plus the root boundary scans. Selecting
+  # by directory pulled in other tasks' tests that live in the same module directory (S13-05 went red on S13-08's
+  # tests in apps/api/test/portal/ and apps/api/test/db/). Same-directory regressions are left to the sprint gate.
+  if [ "$MODE" = task ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      case "$f" in *.test.ts|*.test.tsx) git cat-file -e "$SHA:$f" 2>/dev/null && add "$f" ;; esac
+    done <<< "$CHANGED"
+    for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
+    out=${out# }; printf '%s' "${out% }"; return 0
+  fi
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$f" in
@@ -196,21 +214,12 @@ fast_tests() {
     done
   done
   # Nothing specific to the change (apps/api/src/main.ts, platform/http, ...): print nothing, the PR runs full.
-  [ -n "${out// /}" ] || [ "$MODE" = task ] || return 0
+  [ -n "${out// /}" ] || return 0
   if grep -qE '^(apps|packages)/[^/]+/src/' <<< "$CHANGED"; then
     for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
   fi
-  # PR level only: the isolation and RBAC suites ride along with sensitive source. The LIGHT task level leaves them to
-  # make test at the sprint gate (24/11/2026); the catalog gate in its migrate step is the structural tenant guard.
-  if [ "$MODE" != task ] && grep -qE "$SENSITIVE" <<< "$CHANGED"; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
-  # Task level: the root boundary scans always run (seconds), and the schema/doc-parsing suites when the task changed
-  # a migration, the schema or a parsed doc, which the module mapping does not see.
-  if [ "$MODE" = task ]; then
-    if grep -qE '^(apps/api/db/|apps/api/src/db/|docs/plan/(permissions|erd)\.md$|packages/shared/src/(permissions|rbac|roles)\.ts$)' <<< "$CHANGED"; then
-      has_dir apps/api/test/db && add apps/api/test/db/
-    fi
-    for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
-  fi
+  # PR level only: the isolation and RBAC suites ride along with sensitive source (the task tier returned above).
+  if grep -qE "$SENSITIVE" <<< "$CHANGED"; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
   # Drop files already covered by a selected directory (Vitest filters are path substrings).
   local keep=" " p q covered
   for p in $out; do
@@ -237,7 +246,16 @@ case "$MODE" in
     # Sprint tier only (owner decision 10/12/2026: images and E2E run at the sprint gate and nowhere else): the production
     # images, the HTTP smoke on them, then the two browser E2E suites on the dev stack (on runtime images PR #1580 saw
     # the Playwright run flaky).
-    [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo e2e-zalo e2e-khach" ;;
+    [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo e2e-zalo e2e-khach"
+    # Sprint tier, one test lane (the default since 09/12/2026): `test` becomes COOK_CI_SHARDS (default 3) Vitest shards plus the
+    # tail (test-sql, test-migrate-gate), run in order and stop at the first red, so a re-run resumes at the red shard (UNITS below).
+    # COOK_CI_SHARDS=0|1 or the two-lane mode (COOK_CI_PARALLEL) keeps the single `test` step. Shards share ONE database and run one
+    # after the other: the serial projects need the database to themselves.
+    SHARDS=${COOK_CI_SHARDS:-3}
+    if [ "${COOK_CI_TIER:-}" = sprint ] && [ -z "${COOK_CI_PARALLEL:-}" ] && [[ "$SHARDS" =~ ^[0-9]+$ ]] && [ "$SHARDS" -ge 2 ]; then
+      SHARD_STEPS=""; for ((i = 1; i <= SHARDS; i++)); do SHARD_STEPS="$SHARD_STEPS test-shard-$i"; done
+      STEPS=${STEPS/ test / $SHARD_STEPS test-tail }
+    fi ;;
 esac
 if [ -n "${COOK_CI_PLAN:-}" ]; then
   echo "mode=$MODE sha=$SHORT steps=${STEPS:-none}${FAST_TESTS:+ tests=$FAST_TESTS}"; exit 0
@@ -432,6 +450,15 @@ test_fast() {
   # shellcheck disable=SC2086  # one path filter per word on purpose
   docker compose run --rm --build tools npx vitest run --passWithNoTests $FAST_TESTS
 }
+# One Vitest shard n/SHARDS of every project on the migrated test database, then the log scan of the lines its tests teed
+# (skipped when this shard teed nothing: a shard may hold no API test; make test's own scan still guards the whole suite
+# through the shards that did tee).
+test_shard() {
+  local n=$1
+  make test-db || return 1
+  docker compose run --rm --build tools sh -c "rm -rf .test-tmp/test-logs-$n && TEST_LOG_DIR=/repo/.test-tmp/test-logs-$n npx vitest run --shard=$n/$SHARDS && { [ -z \"\$(ls -A .test-tmp/test-logs-$n 2>/dev/null)\" ] || node apps/api/test/support/log-scan.mjs .test-tmp/test-logs-$n; }"
+}
+test_tail() { make test-sql && make test-migrate-gate; }
 # make -f Makefile -f <extra>: the web-test rule is supplied from outside the clone, so a PR branch
 # that predates the Makefile target still runs it (the later rule wins; same recipe once merged).
 WEBTEST_MK="$OUT/web-test.mk"
@@ -493,6 +520,8 @@ step_once() {
   case "$1" in
     test) heavy make -f Makefile -f "$WEBTEST_MK" test ;;
     test-fast|test-task) heavy test_fast ;;
+    test-shard-*) heavy test_shard "${1#test-shard-}" ;;
+    test-tail) heavy test_tail ;;
     test-sql|build-images) heavy make "$1" ;;
     # The sprint smoke runs on the runtime images build-images just tagged (no `next dev`, owner decision 09/12/2026).
     smoke-zalo) SMOKE_STACK=runtime heavy make smoke-zalo ;;
@@ -504,6 +533,21 @@ step_once() {
   esac
 }
 NET_ERR='ECONNRESET|ETIMEDOUT|EIDLETIMEOUT|EAI_AGAIN|network aborted|TLS handshake timeout|i/o timeout|failed to do request|dependency install failed'
+# Resume ledger (sprint tier; written/read by sprint-gate.sh): COOK_CI_UNITS_FILE holds "<step> <sha>" lines of heavy steps that were
+# green on an earlier head and stay valid (sprint-gate.sh decides); they are not run again and keep their original sha.
+# COOK_CI_UNITS_OUT receives the steps that are green after this run. gen-check, lint, migrate and web-check always run on this head.
+CARRYABLE=' test-shard-1 test-shard-2 test-shard-3 test-shard-4 test-shard-5 test-shard-6 test-tail build-images smoke-zalo e2e-zalo e2e-khach '
+CARRY=""   # "<step>=<sha>" words (no associative array: macOS ships bash 3.2)
+if [ -n "${COOK_CI_UNITS_FILE:-}" ] && [ -r "$COOK_CI_UNITS_FILE" ]; then
+  while read -r u usha; do [[ "$CARRYABLE" == *" $u "* && "$usha" =~ ^[0-9a-f]{40}$ ]] && CARRY="$CARRY $u=$usha"; done < "$COOK_CI_UNITS_FILE"
+fi
+carried_sha() { local w; for w in $CARRY; do [ "${w%%=*}" = "$1" ] && { echo "${w#*=}"; return 0; }; done; return 1; }
+units_record() { # $1 step, $2 sha it is green on
+  [ -n "${COOK_CI_UNITS_OUT:-}" ] || return 0
+  [[ "$CARRYABLE" == *" $1 "* ]] || return 0
+  { grep -v "^$1 " "$COOK_CI_UNITS_OUT" 2>/dev/null; echo "$1 $2"; } > "$COOK_CI_UNITS_OUT.tmp" && mv "$COOK_CI_UNITS_OUT.tmp" "$COOK_CI_UNITS_OUT"
+}
+[ -z "${COOK_CI_UNITS_OUT:-}" ] || : > "$COOK_CI_UNITS_OUT"
 steps_json=""
 ok=true
 : > "$LOG"
@@ -512,7 +556,11 @@ for s in $STEPS; do
   echo "== make $s ($SHORT, $MODE) $(date -u +%T)" >> "$LOG"
   # Already run in lane 2 of the parallel test step: its result stands, like a run here (the network retry below
   # still applies to it).
-  if [ -f "$PRE/rc.$s" ]; then
+  if csha=$(carried_sha "$s"); then
+    echo "== carried green from ${csha:0:7} (not run again)" >> "$LOG"; rc=0
+    units_record "$s" "$csha"; echo "carried $s from ${csha:0:7}"
+    steps_json+="\"$s\":0,"; echo "make $s: 0"; continue
+  elif [ -f "$PRE/rc.$s" ]; then
     echo "== (ran in test lane 2, beside lane 1)" >> "$LOG"; cat "$PRE/$s.log" >> "$LOG"; rc=$(cat "$PRE/rc.$s")
   else
     step "$s" >> "$LOG" 2>&1; rc=$?
@@ -520,13 +568,14 @@ for s in $STEPS; do
   # A network blip while npm/docker downloads is not a code failure: retry that step (twice, after a pause).
   # Test steps are never retried: a red test is a result, not a blip.
   for wait in 30 120; do
-    case "$s" in test|test-fast|test-task|test-sql|smoke-zalo|e2e-zalo|e2e-khach|web-test) break ;; esac
+    case "$s" in test|test-fast|test-task|test-sql|test-shard-*|test-tail|smoke-zalo|e2e-zalo|e2e-khach|web-test) break ;; esac
     [ $rc -ne 0 ] && tail -60 "$LOG" | grep -qE "$NET_ERR" || break
     echo "== retry make $s in ${wait}s after network error" >> "$LOG"; sleep "$wait"
     step "$s" >> "$LOG" 2>&1; rc=$?
   done
   steps_json+="\"$s\":$rc,"
   echo "make $s: $rc"
+  [ $rc -ne 0 ] || units_record "$s" "$SHA"
   [ $rc -eq 0 ] || { ok=false; break; }
 done
 echo "== end $(date -u +%T)" >> "$LOG"

@@ -13,6 +13,7 @@ export const TIMELINE_GROUPS = {
   messages: 'conversation_day',
   appointments: 'appointment',
   campaign: 'campaign',
+  exchanges: 'order_return,package_conversion',
   notes: 'internal_note,customer_note',
   assignees: 'assignee',
   profile: 'profile_change,merge',

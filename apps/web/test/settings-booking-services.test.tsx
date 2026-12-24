@@ -43,6 +43,8 @@ const manager = {
 const a: Service = {
   id: uid(40),
   name: 'Peel da A',
+  imageUrl: null,
+  hasImage: false,
   category: null,
   description: null,
   durationMinutes: 45,
@@ -135,6 +137,22 @@ describe('booking services list', () => {
     expect(within(row(a.name)).getByText('Phòng')).toBeTruthy();
     expect(within(row(b.name)).queryByText('Cần bác sỹ')).toBeNull();
     expect(within(row(b.name)).getByText('Không cần')).toBeTruthy();
+  });
+
+  it('shows a lazy thumbnail only for services that have an imageUrl', async () => {
+    setup({
+      items: [{ ...a, imageUrl: 'https://cdn.test/a.png', hasImage: true }, b, c],
+    });
+    await screen.findByText(a.name);
+    const img = row(a.name).querySelector('img');
+    expect(img).toBeTruthy();
+    expect(img!.getAttribute('src')).toBe('https://cdn.test/a.png');
+    expect(img!.getAttribute('alt')).toBe('');
+    expect(img!.getAttribute('loading')).toBe('lazy');
+    expect(img!.getAttribute('width')).toBe('48');
+    expect(img!.getAttribute('height')).toBe('48');
+    expect(row(b.name).querySelector('img')).toBeNull();
+    expect(row(b.name).querySelector('[aria-hidden="true"].h-12.w-12')).toBeTruthy();
   });
 
   it('filters archived services with a restore action', async () => {

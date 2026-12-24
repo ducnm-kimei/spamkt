@@ -20,7 +20,7 @@ import {
   type SendResult,
   type SessionState,
   type SessionStatus,
-  type ZaloProfileReply,
+  type ZaloProfileAnswer,
   ZALO_LOOKUP_WAIT_MS,
   ZALO_PROFILE_WAIT_MS,
 } from '@spamkt/shared';
@@ -53,9 +53,12 @@ export const SEND_RESULT_MS = 120_000;
 // Keep its IPC request open for all three budgets plus delivery time, so a valid result is taken.
 export const PROFILE_RESULT_MS =
   DEFAULT_SEND_LIMITS.maxWaitMs + DEFAULT_SEND_LIMITS.sendTimeoutMs + ZALO_PROFILE_WAIT_MS + 5_000;
-export const CONTACTS_RESULT_MS = 10 * 60_000;
+export const CONTACTS_RESULT_MS = 22 * 60_000;
 /** Above the child's 60 s SDK deadline plus the durable ingress write of up to 200 messages. */
 export const GROUP_HISTORY_RESULT_MS = 3 * 60_000;
+/** Phone confirmation (up to 2 min) plus the transfer. */
+export type SyncProgressMessage = Extract<ipc.ChildMessage, { type: 'sync_progress' }>;
+export const SYNC_MESSAGES_RESULT_MS = 2 * 60 * 60_000; // thousands of chats, one request at a time
 export const MAX_SEND_ATTEMPT = 10; // the highest `attempt` of send(); the dev server stays below
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
@@ -166,6 +169,7 @@ export class Supervisor {
   #reconciling = Promise.resolve();
   #listed = new Map<string, ListedAccount>();
   #generation = 0;
+  readonly #syncProgress = new Map<string, (progress: SyncProgressMessage) => void>();
   readonly #rescans = new Map<string, Promise<void>>();
   #stopping: Promise<{ timedOut: boolean }> | null = null;
 
@@ -403,7 +407,7 @@ export class Supervisor {
     return result;
   }
 
-  async profile(accountId: string, uid: string): Promise<ZaloProfileReply> {
+  async profile(accountId: string, uid: string | string[]): Promise<ZaloProfileAnswer> {
     const slot = this.#slots.get(accountId.toLowerCase());
     const run = slot?.run;
     if (
@@ -609,6 +613,66 @@ export class Supervisor {
     }
   }
 
+  /** One phone sync (zca `syncMessages`) in the child; counts only. */
+  async syncMessages(
+    scope: ipc.IpcScope,
+    days: number,
+    ingest: boolean,
+    resume: {
+      skip?: readonly string[];
+      onProgress?: (progress: SyncProgressMessage) => void;
+    } = {},
+  ): Promise<ipc.SyncMessagesResult> {
+    const slot = this.#slots.get(scope.channelAccountId.toLowerCase());
+    const run = slot?.run;
+    if (
+      !slot ||
+      !run ||
+      slot.scope.tenantId.toLowerCase() !== scope.tenantId.toLowerCase() ||
+      run.code !== undefined ||
+      run.verdict ||
+      slot.draining ||
+      this.#stopping ||
+      !run.child.connected
+    )
+      return { ok: false, code: 'not_connected' };
+    let wait: ReturnType<ipc.PendingRequests['wait']> | undefined;
+    try {
+      wait = slot.pending.wait({ type: 'sync_messages_result' }, SYNC_MESSAGES_RESULT_MS);
+      const message = ipc.parseSupervisorMessage(
+        {
+          type: 'sync_messages',
+          ...slot.scope,
+          requestId: wait.id,
+          days,
+          ingest,
+          ...(resume.skip?.length ? { skip: [...resume.skip] } : {}),
+        },
+        slot.scope,
+      );
+      run.profiles.add(wait.id);
+      const id = wait.id;
+      if (resume.onProgress) this.#syncProgress.set(id, resume.onProgress);
+      try {
+        run.child.send(message, (error) => void (error && slot.pending.drop(id)));
+      } catch {
+        slot.pending.forget(id);
+      }
+      const result = await wait.reply;
+      return result.type === 'sync_messages_result'
+        ? result.result
+        : { ok: false, code: 'sync_messages_failed' };
+    } catch {
+      return { ok: false, code: 'sync_messages_failed' };
+    } finally {
+      if (wait) {
+        slot.pending.forget(wait.id);
+        run.profiles.delete(wait.id);
+        this.#syncProgress.delete(wait.id);
+      }
+    }
+  }
+
   /**
    * Stops every child and launch (bounded), then the queued writes (a retry: one last try).
    * `timedOut`: a child outlived its kill bound or the writes their flush bound (STOP_TIMEOUT).
@@ -767,12 +831,14 @@ export class Supervisor {
     }
     if (m.type === 'qr') return;
     if (m.type === 'qr_cleared') return this.#clearQr(slot);
+    if (m.type === 'sync_progress') return this.#syncProgress.get(m.requestId)?.(m);
     if (
       m.type === 'send_result' ||
       m.type === 'profile_result' ||
       m.type === 'lookup_result' ||
       m.type === 'contacts_result' ||
-      m.type === 'group_history_result'
+      m.type === 'group_history_result' ||
+      m.type === 'sync_messages_result'
     ) {
       try {
         if (slot.pending.settle(m) === 'late' && m.type === 'send_result')

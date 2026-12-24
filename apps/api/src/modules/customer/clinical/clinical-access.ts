@@ -7,6 +7,7 @@
 // (created_at DESC, id DESC), the same rule as the clinical_consent_guard trigger (0051).
 import {
   CLINICAL_ERROR_CODES,
+  CLINICAL_SESSION_STATUSES,
   type CONSENT_METHODS,
   type CONSENT_STATUSES,
   type EffectivePermissions,
@@ -120,4 +121,25 @@ export async function clinicalBranchCovered(
   const note = scopeOf(effective, 'customer.clinical.note');
   if (note === undefined || !uuid.safeParse(branchId).success) return false;
   return branchCoveredForCreate(tx, userId, verifiedScope(note), branchId);
+}
+
+/**
+ * The session appointment `appointmentId` of the kept customer's merge lineage (S13-03b): any other
+ * appointment (malformed id, unknown, another customer's or tenant's) is the scoped 404; a status
+ * before check-in (or cancelled, rejected, no-show) is 409 SESSION_NOT_STARTED.
+ */
+export async function sessionAppointment(
+  tx: Tx,
+  keptId: string,
+  appointmentId: string,
+): Promise<string> {
+  if (!uuid.safeParse(appointmentId).success) throw scopedNotFound();
+  const { rows } = await tx.execute<{ id: string; status: string }>(sql`SELECT a.id::text AS "id",
+      a.status AS "status" FROM appointments a
+    WHERE a.id = ${appointmentId}::uuid
+      AND a.customer_id = ANY(${customerLineage(sql`${keptId}::uuid`)})`);
+  const found = foundInScope(rows);
+  if (!(CLINICAL_SESSION_STATUSES as readonly string[]).includes(found.status))
+    throw new AppException(409, CLINICAL_ERROR_CODES.SESSION_NOT_STARTED);
+  return found.id;
 }

@@ -4,8 +4,12 @@
 set -uo pipefail
 # a runner (full OpenCode) exports these to the task gate that runs this test: the fixtures must not inherit them
 unset COOK2_IMPLEMENTER COOK2_ORCH COOK2_OC_MODEL COOK2_FULL_OC COOK2_OC_REVIEW_MODEL COOK2_OC_PROVIDER COOK2_OC_ENV COOK2_OC_BIN
+# a coordinator pin (make wfcoc ORCH_MODEL=… ORCH_PROVIDER=…) is exported to the task gate too (S32-01 gate, 23/12/2026): not inherited
+unset COOK2_OC_ORCH_MODEL COOK2_OC_ORCH_PROVIDER
 HERE=$(cd "$(dirname "$0")" && pwd); SRC=$(cd "$HERE/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# the real provider holds (~/.cache/workflow-stable/oc-hold) must not steer the fixtures either
+mkdir -p "$T/hold0"; export COOK2_OC_HOLD_DIR="$T/hold0"
 fails=0; check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 cd "$T" || exit 1; mkdir -p .cook2/S9 runner
 cat > fake-opencode <<'F'
@@ -218,7 +222,20 @@ echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; ORCH=claude; orch_refresh
 check "after the hold the leader goes back to OpenCode and the marker is dropped" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ]'
 rm -f "$LEADER_CLAUDE_QUOTA_FILE"
 echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; ORCH=opencode; orch_refresh
-check "provider already held (a phase hit the quota first): the leader opens on Claude without trying OpenCode" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
+check "provider already held (a phase hit the quota first): the leader stays on OpenCode with the quota_alt route (GPT Luna), not Claude" \
+  '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ] && [ "$(oc_orch_route)" = "openai gpt-6-luna" ]'
+echo "$(( $(date +%s) + 3600 ))" > "$T/hold/openai"; ORCH=opencode; orch_refresh
+check "quota_alt provider also held: the leader opens on Claude without trying OpenCode" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ] && ! orch_quota_alt_route'
+rm -f "$T/hold/openai"; WFC_FLOW=""; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"
+check "outside the wfcoc flow there is no quota_alt route (ocfull/wfoc unchanged)" '! orch_quota_alt_route'
+WFC_FLOW=1; rm -f "$T/hold/opencode-go"
+check "primary not held: no quota_alt route" '! orch_quota_alt_route'
+WFC_FLOW=1; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"
+check "fast reviewer: OpenCode Go held -> quota_alt (GPT Luna)" '[ "$(fast_quota_alt_route opencode-go)" = "openai gpt-6-luna" ]'
+echo "$(( $(date +%s) + 3600 ))" > "$T/hold/openai"
+check "fast reviewer: quota_alt also held -> model unchanged" '! fast_quota_alt_route opencode-go'
+rm -f "$T/hold/openai" "$T/hold/opencode-go"
+check "fast reviewer: OpenCode Go not held -> model unchanged" '! fast_quota_alt_route opencode-go'
 rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; ORCH=opencode; WFC_FLOW=""; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh
 check "outside the wfcoc flow the leader is not moved (ocfull stays OpenCode-only)" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ]'
 rm -f "$T/hold/opencode-go"; ORCH=opencode IMPL=opencode
@@ -232,7 +249,10 @@ check "resuming the sprint leader after the hold goes back to OpenCode (fresh se
   '[ "$lrc" = 1 ] && [ "$ORCH" = opencode ] && [ -z "$SHORT" ] && grep -q "^claude stop abc123" "$T/claude.log" && grep -q "^claude rm abc123" "$T/claude.log"'
 # an expired leader marker does not override a provider hold that is still running (extended by a later run)
 ORCH=claude; echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh
-check "expired leader marker but the provider is still held: stay on Claude, no wasted OpenCode start" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
+check "expired leader marker, provider still held, quota_alt free: back on OpenCode with the GPT Luna route" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ] && [ "$(oc_orch_route)" = "openai gpt-6-luna" ]'
+ORCH=claude; echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/openai"; orch_refresh
+check "expired leader marker, provider still held, quota_alt also held: stay on Claude, no wasted OpenCode start" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
+rm -f "$T/hold/openai"
 rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; SHORT=""; WFC_FLOW=""
 # quota is per provider: a sub-agent of the same provider on another model hits the same empty quota
 export COOK2_OC_BIN="$T/fake-quota"

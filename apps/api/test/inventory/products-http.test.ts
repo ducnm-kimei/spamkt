@@ -89,6 +89,21 @@ const audits = (id: string) =>
     WHERE action = 'inventory.product_changed' AND object_id = ${id}::uuid ORDER BY created_at, id`)
       ).rows,
   );
+const priceAudits = (id: string) =>
+  withTenant(
+    ta,
+    async (tx) =>
+      (
+        await tx.execute<{
+          after: Record<string, unknown>;
+          actorId: string;
+          objectType: string;
+        }>(sql`
+    SELECT after, actor_id::text AS "actorId", object_type AS "objectType" FROM audit_logs
+    WHERE action = 'inventory.product_price_changed' AND object_id = ${id}::uuid
+    ORDER BY created_at, id`)
+      ).rows,
+  );
 const writes = (id: string): [string, string, unknown?][] => [
   ['POST', ROOT, body()],
   ['PATCH', `${ROOT}/${id}`, { expectedVersion: 1, name: 'Changed' }],
@@ -170,12 +185,24 @@ describe('inventory products', () => {
       archivedAt: null,
       version: 1,
       units: [{ name: 'tube', factor: '5.000000' }],
+      imageUrl: null,
+      hasImage: false,
     });
     for (const key of ['owner', 'mgrA', 'doctor'] as const) {
+      // S28-02b: every reader gets the two image fields and never the object key.
+      const raw = (await call(key, 'GET', ROOT)).text;
+      expect(raw).not.toContain('imageKey');
       expect((await page('', key)).items.map((i) => i.id)).toContain(p.id);
       const reply = await call(key, 'GET', `${ROOT}/${p.id}`);
       expect(reply.status, reply.text).toBe(200);
-      expect(productSchema.parse(json(reply.text))).toEqual(p);
+      if (key === 'doctor') {
+        expect(json(reply.text)).not.toHaveProperty('salePriceVnd');
+        const { salePriceVnd, ...withoutPrice } = p;
+        expect(salePriceVnd).toBeNull();
+        expect(productSchema.parse(json(reply.text))).toEqual(withoutPrice);
+      } else {
+        expect(productSchema.parse(json(reply.text))).toEqual(p);
+      }
     }
     for (const key of ['sale', 'tech'] as const)
       for (const path of [ROOT, `${ROOT}/${p.id}`, `${ROOT}/bad`])
@@ -508,6 +535,190 @@ describe('inventory products', () => {
       ]);
     expect((await page(`?q=${marker}&kind=retail`)).items.map((p) => p.id)).toEqual([literal.id]);
     expect((await page(`?q=${marker}&kind=consumable`)).items).toHaveLength(1);
+  });
+
+  it('stores, updates, clears and audits retail sale prices while rejecting invalid values', async () => {
+    const createdReply = await call(
+      'owner',
+      'POST',
+      ROOT,
+      body({ kind: 'retail', salePriceVnd: 150000 }),
+    );
+    expect(createdReply.status, createdReply.text).toBe(201);
+    const createdBody = json(createdReply.text);
+    expect(createdBody.salePriceVnd).toBe(150000);
+    const p = productSchema.parse(createdBody);
+    expect(p.salePriceVnd).toBe(150000);
+    expect((await audits(p.id)).map((r) => r.after)).toEqual([
+      {
+        action: 'create',
+        fields: ['code', 'name', 'kind', 'base_unit', 'sale_price_vnd'],
+      },
+    ]);
+    expect(await priceAudits(p.id)).toEqual([
+      {
+        after: { fromVnd: null, toVnd: 150000 },
+        actorId: actors.owner.userId,
+        objectType: 'product',
+      },
+    ]);
+
+    const updated = await call('owner', 'PATCH', `${ROOT}/${p.id}`, {
+      expectedVersion: 1,
+      salePriceVnd: 200000,
+    });
+    expect(updated.status, updated.text).toBe(200);
+    expect(productSchema.parse(json(updated.text))).toMatchObject({
+      version: 2,
+      salePriceVnd: 200000,
+    });
+    expect((await priceAudits(p.id)).map((r) => r.after)).toEqual([
+      { fromVnd: null, toVnd: 150000 },
+      { fromVnd: 150000, toVnd: 200000 },
+    ]);
+    const changed = await audits(p.id);
+    expect(changed).toHaveLength(2);
+    expect(changed[1]!.after).toEqual({ action: 'update', fields: ['sale_price_vnd'] });
+
+    const unchanged = await call('owner', 'PATCH', `${ROOT}/${p.id}`, {
+      expectedVersion: 2,
+      salePriceVnd: 200000,
+    });
+    expect(unchanged.status, unchanged.text).toBe(200);
+    expect(productSchema.parse(json(unchanged.text))).toEqual(
+      productSchema.parse(json(updated.text)),
+    );
+    expect(await audits(p.id)).toHaveLength(2);
+    expect(await priceAudits(p.id)).toHaveLength(2);
+
+    const cleared = await call('owner', 'PATCH', `${ROOT}/${p.id}`, {
+      expectedVersion: 2,
+      salePriceVnd: null,
+    });
+    expect(cleared.status, cleared.text).toBe(200);
+    expect(productSchema.parse(json(cleared.text))).toMatchObject({
+      version: 3,
+      salePriceVnd: null,
+    });
+    expect((await priceAudits(p.id)).map((r) => r.after)).toEqual([
+      { fromVnd: null, toVnd: 150000 },
+      { fromVnd: 150000, toVnd: 200000 },
+      { fromVnd: 200000, toVnd: null },
+    ]);
+
+    const rejectedCode = `C-${suffix()}`;
+    const rejected = await call(
+      'owner',
+      'POST',
+      ROOT,
+      body({ code: rejectedCode, salePriceVnd: 150000 }),
+    );
+    expect(codeOf(rejected)).toBe('422 SALE_PRICE_CONSUMABLE');
+    expect(
+      await withTenant(
+        ta,
+        async (tx) =>
+          (
+            await tx.execute<{ id: string }>(
+              sql`SELECT id FROM products WHERE code = ${rejectedCode}`,
+            )
+          ).rows,
+      ),
+    ).toEqual([]);
+    const consumable = await created({ salePriceVnd: null });
+    expect(consumable.salePriceVnd).toBeNull();
+    expect((await audits(consumable.id)).map((r) => r.after)).toEqual([
+      { action: 'create', fields: ['code', 'name', 'kind', 'base_unit'] },
+    ]);
+    expect(
+      codeOf(
+        await call('owner', 'PATCH', `${ROOT}/${consumable.id}`, {
+          expectedVersion: 1,
+          salePriceVnd: 1,
+        }),
+      ),
+    ).toBe('422 SALE_PRICE_CONSUMABLE');
+    expect(await get(consumable.id)).toEqual(consumable);
+    expect(await priceAudits(consumable.id)).toEqual([]);
+
+    for (const salePriceVnd of [-1, 1.5, '10', 2147483648])
+      expect(
+        codeOf(
+          await call('owner', 'PATCH', `${ROOT}/${p.id}`, { expectedVersion: 3, salePriceVnd }),
+        ),
+        String(salePriceVnd),
+      ).toBe('400 BAD_REQUEST');
+    expect(await get(p.id)).toMatchObject({ version: 3, salePriceVnd: null });
+    expect(await priceAudits(p.id)).toHaveLength(3);
+
+    const cap = await call('owner', 'PATCH', `${ROOT}/${p.id}`, {
+      expectedVersion: 3,
+      salePriceVnd: 2147483647,
+    });
+    expect(cap.status, cap.text).toBe(200);
+    expect(productSchema.parse(json(cap.text))).toMatchObject({
+      version: 4,
+      salePriceVnd: 2147483647,
+    });
+
+    const auditCount = (await audits(p.id)).length;
+    const priceCount = (await priceAudits(p.id)).length;
+    expect(
+      codeOf(
+        await call('owner', 'PATCH', `${ROOT}/${p.id}`, {
+          expectedVersion: 3,
+          salePriceVnd: 1,
+        }),
+      ),
+    ).toBe('409 VERSION_CONFLICT');
+    expect(await get(p.id)).toMatchObject({ version: 4, salePriceVnd: 2147483647 });
+    expect(await audits(p.id)).toHaveLength(auditCount);
+    expect(await priceAudits(p.id)).toHaveLength(priceCount);
+  });
+
+  it('exposes retail sale prices only to inventory.manage holders across tenants', async () => {
+    const p = await created({ kind: 'retail', salePriceVnd: 150000 });
+    expect(
+      codeOf(
+        await call('mgrA', 'PATCH', `${ROOT}/${p.id}`, {
+          expectedVersion: 1,
+          salePriceVnd: 1,
+        }),
+      ),
+    ).toBe('403 PERMISSION_DENIED');
+    const managerDetail = await call('mgrA', 'GET', `${ROOT}/${p.id}`);
+    expect(managerDetail.status, managerDetail.text).toBe(200);
+    expect(json(managerDetail.text)).toHaveProperty('salePriceVnd', 150000);
+    const managerList = json(
+      (await call('mgrA', 'GET', `${ROOT}?q=${encodeURIComponent(p.code)}`)).text,
+    ) as { items: Record<string, unknown>[] };
+    expect(managerList.items).toEqual([
+      expect.objectContaining({ id: p.id, salePriceVnd: 150000 }),
+    ]);
+
+    const doctorDetail = await call('doctor', 'GET', `${ROOT}/${p.id}`);
+    expect(doctorDetail.status, doctorDetail.text).toBe(200);
+    expect(json(doctorDetail.text)).not.toHaveProperty('salePriceVnd');
+    const doctorList = json(
+      (await call('doctor', 'GET', `${ROOT}?q=${encodeURIComponent(p.code)}`)).text,
+    ) as { items: Record<string, unknown>[] };
+    expect(doctorList.items).toHaveLength(1);
+    expect(doctorList.items[0]).not.toHaveProperty('salePriceVnd');
+
+    for (const path of [ROOT, `${ROOT}/${p.id}`])
+      expect(codeOf(await call('tech', 'GET', path))).toBe('403 PERMISSION_DENIED');
+
+    const foreign = await created({ kind: 'retail', salePriceVnd: 5000 }, 'ownerB');
+    expect(foreign.salePriceVnd).toBe(5000);
+    expect(
+      codeOf(
+        await call('owner', 'PATCH', `${ROOT}/${foreign.id}`, {
+          expectedVersion: 1,
+          salePriceVnd: 1,
+        }),
+      ),
+    ).toBe('404 NOT_FOUND');
+    expect((await page(`?q=${encodeURIComponent(foreign.code)}`)).items).toEqual([]);
   });
 
   it('serves page one of 2,000 products below 300 ms p95', async () => {

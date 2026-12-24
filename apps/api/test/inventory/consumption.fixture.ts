@@ -162,6 +162,9 @@ export async function consumptionWorld(
   );
   await app.listen(0, '127.0.0.1');
   const port = (app.getHttpServer().address() as AddressInfo).port;
+  /** The Host header value (name:port) of an actor's tenant. */
+  const hostOf = (key: ConsumptionActor) =>
+    `${key === 'ownerB' ? hosts.b : key === 'ownerC' ? hosts.c : hosts.a}:${port}`;
   const call = (
     key: ConsumptionActor,
     method: string,
@@ -169,19 +172,13 @@ export async function consumptionWorld(
     payload?: unknown,
     idempotencyKey?: string,
   ) =>
-    send(
-      port,
-      method,
-      `${key === 'ownerB' ? hosts.b : key === 'ownerC' ? hosts.c : hosts.a}:${port}`,
-      path,
-      {
-        lines: [
-          ['authorization', `Bearer ${actors[key].token}`],
-          ...(idempotencyKey === undefined ? [] : [['Idempotency-Key', idempotencyKey] as const]),
-        ],
-        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-      },
-    );
+    send(port, method, hostOf(key), path, {
+      lines: [
+        ['authorization', `Bearer ${actors[key].token}`],
+        ...(idempotencyKey === undefined ? [] : [['Idempotency-Key', idempotencyKey] as const]),
+      ],
+      ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
   const get = (key: ConsumptionActor, path: string) => call(key, 'GET', path);
   const post = (key: ConsumptionActor, path: string, payload?: unknown, idempotencyKey?: string) =>
     call(key, 'POST', path, payload, idempotencyKey);
@@ -302,7 +299,6 @@ export async function consumptionWorld(
           expiryDate: '2027-12-31',
         },
         { productId: p1, enteredUnit: 'ml', enteredQuantity: '3', lotCode: 'L0' },
-        { productId: p2, enteredUnit: 'ea', enteredQuantity: '4' },
         { productId: p3, enteredUnit: 'ea', enteredQuantity: '2', lotCode: 'L3' },
       ],
     ],
@@ -317,6 +313,18 @@ export async function consumptionWorld(
     );
     expect(reply.status, reply.text).toBe(201);
   }
+  // Legacy no-lot stock (lot_code = '') is created by a stocktake, never by a receipt.
+  const legacy = await post(
+    'owner',
+    '/inventory/documents',
+    {
+      kind: 'stocktake',
+      warehouseId: whA,
+      lines: [{ productId: p2, countedQuantity: '4' }],
+    },
+    uuidv7(),
+  );
+  expect(legacy.status, legacy.text).toBe(201);
   const snapshot = (appointmentId: string) =>
     withTenant(ta, async (tx) => {
       const { rows } = await tx.execute<{
@@ -349,6 +357,8 @@ export async function consumptionWorld(
     c1,
     customerCanary,
     ...appointmentIds,
+    port,
+    hostOf,
     call,
     get,
     post,

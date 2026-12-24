@@ -61,4 +61,23 @@ describe('media storage', () => {
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
     }
   });
+  it('writes, signs and deletes an avatar object; foreign tenants are rejected', async () => {
+    const account = uuidv7();
+    const key = storage.avatarKey(tenant, account, 'user', 'zalo_1', 'a'.repeat(32));
+    try {
+      await storage.putObject(tenant, key, Uint8Array.of(0x52, 0x49), 'image/webp');
+      const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+      expect(head.ContentType).toBe('image/webp');
+      expect(await storage.createReadUrl(tenant, key, 'image/webp')).toContain('X-Amz-Expires=300');
+      await expect(storage.deleteObject(uuidv7(), key)).rejects.toMatchObject({
+        code: 'invalid_key',
+      });
+      await storage.deleteObject(tenant, key);
+      await expect(
+        client.send(new HeadObjectCommand({ Bucket: bucket, Key: key })),
+      ).rejects.toBeDefined();
+    } finally {
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    }
+  });
 });

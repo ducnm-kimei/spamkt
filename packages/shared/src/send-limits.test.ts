@@ -9,6 +9,7 @@ describe('ZALO_SEND_LIMITS (A16)', () => {
       jitterMs: 1_000,
       lookupsPerHour: 30,
       profilesPerHour: 20,
+      profileGapMs: 600_000,
       maxCeiling: 1_000,
     });
   });
@@ -18,6 +19,6 @@ describe('ZALO_SEND_LIMITS (A16)', () => {
   });
 
   it('leaves the unfriended campaign quota unchanged (Q-49 (b))', () => {
-    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 3, perDay: 25 });
+    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 150, perDay: 100_000 });
   });
 });

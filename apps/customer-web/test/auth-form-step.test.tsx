@@ -3,6 +3,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CUSTOMER_APP_TERMS_CURRENT_VERSION } from '@spamkt/shared';
 import { FormStep } from '../components/auth-form-step';
 import { AuthFlow } from '../components/auth-flow';
 import { PortalQueryProvider, type PublicHome } from '../lib/portal/public';
@@ -26,6 +27,7 @@ const homeFor = (termsVersion: string | null): PublicHome => ({
   },
   branches: [],
   serviceGroups: [],
+  features: { phase2: false },
 });
 
 const jsonResponse = (body: unknown, status = 200) =>
@@ -60,7 +62,7 @@ type Handler = (body: unknown, callIndex: number) => Response | Promise<Response
 
 function stubPortal(
   handlers: Partial<Record<'start' | 'verify' | 'reset' | 'register', Handler>> = {},
-  termsVersion: string | null = 'draft-1',
+  termsVersion: string | null = CUSTOMER_APP_TERMS_CURRENT_VERSION,
 ) {
   const calls: CapturedCall[] = [];
   const perPath: Record<string, number> = {};
@@ -127,7 +129,7 @@ async function enterCode(user: ReturnType<typeof userEvent.setup>, purpose: 'reg
 
 async function enterRegisterForm(
   user: ReturnType<typeof userEvent.setup>,
-  termsVersion: string | null = 'draft-1',
+  termsVersion: string | null = CUSTOMER_APP_TERMS_CURRENT_VERSION,
 ) {
   const portal = stubPortal({}, termsVersion);
   await enterCode(user, 'register');
@@ -219,7 +221,7 @@ describe('FormStep register', () => {
       ticket: 'ticket-1',
       fullName: 'Nguyễn An',
       password: 'Secret12345',
-      termsVersion: 'draft-1',
+      termsVersion: CUSTOMER_APP_TERMS_CURRENT_VERSION,
       acceptTerms: true,
     });
     expect(
@@ -345,7 +347,7 @@ describe('FormStep register', () => {
   });
 
   it('uses autocomplete hints and links the terms text', () => {
-    const home = homeFor('draft-1');
+    const home = homeFor(CUSTOMER_APP_TERMS_CURRENT_VERSION);
     const props = {
       ticket: 'ticket-1',
       home,

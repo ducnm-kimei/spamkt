@@ -38,11 +38,15 @@ function setup(overrides: Partial<ZcaClient> = {}, options: Partial<ZcaPortOptio
     getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
     findUser: vi.fn<ZcaApi['findUser']>(async () => ({ uid: 'u1', globalId: 'g1' })),
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
+    getAliasList: vi.fn<NonNullable<ZcaApi['getAliasList']>>(async () => ({
+      items: [],
+      updateTime: '',
+    })),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
-    getGroupChatHistory: vi.fn<ZcaApi['getGroupChatHistory']>(async () => ({
+    getCloudMessage: vi.fn<ZcaApi['getCloudMessage']>(async () => ({
       groupMsgs: [],
-      more: 0,
+      hasMore: 0,
     })),
     getStickersDetail: vi.fn<NonNullable<ZcaApi['getStickersDetail']>>(async () => []),
   };
@@ -446,6 +450,7 @@ describe('ZcaPort listener', () => {
         'message',
         'undo',
         'old_messages',
+        'sync_event',
         ...AUXILIARY_EVENTS,
       ]),
     );
@@ -722,6 +727,13 @@ describe.each([
     run: (port: ZcaPort) => port.friendsPage(1, 200),
   },
   {
+    method: 'aliasesPage',
+    sdkMethod: 'getAliasList',
+    args: [100, 1],
+    code: 'contacts_failed',
+    run: (port: ZcaPort) => port.aliasesPage(1, 100),
+  },
+  {
     method: 'groupIds',
     sdkMethod: 'getAllGroups',
     args: [],
@@ -737,8 +749,8 @@ describe.each([
   },
   {
     method: 'groupHistory',
-    sdkMethod: 'getGroupChatHistory',
-    args: ['g1', 20],
+    sdkMethod: 'getCloudMessage',
+    args: ['g1', undefined, { isOld: false }],
     code: 'group_history_failed',
     run: (port: ZcaPort) => port.groupHistory('g1', 20),
   },
@@ -764,16 +776,16 @@ describe.each([
   it('returns the raw answer and passes the SDK arguments in their documented order', async () => {
     const { port, listener, api } = await started();
     listener.emit('connected');
-    const raw = { answer: [] };
-    vi.mocked(api[sdkMethod]).mockResolvedValueOnce(raw);
-    expect(await run(port)).toBe(raw);
+    const raw = { groupMsgs: [] }; // also a valid (empty) group history page
+    vi.mocked(api[sdkMethod]!).mockResolvedValueOnce(raw);
+    expect(await run(port)).toEqual(raw);
     expect(api[sdkMethod]).toHaveBeenCalledWith(...args);
   });
 
   it.each(['throw', 'reject'] as const)('discards SDK phone text on %s', async (mode) => {
     const { port, listener, api } = await started();
     listener.emit('connected');
-    vi.mocked(api[sdkMethod]).mockImplementationOnce(() => {
+    vi.mocked(api[sdkMethod]!).mockImplementationOnce(() => {
       const error = new Error('fake SDK failure for 84912345678');
       if (mode === 'throw') throw error;
       return Promise.reject(error);
@@ -913,5 +925,149 @@ describe('QR account identity', () => {
     await s.port.loginSaved(CREDS);
     expect(s.events).toEqual([]);
     expect(s.api.getOwnId).not.toHaveBeenCalled();
+  });
+});
+
+describe('ZcaPort groupHistory paging (zca-js 2.4.0 getCloudMessage)', () => {
+  it('follows lastMsgId/isOld until hasMore ends and merges the pages', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    vi.mocked(api.getCloudMessage)
+      .mockResolvedValueOnce({
+        groupMsgs: [{ n: 1 }, { n: 2 }],
+        hasMore: 1,
+        isOld: 0,
+        lastMsgId: 'm2',
+      })
+      .mockResolvedValueOnce({ groupMsgs: [{ n: 3 }], hasMore: 0, isOld: 1, lastMsgId: 'm3' });
+    expect(await port.groupHistory('g1', 200)).toEqual({
+      groupMsgs: [{ n: 1 }, { n: 2 }, { n: 3 }],
+    });
+    expect(api.getCloudMessage).toHaveBeenNthCalledWith(1, 'g1', undefined, { isOld: false });
+    expect(api.getCloudMessage).toHaveBeenNthCalledWith(2, 'g1', 'm2', { isOld: false });
+  });
+
+  it('stops at the requested count and never loops on a repeated cursor', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    const page = { groupMsgs: [{ n: 1 }, { n: 2 }], hasMore: 1, isOld: 1, lastMsgId: 'same' };
+    vi.mocked(api.getCloudMessage).mockResolvedValue(page);
+    const got = (await port.groupHistory('g1', 200)) as { groupMsgs: unknown[] };
+    expect(got.groupMsgs).toHaveLength(4); // page 2 repeats the cursor 'same': stop
+    expect(api.getCloudMessage).toHaveBeenCalledTimes(2);
+    vi.mocked(api.getCloudMessage).mockClear();
+    await port.groupHistory('g1', 2);
+    expect(api.getCloudMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ZcaPort syncMessages failures (stable code + numeric SDK code, never SDK text)', () => {
+  const sdkError = (message: string, code?: number) =>
+    Object.assign(new Error(message), { name: 'ZcaApiError', code: code ?? null });
+  const failure = async (port: ZcaPort) =>
+    port
+      .syncMessages(0, async () => undefined)
+      .then(
+        () => null,
+        (err: unknown) => err as ZcaPortError,
+      );
+
+  it('maps a refused request to sync_refused with the ack code', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      throw sdkError('Zalo refused the sync request: secret detail', 114);
+    });
+    const err = await failure(port);
+    expect(err).toMatchObject({ code: 'sync_refused', sdkCode: 114, message: 'sync_refused' });
+  });
+
+  it('maps a libzproto/glue mismatch to sync_incompatible', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      throw sdkError(
+        "Zalo's sync crypto module (libzproto) is not compatible with this version of zca-js: unknown import wbg.x",
+      );
+    });
+    const err = await failure(port);
+    expect(err).toMatchObject({ code: 'sync_incompatible', message: 'sync_incompatible' });
+  });
+
+  it('maps any other SDK failure to sync_sdk_failed, with no code when the SDK gave none', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      throw sdkError('The phone did not send the keys');
+    });
+    const err = await failure(port);
+    expect(err).toMatchObject({ code: 'sync_sdk_failed', message: 'sync_sdk_failed' });
+    expect(err?.sdkCode).toBeUndefined();
+  });
+
+  it('drops an SDK code outside the range the IPC accepts, so the failure is still reported', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      throw sdkError('The phone did not send the keys', 1_000_001);
+    });
+    const err = await failure(port);
+    expect(err).toMatchObject({ code: 'sync_sdk_failed' });
+    expect(err?.sdkCode).toBeUndefined();
+  });
+
+  it('keeps what the sync was doing when the socket dropped, never the SDK text', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      listener.emit('sync_event', { act: 'transfer_status', data: { status: 2 } });
+      listener.emit('sync_event', { act: 'upload_batch', data: { msgUrl: SECRET } });
+      listener.emit('closed', 1006, SECRET);
+      throw sdkError('Connection closed before the response arrived (cmd 590)');
+    });
+    const err = await failure(port);
+    expect(err?.diag).toMatchObject({
+      stage: 'conversations',
+      cause: 'connection_closed',
+      batches: 1,
+      deviceStatus: 2,
+      closeCode: 1006,
+    });
+    expect(JSON.stringify(err?.diag)).not.toContain('SECRET');
+  });
+
+  it('hands each batch over, rests between requests and skips what is stored', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async (options) => {
+      await options.onBatch?.({ partitions: ['oneone/1'] });
+      return { conversations: [] };
+    });
+    const got: unknown[] = [];
+    await port.syncMessages(0, async (batch) => void got.push(batch), ['oneone/0']);
+    expect(got).toEqual([{ partitions: ['oneone/1'] }, { conversations: [] }]);
+    expect(api.syncMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ pauseMs: 5_000, skipPartitions: ['oneone/0'] }),
+    );
+  });
+
+  it('maps a batch that cannot be stored to sync_ingest_failed', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async (options) => {
+      await options.onBatch?.({});
+      return {};
+    });
+    const stored = port.syncMessages(0, async () => {
+      throw new Error(SECRET);
+    });
+    await expect(stored).rejects.toMatchObject({ code: 'sync_ingest_failed' });
+  });
+
+  it('reports sync_unsupported when the SDK has no syncMessages', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = undefined as never;
+    expect(await failure(port)).toMatchObject({ code: 'sync_unsupported' });
   });
 });

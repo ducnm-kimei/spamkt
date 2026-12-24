@@ -34,6 +34,16 @@ export function portalAuth(fetchImpl?: typeof fetch) {
     register(input: PortalAuthRegisterRequest) {
       return callVoid(() => portalClient(fetchImpl).POST('/portal/auth/register', { body: input }));
     },
+    logout() {
+      return callVoid(() => portalClient(fetchImpl).POST('/portal/auth/logout'));
+    },
+    changePassword(currentPassword: string, newPassword: string) {
+      return callVoid(() =>
+        portalClient(fetchImpl).POST('/portal/auth/change-password', {
+          body: { currentPassword, newPassword },
+        }),
+      );
+    },
     me() {
       return call(() => portalClient(fetchImpl).GET('/portal/me'));
     },

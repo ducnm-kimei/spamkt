@@ -18,6 +18,7 @@ import {
   PORTAL_ERROR_CODES,
   PORTAL_SESSION_COOKIE,
   PORTAL_SESSION_TTL_SECONDS,
+  portalAuthChangePasswordRequestSchema,
   portalAuthLoginRequestSchema,
   portalAuthRegisterRequestSchema,
   portalAuthResetRequestSchema,
@@ -228,6 +229,65 @@ export class CustomerAuthController {
       res.setHeader('Retry-After', String(refused.retryAfter));
       throw new AppException(429, 'RATE_LIMITED');
     }
+  }
+
+  @Post('auth/change-password')
+  @Public()
+  @CustomerSession()
+  @HttpCode(204)
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'portalAuthChangePassword',
+    summary:
+      'Change the password of the signed-in customer (current password as proof); revokes every other session, keeps this one.',
+  })
+  @ApiBody({ schema: schema(portalAuthChangePasswordRequestSchema) })
+  @ApiNoContentResponse({ description: 'Password changed; other sessions revoked.' })
+  @ApiProblemResponse(
+    400,
+    'BAD_REQUEST, PORTAL_CURRENT_PASSWORD_INVALID: a wrong current password counts toward the login lockout (never 401: that means signed out).',
+  )
+  @ApiProblemResponse(401, 'PORTAL_SESSION_INVALID')
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE')
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  async changePassword(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    const principal = customerPrincipalOf(req)!;
+    const body = portalAuthChangePasswordRequestSchema.safeParse(req.body);
+    if (!body.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const aborted = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) aborted.abort();
+    };
+    res.once('close', onClose);
+    let outcome;
+    try {
+      outcome = await guarded(
+        this.service.changePassword(principal, req.ip, body.data, aborted.signal),
+      );
+    } catch (error) {
+      if (
+        error instanceof PortalAuthLimiterError ||
+        error instanceof LoginBusyError ||
+        error instanceof LoginAbortedError
+      )
+        throw new AppException(503, 'RATE_LIMIT_UNAVAILABLE');
+      throw error;
+    } finally {
+      res.off('close', onClose);
+    }
+    if (outcome.kind === 'limited') {
+      res.setHeader('Retry-After', String(outcome.retryAfter));
+      throw new AppException(429, 'RATE_LIMITED');
+    }
+    if (outcome.kind === 'invalid')
+      throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_CURRENT_PASSWORD_INVALID);
   }
 
   @Post('auth/register')

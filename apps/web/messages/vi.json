@@ -162,21 +162,51 @@
     "allDone": "Bạn đã hoàn thành các việc hôm nay.",
     "overdue": "{count} quá hạn",
     "cards": {
-      "unansweredChats": { "label": "Tin cần trả lời", "action": "Mở hộp chat" },
-      "appointmentsToday": { "label": "Lịch hôm nay", "action": "Xem lịch hôm nay" },
-      "appointmentsPending": { "label": "Chờ duyệt", "action": "Xem lịch chờ duyệt" },
-      "affectedAppointments": { "label": "Cần xử lý", "action": "Xem lịch bị ảnh hưởng" },
-      "unacknowledged": { "label": "Lịch chưa nhận trước 2 giờ", "action": "Xem lịch chưa nhận" },
-      "timeOffPending": { "label": "Nghỉ chờ duyệt", "action": "Xem đơn nghỉ" },
-      "newCustomers7d": { "label": "Khách mới 7 ngày", "action": "Mở danh sách khách" },
-      "zaloAlerts": { "label": "Zalo cần xem", "action": "Mở kênh Zalo" },
-      "autoPausedCampaigns": { "label": "Chiến dịch tự tạm dừng", "action": "Xem chiến dịch" },
+      "unansweredChats": {
+        "label": "Tin cần trả lời",
+        "action": "Mở hộp chat"
+      },
+      "appointmentsToday": {
+        "label": "Lịch hôm nay",
+        "action": "Xem lịch hôm nay"
+      },
+      "appointmentsPending": {
+        "label": "Chờ duyệt",
+        "action": "Xem lịch chờ duyệt"
+      },
+      "affectedAppointments": {
+        "label": "Cần xử lý",
+        "action": "Xem lịch bị ảnh hưởng"
+      },
+      "unacknowledged": {
+        "label": "Lịch chưa nhận trước 2 giờ",
+        "action": "Xem lịch chưa nhận"
+      },
+      "timeOffPending": {
+        "label": "Nghỉ chờ duyệt",
+        "action": "Xem đơn nghỉ"
+      },
+      "newCustomers7d": {
+        "label": "Khách mới 7 ngày",
+        "action": "Mở danh sách khách"
+      },
+      "zaloAlerts": {
+        "label": "Zalo cần xem",
+        "action": "Mở kênh Zalo"
+      },
+      "autoPausedCampaigns": {
+        "label": "Chiến dịch tự tạm dừng",
+        "action": "Xem chiến dịch"
+      },
       "campaignBookings": {
         "label": "Lịch từ campaign",
         "action": "Xem campaign",
         "completed": "{count} đã hoàn thành"
       },
-      "revenueToday": { "label": "Doanh thu thu hôm nay", "action": "Mở báo cáo doanh thu" }
+      "revenueToday": {
+        "label": "Doanh thu thu hôm nay",
+        "action": "Mở báo cáo doanh thu"
+      }
     },
     "priority": {
       "title": "Ưu tiên xử lý",
@@ -242,7 +272,8 @@
       "title": "Không gian làm việc"
     },
     "logoTagline": "SPA MARKETING",
-    "logoHome": "spamkt, về trang đầu",
+    "logoHome": "{name}, về trang đầu",
+    "logoHomeNoName": "Về trang đầu",
     "workspace": "Không gian làm việc",
     "profile": {
       "open": "Mở menu tài khoản",
@@ -254,8 +285,9 @@
     "mainNav": "Menu chính",
     "nav": {
       "overview": "Tổng quan",
-      "inbox": "Hộp chat Zalo",
+      "inbox": "Inbox",
       "customers": "Khách hàng",
+      "retail": "Bán lẻ",
       "appointments": "Lịch hẹn",
       "myDay": "Lịch của tôi",
       "schedule": "Lịch làm việc",
@@ -288,6 +320,8 @@
     }
   },
   "appointments": {
+    "walkInBadge": "Tại quầy",
+    "unnamedCustomer": "Khách chưa có tên",
     "customerCard": {
       "title": "Lịch hẹn sắp tới",
       "create": "Tạo lịch hẹn",
@@ -295,6 +329,57 @@
       "loadError": "Không tải được lịch hẹn.",
       "retry": "Thử lại",
       "viewAll": "Xem tất cả"
+    },
+    "walkIn": {
+      "title": "Khách đến, dùng dịch vụ",
+      "startsNow": "Bắt đầu ngay khi lưu, không cần hẹn trước.",
+      "sold": "Đã tạo gói và đơn. Nếu chưa dùng được buổi lúc này, gói và đơn vẫn được giữ; dùng sau bằng nút “Khách đến, dùng dịch vụ”.",
+      "lines": {
+        "legend": "Gói đã mua",
+        "loading": "Đang tải gói của khách…",
+        "loadError": "Không tải được gói của khách.",
+        "empty": "Khách không có gói còn buổi.",
+        "left": "Còn {remaining} buổi",
+        "unlimited": "Không giới hạn số buổi",
+        "expires": "Hạn {date}",
+        "noExpiry": "Không có hạn",
+        "expiringSoon": "Sắp hết hạn",
+        "blockedBranch": "Chỉ dùng tại {branch}",
+        "blockedService": "Cơ sở chưa bật dịch vụ",
+        "none": "Không chọn gói",
+        "noneNote": "Khi hoàn thành, gói khớp dịch vụ (nếu có) vẫn tự trừ 1 buổi, gói gần hết hạn trước."
+      },
+      "performer": "Người thực hiện",
+      "anyPerformer": "Tự chọn người đang rảnh",
+      "resource": "Phòng/giường",
+      "anyResource": "Tự chọn phòng đang rảnh",
+      "free": "{name} (đang rảnh)",
+      "busy": "{name} (đang bận)",
+      "unavailable": "{name} (không nhận được lúc này)",
+      "checking": "Đang kiểm tra…",
+      "start": "Bắt đầu làm",
+      "complete": "Hoàn thành luôn",
+      "resend": "Gửi lại",
+      "started": "Đã bắt đầu làm dịch vụ",
+      "completed": "Đã hoàn thành dịch vụ",
+      "errors": {
+        "slotTaken": "Người làm hoặc phòng đang bận. Hãy chọn lại.",
+        "outsideHours": "Ngoài giờ mở cửa hoặc không kịp làm trước giờ đóng cửa.",
+        "offShift": "Người làm không có ca lúc này.",
+        "performerNotQualified": "Chưa có người làm phù hợp với dịch vụ này.",
+        "noResource": "Không còn phòng/giường phù hợp.",
+        "overrideDisabled": "Spa không cho đặt trùng lịch.",
+        "keyReused": "Lần trước đã lưu. Hãy kiểm tra lịch hôm nay.",
+        "packageNotActive": "Gói này không còn hiệu lực.",
+        "packageExhausted": "Dòng gói này đã hết buổi.",
+        "packageBranch": "Gói không dùng được tại cơ sở này.",
+        "serviceUnavailable": "Cơ sở chưa bật dịch vụ này.",
+        "portalDisabled": "Gói cước của spa chưa có gói liệu trình.",
+        "forbidden": "Bạn không có quyền thao tác này",
+        "notFound": "Dữ liệu không còn hoặc bạn không có quyền xem.",
+        "unknown": "Chưa rõ đã lưu chưa. Bấm Gửi lại, không tạo trùng.",
+        "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+      }
     },
     "title": "Lịch hẹn",
     "create": "Tạo lịch hẹn",
@@ -426,6 +511,7 @@
         "complete": "Hoàn thành",
         "no-show": "Vắng mặt",
         "cancel": "Hủy",
+        "delete": "Xóa lịch hẹn",
         "edit": "Sửa lịch"
       },
       "loading": "Đang tải chi tiết lịch hẹn…",
@@ -444,7 +530,9 @@
       "performer": "Người làm",
       "performerPlaceholder": "Chọn người làm",
       "performerRequired": "Chưa chọn người làm.",
+      "bookedPerformerUnavailable": "Người làm đã đặt không còn khả dụng. Hãy chọn người khác.",
       "busy": "Bận",
+      "busyOverlap": "Bận, có thể đặt trùng",
       "resource": "Phòng/giường",
       "resourceOptional": "Không chọn tài nguyên",
       "date": "Ngày đề xuất",
@@ -458,6 +546,8 @@
       "proposeTitle": "Đề xuất giờ khác",
       "rejectTitle": "Từ chối yêu cầu",
       "cancelTitle": "Hủy lịch hẹn",
+      "deleteTitle": "Xóa lịch hẹn (không báo khách)",
+      "deleteHint": "Lịch hẹn sẽ bị hủy và không gửi thông báo cho khách. Lịch sử và nhật ký vẫn được giữ lại.",
       "proposedTime": "Giờ đề xuất",
       "reason": "Lý do",
       "note": "Ghi chú nội bộ (tối đa 300 ký tự)",
@@ -466,8 +556,10 @@
       "propose": "Gửi đề xuất",
       "reject": "Từ chối",
       "cancelAppointment": "Xác nhận hủy",
+      "deleteAppointment": "Xóa lịch hẹn",
       "reasons": {
         "proposal_expired": "Đề xuất giờ đã hết hạn",
+        "past_due": "Hệ thống tự đóng: quá ngày hẹn",
         "customer_request": "Theo yêu cầu khách",
         "unavailable": "Dịch vụ tạm ngưng hoặc hết chỗ",
         "other": "Khác"
@@ -478,6 +570,7 @@
         "versionConflict": "Lịch vừa được người khác cập nhật",
         "invalidTransition": "Lịch vừa thay đổi trạng thái. Đang tải lại…",
         "performerNotQualified": "Người làm chưa đủ điều kiện cho dịch vụ này",
+        "offShift": "Người làm không có ca vào giờ này, chọn người hoặc giờ khác",
         "resourceInUse": "Tài nguyên đang được sử dụng",
         "forbidden": "Bạn không có quyền thực hiện thao tác này",
         "notFound": "Lịch hẹn không còn tồn tại hoặc bạn không có quyền xem.",
@@ -542,7 +635,11 @@
     }
   },
   "campaign": {
-    "tabs": { "label": "Chi tiết campaign", "overview": "Tổng quan", "recipients": "Người nhận" },
+    "tabs": {
+      "label": "Chi tiết campaign",
+      "overview": "Tổng quan",
+      "recipients": "Người nhận"
+    },
     "recipients": {
       "table": "Người nhận campaign",
       "customer": "Khách",
@@ -639,7 +736,10 @@
       "reactivation": "Tái kích hoạt",
       "soon": "Sắp có"
     },
-    "statusFilter": { "label": "Trạng thái", "all": "Tất cả" },
+    "statusFilter": {
+      "label": "Trạng thái",
+      "all": "Tất cả"
+    },
     "status": {
       "draft": "Nháp",
       "pending_approval": "Chờ duyệt",
@@ -712,9 +812,16 @@
     "loadError": "Không tải được danh sách campaign.",
     "retry": "Thử lại",
     "loadMore": "Tải thêm",
-    "empty": { "title": "Chưa có campaign", "body": "Campaign bạn có quyền xem sẽ hiện ở đây." },
+    "empty": {
+      "title": "Chưa có campaign",
+      "body": "Campaign bạn có quyền xem sẽ hiện ở đây."
+    },
     "disabled": "Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói.",
-    "actions": { "pause": "Tạm dừng", "resume": "Tiếp tục", "cancel": "Hủy" },
+    "actions": {
+      "pause": "Tạm dừng",
+      "resume": "Tiếp tục",
+      "cancel": "Hủy"
+    },
     "cancelDialog": {
       "title": "Hủy campaign?",
       "body": "Campaign sẽ dừng hẳn, tin chưa gửi sẽ không được gửi. Không thể hoàn tác.",
@@ -771,7 +878,11 @@
         "endDate": "Tự kết thúc vào ngày kết thúc; gia hạn cần duyệt lại"
       }
     },
-    "actor": { "system": "Hệ thống", "self": "Bạn", "staff": "Nhân viên" },
+    "actor": {
+      "system": "Hệ thống",
+      "self": "Bạn",
+      "staff": "Nhân viên"
+    },
     "historyReason": {
       "manual": "tạm dừng tay",
       "error_rate": "tỉ lệ lỗi vượt ngưỡng",
@@ -789,7 +900,11 @@
     "segment": {
       "link": "Segment",
       "title": "Segment",
-      "tabs": { "label": "Trạng thái segment", "active": "Đang dùng", "archived": "Lưu trữ" },
+      "tabs": {
+        "label": "Trạng thái segment",
+        "active": "Đang dùng",
+        "archived": "Lưu trữ"
+      },
       "tenantWide": "Toàn spa",
       "unknownBranch": "Cơ sở khác",
       "updated": "Cập nhật {time}",
@@ -801,7 +916,10 @@
         "confirm": "Lưu trữ",
         "keep": "Giữ lại"
       },
-      "empty": { "title": "Chưa có segment", "body": "Segment bạn tạo sẽ hiện ở đây." },
+      "empty": {
+        "title": "Chưa có segment",
+        "body": "Segment bạn tạo sẽ hiện ở đây."
+      },
       "emptyArchived": {
         "title": "Chưa có segment lưu trữ",
         "body": "Segment đã lưu trữ sẽ hiện ở đây."
@@ -928,7 +1046,11 @@
         "inactiveDays": "Số ngày chưa quay lại",
         "inactiveHint": "Mặc định 60 ngày.",
         "birthdayHint": "Gửi vào ngày sinh nhật của khách.",
-        "segmentEntryHint": "Chọn segment ở bước Đối tượng."
+        "segmentEntryHint": "Chọn segment ở bước Đối tượng.",
+        "package_expiring": "Gói sắp hết hạn",
+        "daysBefore": "Nhắc trước",
+        "daysBeforeOption": "{days} ngày",
+        "packageHint": "Gửi cho khách có gói liệu trình sắp hết hạn, trong khung giờ của campaign."
       },
       "branch": "Cơ sở",
       "account": "Tài khoản Zalo gửi",
@@ -1008,7 +1130,8 @@
         "endValue": "{date} · còn {n} ngày",
         "services": "{count} dịch vụ",
         "afterDelay": "sau {value} {unit}",
-        "inactive": "sau {days} ngày không quay lại"
+        "inactive": "sau {days} ngày không quay lại",
+        "beforeExpiry": "trước {days} ngày"
       },
       "priorityNote": "Tin chat tay luôn được gửi trước tin campaign. Số khách lúc gửi có thể khác số xem trước.",
       "submit": "Gửi duyệt",
@@ -1064,6 +1187,12 @@
     }
   },
   "reports": {
+    "source": {
+      "booking_link": "Trang đặt lịch",
+      "staff": "Nhân viên tạo",
+      "customer_app": "App khách",
+      "walk_in": "Tại quầy"
+    },
     "title": "Báo cáo",
     "description": "Số liệu lịch hẹn và giờ làm trong phạm vi bạn được xem",
     "campaignBookings": {
@@ -1081,12 +1210,67 @@
       "amount": "Đã thu",
       "allStaff": "Tất cả nhân viên thu",
       "empty": "Chưa có khoản thu trong khoảng ngày này.",
-      "performerNote": "Bộ lọc “Người làm” không áp dụng cho doanh thu."
+      "performerNote": "Bộ lọc “Người làm” không áp dụng cho doanh thu.",
+      "byKind": "Theo loại dòng",
+      "kind": "Loại",
+      "kindService": "Dịch vụ",
+      "kindPackage": "Gói liệu trình",
+      "kindProduct": "Sản phẩm",
+      "kindVoucher": "Voucher",
+      "unallocated": "Thu chưa gắn đơn",
+      "bestSellers": "Sản phẩm bán chạy",
+      "product": "Sản phẩm",
+      "collected": "Đã thu",
+      "soldQuantity": "Đã bán (theo ngày tạo đơn)",
+      "profit": "Lãi gộp sản phẩm",
+      "profitRevenue": "Doanh thu dòng có giá vốn",
+      "profitCost": "Giá vốn",
+      "profitGross": "Lãi gộp",
+      "profitReturned": "Đã trừ hàng nhập lại",
+      "profitMissing": "Dòng thiếu giá vốn",
+      "profitMissingValue": "{lines} dòng · {amount} chưa tính lãi",
+      "profitNote": "Lãi gộp tính theo tỷ lệ tiền đã thu của từng dòng; dòng thiếu giá vốn không tính là giá vốn 0."
     },
     "debt": {
       "title": "Công nợ cuối kỳ",
       "count": "{count} khách đang nợ",
-      "note": "Tính đến hiện tại, không theo khoảng ngày."
+      "note": "Tính đến hiện tại.",
+      "noteAsOf": "Tính đến hết ngày {date}."
+    },
+    "balance": {
+      "title": "Số dư cấp",
+      "range": "{from} – {to} · Giờ Việt Nam",
+      "closing": "Số dư cấp còn lại (nghĩa vụ phục vụ)",
+      "opening": "Đầu kỳ",
+      "issued": "Phát hành",
+      "spent": "Tiêu từ số dư cấp",
+      "expired": "Hết hạn",
+      "voided": "Đã hủy",
+      "remaining": "Còn lại",
+      "byBranch": "Số dư cấp theo cơ sở",
+      "branch": "Cơ sở",
+      "empty": "Chưa có số dư cấp trong khoảng ngày này.",
+      "performerNote": "Bộ lọc “Người làm” không áp dụng cho số dư cấp.",
+      "note": "Không tính vào doanh thu. Phần đã tiêu tính theo cơ sở của đơn, đã trừ đơn hủy; các số khác tính theo cơ sở phát hành, nên từng cơ sở có thể không tự cân."
+    },
+    "returns": {
+      "title": "Đổi trả/quy đổi",
+      "range": "Từ {from} đến {to}",
+      "empty": "Chưa có đổi trả hay quy đổi trong kỳ.",
+      "returnsTitle": "Đổi trả",
+      "restocked": "Nhập lại kho",
+      "discarded": "Hủy hàng",
+      "service": "Dịch vụ đã trả",
+      "returnValue": "Giá trị đổi",
+      "conversionsTitle": "Quy đổi buổi",
+      "sessions": "Buổi đã quy đổi",
+      "conversionValue": "Giá trị quy đổi",
+      "reversedSessions": "Buổi đã hoàn",
+      "reversedValue": "Giá trị hoàn",
+      "branch": "Cơ sở",
+      "byBranch": "Đổi trả/quy đổi theo cơ sở",
+      "note": "Số dư đổi ra không phải doanh thu và không hoàn tiền mặt.",
+      "performerNote": "Bộ lọc “Người làm” không áp dụng cho đổi trả/quy đổi."
     },
     "filters": {
       "label": "Bộ lọc báo cáo",
@@ -1102,6 +1286,7 @@
       "tooLong": "Khoảng ngày tối đa là 92 ngày."
     },
     "cards": {
+      "bySource": "Lịch theo nguồn",
       "byStatus": "Lịch theo trạng thái",
       "customers": "Khách duy nhất",
       "worked": "Giờ làm thực tế",
@@ -1456,12 +1641,59 @@
     }
   },
   "settings": {
+    "vouchers": {
+      "title": "Voucher ({active}/{max} đang bán)",
+      "description": "Khách trả giá bán và nhận số dư bằng mệnh giá khi đơn được trả đủ.",
+      "add": "Thêm voucher",
+      "edit": "Sửa",
+      "archive": "Lưu trữ",
+      "restore": "Khôi phục",
+      "limit": "Đã đủ {max} voucher đang bán.",
+      "status": "Trạng thái voucher",
+      "active": "Đang bán",
+      "archived": "Lưu trữ",
+      "empty": "Chưa có voucher nào.",
+      "emptyArchived": "Chưa có voucher nào được lưu trữ.",
+      "terms": "Mệnh giá {face} · Giá bán {sale}",
+      "validDays": "Hạn {days} ngày kể từ lúc mua",
+      "noExpiry": "Không hạn",
+      "priceWarning": "Giá bán cao hơn mệnh giá: khách trả nhiều hơn số dư nhận được.",
+      "archiveTitle": "Lưu trữ voucher?",
+      "archiveBody": "Voucher lưu trữ không còn bán; số dư khách đã mua không đổi.",
+      "loading": "Đang tải voucher",
+      "retry": "Thử lại",
+      "reload": "Tải lại",
+      "saved": "Đã lưu voucher",
+      "form": {
+        "addTitle": "Thêm voucher",
+        "editTitle": "Sửa voucher",
+        "name": "Tên voucher",
+        "nameInvalid": "Tên voucher từ 1 đến 120 ký tự.",
+        "faceValue": "Mệnh giá (đ)",
+        "salePrice": "Giá bán (đ)",
+        "amountInvalid": "Nhập số nguyên từ 1 đến 2.147.483.647.",
+        "validDays": "Số ngày dùng (để trống nếu không hạn)",
+        "validDaysInvalid": "Số ngày từ 1 đến 3650, hoặc để trống.",
+        "submit": "Lưu"
+      },
+      "errors": {
+        "conflict": "Voucher vừa được người khác sửa. Hãy tải lại.",
+        "nameTaken": "Tên voucher này đang được dùng.",
+        "limit": "Đã đạt tối đa 100 voucher đang bán.",
+        "archived": "Voucher đã lưu trữ, hãy khôi phục trước khi sửa.",
+        "forbidden": "Bạn không có quyền quản lý voucher.",
+        "gone": "Voucher không còn tồn tại.",
+        "invalid": "Thông tin voucher chưa hợp lệ.",
+        "generic": "Không xử lý được voucher. Thử lại sau."
+      }
+    },
     "frame": {
       "eyebrow": "Không gian của riêng {name}",
       "description": "Thiết lập trải nghiệm phù hợp với spa của bạn.",
       "tabs": "Mục cài đặt"
     },
     "tabs": {
+      "voucher": "Voucher",
       "info": "Thông tin spa",
       "branches": "Cơ sở",
       "channel": "Kết nối Zalo",
@@ -1489,6 +1721,7 @@
       "dismissed": "Bạn đã hủy cài đặt. Có thể bấm lại khi trình duyệt cho phép.",
       "failed": "Không mở được hộp thoại cài đặt. Hãy thử lại.",
       "ios": "Trên iPhone/iPad, cần thêm thủ công vào Màn hình chính.",
+      "reinstallNote": "Nếu spa đổi logo hoặc tên, biểu tượng và tên của ứng dụng đã cài không tự đổi. iPhone/iPad: gỡ ứng dụng khỏi Màn hình chính rồi cài lại. Android: biểu tượng tự cập nhật sau một thời gian (không cố định); muốn đổi ngay, hãy gỡ và cài lại.",
       "inApp": "Mở trang này bằng Safari hoặc Chrome để cài ứng dụng.",
       "copyLink": "Sao chép link",
       "copied": "Đã sao chép",
@@ -1546,7 +1779,10 @@
     "portal": {
       "title": "App khách hàng",
       "description": "Bật app và thiết lập thương hiệu dành cho khách của spa.",
-      "toggle": { "on": "Đang bật", "off": "Đang tắt" },
+      "toggle": {
+        "on": "Đang bật",
+        "off": "Đang tắt"
+      },
       "publication": {
         "branches": {
           "title": "Cơ sở công khai",
@@ -1576,6 +1812,21 @@
           "gone": "Dịch vụ không còn",
           "readOnly": "Bạn chỉ có quyền xem dịch vụ. Cần quyền toàn spa để thay đổi."
         },
+        "packages": {
+          "title": "Gói dịch vụ công khai",
+          "empty": "Chưa có gói dịch vụ để công khai.",
+          "published": "Công khai",
+          "hidden": "Ẩn",
+          "description": "Mô tả công khai",
+          "edit": "Sửa",
+          "order": "Thứ tự",
+          "save": "Lưu",
+          "saved": "Đã lưu gói",
+          "gone": "Gói không còn",
+          "items": "{count} dịch vụ",
+          "blocked": "Gói có dịch vụ đã lưu trữ nên chưa hiện cho khách. Hãy sửa gói trước.",
+          "readOnly": "Bạn chỉ có quyền xem gói dịch vụ. Cần quyền toàn spa để thay đổi."
+        },
         "dialog": {
           "title": "Mô tả công khai",
           "hint": "Xem lại mô tả dành cho khách trước khi lưu và công khai.",
@@ -1585,11 +1836,24 @@
           "count": "{count}/1000 ký tự"
         },
         "emptyTitle": "Trang của khách sẽ trống",
-        "emptyBody": "Chưa có cơ sở hay dịch vụ nào được công khai. Vẫn bật app?",
+        "emptyBody": "Chưa có cơ sở, dịch vụ hay gói dịch vụ nào được công khai. Vẫn bật app?",
         "enableAnyway": "Vẫn bật",
         "errors": {
           "phone": "SĐT công khai không hợp lệ.",
           "order": "Nhập số nguyên từ 0 đến 9999."
+        },
+        "products": {
+          "title": "Sản phẩm công khai",
+          "empty": "Chưa có sản phẩm bán lẻ để công khai.",
+          "published": "Công khai",
+          "hidden": "Ẩn",
+          "description": "Mô tả công khai",
+          "edit": "Sửa",
+          "order": "Thứ tự",
+          "save": "Lưu",
+          "saved": "Đã lưu sản phẩm",
+          "gone": "Sản phẩm không còn",
+          "readOnly": "Bạn chỉ có quyền xem sản phẩm. Cần quyền toàn spa để thay đổi."
         }
       },
       "link": "Link cho khách",
@@ -1649,6 +1913,36 @@
         "none": "Chưa có tài khoản Zalo cá nhân đang kết nối để gửi mã.",
         "connect": "Kết nối Zalo",
         "ownerOnly": "Chỉ Chủ sở hữu chọn tài khoản gửi mã"
+      },
+      "clinicalDefaults": {
+        "title": "Mặc định hiển thị với khách",
+        "hint": "Mặc định cho ảnh và ghi chú mới: khách có xem được trong ứng dụng hay không. Từng mục vẫn đổi riêng được.",
+        "photos": "Ảnh mới: khách xem được",
+        "notes": "Ghi chú mới: khách xem được",
+        "on": "khách xem được",
+        "off": "chỉ nội bộ",
+        "ownerOnly": "Chỉ Chủ sở hữu đổi mặc định hiển thị với khách. Hiện tại: ảnh mới {photos}, ghi chú mới {notes}."
+      },
+      "terms": {
+        "title": "Điều khoản app khách",
+        "description": "Điều khoản khách đồng ý khi đăng ký tài khoản app khách. Công bố điều khoản sẽ mở đăng ký.",
+        "status": {
+          "unpublished": "Chưa công bố. Khách chưa thể đăng ký tài khoản app khách.",
+          "published": "Đang công bố phiên bản {version}. Khách có thể đăng ký tài khoản app khách.",
+          "unknown": "Đang công bố phiên bản {version} nhưng app khách hiện tại không có điều khoản này. Khách sẽ thấy điều khoản chưa sẵn sàng."
+        },
+        "draftNotice": "Bản nháp, chưa được duyệt pháp lý.",
+        "publishedDraftNotice": "Bản đang công bố là bản nháp, chưa được duyệt pháp lý.",
+        "previewLabel": "Nội dung điều khoản dành cho khách",
+        "version": "Phiên bản {version}",
+        "publish": "Công bố điều khoản",
+        "publishCurrent": "Công bố bản hiện tại",
+        "stop": "Ngừng công bố",
+        "stopTitle": "Ngừng công bố điều khoản?",
+        "stopBody": "Khách sẽ không thể đăng ký tài khoản app khách cho đến khi điều khoản được công bố lại.",
+        "ownerOnly": "Chỉ Chủ sở hữu công bố hoặc ngừng công bố điều khoản app khách.",
+        "publishedToast": "Đã công bố điều khoản app khách",
+        "stoppedToast": "Đã ngừng công bố điều khoản app khách"
       },
       "errors": {
         "disabled": "Gói của spa chưa có App khách hàng.",
@@ -1737,8 +2031,14 @@
         "start": "Từ",
         "end": "Đến"
       },
-      "maxPerCustomer": { "label": "Tối đa mỗi khách", "unit": "tin / 7 ngày" },
-      "autoPause": { "label": "Tự tạm dừng khi lỗi vượt", "unit": "%" },
+      "maxPerCustomer": {
+        "label": "Tối đa mỗi khách",
+        "unit": "tin / 7 ngày"
+      },
+      "autoPause": {
+        "label": "Tự tạm dừng khi lỗi vượt",
+        "unit": "%"
+      },
       "approval": {
         "label": "Campaign cần Chủ sở hữu duyệt",
         "on": "Bật",
@@ -1749,6 +2049,7 @@
       "limits": {
         "title": "Hạn mức mỗi tài khoản Zalo",
         "unfriended": "Khách chưa kết bạn: tối đa {perHour} tin/giờ, {perDay} tin/ngày.",
+        "unfriendedNoDayCap": "Khách chưa kết bạn: tối đa {perHour} tin/giờ, không giới hạn theo ngày.",
         "note": "Do nền tảng đặt, chỉ để xem. Mọi tin của một tài khoản Zalo cách nhau ít nhất 2 giây; tin campaign hiện đều tính vào hạn mức khách chưa kết bạn ở trên."
       },
       "errors": {
@@ -1862,7 +2163,10 @@
         },
         "advanced": "Nâng cao: tin nhắn tự động"
       },
-      "stepStatus": { "missing": "Còn thiếu", "done": "Đã xong" },
+      "stepStatus": {
+        "missing": "Còn thiếu",
+        "done": "Đã xong"
+      },
       "checklist": {
         "title": "Còn thiếu để nhận lịch",
         "description": "Hoàn tất các mục sau để cơ sở có giờ trống.",
@@ -1874,7 +2178,11 @@
           "no_performer": "Chưa có người đủ kỹ năng.",
           "no_shift": "Chưa xếp ca cho người làm được dịch vụ trong thời gian khách được đặt."
         },
-        "kind": { "room": "phòng", "bed": "giường", "machine": "máy" },
+        "kind": {
+          "room": "phòng",
+          "bed": "giường",
+          "machine": "máy"
+        },
         "link": {
           "no_opening_hours": "Đặt giờ mở cửa",
           "no_service": "Bật dịch vụ",
@@ -1975,6 +2283,23 @@
           "sortOrder": "Thứ tự",
           "submit": "Lưu"
         },
+        "image": {
+          "title": "Ảnh dịch vụ",
+          "hint": "PNG, JPEG hoặc WebP, tối đa 3 MB, tối thiểu 600×400 px",
+          "upload": "Tải ảnh lên",
+          "choose": "Chọn ảnh",
+          "replace": "Thay ảnh",
+          "remove": "Gỡ ảnh",
+          "uploading": "Đang tải ảnh…",
+          "removeTitle": "Gỡ ảnh dịch vụ?",
+          "removeBody": "Ảnh này sẽ không còn hiển thị cho dịch vụ.",
+          "saved": "Đã lưu ảnh dịch vụ",
+          "removed": "Đã gỡ ảnh dịch vụ",
+          "noPreview": "Dịch vụ đã có ảnh nhưng chưa xem trước được.",
+          "saveFirst": "Lưu dịch vụ trước, rồi chọn Sửa để thêm ảnh.",
+          "type": "Chọn ảnh PNG, JPEG hoặc WebP.",
+          "size": "Ảnh rỗng hoặc vượt quá 3 MB."
+        },
         "search": "Tìm dịch vụ",
         "status": "Trạng thái",
         "active": "Đang dùng",
@@ -1994,6 +2319,132 @@
         "archiveTitle": "Lưu trữ dịch vụ?",
         "archiveBody": "Dịch vụ lưu trữ không hiện ở form đặt lịch mới; lịch cũ vẫn hiện đúng tên.",
         "loading": "Đang tải dịch vụ"
+      },
+      "packages": {
+        "title": "Gói dịch vụ ({active}/{max})",
+        "add": "Thêm gói",
+        "edit": "Sửa",
+        "limit": "Đã đủ {max} gói đang dùng.",
+        "status": "Trạng thái gói",
+        "active": "Đang dùng",
+        "archived": "Đã lưu trữ",
+        "empty": "Chưa có gói dịch vụ nào.",
+        "item": "{name} ×{count}",
+        "itemUnlimited": "{name} không giới hạn",
+        "noPrice": "Chưa có giá gói",
+        "serviceArchivedWarning": "Gói có dịch vụ đã lưu trữ, nên sửa lại trước khi bán.",
+        "archive": "Lưu trữ",
+        "restore": "Khôi phục",
+        "archiveTitle": "Lưu trữ gói?",
+        "archiveBody": "Gói lưu trữ không hiện khi bán gói mới; gói khách đã mua vẫn dùng bình thường.",
+        "loading": "Đang tải gói dịch vụ",
+        "saved": "Đã lưu gói",
+        "import": {
+          "open": "Nhập từ Excel",
+          "title": "Nhập gói dịch vụ từ Excel",
+          "template": "Tải file mẫu",
+          "templateHint": "Dùng đúng các cột của file mẫu, mỗi dòng là một dịch vụ trong gói. Tối đa 5 MB.",
+          "fileLabel": "Chọn file .xlsx",
+          "valid": "Hợp lệ",
+          "duplicate": "Trùng",
+          "invalid": "Lỗi",
+          "rowLine": "Dòng {row}: {label}",
+          "more": "Chỉ hiển thị 500 dòng đầu.",
+          "confirm": "Nhập {count} dòng hợp lệ",
+          "back": "Chọn file khác",
+          "close": "Đóng",
+          "background": "Việc nhập vẫn chạy nền, bạn có thể đóng hộp thoại.",
+          "progress": "Đã xử lý {done}/{total} dòng",
+          "result": "Đã tạo {created} gói, cập nhật {updated} gói, {invalid} dòng lỗi.",
+          "failed": "Lần nhập này không hoàn tất. Hãy thử lại.",
+          "expiredRun": "File đã hết hạn. Hãy chọn file và xem trước lại.",
+          "error": {
+            "fileInvalid": "File không đọc được. Hãy dùng file .xlsx theo mẫu, tối đa 5 MB.",
+            "limit": "Đã đạt giới hạn nhập hôm nay. Hãy thử lại vào ngày mai.",
+            "expired": "File xem trước đã hết hạn. Hãy chọn file lại.",
+            "inProgress": "Spa đang có một lần nhập khác chạy. Hãy chờ xong rồi thử lại.",
+            "forbidden": "Bạn không có quyền nhập gói dịch vụ.",
+            "nameTaken": "Tên một gói trong file đang được dùng.",
+            "conflict": "Gói vừa được người khác sửa. Hãy xem trước lại file.",
+            "generic": "Chưa nhập được. Hãy thử lại."
+          },
+          "rowError": {
+            "package_name_invalid": "Tên gói không hợp lệ",
+            "description_too_long": "Mô tả quá dài",
+            "price_invalid": "Giá tham khảo không hợp lệ",
+            "service_not_found": "Không tìm thấy dịch vụ",
+            "sessions_invalid": "Số buổi không hợp lệ",
+            "service_duplicate": "Dịch vụ lặp trong gói",
+            "too_many_services": "Gói có quá nhiều dịch vụ",
+            "package_field_conflict": "Các dòng của cùng gói không khớp nhau",
+            "package_archived": "Gói đã lưu trữ",
+            "package_limit": "Đã đạt giới hạn số gói",
+            "package_skipped": "Gói bị bỏ qua vì có dòng lỗi",
+            "kind_invalid": "Loại gói không hợp lệ (Số buổi hoặc Thời gian)",
+            "valid_days_invalid": "Số ngày hiệu lực không hợp lệ (1–3650; bắt buộc với gói thời gian)"
+          }
+        },
+        "image": {
+          "title": "Ảnh gói",
+          "hint": "PNG, JPEG hoặc WebP, tối đa 3 MB, tối thiểu 600×400 px",
+          "upload": "Tải ảnh lên",
+          "choose": "Chọn ảnh",
+          "replace": "Thay ảnh",
+          "remove": "Gỡ ảnh",
+          "uploading": "Đang tải ảnh…",
+          "removeTitle": "Gỡ ảnh gói?",
+          "removeBody": "Ảnh này sẽ không còn hiển thị cho gói.",
+          "saved": "Đã lưu ảnh gói",
+          "removed": "Đã gỡ ảnh gói",
+          "noPreview": "Gói đã có ảnh nhưng chưa xem trước được.",
+          "saveFirst": "Lưu gói trước, rồi chọn Sửa để thêm ảnh.",
+          "type": "Chọn ảnh PNG, JPEG hoặc WebP.",
+          "size": "Ảnh rỗng hoặc vượt quá 3 MB."
+        },
+        "form": {
+          "addTitle": "Thêm gói dịch vụ",
+          "editTitle": "Sửa gói dịch vụ",
+          "name": "Tên gói",
+          "nameInvalid": "Tên gói từ 1 đến 120 ký tự.",
+          "description": "Mô tả gói",
+          "descriptionInvalid": "Mô tả gói tối đa 1000 ký tự.",
+          "price": "Giá tham khảo của gói (VNĐ, tùy chọn)",
+          "priceHint": "Chỉ hiện cho khách để tham khảo, không dùng để tính tiền",
+          "priceInvalid": "Giá phải là số nguyên không âm.",
+          "items": "Dịch vụ trong gói",
+          "service": "Dịch vụ {n}",
+          "chooseService": "Chọn dịch vụ",
+          "archivedService": "{name} (đã lưu trữ)",
+          "serviceInvalid": "Chọn một dịch vụ đang dùng.",
+          "sessions": "Số buổi {n}",
+          "sessionsInvalid": "Số buổi từ 1 đến 100.",
+          "remove": "Xóa dòng {n}",
+          "removeShort": "Xóa",
+          "addItem": "Thêm dòng dịch vụ",
+          "count": "{count}/{max} dòng",
+          "itemsInvalid": "Cần 1–5 dịch vụ khác nhau, mỗi dịch vụ 1–100 buổi.",
+          "submit": "Lưu",
+          "kind": "Loại gói",
+          "kindSessions": "Theo số buổi",
+          "kindTime": "Theo thời gian",
+          "validDays": "Số ngày hiệu lực",
+          "validDaysOptional": "Số ngày hiệu lực (không bắt buộc)",
+          "validDaysInvalid": "Số ngày hiệu lực từ 1 đến 3650."
+        },
+        "errors": {
+          "conflict": "Gói vừa được người khác sửa. Hãy tải lại.",
+          "nameTaken": "Tên gói này đang được dùng.",
+          "limit": "Đã đạt tối đa 100 gói đang dùng.",
+          "archived": "Gói đã lưu trữ, hãy khôi phục trước khi sửa.",
+          "serviceInvalid": "Có dịch vụ trong gói không còn dùng được.",
+          "imageInvalid": "Ảnh gói không hợp lệ.",
+          "imageNotUploaded": "Ảnh gói chưa được tải lên xong.",
+          "upload": "Không tải được ảnh gói lên kho lưu trữ.",
+          "forbidden": "Bạn không có quyền quản lý gói dịch vụ.",
+          "gone": "Gói không còn hoặc ngoài phạm vi của bạn.",
+          "invalid": "Thông tin gói chưa hợp lệ.",
+          "generic": "Không xử lý được gói dịch vụ. Thử lại sau."
+        }
       },
       "resources": {
         "title": "Phòng/giường/máy",
@@ -2114,6 +2565,8 @@
         "limit": "Đã đạt số lượng tối đa.",
         "inUse": "Còn lịch tương lai hoặc giữ chỗ đang dùng tài nguyên này.",
         "serviceArchived": "Dịch vụ đã lưu trữ.",
+        "imageInvalid": "Ảnh không hợp lệ hoặc quá nhỏ.",
+        "imageNotUploaded": "Ảnh chưa được tải lên. Hãy thử lại.",
         "hoursOverlap": "Hai khoảng giờ trong cùng một ngày không được chồng nhau.",
         "notQualified": "Chỉ bác sỹ mới làm được dịch vụ này.",
         "notEligible": "Nhân viên hoặc dịch vụ không hợp lệ.",
@@ -2363,6 +2816,7 @@
       "replace": "Đổi logo",
       "remove": "Gỡ logo",
       "hint": "PNG, JPEG hoặc WebP, tối đa 1 MiB.",
+      "reinstallNote": "Logo mới hiện ngay ở tab trình duyệt sau khi tải lại trang. Biểu tượng ứng dụng đã cài trên điện thoại chỉ đổi sau khi gỡ và cài lại (iPhone/iPad) hoặc sau một thời gian (Android).",
       "uploading": "Đang tải lên…",
       "saved": "Đã cập nhật logo.",
       "removed": "Đã gỡ logo.",
@@ -2413,9 +2867,11 @@
       "import": "Nhập khách hàng",
       "export": "Xuất danh sách khách",
       "portal_invite": "Cấp mã app khách tại quầy",
+      "portal_code_view": "Xem mã app khách",
       "package": "Quản lý gói liệu trình",
       "order": "Tạo / hủy đơn dịch vụ",
-      "payment": "Ghi thu / đảo thu"
+      "payment": "Ghi thu / đảo thu",
+      "refund": "Hủy voucher / đóng số dư cấp"
     },
     "conversation": {
       "delete": "Xóa hội thoại"
@@ -2446,7 +2902,8 @@
     "inventory": {
       "view": "Xem kho",
       "consume": "Xuất kho",
-      "manage": "Quản lý kho"
+      "manage": "Quản lý kho",
+      "cost_view": "Xem giá vốn lô"
     },
     "tenant": {
       "settings": "Cài đặt spa"
@@ -2515,6 +2972,7 @@
     "dialog": {
       "createTitle": "Tạo vai trò",
       "cloneTitle": "Nhân bản {name}",
+      "copyName": "{name} (bản sao)",
       "name": "Tên vai trò",
       "base": "Bắt đầu từ",
       "none": "Vai trò trống (không quyền nào)",
@@ -2755,6 +3213,7 @@
     "errors": {
       "limit": "Cơ sở đã đủ số tài khoản Zalo cho phép.",
       "confirmRequired": "Tài khoản vừa kết nối lại. Xác nhận để ngắt phiên rồi quét lại.",
+      "syncNotConnected": "Tài khoản Zalo chưa kết nối. Kết nối lại rồi đồng bộ.",
       "archivedBranch": "Cơ sở này đã ngừng hoạt động.",
       "forbidden": "Bạn không có quyền thực hiện thao tác này.",
       "notFound": "Không tìm thấy tài khoản Zalo này (có thể đã bị gỡ).",
@@ -2772,6 +3231,20 @@
       "starting": "Đang xin mã QR mới…",
       "retry": "Thử lại",
       "removeAccount": "Gỡ tài khoản"
+    },
+    "sync": {
+      "button": "Đồng bộ tin nhắn",
+      "buttonLabel": "Đồng bộ tin nhắn Zalo cho {branch}",
+      "title": "Đồng bộ tin nhắn · {branch}",
+      "intro": "Lấy các cuộc trò chuyện 14 ngày gần đây từ điện thoại về hộp chat. Tin đã có sẽ không bị trùng.",
+      "step1": "Mở ứng dụng Zalo trên điện thoại của tài khoản {name} (điện thoại cần có mạng).",
+      "step2": "Bấm \"Gửi yêu cầu\" bên dưới.",
+      "step3": "Trên điện thoại, khi Zalo hỏi đồng bộ tin nhắn, bấm \"Đồng ý\" trong vòng 2 phút.",
+      "send": "Gửi yêu cầu",
+      "cancel": "Đóng",
+      "sentTitle": "Đã gửi yêu cầu",
+      "sent": "Hãy bấm \"Đồng ý\" trên điện thoại. Vài phút sau các cuộc trò chuyện sẽ hiện trong Hộp chat. Nếu quá 2 phút không thấy yêu cầu trên điện thoại, mở lại Zalo rồi gửi lại.",
+      "done": "Xong"
     },
     "remove": {
       "button": "Gỡ",
@@ -2960,7 +3433,7 @@
     "pick": "Chọn một hội thoại để bắt đầu chăm sóc khách hàng.",
     "heading": {
       "eyebrow": "Kết nối và chăm sóc",
-      "title": "Hộp chat Zalo"
+      "title": "Inbox"
     },
     "welcome": {
       "title": "Mỗi lời hỏi thăm đều có ý nghĩa."
@@ -2985,7 +3458,9 @@
       "allAssignees": "Tất cả người phụ trách",
       "mine": "Tôi phụ trách",
       "tag": "Nhãn",
-      "allTags": "Tất cả nhãn"
+      "allTags": "Tất cả nhãn",
+      "search": "Tìm hội thoại",
+      "searchPlaceholder": "Tìm theo tên hoặc tin nhắn"
     },
     "sla": {
       "overdue": "Quá hạn trả lời · {minutes} ph"
@@ -3001,6 +3476,7 @@
     "loadingMore": "Đang tải thêm…",
     "loadMoreError": "Không tải thêm được.",
     "unknownName": "Khách Zalo",
+    "unnamedGroup": "Nhóm chat",
     "group": "(Nhóm)",
     "noPreview": "—",
     "unread": "{count} tin chưa đọc",
@@ -3428,12 +3904,15 @@
       "supplierArchived": "Nhà cung cấp đã lưu trữ.",
       "receiveExceedsOrdered": "Số nhận vượt số đặt.",
       "productArchived": "Sản phẩm đã lưu trữ.",
+      "imageInvalid": "Ảnh không hợp lệ hoặc quá nhỏ.",
+      "imageNotUploaded": "Ảnh chưa được tải lên. Hãy thử lại.",
       "branchArchived": "Cơ sở đã ngừng hoạt động.",
       "warehouseNameTaken": "Tên kho đã được sử dụng ở cơ sở này.",
       "purchaseOrderOpen": "Còn đơn đặt hàng đang mở tham chiếu sản phẩm hoặc kho này.",
       "warehouseNotEmpty": "Kho còn hàng, chưa lưu trữ được.",
       "insufficientStock": "Không đủ tồn kho.",
       "lotExpiryMismatch": "Hạn dùng khác hạn đã ghi của lô này.",
+      "lotCostMismatch": "Giá vốn khác giá vốn đã ghi của lô này. Hãy nhập mã lô khác hoặc để trống để tách lô mới.",
       "idempotencyKeyReused": "Phiếu có thể đã được ghi với nội dung trước. Kiểm tra lịch sử phiếu trước khi lập lại.",
       "transferSameWarehouse": "Kho nhận phải khác kho xuất.",
       "warehouseArchived": "Kho đã lưu trữ.",
@@ -3581,7 +4060,10 @@
         "chooseUnit": "Chọn đơn vị",
         "preview": "= {quantity} {unit}",
         "lotCode": "Số lô",
+        "lotHint": "Để trống để hệ thống tự cấp mã lô dạng NB-ngày-số thứ tự. Vẫn nhập được mã lô của nhà sản xuất.",
         "expiryDate": "Hạn dùng",
+        "unitCost": "Giá vốn",
+        "unitCostHint": "VNĐ trên đơn vị gốc ({unit}). Để trống nếu chưa biết.",
         "note": "Ghi chú nhận hàng",
         "noteHelp": "Tối đa 500 ký tự. Mã lô được giữ nguyên chữ hoa, chữ thường và khoảng trắng.",
         "addRow": "Thêm lô",
@@ -3608,8 +4090,8 @@
           "exceeds": "Tổng số lượng các lô vượt số lượng còn được nhận của dòng này.",
           "duplicate": "Mỗi sản phẩm và mã lô chính xác chỉ được có một dòng nhận.",
           "lot": "Số lô tối đa 40 ký tự và không chứa ký tự không hợp lệ.",
+          "cost": "Giá vốn phải là số nguyên từ 0 đến 2.147.483.647.",
           "expiry": "Nhập hạn dùng là ngày hợp lệ.",
-          "expiryNeedsLot": "Cần nhập số lô trước khi nhập hạn dùng.",
           "lookup": "Chờ hoặc kiểm tra lại đúng mã lô trước khi xác nhận nhận hàng.",
           "note": "Ghi chú tối đa 500 ký tự và không chứa ký tự không hợp lệ.",
           "lines": "Phiếu nhận cần từ 1 đến 200 dòng hợp lệ."
@@ -3698,8 +4180,14 @@
         "status": "Trạng thái",
         "actions": "Thao tác"
       },
-      "kind": { "retail": "Bán lẻ", "consumable": "Tiêu hao" },
-      "status": { "active": "Đang dùng", "archived": "Đã lưu trữ" },
+      "kind": {
+        "retail": "Bán lẻ",
+        "consumable": "Tiêu hao"
+      },
+      "status": {
+        "active": "Đang dùng",
+        "archived": "Đã lưu trữ"
+      },
       "filters": {
         "search": "Tên hoặc mã",
         "allKinds": "Tất cả loại",
@@ -3731,6 +4219,8 @@
         "category": "Nhóm",
         "kind": "Loại",
         "baseUnit": "Đơn vị gốc",
+        "salePrice": "Giá bán (VND)",
+        "salePriceHint": "Để trống nếu chưa niêm yết. Chỉ sản phẩm bán lẻ có giá bán.",
         "units": "Đơn vị quy đổi",
         "unitName": "Tên đơn vị {number}",
         "factor": "Hệ số {number}",
@@ -3742,12 +4232,30 @@
         "immutableHint": "Mã và loại sản phẩm không đổi sau khi tạo.",
         "baseUnitLockedHint": "Đơn vị gốc được giữ nguyên vì sản phẩm đã có sổ kho. Bạn vẫn có thể sửa thông tin khác."
       },
+      "image": {
+        "title": "Ảnh sản phẩm",
+        "hint": "PNG, JPEG hoặc WebP, tối đa 3 MB, tối thiểu 600×400 px",
+        "upload": "Tải ảnh lên",
+        "choose": "Chọn ảnh",
+        "replace": "Thay ảnh",
+        "remove": "Gỡ ảnh",
+        "uploading": "Đang tải ảnh…",
+        "removeTitle": "Gỡ ảnh sản phẩm?",
+        "removeBody": "Ảnh này sẽ không còn hiển thị cho sản phẩm.",
+        "saved": "Đã lưu ảnh sản phẩm",
+        "removed": "Đã gỡ ảnh sản phẩm",
+        "noPreview": "Sản phẩm đã có ảnh nhưng chưa xem trước được.",
+        "saveFirst": "Lưu sản phẩm trước, rồi chọn Sửa để thêm ảnh.",
+        "type": "Chọn ảnh PNG, JPEG hoặc WebP.",
+        "size": "Ảnh rỗng hoặc vượt quá 3 MB."
+      },
       "validation": {
         "code": "Mã sản phẩm phải có từ 1 đến 40 ký tự.",
         "name": "Tên sản phẩm phải có từ 1 đến 200 ký tự.",
         "category": "Nhóm không quá 60 ký tự.",
         "kind": "Vui lòng chọn loại sản phẩm.",
         "baseUnit": "Đơn vị gốc phải có từ 1 đến 20 ký tự.",
+        "salePrice": "Giá bán phải là số nguyên từ 0 đến 2.147.483.647.",
         "unitName": "Tên đơn vị phải có từ 1 đến 20 ký tự.",
         "unitFactor": "Hệ số phải là số thập phân lớn hơn 0, tối đa 6 chữ số thập phân và không quá 99999999.999999.",
         "unitDuplicate": "Tên đơn vị quy đổi không được trùng nhau hoặc trùng đơn vị gốc.",
@@ -3769,6 +4277,68 @@
         "updated": "Đã lưu sản phẩm.",
         "archived": "Đã lưu trữ sản phẩm.",
         "restored": "Đã mở lại sản phẩm."
+      },
+      "import": {
+        "open": "Nhập từ Excel",
+        "title": "Nhập sản phẩm và tồn đầu kỳ từ Excel",
+        "template": "Tải file mẫu",
+        "templateHint": "Dùng đúng các cột của file mẫu. Mỗi dòng một sản phẩm; nhập tồn đầu kỳ nếu cần. Tối đa 5 MB.",
+        "fileLabel": "Chọn file .xlsx",
+        "warning": "Tồn đầu kỳ chỉ nên nhập một lần cho mỗi kho. Chạy lại cùng file sẽ không nhân đôi số tồn.",
+        "repeatWarning": "Có {count} kho đã có tồn đầu kỳ từ lần nhập trước. Kiểm tra kỹ trước khi xác nhận.",
+        "valid": "Hợp lệ",
+        "invalid": "Lỗi",
+        "documents": "Phiếu nhập",
+        "newProducts": "Sản phẩm mới",
+        "existingProducts": "Sản phẩm cập nhật",
+        "stockLines": "Dòng tồn",
+        "linesWithoutCost": "Dòng chưa có giá vốn",
+        "rowLine": "Dòng {row}",
+        "errorsCaption": "Các dòng lỗi",
+        "columns": {
+          "row": "Dòng",
+          "reason": "Lý do"
+        },
+        "more": "Chỉ hiển thị 500 dòng đầu.",
+        "confirm": "Nhập {count} dòng hợp lệ",
+        "confirmHint": "Chỉ dòng hợp lệ được nhập; dòng lỗi bị bỏ qua.",
+        "back": "Chọn file khác",
+        "close": "Đóng",
+        "result": "Đã tạo {created} sản phẩm mới, cập nhật {updated} sản phẩm và {documents} phiếu nhập tồn đầu kỳ.",
+        "documentsNone": "Không tạo phiếu nhập nào.",
+        "openDocuments": "Xem phiếu kho",
+        "openDocumentsHint": "Ở trang Phiếu kho: chọn loại Nhập kho, phiếu có ghi chú 'Tồn đầu kỳ'.",
+        "error": {
+          "fileInvalid": "File không đọc được. Hãy dùng file .xlsx theo mẫu, tối đa 5 MB.",
+          "limit": "Đã đạt giới hạn nhập hôm nay. Hãy thử lại vào ngày mai.",
+          "expired": "File xem trước đã hết hạn. Hãy chọn file lại.",
+          "inProgress": "Spa đang có lần nhập khác chạy, chờ xong rồi thử lại.",
+          "forbidden": "Bạn không có quyền nhập sản phẩm.",
+          "alreadyApplied": "Lần nhập này đã được áp rồi; kiểm tra sản phẩm và phiếu kho.",
+          "nothingToApply": "Không còn dòng hợp lệ nào để nhập, hãy chọn file lại.",
+          "generic": "Chưa nhập được. Hãy thử lại."
+        },
+        "rowError": {
+          "code_invalid": "Mã sản phẩm không hợp lệ.",
+          "name_invalid": "Tên sản phẩm không hợp lệ.",
+          "category_invalid": "Nhóm không hợp lệ.",
+          "kind_invalid": "Loại phải là retail (bán lẻ) hoặc consumable (tiêu hao).",
+          "base_unit_invalid": "Đơn vị gốc không hợp lệ.",
+          "price_invalid": "Giá bán không hợp lệ.",
+          "price_on_consumable": "Chỉ sản phẩm bán lẻ mới được có giá bán.",
+          "quantity_invalid": "Số lượng tồn đầu kỳ không hợp lệ.",
+          "warehouse_required": "Dòng có số lượng tồn nhưng thiếu tên kho.",
+          "warehouse_not_found": "Không tìm thấy kho theo tên này.",
+          "warehouse_ambiguous": "Tên kho trùng ở nhiều cơ sở.",
+          "cost_invalid": "Giá vốn không hợp lệ.",
+          "cost_forbidden": "Bạn không có quyền nhập giá vốn.",
+          "lot_invalid": "Số lô không hợp lệ.",
+          "expiry_invalid": "Hạn dùng không hợp lệ (dd/mm/yyyy).",
+          "product_archived": "Sản phẩm này đã lưu trữ.",
+          "kind_mismatch": "Loại khác với sản phẩm đã có cùng mã.",
+          "base_unit_mismatch": "Đơn vị gốc khác với sản phẩm đã có cùng mã.",
+          "product_conflict": "Thông tin mâu thuẫn với sản phẩm đã có cùng mã."
+        }
       }
     },
     "norms": {
@@ -3853,17 +4423,35 @@
       "productSearch": "Tìm sản phẩm",
       "allProducts": "Tất cả sản phẩm",
       "allWarehouses": "Tất cả kho trong phạm vi",
-      "filters": { "warehouse": "Kho", "product": "Sản phẩm" },
+      "combobox": {
+        "placeholder": "Tìm theo mã hoặc tên",
+        "loading": "Đang tải sản phẩm…",
+        "error": "Không tải được danh sách sản phẩm.",
+        "retry": "Thử lại",
+        "empty": "Không tìm thấy sản phẩm phù hợp.",
+        "resultCount": "{count} kết quả",
+        "clear": "Bỏ chọn sản phẩm"
+      },
+      "filters": {
+        "label": "Bộ lọc tồn kho",
+        "warehouse": "Kho",
+        "product": "Sản phẩm"
+      },
       "columns": {
         "warehouse": "Kho",
         "product": "Sản phẩm",
         "lot": "Lô",
         "expiry": "Hạn dùng",
+        "cost": "Giá vốn",
         "quantity": "Tồn",
         "minimum": "Mức tối thiểu",
         "status": "Trạng thái"
       },
-      "status": { "ok": "Đủ hàng", "expiring": "Sắp hết hạn", "expired": "Hết hạn" },
+      "status": {
+        "ok": "Đủ hàng",
+        "expiring": "Sắp hết hạn",
+        "expired": "Hết hạn"
+      },
       "actions": {
         "apply": "Áp dụng",
         "clear": "Xóa bộ lọc",
@@ -3894,8 +4482,15 @@
         "auto_retry": "Trừ lại",
         "purchase_receipt": "Nhận hàng"
       },
-      "movementKinds": { "transfer_out": "Xuất chuyển", "transfer_in": "Nhận chuyển" },
-      "creator": { "system": "Hệ thống", "me": "Bạn", "other": "Nhân viên khác" },
+      "movementKinds": {
+        "transfer_out": "Xuất chuyển",
+        "transfer_in": "Nhận chuyển"
+      },
+      "creator": {
+        "system": "Hệ thống",
+        "me": "Bạn",
+        "other": "Nhân viên khác"
+      },
       "list": {
         "caption": "Lịch sử phiếu kho",
         "warehouse": "Kho",
@@ -3936,7 +4531,8 @@
           "entered": "Đã nhập",
           "quantity": "Lượng gốc",
           "lot": "Lô",
-          "expiry": "Hạn"
+          "expiry": "Hạn",
+          "cost": "Giá vốn"
         }
       },
       "reversal": {
@@ -3954,7 +4550,8 @@
         "disposal": "Hủy hàng",
         "consumption": "Xuất tiêu hao",
         "reversal": "Phiếu đảo",
-        "sale_issue": "Phiếu khác"
+        "sale_issue": "Phiếu khác",
+        "sale_return": "Khách trả hàng"
       },
       "form": {
         "title": "Lập phiếu kho",
@@ -3970,7 +4567,10 @@
         "quantity": "Số lượng",
         "countedQuantity": "Số đếm ({unit})",
         "lotCode": "Số lô",
+        "lotHint": "Để trống để hệ thống tự cấp mã lô dạng NB-ngày-số thứ tự. Vẫn nhập được mã lô của nhà sản xuất.",
         "expiryDate": "Hạn dùng",
+        "unitCost": "Giá vốn",
+        "unitCostHint": "VNĐ trên đơn vị gốc ({unit}). Để trống nếu chưa biết.",
         "line": "Dòng {number}",
         "addLine": "+ Thêm dòng",
         "removeLine": "Xóa dòng {number}",
@@ -3980,6 +4580,13 @@
         "submit": "Ghi phiếu",
         "submitting": "Đang ghi…",
         "success": "Đã ghi phiếu {code}",
+        "chooseSourceFirst": "Chọn kho nguồn trước",
+        "warehouseEmpty": "Kho này chưa có sản phẩm còn tồn",
+        "inStockQuantity": "Còn {quantity} {unit}",
+        "lotCount": "{count} lô",
+        "onHand": "Tồn hiện có: {quantity} {unit}",
+        "overStock": "Số lượng vượt tồn hiện có. Kho có thể từ chối.",
+        "productLoadError": "Không tải được thông tin sản phẩm. Hãy chọn lại.",
         "validation": {
           "warehouse": "Chọn kho.",
           "destination": "Chọn kho nhận.",
@@ -3988,7 +4595,8 @@
           "tooManyLines": "Tối đa {max} dòng.",
           "product": "Chọn sản phẩm.",
           "quantity": "Số lượng không hợp lệ. Dùng dấu phẩy cho phần thập phân, không dùng dấu chấm ngăn cách hàng nghìn.",
-          "expiryNeedsLot": "Nhập số lô trước khi nhập hạn dùng.",
+          "cost": "Giá vốn phải là số nguyên từ 0 đến 2.147.483.647.",
+          "notInStock": "Sản phẩm không còn tồn ở kho nguồn. Chọn sản phẩm khác hoặc xóa dòng.",
           "duplicateLot": "Sản phẩm và lô này đã có ở dòng khác."
         }
       }
@@ -4124,7 +4732,7 @@
       "loadError": "Không tải được dữ liệu.",
       "central": "Kho tổng",
       "unknownBranch": "Cơ sở",
-      "defaultBadge": "Mặc định",
+      "defaultBadge": "Mặc định của cơ sở",
       "warehouseCount": "{count, plural, =1 {# kho} other {# kho}}",
       "columns": {
         "name": "Tên kho",
@@ -4186,7 +4794,7 @@
         "updated": "Đã lưu tên kho.",
         "archived": "Đã lưu trữ kho.",
         "restored": "Đã mở lại kho.",
-        "defaultSet": "Đã đặt {name} làm kho mặc định."
+        "defaultSet": "Đã đặt {name} làm kho mặc định của cơ sở."
       },
       "settingsTitle": "Kho của các cơ sở",
       "settingsDescription": "Mỗi cơ sở có một kho mặc định dùng để tự động trừ vật tư."
@@ -4318,8 +4926,10 @@
         "phoneInvalid": "Số điện thoại không hợp lệ.",
         "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
         "forbidden": "Bạn không có quyền thêm khách ở cơ sở này.",
-        "generic": "Chưa lưu được. Hãy thử lại."
-      }
+        "generic": "Chưa lưu được. Hãy thử lại.",
+        "code": "Mã khách hàng không được chứa số điện thoại."
+      },
+      "customerCode": "Mã khách hàng (không bắt buộc)"
     },
     "import": {
       "open": "Nhập",
@@ -4330,7 +4940,11 @@
       "valid": "Hợp lệ",
       "duplicate": "Trùng",
       "invalid": "Lỗi",
-      "columns": { "row": "Dòng", "error": "Lỗi", "phone": "SĐT" },
+      "columns": {
+        "row": "Dòng",
+        "error": "Lỗi",
+        "phone": "SĐT"
+      },
       "more": "Chỉ hiển thị 500 dòng đầu.",
       "confirm": "Nhập {count} khách",
       "back": "Chọn file khác",
@@ -4417,6 +5031,7 @@
         "messages": "Hội thoại",
         "appointments": "Lịch hẹn",
         "campaign": "Campaign",
+        "exchanges": "Đổi trả/quy đổi",
         "notes": "Ghi chú",
         "assignees": "Người phụ trách",
         "profile": "Hồ sơ",
@@ -4435,7 +5050,10 @@
       "item": {
         "campaign": "Campaign · {name} · {status}",
         "campaignAnon": "Campaign · {status}",
-        "campaignStatus": { "sent": "Đã gửi", "failed": "Gửi lỗi" },
+        "campaignStatus": {
+          "sent": "Đã gửi",
+          "failed": "Gửi lỗi"
+        },
         "appointment": "Lịch hẹn · {service}",
         "appointmentWithStatus": "Lịch hẹn · {service} · {status}",
         "conversation": "Hội thoại Zalo {branch} · {count} tin · \"{preview}\"",
@@ -4458,7 +5076,16 @@
           "granted": "Ghi nhận đồng ý dữ liệu da & sức khỏe · phiên bản {version} · {by}",
           "withdrawn": "Ghi nhận rút đồng ý dữ liệu da & sức khỏe · phiên bản {version} · {by}"
         },
-        "clinical": "Cập nhật hồ sơ da"
+        "clinical": "Cập nhật hồ sơ da",
+        "orderReturn": {
+          "restock": "Trả {quantity} {name}, nhập lại kho · {value}",
+          "discard": "Trả {quantity} {name}, hủy hàng · {value}",
+          "service": "Trả dịch vụ {name} × {quantity} · {value}"
+        },
+        "conversion": {
+          "converted": "Quy đổi {sessions} buổi {service} ({title}) thành số dư {value}",
+          "reversed": "Hoàn quy đổi {sessions} buổi {service} ({title}) · {value}"
+        }
       }
     },
     "conversations": {
@@ -4551,6 +5178,9 @@
         "fileHint": "JPEG, PNG hoặc HEIC, tối đa {max} MB.",
         "kindLabel": "Loại ảnh",
         "takenOn": "Ngày chụp",
+        "appointment": "Buổi làm (không bắt buộc)",
+        "appointmentNone": "Không gắn buổi nào",
+        "appointmentBadge": "Gắn buổi làm",
         "submit": "Tải lên",
         "cancel": "Hủy",
         "uploaded": "Đã tải ảnh lên.",
@@ -4578,7 +5208,47 @@
         "error": {
           "conflict": "Hồ sơ da vừa được người khác sửa.",
           "noConsent": "Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.",
+          "notStarted": "Buổi làm chưa bắt đầu nên chưa ghi được.",
           "forbidden": "Bạn không có quyền ghi cho khách này.",
+          "failed": "Chưa lưu được. Hãy thử lại."
+        }
+      },
+      "visibility": {
+        "customer": "Khách xem được",
+        "internal": "Chỉ nội bộ",
+        "toggle": "Hiển thị với khách của {item}: {state}",
+        "noteLabel": "{kind} ngày {date}",
+        "error": {
+          "conflict": "Mục này vừa được người khác đổi. Hãy thử lại.",
+          "noConsent": "Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.",
+          "notStarted": "Buổi làm chưa bắt đầu nên chưa đổi được.",
+          "forbidden": "Bạn không có quyền đổi hiển thị mục này.",
+          "failed": "Chưa đổi được. Hãy thử lại."
+        }
+      },
+      "metrics": {
+        "title": "Chỉ số da theo buổi làm",
+        "loading": "Đang tải các buổi làm…",
+        "empty": "Chưa có buổi nào đã bắt đầu.",
+        "listError": "Không tải được danh sách buổi làm.",
+        "formLabel": "Chỉ số da buổi {session}",
+        "score": "Điểm da (0-100)",
+        "pigment": "Mức sắc tố",
+        "pigmentUnselected": "Chọn mức",
+        "pigmentLevel": {
+          "low": "Thấp",
+          "medium": "Trung bình",
+          "high": "Cao"
+        },
+        "readOnly": "{date} · điểm da {score} · sắc tố {pigment}",
+        "save": "Lưu chỉ số",
+        "saved": "Đã lưu chỉ số da.",
+        "error": {
+          "invalid": "Nhập điểm da là số nguyên từ 0 đến 100 và chọn mức sắc tố.",
+          "conflict": "Chỉ số buổi này vừa được người khác sửa. Đã tải lại, hãy kiểm tra rồi lưu lại.",
+          "noConsent": "Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.",
+          "notStarted": "Buổi làm chưa bắt đầu nên chưa ghi chỉ số được.",
+          "forbidden": "Bạn không có quyền ghi chỉ số cho khách này.",
           "failed": "Chưa lưu được. Hãy thử lại."
         }
       },
@@ -4600,37 +5270,300 @@
       "overview": "Tổng quan",
       "history": "Lịch sử",
       "conversations": "Hội thoại",
+      "packages": "Liệu trình",
       "billing": "Đơn & thu",
       "clinical": "Hồ sơ da & sức khỏe",
       "consent": "Đồng ý"
     },
+    "packages": {
+      "loading": "Đang tải liệu trình",
+      "loadError": "Không tải được liệu trình.",
+      "retry": "Thử lại",
+      "emptyTitle": "Chưa có gói liệu trình",
+      "empty": "Gói liệu trình của khách sẽ hiện ở đây.",
+      "emptyFilter": "Không có gói nào trong mục này.",
+      "filter": {
+        "label": "Lọc gói",
+        "active": "Đang dùng",
+        "done": "Đã xong",
+        "all": "Tất cả"
+      },
+      "status": {
+        "active": "Đang dùng",
+        "near_empty": "Đang dùng",
+        "expired": "Hết hạn",
+        "completed": "Hoàn thành",
+        "cancelled": "Đã hủy"
+      },
+      "nearEmpty": "Sắp hết",
+      "line": "{service} {used}/{total}",
+      "lineUnlimited": "{service}: đã dùng {used} buổi (không giới hạn)",
+      "summary": "Tổng còn {remaining}/{total} buổi",
+      "summaryUnlimited": "Đã dùng {used} buổi (không giới hạn)",
+      "progress": "Đã dùng {used}/{total} buổi",
+      "expires": "Hạn {date}",
+      "expiresIn": "Hạn {date} · còn {days} ngày",
+      "expiresToday": "Hạn {date} · hết hạn hôm nay",
+      "expiringSoon": "Sắp hết hạn",
+      "timeKind": "Gói theo thời gian",
+      "timeKindDays": "Gói theo thời gian · hiệu lực {days} ngày",
+      "noExpiry": "Không hạn",
+      "branch": {
+        "all": "Mọi cơ sở"
+      },
+      "price": "Giá tham khảo {amount}",
+      "createdBy": "Tạo bởi {name}, {date}",
+      "createdOn": "Tạo ngày {date}",
+      "note": "Ghi chú: {note}",
+      "cancelReason": "Lý do hủy: {reason}",
+      "usages": {
+        "toggle": "Lượt dùng",
+        "loading": "Đang tải lượt dùng",
+        "loadError": "Không tải được lượt dùng.",
+        "empty": "Chưa có lượt nào.",
+        "more": "Xem thêm lượt",
+        "reversed": "Đã hoàn",
+        "reason": "Lý do: {reason}",
+        "forfeited": "Hủy {count} buổi",
+        "converted": "Đổi {count} buổi",
+        "balance": "Cộng số dư {amount}",
+        "conversionReturned": "Trả lại {count} buổi",
+        "kind": {
+          "auto": "Tự động",
+          "manual_use": "Trừ tay",
+          "manual_reversal": "Hoàn",
+          "expiry": "Hết hạn",
+          "conversion": "Đổi thành số dư",
+          "conversion_reversal": "Hoàn quy đổi"
+        }
+      },
+      "actions": {
+        "use": "Trừ 1 buổi",
+        "reverse": "Hoàn 1 buổi",
+        "convert": "Quy đổi buổi",
+        "undoConversion": "Hoàn quy đổi",
+        "cancel": "Hủy gói"
+      },
+      "reason": {
+        "label": "Lý do",
+        "invalid": "Chọn đủ thông tin và nhập lý do."
+      },
+      "use": {
+        "title": "Trừ 1 buổi",
+        "line": "Dịch vụ",
+        "lineOption": "{service} (còn {remaining})",
+        "lineOptionUnlimited": "{service} (không giới hạn)",
+        "confirm": "Xác nhận trừ",
+        "saved": "Đã trừ 1 buổi"
+      },
+      "reverse": {
+        "title": "Hoàn 1 buổi",
+        "pick": "Chọn lượt cần hoàn",
+        "row": "{date} · {kind} · {service}",
+        "none": "Không có lượt nào để hoàn.",
+        "confirm": "Xác nhận hoàn",
+        "saved": "Đã hoàn 1 buổi"
+      },
+      "cancel": {
+        "title": "Hủy gói",
+        "confirm": "Xác nhận hủy",
+        "saved": "Đã hủy gói",
+        "orderWarning": "Đơn và tiền đã thu không tự hoàn."
+      },
+      "convert": {
+        "title": "Quy đổi buổi thành số dư",
+        "line": "Dịch vụ",
+        "sessions": "Số buổi",
+        "value": "Giá mỗi buổi (đ)",
+        "suggested": "Gợi ý theo giá gói: {amount}",
+        "total": "Cộng vào số dư: {amount}",
+        "zero": "Giá 0đ: chỉ trừ buổi, không cộng số dư.",
+        "noCash": "Số dư chỉ dùng để mua tại spa, không hoàn tiền mặt.",
+        "locksOrder": "Sau khi quy đổi, đơn của gói không hủy được nữa, trừ khi hoàn quy đổi.",
+        "unpaid": "Đơn của gói chưa trả đủ tiền nên chưa quy đổi được.",
+        "unsold": "Gói không thuộc đơn nào đang hiệu lực nên không quy đổi được.",
+        "confirm": "Xác nhận quy đổi",
+        "saved": "Đã quy đổi buổi"
+      },
+      "undoConversion": {
+        "title": "Hoàn quy đổi",
+        "pick": "Chọn lượt quy đổi cần hoàn",
+        "row": "{date} · {service} · {count} buổi · {amount}",
+        "none": "Không có lượt quy đổi nào để hoàn.",
+        "hint": "Chỉ hoàn được khi khách chưa dùng số dư này.",
+        "confirm": "Xác nhận hoàn quy đổi",
+        "saved": "Đã hoàn quy đổi"
+      },
+      "form": {
+        "create": "Tạo gói",
+        "edit": "Sửa",
+        "titleCreate": "Tạo gói liệu trình",
+        "titleEdit": "Sửa gói liệu trình",
+        "name": "Tiêu đề",
+        "template": "Chọn gói mẫu",
+        "templateNone": "Gói tuỳ chọn",
+        "fromTemplate": "Dịch vụ lấy từ gói mẫu, chỉ đổi được số buổi. Chọn “Gói tuỳ chọn” để tự chọn dịch vụ.",
+        "service": "Dịch vụ dòng {no}",
+        "pickService": "Chọn dịch vụ",
+        "sessions": "Số buổi dòng {no}",
+        "addLine": "Thêm dịch vụ",
+        "removeLine": "Xóa dòng {no}",
+        "linePrice": "Thành tiền dòng {no} (đ)",
+        "discount": "Chiết khấu (đ)",
+        "total": "Tổng sau chiết khấu: {amount}",
+        "pricedHint": "Gói đã bán theo giá từng dòng nên không đổi dịch vụ, số buổi và giá.",
+        "expires": "Hạn dùng",
+        "branch": "Cơ sở",
+        "allBranches": "Mọi cơ sở",
+        "price": "Giá tham khảo (đ)",
+        "note": "Ghi chú nội bộ",
+        "noPayment": "Không thu tiền trong hệ thống.",
+        "sale": {
+          "order": "Tạo đơn",
+          "branch": "Cơ sở bán",
+          "price": "Giá bán (đ)",
+          "pay": "Thu tiền ngay",
+          "useNow": "Dùng buổi đầu ngay",
+          "amount": "Số tiền thu (đ)",
+          "method": "Phương thức",
+          "invalid": "Kiểm tra giá bán (số nguyên từ 0) và số tiền thu (số nguyên lớn hơn 0).",
+          "noBranch": "Bạn chưa được gán cơ sở nào nên chưa tạo được đơn."
+        },
+        "lockedHint": "Gói đã có lượt dùng nên không đổi dịch vụ và số buổi.",
+        "submitCreate": "Tạo gói",
+        "submitEdit": "Lưu thay đổi",
+        "savedCreate": "Đã tạo gói",
+        "savedEdit": "Đã lưu gói",
+        "invalid": "Kiểm tra tiêu đề, dịch vụ (không trùng), số buổi 1–100 và có thay đổi.",
+        "catalogError": "Không tải được danh mục dịch vụ.",
+        "kind": "Loại gói",
+        "kindSessions": "Theo số buổi",
+        "kindTime": "Theo thời gian",
+        "validDays": "Số ngày hiệu lực"
+      },
+      "errors": {
+        "forbidden": "Bạn không có quyền làm việc này.",
+        "notFound": "Không tìm thấy dữ liệu. Tải lại trang rồi thử lại.",
+        "unknown": "Chưa rõ đã lưu hay chưa. Kiểm tra danh sách trước khi gửi lại.",
+        "generic": "Không lưu được. Thử lại.",
+        "invalid": "Dữ liệu chưa hợp lệ (hạn dùng không trước hôm nay).",
+        "PACKAGE_IN_USE": "Gói đã có lượt dùng nên không đổi dịch vụ và số buổi.",
+        "PACKAGE_PRICED": "Gói đã bán theo giá từng dòng nên không đổi dịch vụ, số buổi và giá. Hủy gói rồi bán lại.",
+        "PACKAGE_NOT_ACTIVE": "Gói này không còn hiệu lực.",
+        "PACKAGE_SERVICE_UNAVAILABLE": "Có dịch vụ không còn dùng được.",
+        "BRANCH_UNAVAILABLE": "Cơ sở này không dùng được.",
+        "VERSION_CONFLICT": "Gói vừa được sửa ở nơi khác. Đóng hộp thoại và mở lại.",
+        "PACKAGE_EXHAUSTED": "Dòng này đã hết buổi.",
+        "ORDER_PACKAGE_UNAVAILABLE": "Gói này đã hủy, không bán được.",
+        "ORDER_PACKAGE_ALREADY_SOLD": "Gói này đã nằm trong một đơn đang hiệu lực.",
+        "PACKAGE_USAGE_ALREADY_REVERSED": "Lượt này đã được hoàn.",
+        "PACKAGE_USAGE_NOT_REVERSIBLE": "Lượt này không hoàn được.",
+        "PACKAGE_ORDER_UNPAID": "Chỉ quy đổi được gói thuộc đơn đã trả đủ tiền.",
+        "PACKAGE_NOT_CONVERTIBLE": "Gói này không quy đổi được.",
+        "PACKAGE_SESSIONS_INSUFFICIENT": "Không đủ buổi để quy đổi (đã trừ buổi giữ cho lịch hẹn).",
+        "PACKAGE_CONVERSION_BALANCE_USED": "Khách đã dùng số dư từ lượt quy đổi này nên không hoàn được."
+      }
+    },
     "billing": {
+      "voucherTerms": {
+        "faceValue": "Mệnh giá {amount}",
+        "salePrice": "Giá bán {amount}",
+        "validDays": "Hạn {days} ngày kể từ lúc mua",
+        "noExpiry": "Không hạn"
+      },
       "loading": "Đang tải đơn và khoản thu",
       "loadError": "Không tải được đơn và khoản thu.",
       "retry": "Thử lại",
       "loadMore": "Xem thêm đơn",
       "emptyTitle": "Chưa có đơn nào",
       "empty": "Đơn bán dịch vụ và gói liệu trình của khách sẽ hiện ở đây.",
+      "balance": {
+        "title": "Số dư khách: {amount}",
+        "cash": "Tiền khách trả dư",
+        "grant": "Số dư cấp",
+        "detail": "Chi tiết số dư",
+        "grantItem": "Khoản cấp",
+        "remaining": "Còn {remaining} / {amount}",
+        "expires": "Hạn {date}",
+        "noExpiry": "Không hạn",
+        "closed": "Đã đóng hoặc hết hạn",
+        "spent": "Đã dùng hết"
+      },
       "debt": {
-        "current": "Công nợ hiện tại: {amount}",
-        "credit": "Khách dư {amount}",
+        "availableCredit": "Số dư khách có thể dùng: {amount}",
+        "creditAfterDebt": "Khách dư sau khi trừ hết công nợ: {amount}",
+        "netDebt": "Sau khi dùng hết số dư, còn phải thu: {amount}",
         "unpaid": "({count} đơn chưa thu hết)"
       },
+      "summary": {
+        "label": "Tổng cộng của khách",
+        "paid": "Đã thanh toán",
+        "remaining": "Còn nợ",
+        "hint": "Đã thanh toán và còn nợ tính theo từng đơn hiệu lực; số dư khách có thể dùng là tiền đã thu chưa gắn đơn."
+      },
       "order": {
+        "awaitingGrant": "Chờ thu đủ để cộng số dư",
         "title": "Đơn {no} · {date} · {branch}",
-        "status": { "active": "Hiệu lực", "cancelled": "Đã hủy" },
+        "status": {
+          "active": "Hiệu lực",
+          "cancelled": "Đã hủy"
+        },
         "service": "Dịch vụ",
         "package": "Gói liệu trình",
-        "total": "Tổng: {amount}",
+        "voucher": "Voucher",
+        "product": "Sản phẩm",
+        "quantity": "× {count}",
         "cancelReason": "Lý do hủy: {reason}",
         "collected": "Đã thu {amount}",
+        "paidLabel": "Đã thanh toán {amount}",
         "remaining": "Còn nợ {amount}",
-        "paidInFull": "Đã thu đủ",
         "overpaid": "Thu thừa {amount}",
+        "paymentState": {
+          "unpaid": "Chưa thanh toán",
+          "partial": "Thanh toán một phần",
+          "paid": "Đã thanh toán đủ",
+          "overpaid": "Đã thanh toán đủ"
+        },
         "linkedHint": "Chỉ tính khoản thu gắn đơn này",
         "paymentsLoading": "Đang tải khoản thu",
         "pay": "Thu tiền",
-        "cancel": "Hủy đơn"
+        "correct": "Ghi khoản thu đúng",
+        "cancel": "Hủy đơn",
+        "return": "Đổi trả",
+        "returnUnpaid": "Thu đủ tiền mới đổi trả được."
+      },
+      "returnForm": {
+        "title": "Đổi trả",
+        "counts": "Đã mua {quantity}, đã trả {returned}, còn trả được {left}",
+        "allReturned": "Đã trả hết",
+        "quantity": "Số lượng trả",
+        "value": "Giá trị đổi (đ)",
+        "suggested": "Gợi ý theo giá bán: {amount}",
+        "handling": "Xử lý hàng",
+        "pickHandling": "Chọn cách xử lý",
+        "noStockPermission": "Bạn không có quyền kho ở cơ sở này nên chỉ chọn được huỷ hàng.",
+        "total": "Cộng vào số dư: {amount}",
+        "noCash": "Số dư chỉ dùng để mua tại spa, không hoàn tiền mặt.",
+        "noUndo": "Đổi trả xong không hoàn tác được và đơn không hủy được nữa.",
+        "invalid": "Nhập số lượng, giá trị, xử lý hàng và lý do.",
+        "retryHint": "Chưa rõ đã lưu hay chưa. Bấm Gửi lại để gửi đúng nội dung này, không bị cộng hai lần.",
+        "submit": "Xác nhận đổi trả",
+        "resend": "Gửi lại",
+        "saved": "Đã đổi trả"
+      },
+      "returns": {
+        "toggle": "Lịch sử đổi trả",
+        "loading": "Đang tải lịch sử đổi trả",
+        "loadError": "Không tải được lịch sử đổi trả.",
+        "retry": "Thử lại",
+        "empty": "Chưa đổi trả lần nào.",
+        "more": "Xem thêm",
+        "summary": "{name}: đã trả {returned}/{quantity}",
+        "reason": "Lý do: {reason}",
+        "handling": {
+          "restock": "Nhập kho lại",
+          "discard": "Huỷ hàng"
+        }
       },
       "payments": {
         "general": "Thu trả chung",
@@ -4638,9 +5571,25 @@
         "reversed": "Đã đảo",
         "reverse": "Đảo",
         "reason": "Lý do: {reason}",
-        "method": { "cash": "Tiền mặt", "transfer": "Chuyển khoản", "card": "Thẻ" }
+        "method": {
+          "cash": "Tiền mặt",
+          "transfer": "Chuyển khoản",
+          "card": "Thẻ",
+          "credit": "Trừ số dư"
+        }
       },
       "form": {
+        "voucher": {
+          "title": "Bán voucher",
+          "line": "Voucher dòng {no}",
+          "pick": "Chọn voucher",
+          "submit": "Tạo đơn voucher",
+          "invalid": "Mỗi dòng cần chọn một voucher.",
+          "loading": "Đang tải voucher đang bán…",
+          "loadError": "Không tải được danh sách voucher nên chưa bán được.",
+          "empty": "Chưa có voucher đang bán.",
+          "grantNotice": "Số dư chỉ cộng khi đơn được trả đủ."
+        },
         "branch": "Cơ sở",
         "noBranch": "Bạn chưa được gán cơ sở nào nên không ghi được.",
         "order": {
@@ -4652,6 +5601,12 @@
           "remove": "Xóa",
           "removeLine": "Xóa dòng {no}",
           "addLine": "Thêm dòng",
+          "addPackageLine": "Thêm dòng gói",
+          "package": "Gói của khách dòng {no}",
+          "pickPackage": "Chọn gói",
+          "noPackages": "Khách chưa có gói nào còn bán được.",
+          "packagesError": "Không tải được gói của khách.",
+          "packagesLoading": "Đang tải gói của khách…",
           "total": "Tổng: {amount}",
           "submit": "Tạo đơn",
           "saved": "Đã tạo đơn",
@@ -4664,10 +5619,22 @@
           "method": "Phương thức",
           "order": "Gắn đơn",
           "general": "Trả chung",
-          "orderOption": "Đơn {no} · {total}",
+          "orderOption": "Đơn {no} · còn nợ {remaining}",
+          "useCredit": "Dùng số dư khách (có thể dùng {amount})",
+          "creditHint": "Trừ tối đa {amount} vào đơn này, không thu thêm tiền mặt.",
+          "creditPickOrder": "Chọn một đơn để trừ số dư.",
+          "creditVoucherOnly": "Đơn voucher chỉ trừ được tiền khách trả dư, không dùng số dư cấp.",
+          "creditSources": "Gồm {cash} tiền khách trả dư và {grant} số dư cấp.",
+          "creditFromGrant": "Từ khoản cấp (hạn {date}): {amount}",
+          "creditFromGrantNoExpiry": "Từ khoản cấp (không hạn): {amount}",
+          "creditFromCash": "Từ tiền khách trả dư: {amount}",
           "submit": "Ghi thu",
           "saved": "Đã ghi thu",
-          "invalid": "Nhập số tiền là số nguyên lớn hơn 0."
+          "invalid": "Nhập số tiền là số nguyên lớn hơn 0, không vượt quá số dư và số còn nợ của đơn.",
+          "correctTitle": "Ghi khoản thu đúng",
+          "correctHint": "Đơn này đã thu đủ. Chỉ dùng khi có khoản thu gõ nhầm: ghi số tiền đúng ở đây, rồi bấm Đảo ở khoản sai.",
+          "correctSaved": "Đã ghi khoản đúng. Đảo khoản sai để hoàn tất.",
+          "correctInvalid": "Nhập số tiền là số nguyên lớn hơn 0."
         }
       },
       "reason": {
@@ -4675,21 +5642,49 @@
         "cancelTitle": "Hủy đơn",
         "cancelConfirm": "Xác nhận hủy",
         "cancelSaved": "Đã hủy đơn",
+        "cancelPackageWarning": "Gói liệu trình không bị hủy theo đơn.",
+        "refundLabel": "Hoàn lại {amount} đã thu cho khách",
+        "refundHint": "Chỉ hoàn các khoản thu gắn đơn này; lý do hủy cũng là lý do đảo thu. Khoản thu trả chung không tự hoàn.",
+        "refundNoPermission": "Đơn đã thu {amount} nhưng bạn không có quyền đảo khoản thu; hủy đơn sẽ không tự hoàn tiền.",
+        "cancelRefundSaved": "Đã hủy đơn và hoàn khoản đã thu",
         "reverseTitle": "Đảo khoản thu",
         "reverseConfirm": "Xác nhận đảo",
         "reverseSaved": "Đã đảo khoản thu",
-        "invalid": "Nhập lý do trước khi tiếp tục."
+        "invalid": "Nhập lý do trước khi tiếp tục.",
+        "blocked": {
+          "returned": "Đơn đã có đổi trả nên không hủy được.",
+          "converted": "Gói của đơn có buổi đã quy đổi. Hoàn quy đổi ở tab Liệu trình trước khi hủy đơn."
+        }
       },
       "errors": {
+        "ORDER_VOUCHER_UNAVAILABLE": "Có voucher không còn bán.",
+        "ORDER_VOUCHER_PRICE_CHANGED": "Giá voucher vừa thay đổi. Kiểm tra giá mới rồi gửi lại.",
         "forbidden": "Bạn không có quyền làm việc này.",
         "notFound": "Không tìm thấy dữ liệu. Tải lại trang rồi thử lại.",
         "invalid": "Dữ liệu chưa hợp lệ.",
         "BRANCH_UNAVAILABLE": "Cơ sở này không dùng được.",
         "ORDER_SERVICE_UNAVAILABLE": "Có dịch vụ không còn bán.",
+        "ORDER_PACKAGE_UNAVAILABLE": "Gói này đã hủy, không bán được.",
+        "ORDER_PACKAGE_ALREADY_SOLD": "Gói này đã nằm trong một đơn đang hiệu lực.",
         "ORDER_CUSTOMER_MISMATCH": "Đơn không thuộc khách này.",
-        "ORDER_NOT_EDITABLE": "Đơn này không còn sửa được.",
+        "ORDER_NOT_EDITABLE": "Đơn này không còn sửa được (đã hủy, đổi trả hoặc quy đổi buổi).",
         "PAYMENT_ALREADY_REVERSED": "Khoản thu này đã được đảo.",
-        "PAYMENT_NOT_REVERSIBLE": "Khoản thu này không đảo được.",
+        "PAYMENT_NOT_REVERSIBLE": "Khoản thu này không đảo được: đơn đã đổi trả hoặc quy đổi buổi nên phải còn thu đủ tiền. Ghi khoản thu đúng trước rồi đảo lại.",
+        "PAYMENT_CREDIT_IN_USE": "Không đảo được vì số dư từ khoản thu này đã được dùng cho đơn khác.",
+        "CREDIT_INSUFFICIENT": "Số dư khách không đủ để trừ.",
+        "CREDIT_EXCEEDS_REMAINING": "Số tiền vượt quá phần còn nợ của đơn.",
+        "ORDER_VOUCHER_MIXED": "Voucher phải nằm ở đơn riêng, không gộp với dịch vụ, gói hay sản phẩm.",
+        "VOUCHER_IN_USE": "Số dư từ voucher này đã được dùng, không đảo hay hủy được.",
+        "VOUCHER_VOIDED": "Voucher của đơn này đã bị hủy. Hãy hủy đơn và bán đơn mới.",
+        "VOUCHER_EXPIRED": "Voucher đã quá hạn, không cấp số dư được.",
+        "ORDER_RETURN_UNPAID": "Đơn chưa thu đủ tiền nên chưa đổi trả được.",
+        "RETURN_ITEM_NOT_FOUND": "Dòng này không thuộc đơn. Tải lại trang.",
+        "RETURN_ITEM_NOT_RETURNABLE": "Chỉ đổi trả được sản phẩm và dịch vụ lẻ.",
+        "RETURN_HANDLING_INVALID": "Chọn nhập kho lại hoặc huỷ hàng cho sản phẩm.",
+        "RETURN_QUANTITY_EXCEEDED": "Số lượng trả nhiều hơn số còn trả được.",
+        "IDEMPOTENCY_KEY_REUSED": "Yêu cầu đã gửi với nội dung khác. Đóng hộp thoại, làm lại.",
+        "PRODUCT_ARCHIVED": "Sản phẩm đã ngừng dùng, không nhập kho lại được.",
+        "WAREHOUSE_ARCHIVED": "Kho đã ngừng dùng, không nhập kho lại được.",
         "unknown": "Chưa rõ đã lưu hay chưa. Kiểm tra danh sách trước khi gửi lại.",
         "generic": "Không lưu được. Thử lại."
       }
@@ -4732,7 +5727,9 @@
       "assignees": "Người phụ trách",
       "noAssignee": "Chưa có",
       "edit": "Chỉnh sửa",
-      "changeAssignee": "Đổi trong hộp chat"
+      "changeAssignee": "Đổi trong hộp chat",
+      "nickname": "Tên gợi nhớ",
+      "customerCode": "Mã khách hàng"
     },
     "identities": {
       "addPhone": "Thêm SĐT",
@@ -4782,7 +5779,8 @@
         "fieldInvalid": "Giá trị trường tuỳ biến không hợp lệ.",
         "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
         "forbidden": "Bạn không có quyền sửa hồ sơ này.",
-        "generic": "Chưa lưu được. Hãy thử lại."
+        "generic": "Chưa lưu được. Hãy thử lại.",
+        "code": "Mã khách hàng không được chứa số điện thoại."
       }
     }
   },
@@ -4863,7 +5861,11 @@
       "generic": "Chưa gửi được. Hãy thử lại.",
       "swapOverlap": "Ca mới chồng với ca đang có; yêu cầu vẫn chờ duyệt."
     },
-    "tabs": { "label": "Danh sách yêu cầu", "mine": "Của tôi", "pending": "Chờ duyệt" },
+    "tabs": {
+      "label": "Danh sách yêu cầu",
+      "mine": "Của tôi",
+      "pending": "Chờ duyệt"
+    },
     "pending": {
       "empty": "Không có yêu cầu chờ duyệt.",
       "emptyHint": "Yêu cầu nghỉ và đổi ca của nhân viên trong 2 tháng tới sẽ hiện ở đây.",
@@ -5015,6 +6017,36 @@
       "affected": "{count} lịch hẹn có thể bị ảnh hưởng, xem ở Cần xử lý",
       "saved": "Đã lưu ca."
     },
+    "bulk": {
+      "title": "Xếp ca hàng loạt",
+      "staffLegend": "Nhân viên",
+      "staffAll": "Tất cả nhân viên ({count})",
+      "staffSome": "Chọn nhân viên",
+      "selectAll": "Chọn tất cả",
+      "clearAll": "Bỏ chọn tất cả",
+      "selectedCount": "Đã chọn {count} nhân viên",
+      "daysLegend": "Ngày",
+      "wholeWeek": "Cả tuần",
+      "viewedDay": "Ngày đang xem",
+      "templatesLegend": "Ca",
+      "replaceNote": "Ca hiện có của các nhân viên và ngày đã chọn sẽ được thay thế.",
+      "summary": "{staff} nhân viên × {days} ngày",
+      "save": "Lưu ca",
+      "cancel": "Hủy",
+      "created": "Đã tạo {count} ca.",
+      "removed": "Đã xóa {count} ca.",
+      "noChange": "Không có ca nào thay đổi.",
+      "weekday": {
+        "d0": "T2",
+        "d1": "T3",
+        "d2": "T4",
+        "d3": "T5",
+        "d4": "T6",
+        "d5": "T7",
+        "d6": "CN"
+      },
+      "dayLabel": "{weekday} {date}"
+    },
     "weekActions": {
       "label": "Thao tác xếp ca theo tuần",
       "copyPrevious": "Sao chép tuần trước",
@@ -5076,6 +6108,220 @@
       "rejected": "Bị từ chối"
     }
   },
+  "retail": {
+    "firstUse": {
+      "option": "Dùng buổi đầu ngay",
+      "pending": "Đơn đã tạo, chưa ghi buổi dùng nào.",
+      "open": "Dùng buổi đầu ngay",
+      "done": "Đã ghi lịch dùng buổi đầu.",
+      "unknown": "Chưa rõ buổi dùng đã ghi chưa. Kiểm tra Lịch hôm nay trước khi ghi lại."
+    },
+    "screen": {
+      "title": "Bán lẻ",
+      "tabs": "Bán lẻ",
+      "sale": "Bán hàng",
+      "recent": "Đơn gần đây",
+      "branch": "Cơ sở",
+      "branchHint": "Đổi cơ sở sẽ làm mới giỏ hàng.",
+      "noBranch": "Bạn chưa được gán cơ sở nào để bán hàng."
+    },
+    "recent": {
+      "from": "Từ ngày",
+      "to": "Đến ngày",
+      "employee": "Nhân viên",
+      "all": "Tất cả nhân viên",
+      "mine": "Chỉ đơn của tôi",
+      "clear": "Xóa lọc",
+      "invalidRange": "Ngày bắt đầu phải trước ngày kết thúc.",
+      "noView": "Bạn không có quyền xem danh sách đơn.",
+      "empty": "Chưa có đơn nào trong khoảng này.",
+      "emptyHint": "Đơn vừa bán sẽ hiện ở đây.",
+      "error": "Chưa tải được danh sách đơn.",
+      "retry": "Thử lại",
+      "more": "Xem thêm",
+      "unnamed": "Khách chưa có tên",
+      "unknownStaff": "Nhân viên đã nghỉ",
+      "cancelled": "Đã hủy",
+      "moreItems": "+{count} món",
+      "loading": "Đang tải đơn…",
+      "list": "Đơn gần đây của cơ sở"
+    },
+    "customer": {
+      "label": "Tìm khách",
+      "hint": "Nhập ít nhất 2 ký tự tên hoặc SĐT.",
+      "results": "{count} khách phù hợp",
+      "noResults": "Không tìm thấy khách.",
+      "loading": "Đang tìm khách…",
+      "error": "Chưa tải được danh sách khách.",
+      "retry": "Thử lại",
+      "unnamed": "Khách chưa có tên",
+      "selected": "Khách đang chọn",
+      "change": "Đổi khách",
+      "addQuick": "Thêm khách nhanh",
+      "phoneExists": "SĐT này đã có trong hệ thống. Hãy chọn khách trong danh sách.",
+      "phoneExistsNone": "SĐT này đã có nhưng bạn không xem được hồ sơ đó.",
+      "created": "Đã thêm và chọn {name}"
+    },
+    "quickAdd": {
+      "title": "Thêm khách nhanh",
+      "name": "Họ tên",
+      "phone": "Số điện thoại",
+      "nameRequired": "Hãy nhập họ tên khách hàng.",
+      "phoneRequired": "Hãy nhập số điện thoại.",
+      "save": "Tạo khách và chọn",
+      "cancel": "Hủy",
+      "error": {
+        "phoneInvalid": "Số điện thoại không hợp lệ.",
+        "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
+        "forbidden": "Bạn không có quyền thêm khách.",
+        "generic": "Chưa lưu được. Hãy thử lại."
+      }
+    },
+    "catalog": {
+      "tabs": "Loại hàng",
+      "products": "Sản phẩm",
+      "services": "Dịch vụ",
+      "searchProducts": "Tìm sản phẩm theo tên hoặc mã",
+      "searchServices": "Tìm dịch vụ",
+      "packages": "Gói liệu trình",
+      "searchPackages": "Tìm gói mẫu",
+      "emptyPackages": "Chưa có gói mẫu phù hợp.",
+      "packageExclusive": "Gói liệu trình được bán thành một đơn riêng, không chung giỏ với sản phẩm hoặc dịch vụ lẻ.",
+      "packagesUnavailable": "Gói cước hiện tại chưa dùng được gói liệu trình.",
+      "vouchers": "Voucher",
+      "searchVouchers": "Tìm voucher",
+      "emptyVouchers": "Chưa có voucher phù hợp.",
+      "faceValue": "Mệnh giá {amount}",
+      "validDays": "Hạn {days} ngày kể từ lúc mua",
+      "noExpiry": "Không hạn",
+      "count": "{count} kết quả",
+      "stock": "Còn {count}",
+      "soldOut": "Hết hàng",
+      "typePrice": "Nhập giá",
+      "showSoldOut": "Hiện cả hàng hết",
+      "empty": "Không có sản phẩm phù hợp.",
+      "emptyServices": "Không có dịch vụ phù hợp.",
+      "loading": "Đang tải…",
+      "error": "Chưa tải được danh sách.",
+      "retry": "Thử lại",
+      "moreProducts": "Xem thêm sản phẩm",
+      "truncated": "Chỉ hiển thị một phần tồn kho. Hãy tìm theo tên hoặc mã.",
+      "noWarehouse": "Cơ sở này chưa có kho mặc định nên chưa bán được sản phẩm. Hãy nhờ quản lý thiết lập kho.",
+      "add": "Thêm {name}"
+    },
+    "cart": {
+      "discountOf": "Chiết khấu {amount}",
+      "title": "Giỏ hàng",
+      "empty": "Chưa có món nào. Hãy chọn sản phẩm hoặc dịch vụ.",
+      "qtyOf": "Số lượng {name}",
+      "qtyDec": "Giảm số lượng {name}",
+      "qtyInc": "Tăng số lượng {name}",
+      "priceOf": "Giá {name}",
+      "priceInvalid": "Hãy nhập giá hợp lệ (đồng).",
+      "lineTooHigh": "Thành tiền vượt mức cho phép.",
+      "remove": "Xóa {name}",
+      "locked": "Chỉ còn {available}. Số lượng đang vượt tồn.",
+      "otherStock": "{name}: còn {count}",
+      "transfer": "Chuyển kho",
+      "askTransfer": "Hãy nhờ quản lý chuyển kho.",
+      "total": "Tổng cộng",
+      "count": "{count} món",
+      "viewCart": "Xem giỏ"
+    },
+    "checkout": {
+      "create": "Tạo đơn",
+      "createPay": "Tạo đơn + thu tiền",
+      "method": "Hình thức thu",
+      "cash": "Tiền mặt",
+      "transfer": "Chuyển khoản",
+      "card": "Thẻ",
+      "submitting": "Đang tạo đơn…",
+      "blocked": {
+        "noCustomer": "Hãy chọn khách trước.",
+        "empty": "Giỏ hàng đang trống.",
+        "tooMany": "Một đơn tối đa 20 dòng.",
+        "price": "Có dòng chưa có giá hợp lệ.",
+        "locked": "Có dòng vượt tồn kho."
+      }
+    },
+    "announce": {
+      "added": "Đã thêm {name}",
+      "already": "{name} đã có trong giỏ",
+      "removed": "Đã xóa {name}",
+      "qty": "{name}: số lượng {count}",
+      "total": "Tổng cộng {amount}",
+      "created": "Đã tạo đơn {no}",
+      "packageOnly": "Giỏ đang có gói liệu trình. Hãy tạo đơn hoặc xóa gói trước khi thêm món khác.",
+      "itemsBlockPackage": "Hãy xóa các món trong giỏ trước khi chọn gói liệu trình.",
+      "customReplaced": "Gói mẫu đã thay gói tuỳ chọn trong giỏ.",
+      "voucherOnly": "Giỏ đang có voucher. Hãy tạo đơn hoặc xóa voucher trước khi thêm món khác.",
+      "itemsBlockVoucher": "Hãy xóa các món trong giỏ trước khi chọn voucher."
+    },
+    "custom": {
+      "toggle": "Gói tuỳ chọn",
+      "name": "Tiêu đề gói",
+      "service": "Dịch vụ dòng {no}",
+      "pickService": "Chọn dịch vụ",
+      "sessions": "Số buổi dòng {no}",
+      "linePrice": "Thành tiền dòng {no} (đ)",
+      "removeLine": "Xóa dòng {no}",
+      "addLine": "Thêm dịch vụ",
+      "discount": "Chiết khấu (đ)",
+      "expires": "Hạn dùng (không bắt buộc)",
+      "total": "Tổng: {amount}",
+      "add": "Thêm vào giỏ",
+      "update": "Cập nhật giỏ",
+      "invalid": "Hãy kiểm tra tiêu đề, dịch vụ (không trùng), số buổi, thành tiền và chiết khấu.",
+      "stale": "Thay đổi chưa cập nhật vào giỏ.",
+      "loading": "Đang tải danh sách dịch vụ…",
+      "servicesForbidden": "Bạn chưa có quyền xem danh sách dịch vụ nên chưa soạn được gói tuỳ chọn. Hãy nhờ quản lý cấp quyền.",
+      "servicesError": "Chưa tải được danh sách dịch vụ.",
+      "retry": "Thử lại",
+      "kind": "Loại gói",
+      "kindSessions": "Theo số buổi",
+      "kindTime": "Theo thời gian",
+      "validDays": "Số ngày hiệu lực",
+      "unlimited": "{service} (không giới hạn)"
+    },
+    "sale": {
+      "noInventory": "Bạn chưa có quyền xem kho; chỉ bán được dịch vụ.",
+      "inventoryOff": "Gói hiện tại chưa bật kho; chỉ bán được dịch vụ.",
+      "inventoryError": "Chưa kiểm tra được kho; chỉ bán được dịch vụ."
+    },
+    "receipt": {
+      "title": "Đã tạo đơn",
+      "order": "Đơn {no}",
+      "meta": "{branch} · {date}",
+      "paid": "Đã thu {amount} ({method})",
+      "unpaid": "Chưa thu",
+      "payFailed": "Đơn đã tạo nhưng chưa thu được tiền. Hãy thử thu lại.",
+      "payUnknown": "Chưa rõ lần thu trước đã thành công chưa. Hãy kiểm tra đơn trong hồ sơ khách trước khi thu lại.",
+      "payConfirm": "Tôi đã kiểm tra và đơn chưa được thu",
+      "retryPay": "Thu tiền",
+      "openProfile": "Mở hồ sơ để thu tiền",
+      "voucherPending": "Số dư voucher chỉ được cộng khi đơn được trả đủ.",
+      "again": "Bán tiếp"
+    },
+    "error": {
+      "voucherPriceChanged": "Giá voucher vừa thay đổi nên đơn chưa tạo. Hãy kiểm tra giá trong giỏ rồi tạo đơn lại.",
+      "voucherUnavailable": "Có voucher đã ngừng bán nên đơn chưa tạo. Hãy kiểm tra lại giỏ.",
+      "voucherMixed": "Voucher phải được bán thành đơn riêng. Đơn chưa tạo.",
+      "forbidden": "Bạn không có quyền thao tác này.",
+      "notFound": "Không tìm thấy khách hoặc dữ liệu.",
+      "invalid": "Dữ liệu đơn chưa hợp lệ.",
+      "unknown": "Chưa rõ đơn đã được tạo chưa. Hãy xem Đơn gần đây trước khi tạo lại.",
+      "insufficientStock": "Không đủ tồn kho cho một số dòng. Đơn chưa tạo.",
+      "warehouseRequired": "Cơ sở chưa có kho mặc định.",
+      "warehouseUnavailable": "Kho xuất hàng không còn khả dụng.",
+      "productUnavailable": "Có sản phẩm không còn bán.",
+      "tooManyLots": "Số lượng lấy từ quá nhiều lô. Hãy giảm bớt.",
+      "idempotencyReused": "Yêu cầu này đã dùng cho đơn khác. Hãy tạo lại đơn.",
+      "serviceUnavailable": "Có dịch vụ không còn được bán.",
+      "branchUnavailable": "Cơ sở này không còn hoạt động.",
+      "generic": "Chưa tạo được đơn. Hãy thử lại.",
+      "showRecent": "Xem đơn gần đây"
+    }
+  },
   "customerPortalStaff": {
     "title": "App khách hàng",
     "status": {
@@ -5099,7 +6345,7 @@
       "noPhone": "Hồ sơ chưa có SĐT hợp lệ nên chưa cấp được mã.",
       "create": "Tạo mã",
       "again": "Tạo mã mới",
-      "once": "Một lần, hạn 15 phút; đóng là ẩn.",
+      "once": "Mã quầy hạn 15 phút. Mã chỉ hiện khi người có quyền bấm Xem mã.",
       "linked": "Mã này liên kết đúng hồ sơ đang mở.",
       "remaining": "Còn lại {time}",
       "expired": "Mã đã hết hạn. Tạo mã mới nếu cần.",
@@ -5114,7 +6360,42 @@
       "notApplicable": "Trạng thái tài khoản app không cho cấp mã này.",
       "limited": "Cấp mã quá nhiều lần. Thử lại sau.",
       "unavailable": "App khách hàng hiện không dùng được.",
-      "generic": "Không thực hiện được. Thử lại."
+      "generic": "Không thực hiện được. Thử lại.",
+      "limitedAfter": "Gửi mã quá nhiều lần. Thử lại sau {seconds} giây.",
+      "mismatch": "Hội thoại đã đổi khách. Mở lại rồi thử lại.",
+      "notEligible": "Chỉ gửi mã trong hội thoại 1-1 đã gắn khách.",
+      "channelUnavailable": "Zalo chưa kết nối. Thử lại sau.",
+      "codeUnavailable": "Mã đã hết hạn hoặc đã được thay."
+    },
+    "send": {
+      "button": "Gửi mã app khách",
+      "title": "Gửi mã app khách?",
+      "body": "Hệ thống gửi mã qua Zalo cho {name}. Bạn không thấy mã.",
+      "confirm": "Gửi mã",
+      "sent": "Đã gửi mã",
+      "notSent": "Chưa gửi được, thử lại",
+      "unknown": "Chưa chắc đã gửi. Hãy hỏi khách hoặc nhờ Quản lý xem mã.",
+      "retry": "Thử lại",
+      "expires": "Hạn 5 phút, hết hạn lúc {time}."
+    },
+    "reveal": {
+      "button": "Xem mã",
+      "copy": "Sao chép mã",
+      "copied": "Đã chép mã",
+      "copyFailed": "Không chép được mã",
+      "hide": "Ẩn mã",
+      "masked": "Mã đã ẩn",
+      "shown": "Đã hiện mã, tự ẩn sau 30 giây.",
+      "errorUnavailable": "Bạn không có quyền xem mã hoặc mã không còn tồn tại."
+    },
+    "phoneForm": {
+      "label": "Số điện thoại khách",
+      "hint": "SĐT do khách khai, chưa xác minh",
+      "empty": "Hồ sơ chưa có SĐT. Nhập SĐT để gửi mã.",
+      "save": "Lưu SĐT",
+      "needEdit": "Hãy nhờ người có quyền sửa khách thêm SĐT.",
+      "exists": "SĐT này đã có ở hồ sơ khác.",
+      "invalid": "Số điện thoại không hợp lệ."
     }
   }
 }

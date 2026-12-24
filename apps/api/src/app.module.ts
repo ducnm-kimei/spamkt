@@ -14,6 +14,7 @@ import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthGuard } from './modules/auth/auth.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { TenantProfileModule } from './modules/tenant/tenant.module.js';
+import { BrandPublicModule } from './modules/brand/brand-public.module.js';
 import { BranchModule } from './modules/branch/branch.module.js';
 import { ChannelModule } from './modules/channel/channel.module.js';
 import { ChatModule } from './modules/chat/chat.module.js';
@@ -112,6 +113,7 @@ export async function createApp(
     AuthModule,
     RbacModule,
     TenantProfileModule,
+    BrandPublicModule,
     BranchModule,
     ChannelModule,
     ChatModule,

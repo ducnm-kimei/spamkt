@@ -378,10 +378,26 @@ describe('contacts IPC (S15-15c)', () => {
   const request = { type: 'contacts_sync', ...SCOPE, requestId: REQ };
   const snapshot = {
     users: [
-      { kind: 'user', externalId: 'u1', displayName: 'Lan', globalId: 'G1', isFriend: true },
-      { kind: 'user', externalId: 'u2', displayName: null, globalId: null, isFriend: false },
+      {
+        kind: 'user',
+        externalId: 'u1',
+        displayName: 'Lan',
+        globalId: 'G1',
+        isFriend: true,
+        avatarUrl: 'https://s120-ava-talk.zadn.vn/a.jpg',
+      },
+      {
+        kind: 'user',
+        externalId: 'u2',
+        displayName: null,
+        globalId: null,
+        isFriend: false,
+        avatarUrl: null,
+      },
     ],
-    groups: [{ kind: 'group', externalId: 'g1', displayName: null, memberCount: 3 }],
+    groups: [
+      { kind: 'group', externalId: 'g1', displayName: null, memberCount: 3, avatarUrl: null },
+    ],
     usersComplete: true,
     groupsComplete: false,
     dropped: 1,
@@ -433,9 +449,41 @@ describe('contacts IPC (S15-15c)', () => {
     };
     expect(ipcError(() => parseChildMessage(message, SCOPE)).code).toBe('IPC_INVALID');
   });
+  it('requires a string-or-null avatarUrl of at most 2000 characters on users and groups', () => {
+    const withUser = (user: unknown) => ({
+      ...result,
+      result: { ok: true, snapshot: { ...snapshot, users: [user] } },
+    });
+    const withGroup = (group: unknown) => ({
+      ...result,
+      result: { ok: true, snapshot: { ...snapshot, groups: [group] } },
+    });
+    const edge = `https://s120-ava-talk.zadn.vn/${'a'.repeat(1970)}`;
+    expect(edge).toHaveLength(2000);
+    const okUser = withUser({ ...snapshot.users[0], avatarUrl: edge });
+    expect(parseChildMessage(okUser, SCOPE)).toEqual(okUser);
+    const okGroup = withGroup({ ...snapshot.groups[0], avatarUrl: edge });
+    expect(parseChildMessage(okGroup, SCOPE)).toEqual(okGroup);
+    const without = (o: object) =>
+      Object.fromEntries(Object.entries(o).filter(([k]) => k !== 'avatarUrl'));
+    const userNoAvatar = without(snapshot.users[0]!);
+    const groupNoAvatar = without(snapshot.groups[0]!);
+    for (const message of [
+      withUser(userNoAvatar),
+      withGroup(groupNoAvatar),
+      withUser({ ...snapshot.users[0], avatarUrl: `${edge}a` }),
+      withGroup({ ...snapshot.groups[0], avatarUrl: `${edge}a` }),
+      withUser({ ...snapshot.users[0], avatarUrl: 12 }),
+      withGroup({ ...snapshot.groups[0], avatarUrl: {} }),
+    ])
+      expect(ipcError(() => parseChildMessage(message, SCOPE)).code).toBe('IPC_INVALID');
+  });
   it('validates both directions: scope, strict snapshot, failure codes', () => {
     expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
     expect(parseChildMessage(ok, SCOPE)).toEqual(ok);
+    const user = { ...snapshot.users[0], phone: '+84912345678' };
+    const withPhone = { ...ok, result: { ok: true, snapshot: { ...snapshot, users: [user] } } };
+    expect(parseChildMessage(withPhone, SCOPE)).toEqual(withPhone);
     for (const code of ['not_connected', 'busy', 'contacts_failed']) {
       const failed = { ...result, result: { ok: false, code } };
       expect(parseChildMessage(failed, SCOPE)).toEqual(failed);
@@ -451,7 +499,14 @@ describe('contacts IPC (S15-15c)', () => {
         ...ok,
         result: {
           ok: true,
-          snapshot: { ...snapshot, users: [{ ...snapshot.users[0], phone: '+84912345678' }] },
+          snapshot: { ...snapshot, users: [{ ...snapshot.users[0], phone: '84912345678' }] },
+        },
+      },
+      {
+        ...ok,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, users: [{ ...snapshot.users[0], phoneNumber: '+84912345678' }] },
         },
       },
       {
@@ -465,14 +520,14 @@ describe('contacts IPC (S15-15c)', () => {
         ...ok,
         result: {
           ok: true,
-          snapshot: { ...snapshot, groups: Array(2001).fill(snapshot.groups[0]) },
+          snapshot: { ...snapshot, groups: Array(5001).fill(snapshot.groups[0]) },
         },
       },
       {
         ...ok,
         result: {
           ok: true,
-          snapshot: { ...snapshot, users: Array(10_001).fill(snapshot.users[0]) },
+          snapshot: { ...snapshot, users: Array(40_001).fill(snapshot.users[0]) },
         },
       },
     ];
@@ -788,10 +843,14 @@ describe('IPC module graph', () => {
       }
     };
     walk(join(src, 'session/ipc.ts'));
-    // contacts.ts: ipc.ts validates the contact snapshot with its bounds (S15-15c); it imports nothing.
+    // contacts.ts: ipc.ts validates the contact snapshot with its bounds (S15-15c); profile.ts
+    // (phone to E.164) is pure too.
     expect([...seen].map((f) => f.slice(src.length + 1)).sort()).toEqual([
       'channel/contacts.ts',
+      'channel/profile.ts',
       'channel/send-limits.ts',
+      'channel/sync-convert.ts',
+      'channel/sync-diag.ts',
       'config.ts',
       'session/credentials-schema.ts',
       'session/ipc.ts',

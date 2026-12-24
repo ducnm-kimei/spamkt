@@ -82,6 +82,18 @@ it('replaces a missing pair with its later real row under the same key', async (
     await projectStockMinimumRows({ ...input, balances: [{ ...zero, updatedAt }] }),
   ).toStrictEqual([{ ...expected, synthetic: false }]);
 });
+it('preserves the backend lot unit cost only when it is returned', async () => {
+  const real = { ...first, updatedAt, unitCostVnd: 12000 };
+  const rows = await projectStockMinimumRows({ ...base, balances: [real], levels: [] });
+  expect(rows[0]?.unitCostVnd).toBe(12000);
+  const withoutCost = await projectStockMinimumRows({
+    ...base,
+    balances: [{ ...first, updatedAt }],
+    levels: [],
+  });
+  expect(withoutCost).toHaveLength(1);
+  expect(Object.hasOwn(withoutCost[0]!, 'unitCostVnd')).toBe(false);
+});
 it.each([
   { balancesComplete: false },
   { levelsComplete: false },

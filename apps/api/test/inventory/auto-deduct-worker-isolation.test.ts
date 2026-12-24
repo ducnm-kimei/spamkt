@@ -2,6 +2,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { appointmentCompletedSubscription } from '../../src/modules/campaign/campaign-trigger.consumer.js';
 import { campaignBookingProgressSubscriptions } from '../../src/modules/campaign/campaign-report-progress.consumer.js';
+import { customerPackageAutoUseSubscription } from '../../src/modules/customer/packages/customer-package-auto-use.js';
 import { inventoryAutoDeductSubscription } from '../../src/modules/inventory/auto-deduct.consumer.js';
 import { WORKER_SUBSCRIPTIONS } from '../../src/platform/queue/worker.module.js';
 
@@ -45,6 +46,23 @@ vi.mock('../../src/modules/inventory/auto-deduct.consumer.js', async (importOrig
   };
 });
 
+vi.mock(
+  '../../src/modules/customer/packages/customer-package-auto-use.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('../../src/modules/customer/packages/customer-package-auto-use.js')
+      >();
+    return {
+      ...actual,
+      customerPackageAutoUseSubscription: {
+        ...actual.customerPackageAutoUseSubscription,
+        handle: vi.fn(),
+      },
+    };
+  },
+);
+
 const subscription = WORKER_SUBSCRIPTIONS.find(({ type }) => type === 'appointment.completed')!;
 const progress = campaignBookingProgressSubscriptions.find(
   ({ type }) => type === subscription.type,
@@ -53,6 +71,7 @@ const handles = [
   progress.handle,
   appointmentCompletedSubscription.handle,
   inventoryAutoDeductSubscription.handle,
+  customerPackageAutoUseSubscription.handle,
 ];
 const event = () => ({
   eventId: uuidv7(),
@@ -65,7 +84,7 @@ beforeEach(() => {
 });
 
 describe('appointment.completed worker failure isolation', () => {
-  it.each([0, 1, 2])(
+  it.each([0, 1, 2, 3])(
     'runs every handler and propagates rejection from handler %s',
     async (index) => {
       const error = new Error(`HANDLER_${index}_FAILED`);

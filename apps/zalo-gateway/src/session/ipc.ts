@@ -9,6 +9,7 @@
 // runs it once, `unknown` is non-retryable); a late result still completes the row (`late`).
 import { randomUUID } from 'node:crypto';
 import {
+  E164_PHONE_PATTERN,
   accountScopeSchema,
   externalIdSchema,
   phoneLookupRequestSchema,
@@ -17,7 +18,8 @@ import {
   sendResultSchema,
   sessionStatusSchema,
   utcTimestampSchema,
-  zaloProfileReplySchema,
+  zaloProfileAnswerSchema,
+  zaloProfileRequestSchema,
 } from '@spamkt/shared';
 import { z } from 'zod';
 import {
@@ -25,16 +27,33 @@ import {
   CONTACT_ID,
   CONTACT_MEMBER_COUNT_MAX,
   CONTACT_NAME_MAX,
+  ALIAS_MAX_PAGES,
+  ALIAS_PAGE_SIZE,
   FRIEND_MAX_PAGES,
   FRIEND_PAGE_SIZE,
   GROUP_MAX,
   type ContactSnapshot,
 } from '../channel/contacts.js';
+import { syncPartitionSchema } from '../channel/sync-convert.js';
+import { syncDiagSchema } from '../channel/sync-diag.js';
 import { type QuotaKind, quotaKindSchema, quotaSnapshotSchema } from '../channel/send-limits.js';
 import { scopeId } from '../config.js';
 import { credentialsSchema } from './credentials-schema.js';
 
 const scope = { tenantId: scopeId, channelAccountId: scopeId };
+
+/** Stable reasons a phone sync fails (constants only; the SDK's text never crosses the IPC). */
+export const SYNC_FAILURE_CODES = [
+  'not_connected',
+  'busy',
+  'sync_messages_failed',
+  'sync_unsupported',
+  'sync_incompatible',
+  'sync_refused',
+  'sync_sdk_failed',
+  'sync_ingest_failed',
+] as const;
+export type SyncFailureCode = (typeof SYNC_FAILURE_CODES)[number];
 export type IpcScope = { readonly tenantId: string; readonly channelAccountId: string };
 /** A request's correlation id: a UUID, lowercased like a scope. */
 const requestId = scopeId;
@@ -64,19 +83,26 @@ const contactUser = z.strictObject({
   kind: z.literal('user'),
   externalId: contactId,
   displayName: contactName,
+  aliasName: contactName.optional(),
   globalId: z.string().regex(CONTACT_GLOBAL_ID).nullable(),
   isFriend: z.boolean(),
+  phone: z.string().regex(E164_PHONE_PATTERN).optional(),
+  avatarUrl: z.string().max(2000).nullable(),
 });
 const contactGroup = z.strictObject({
   kind: z.literal('group'),
   externalId: contactId,
   displayName: contactName,
   memberCount: z.int().nonnegative().max(CONTACT_MEMBER_COUNT_MAX).nullable(),
+  avatarUrl: z.string().max(2000).nullable(),
 });
 export const contactSnapshotSchema = z.strictObject({
-  users: z.array(contactUser).max(FRIEND_MAX_PAGES * FRIEND_PAGE_SIZE),
+  users: z
+    .array(contactUser)
+    .max(FRIEND_MAX_PAGES * FRIEND_PAGE_SIZE + ALIAS_MAX_PAGES * ALIAS_PAGE_SIZE),
   groups: z.array(contactGroup).max(GROUP_MAX),
   usersComplete: z.boolean(),
+  aliasesIncomplete: z.literal(true).optional(),
   groupsComplete: z.boolean(),
   dropped: z.int().nonnegative(),
 }) satisfies z.ZodType<ContactSnapshot>;
@@ -97,6 +123,26 @@ export const groupHistoryResultSchema = z.discriminatedUnion('ok', [
   }),
 ]);
 export type GroupHistoryResult = z.infer<typeof groupHistoryResultSchema>;
+/** Phone sync of 1-1/group conversations (zca-js `syncMessages`): counts only, never content. */
+export const syncMessagesResultSchema = z.discriminatedUnion('ok', [
+  z.strictObject({
+    ok: z.literal(true),
+    conversations: z.int().nonnegative(),
+    messages: z.int().nonnegative(),
+    ingested: z.int().nonnegative(),
+    skipped: z.int().nonnegative(),
+    errors: z.int().nonnegative(),
+    types: z.record(z.string().max(32), z.int().nonnegative()),
+    diag: syncDiagSchema.optional(),
+  }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.enum(SYNC_FAILURE_CODES),
+    sdkCode: z.int().min(-1_000_000).max(1_000_000).optional(),
+    diag: syncDiagSchema.optional(),
+  }),
+]);
+export type SyncMessagesResult = z.infer<typeof syncMessagesResultSchema>;
 
 /** Supervisor → child. `start` comes first: saved credentials, or null to log in by QR. */
 export const supervisorMessageSchema = z.discriminatedUnion('type', [
@@ -126,7 +172,7 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('profile_request'),
     ...scope,
     requestId,
-    uid: externalIdSchema,
+    uid: zaloProfileRequestSchema.shape.uid,
   }),
   z.strictObject({
     type: z.literal('lookup_request'),
@@ -139,6 +185,16 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({ type: z.literal('contacts_sync'), ...scope, requestId }),
   z.strictObject({ type: z.literal('group_history'), ...scope, requestId, groupId: contactId }),
+  z.strictObject({
+    type: z.literal('sync_messages'),
+    ...scope,
+    requestId,
+    days: z.int().min(1).max(30),
+    /** false: count and classify only, store nothing. */
+    ingest: z.boolean(),
+    /** Conversations an earlier attempt already stored. */
+    skip: z.array(syncPartitionSchema).max(50_000).optional(),
+  }),
   // `recorded`: stored durably, the call may start; `unavailable`: not stored, it must not start.
   z.strictObject({
     type: z.literal('quota_ack'),
@@ -203,7 +259,7 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('profile_result'),
     ...scope,
     requestId,
-    reply: zaloProfileReplySchema,
+    reply: zaloProfileAnswerSchema,
   }),
   z.strictObject({
     type: z.literal('lookup_result'),
@@ -223,6 +279,22 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     ...scope,
     requestId,
     result: groupHistoryResultSchema,
+  }),
+  // One stored request of a running sync (same requestId as the command).
+  z.strictObject({
+    type: z.literal('sync_progress'),
+    ...scope,
+    requestId,
+    partitions: z.array(syncPartitionSchema).max(100),
+    done: z.int().nonnegative(),
+    total: z.int().nonnegative(),
+    messages: z.int().nonnegative(),
+  }),
+  z.strictObject({
+    type: z.literal('sync_messages_result'),
+    ...scope,
+    requestId,
+    result: syncMessagesResultSchema,
   }),
 ]);
 export type ChildMessage = z.infer<typeof childMessageSchema>;
@@ -326,6 +398,7 @@ export type AwaitedReply =
   | { readonly type: 'lookup_result'; readonly generation: number; readonly phone: string }
   | { readonly type: 'contacts_result' }
   | { readonly type: 'group_history_result' }
+  | { readonly type: 'sync_messages_result' }
   | { readonly type: 'quota_ack'; readonly kind: QuotaKind };
 type Reply =
   | Extract<
@@ -336,7 +409,8 @@ type Reply =
           | 'profile_result'
           | 'lookup_result'
           | 'contacts_result'
-          | 'group_history_result';
+          | 'group_history_result'
+          | 'sync_messages_result';
       }
     >
   | Extract<SupervisorMessage, { type: 'quota_ack' }>;

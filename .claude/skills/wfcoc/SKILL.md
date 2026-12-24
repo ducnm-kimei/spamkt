@@ -49,6 +49,7 @@ Router chọn **tất định** từ độ phức tạp, vùng file và vòng s�
 - Vùng file: có bất kỳ đường dẫn logic (`apps/api/`, `apps/zalo-gateway/`, `db/migrations/`, `.sql`, …) → `logic` (an toàn, không hạ model); chỉ UI (`apps/web/`, `packages/ui/`, `.tsx`, `.css`, …) → `ui`; không rõ → `logic`. Khớp theo biên thư mục (`apps/web` không khớp `apps/webhook`).
 - Code Opus **chỉ từ vòng sửa thứ 2** (`code_escalate_opus_from_fix_round: 2`); R3 **không** tự nâng Opus (chủ dự án chốt 12/12/2026, khác `models.json`, có chủ đích). `--risk` vẫn truyền nhưng không đổi model code.
 - Ngân sách Claude theo độ phức tạp (low $4/30', medium $10/45', high $25/45'); vòng sửa giảm nửa ngân sách, effort tối đa `medium`. OpenCode tính theo gói OpenCode Go, không đặt USD.
+- Plan low/medium với risk R0–R2 (`plan_low_effort_max_risk`) dùng effort `low` (ngân sách/thời gian giữ nguyên); R3 hoặc thiếu `--risk` giữ `medium`, high giữ `high`. Luôn truyền `--risk` khi gọi plan.
 - Override của chủ dự án: `WFC_PROVIDER`, `WFC_MODEL`, `WFC_EFFORT`, `WFC_BUDGET_USD`, `WFC_TIMEOUT` (ghim một lượt, bỏ dự phòng). Không dùng `fable`.
 
 ## Helper
@@ -58,7 +59,12 @@ Router chọn **tất định** từ độ phức tạp, vùng file và vòng s�
 - `scripts/wfcoc/phase-wfcoc.sh <task> <code> <branch> [base]` — chọn model code theo độ phức tạp + vùng + rủi ro + vòng sửa rồi gọi `workflow-stable/phase.sh` với env tương ứng; giữ nguyên nhánh/verify/vòng tự sửa. Base `dev`/`main` trần tự đổi thành `origin/dev`/`origin/main` (local ref có thể cũ ở worktree khác); nhánh PR `origin/cook2/...` giữ nguyên. `--plan` in thứ tự model, `--print-base` in base đã chuẩn hoá. Fallback thì tiếp tục trên cây hiện tại (`COOK2_RESUME_KIND=continue`), không làm lại từ đầu.
 - Phiên điều phối đọc `scripts/wfcoc/orchestrator-addendum.md` (runner tự ghép sau `opencode-orchestrator.md`): brainstorm/plan/review gọi `dispatch.sh`, code gọi `phase-wfcoc.sh`, reviewer ghim vẫn Opus và ngữ cảnh riêng.
 - **Review không trùng (tối ưu token, 15/12/2026):** mỗi vòng chọn MỘT reviewer chính theo vùng (`zalo-reviewer` cho zalo, `tenant-reviewer` cho DB/API/RLS/auth, generic cho còn lại; khác `dispatch.sh review` không chạy song song với reviewer ghim vùng) + `security-reviewer` khi cần cổng `--auto R3`. Vòng sửa chỉ review `git diff <reviewed_sha>..HEAD` và gọi lại reviewer đã nêu lỗi; bỏ reviewer vùng không liên quan nếu báo cáo trước sạch.
+- **Prompt gọn (P0, 19/12/2026):** brainstorm ghi ≤ 15 KB kèm `file:dòng`; plan đọc `docs/plan/workflow/planner-digest.md` (không đọc toàn bộ `CLAUDE.md`/`definition-of-done.md`/`agent-workflow.md`), chỉ xác minh fact thiếu bằng đọc đúng dòng (≤ 30–40 lượt tool), `prompt-<phase>.md` ≤ 9 KB. Ở target Jev §J, reviewer ghim vùng (tenant/zalo) chỉ nhận `task-pr.sh sensitive-diff origin/dev` + 5–10 dòng tóm tắt (ngoài §J vẫn nhận toàn bộ diff PR); `security-reviewer` cổng R3 luôn nhận toàn bộ diff `origin/dev...<SHA>`; cả hai đọc `docs/plan/workflow/reviewer-digest.md`. Ở §J, `sensitive` rỗng và mức < R3 thì bỏ reviewer ghim vùng.
 - **Jev key:** `dispatch.sh`/`phase-wfcoc.sh` tự truyền `TYPESAFE_API_KEY_FILE` (mặc định `~/.config/spamkt/jev.env`) cho `jev-cli.py resolve`, không export cho tiến trình model.
+- **Lane kế thừa Jev của sprint:** lane của sprint chạy `make wfcoc-jev T=S25` tự nhận config Jev active của sprint ngay khi runner lane khởi động (trước prompt brainstorm/plan đầu tiên), nếu lane chưa có config riêng; nhờ vậy §J (một task một PR) và Jev model selection áp dụng từ đầu.
+- **Jev brief v2 & giảm chi phí Claude (19/12/2026):** `task-brief.json` schema v2 có `task_kind`, `work_nature`, `open_design_questions`, `settled_decisions`, `pattern_refs`, `verification`, `risk_controls`… (xem `orchestrator-addendum.md` mục 8). Brainstorm low mặc định **Haiku**; medium/high dùng **Sonnet**, Opus bị loại khỏi danh sách ứng viên brainstorm. Jev thấy `cost_tier` của profile; chỉ được chọn profile đắt hơn baseline khi confidence ≥ 0,65 và brief có `novel_design`/`safety_critical` hoặc còn câu hỏi thiết kế mở. Config Jev mới mặc định gồm `claude_haiku55` (`jev-cli.py configure`).
+
+**Chi phí (bài học S25, 19/12/2026):** prompt plan yêu cầu số phase tối thiểu đủ đơn vị commit/review (task lớn thường 3–5 phase khi luồng cho phép, ngoài §J vẫn giữ trần file/dòng mỗi phase), prompt phase liệt kê test chạy được trên host cho fixture/seed/route map để bắt đỏ sớm; trước khi mở dồn lane code nặng kiểm hold `opencode-go` (`scripts/workflow-stable/opencode.sh --check`, đọc dòng `held`) để tránh fallback Claude ngoài ý muốn — chi tiết trong `scripts/wfcoc/orchestrator-addendum.md`. Không đổi model, reviewer ghim hay cổng.
 
 ## Không đổi
 
@@ -66,4 +72,4 @@ Leader/lane, `leader-tick.sh`, `cook2-lanes.sh`, cổng task/cổng sprint, `fin
 
 ## Kiểm chứng
 
-`make wfcoc-test` (router 20 test, dispatch 11 test fake CLI, wrapper 9 test). Thêm vào `make hooks-test`. Chưa chạy end-to-end thật (cần OpenCode Go + Claude login + Docker): xem mục "Giới hạn" trong `docs/plan/workflow/wfcoc.md`.
+`make wfcoc-test` (router 27 test, dispatch 11 test fake CLI, wrapper 9 test). Thêm vào `make hooks-test`. Chưa chạy end-to-end thật (cần OpenCode Go + Claude login + Docker): xem mục "Giới hạn" trong `docs/plan/workflow/wfcoc.md`.

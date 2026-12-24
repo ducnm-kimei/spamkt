@@ -43,14 +43,17 @@ const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefin
   blockedUntil: a.blockedUntil,
   version: a.version,
   status: a.status,
+  source: a.source,
   contactName: a.contactName,
   contactPhoneE164: a.contactPhoneE164,
   customerNote: a.customerNote,
   internalNote: a.internalNote,
   customerNotNotified: a.customerNotNotified,
+  // Survivor of a merge first (full name, then Zalo name), then the customer itself; the same order
+  // as the push title (push-delivery.repository.ts) and the status notice (appointment-notice.ts).
   customerName: sql<
     string | null
-  >`COALESCE((SELECT kept.full_name FROM customers kept WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id)), customers.full_name)`,
+  >`COALESCE((SELECT COALESCE(kept.full_name, kept.display_name) FROM customers kept WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id)), customers.full_name, customers.display_name)`,
   serviceName: services.name,
   performerName: users.fullName,
   canViewCustomer:
@@ -132,9 +135,11 @@ export const listHistory = (tx: Tx, appointmentId: string) =>
     .from(appointmentStatusHistory)
     .where(eq(appointmentStatusHistory.appointmentId, appointmentId))
     .orderBy(asc(appointmentStatusHistory.createdAt), asc(appointmentStatusHistory.id));
-export async function countPending(tx: Tx, scopeWhere: SQL) {
+/** Pending requests starting at or after `cutoff` (S28-06: older ones are past due). */
+export async function countPending(tx: Tx, scopeWhere: SQL, cutoff: Date) {
   const { rows } = await tx.execute<{ count: number }>(
-    sql`SELECT count(*)::int AS count FROM appointments a WHERE ${scopeWhere} AND a.status='pending'`,
+    sql`SELECT count(*)::int AS count FROM appointments a WHERE ${scopeWhere} AND a.status='pending'
+      AND a.starts_at >= ${cutoff.toISOString()}::timestamptz`,
   );
   return rows[0]?.count ?? 0;
 }

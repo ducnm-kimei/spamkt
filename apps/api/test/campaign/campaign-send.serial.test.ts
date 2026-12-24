@@ -26,6 +26,7 @@ import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import '../support/low-campaign-quota.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { accountOfTenant } from '../../src/modules/channel/channel-account.repository.js';
 import { skipPendingRecipients } from '../../src/modules/campaign/campaign-transition.repository.js';

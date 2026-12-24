@@ -3,15 +3,17 @@
 // customer.view in scope 200, missing permission 403, out of scope 404, another tenant 404 with
 // the same body. The kC sequence runs before any other write to kC. No external service.
 import {
+  billingSummarySchema,
   customerOrderSchema,
   customerPaymentListSchema,
   customerPaymentSchema,
-  debtSummarySchema,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { insertSubscription } from '../support/bare-tenant-fixture.js';
+import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { codeOf, json } from '../support/session-http.js';
 import {
   buildProfileWorld,
@@ -20,9 +22,11 @@ import {
   type ProfileWorld,
   request,
 } from './customer-profile-fixture.js';
+import { seedStock, seedWarehouse } from './sale-stock-fixture.js';
 
 let w: ProfileWorld;
 let serviceId: string;
+let productId: string;
 
 const get = (key: Key, customerId: string, path: 'payments' | 'billing', query = '') =>
   request(w, key, 'GET', `/customers/${customerId}/${path}${query}`);
@@ -36,7 +40,7 @@ const billing = async (key: Key, customerId: string) => {
   const reply = await get(key, customerId, 'billing');
   expect(reply.status, reply.text).toBe(200);
   expect(reply.headers['cache-control']).toBe('no-store');
-  return debtSummarySchema.parse(json(reply.text));
+  return billingSummarySchema.parse(json(reply.text));
 };
 const record = async (customerId: string, amountVnd = 100_000) => {
   const reply = await request(w, 'owner', 'POST', `/customers/${customerId}/payments`, {
@@ -53,11 +57,16 @@ const reverse = async (customerId: string, paymentId: string, reason = 'Khach do
   expect(reply.status, reply.text).toBe(201);
   return customerPaymentSchema.parse(json(reply.text));
 };
-const totals = (orderedVnd: number, collectedVnd: number) => ({
+const totals = (orderedVnd: number, collectedVnd: number, creditAvailableVnd = 0) => ({
   orderedVnd,
   collectedVnd,
   debtVnd: orderedVnd - collectedVnd,
   creditVnd: Math.max(0, collectedVnd - orderedVnd),
+  creditAvailableVnd,
+  cashCreditVnd: creditAvailableVnd,
+  grantCreditVnd: 0,
+  grantAppliedVnd: 0,
+  grants: [],
 });
 
 beforeAll(async () => {
@@ -67,6 +76,24 @@ beforeAll(async () => {
     tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
       VALUES (${serviceId}, ${w.ta}, 'Treatment', 30, 0)`),
   );
+  productId = uuidv7();
+  const planId = await createTestPlan(3, 10, { features: ['inventory'] });
+  await insertSubscription(w.ta, { planId, branchQuota: 3, userQuota: 10 });
+  await withTenant(w.ta, (tx) =>
+    tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+      VALUES (${productId}, ${w.ta}, ${`R-${productId.slice(-12)}`}, 'Serum', 'retail', 'cai',
+        ${w.actors.owner.userId})`),
+  );
+  const warehouseId = await seedWarehouse(w.ta, {
+    branchId: w.B,
+    name: 'Billing default',
+    isDefault: true,
+  });
+  await seedStock(w.ta, w.actors.owner.userId, {
+    warehouseId,
+    productId,
+    lots: [{ lotCode: 'L1', quantity: '50', unitCostVnd: 12_000 }],
+  });
 }, 60_000);
 
 afterAll(async () => {
@@ -90,13 +117,13 @@ describe('customer billing read routes', () => {
     expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 0));
 
     await record(w.k.kC, 100_000);
-    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 100_000));
+    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 100_000, 100_000));
 
     const extra = await record(w.k.kC, 50_000);
-    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 150_000));
+    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 150_000, 150_000));
 
     await reverse(w.k.kC, extra.id);
-    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 100_000));
+    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 100_000, 100_000));
     const listed = (await payments('owner', w.k.kC)).items;
     expect(listed.find((item) => item.id === extra.id)?.reversed).toBe(true);
     expect(listed.filter((item) => item.reversesPaymentId === extra.id)).toHaveLength(1);
@@ -109,7 +136,7 @@ describe('customer billing read routes', () => {
       { reason: 'Khach doi lich' },
     );
     expect(cancelled.status, cancelled.text).toBe(200);
-    expect(await billing('owner', w.k.kC)).toEqual(totals(0, 100_000));
+    expect(await billing('owner', w.k.kC)).toEqual(totals(0, 100_000, 100_000));
   });
 
   it.each([
@@ -168,6 +195,45 @@ describe('customer billing read routes', () => {
     const listed = (await payments('owner', w.k.kB)).items.find((item) => item.id === reversal.id);
     expect(listed?.reason).toBeTruthy();
     expect(listed?.reason).not.toContain('0901234567');
+  });
+
+  it('counts a mixed service + product order in the debt: pay, reverse, cancel (S25-02c)', async () => {
+    const base = await billing('owner', w.k.kB);
+    const created = await request(w, 'owner', 'POST', `/customers/${w.k.kB}/orders`, {
+      branchId: w.B,
+      items: [
+        { kind: 'service', serviceId, unitPriceVnd: 300_000 },
+        { kind: 'product', productId, quantity: 2, unitPriceVnd: 150_000 },
+      ],
+    });
+    expect(created.status, created.text).toBe(201);
+    const order = customerOrderSchema.parse(json(created.text));
+    expect(order.totalVnd).toBe(600_000);
+    const shifted = (ordered: number, collected: number, available = 0) =>
+      totals(
+        base.orderedVnd + ordered,
+        base.collectedVnd + collected,
+        base.creditAvailableVnd + available,
+      );
+    expect(await billing('owner', w.k.kB)).toEqual(shifted(600_000, 0));
+
+    const paid = await record(w.k.kB, 200_000);
+    expect(await billing('owner', w.k.kB)).toEqual(shifted(600_000, 200_000, 200_000));
+    expect((await billing('owner', w.k.kB)).debtVnd - base.debtVnd).toBe(400_000);
+
+    await reverse(w.k.kB, paid.id);
+    expect(await billing('owner', w.k.kB)).toEqual(shifted(600_000, 0));
+    expect((await billing('owner', w.k.kB)).debtVnd - base.debtVnd).toBe(600_000);
+
+    const cancelled = await request(
+      w,
+      'owner',
+      'POST',
+      `/customers/${w.k.kB}/orders/${order.id}/cancel`,
+      { reason: 'Khach doi lich' },
+    );
+    expect(cancelled.status, cancelled.text).toBe(200);
+    expect(await billing('owner', w.k.kB)).toEqual(shifted(0, 0));
   });
 
   it('denies saleB both reads after customer.view is deleted from the sale role (last)', async () => {

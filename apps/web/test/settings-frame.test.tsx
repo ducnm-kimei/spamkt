@@ -139,6 +139,21 @@ describe('settings route tabs', () => {
       );
   });
 
+  // S32-06b: the voucher catalogue belongs to the whole spa, so a branch scope never sees its tab.
+  it.each([
+    ['all', ALL, true],
+    ['branch', { all: false, branchIds: [uid(2)], assigned: false, own: false }, false],
+  ] as const)('shows the Voucher tab for booking.settings at scope %s: %s', async (...args) => {
+    const [, scope, shown] = args;
+    mockApi(
+      routes({ ...managerMe, permissions: { 'channel.view': ALL, 'booking.settings': scope } }),
+    );
+    renderScreen(<ChannelPage />);
+    const links = await tabs();
+    expect(links.map((link) => link.textContent)).toContain('Đặt lịch');
+    expect(links.some((link) => link.getAttribute('href') === '/cai-dat/voucher')).toBe(shown);
+  });
+
   it('offers personal appearance without loading other settings screens', async () => {
     const calls = mockApi(routes({ ...managerMe, permissions: { 'chat.view': ALL } }));
     renderScreen(<AppearancePage />);

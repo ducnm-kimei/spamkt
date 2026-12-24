@@ -1,13 +1,17 @@
 // S4-04a; brief §8; US-BKG-04/14; Q-37 (a), Q-43: appointment status table, tested pair by pair.
 import { describe, expect, it } from 'vitest';
 import {
+  APPOINTMENT_AUTO_NO_SHOW_REASON_CODE,
+  APPOINTMENT_EXPIRED_REASON_CODE,
   APPOINTMENT_STATUSES,
   canTransition,
   isOccupyingStatus,
+  isSystemPastDueTransition,
   isTerminalStatus,
   nextStatuses,
   OCCUPYING_STATUSES,
   PROPOSAL_EXPIRED_REASON_CODE,
+  SYSTEM_PAST_DUE_TRANSITIONS,
 } from './appointment-status.ts';
 
 // Hand-written from brief §8 (not imported from the code under test).
@@ -100,5 +104,49 @@ describe('OCCUPYING_STATUSES', () => {
     }
     expect(isOccupyingStatus('proposed')).toBe(false);
     expect(isOccupyingStatus('x')).toBe(false);
+  });
+});
+
+// S28-06, owner decision 22/12/2026: hand-written rows of the system-only past-due edges.
+const PAST_DUE_ROWS = [
+  ['pending', 'cancelled', 'appointment_expired'],
+  ['proposed', 'cancelled', 'proposal_expired'],
+  ['confirmed', 'no_show', 'appointment_auto_no_show'],
+] as const;
+
+const PAST_DUE_CODES = [
+  'appointment_expired',
+  'proposal_expired',
+  'appointment_auto_no_show',
+  undefined,
+] as const;
+
+const PAST_DUE_CASES = PAIRS.flatMap(([from, to]) =>
+  PAST_DUE_CODES.map((code) => [from, to, code] as const),
+);
+
+describe('SYSTEM_PAST_DUE_TRANSITIONS', () => {
+  it('is exactly the three rows of the owner decision', () => {
+    expect(SYSTEM_PAST_DUE_TRANSITIONS).toEqual({
+      pending: { to: 'cancelled', reasonCode: 'appointment_expired' },
+      proposed: { to: 'cancelled', reasonCode: 'proposal_expired' },
+      confirmed: { to: 'no_show', reasonCode: 'appointment_auto_no_show' },
+    });
+    expect(APPOINTMENT_EXPIRED_REASON_CODE).toBe('appointment_expired');
+    expect(APPOINTMENT_AUTO_NO_SHOW_REASON_CODE).toBe('appointment_auto_no_show');
+  });
+  it.each(PAST_DUE_CASES)('%s -> %s with %s', (from, to, code) => {
+    const expected = PAST_DUE_ROWS.some(([f, t, c]) => f === from && t === to && c === code);
+    expect(isSystemPastDueTransition(from, to, code)).toBe(expected);
+  });
+  it.each(['constructor', 'toString', '__proto__', '', 'x'])(
+    'unknown from %j is false and does not throw',
+    (from) => {
+      expect(isSystemPastDueTransition(from, 'cancelled', 'appointment_expired')).toBe(false);
+      expect(isSystemPastDueTransition(from, 'cancelled', undefined)).toBe(false);
+    },
+  );
+  it('does not add a manual edge', () => {
+    expect(canTransition('pending', 'cancelled')).toBe(false);
   });
 });

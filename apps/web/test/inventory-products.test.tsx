@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from '../app/(main)/(app)/kho/san-pham/page';
@@ -30,6 +30,8 @@ const product: Product = {
   id: uid(40),
   code: 'VT01',
   name: 'Tinh chất',
+  imageUrl: null,
+  hasImage: false,
   category: 'Da',
   kind: 'consumable',
   baseUnit: 'ống',
@@ -49,6 +51,16 @@ const archived: Product = {
   status: 'archived',
   baseUnit: 'chai',
   units: [],
+};
+const retailProduct: Product = {
+  ...product,
+  id: uid(43),
+  code: 'BL02',
+  name: 'Kem bán',
+  kind: 'retail',
+  baseUnit: 'chai',
+  units: [],
+  salePriceVnd: 5000,
 };
 const page = (items: Product[] = [product, archived], nextCursor: string | null = null) =>
   json({ items, nextCursor });
@@ -239,6 +251,64 @@ describe('inventory products', () => {
     });
     expect(writes(calls)[0]!.body).not.toHaveProperty('code');
     expect(writes(calls)[0]!.body).not.toHaveProperty('kind');
+  });
+
+  it('shows the sale price field only for retail products', async () => {
+    const user = userEvent.setup();
+    setup();
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openCreate(user);
+    expect(dialog.queryByLabelText('Giá bán (VND)')).toBeNull();
+    await user.selectOptions(dialog.getByLabelText('Loại'), 'retail');
+    const input = dialog.getByLabelText('Giá bán (VND)');
+    expect(input.getAttribute('inputmode')).toBe('numeric');
+    expect(
+      dialog.getByText('Để trống nếu chưa niêm yết. Chỉ sản phẩm bán lẻ có giá bán.'),
+    ).toBeTruthy();
+  });
+
+  it('hides the sale price field when editing a consumable product', async () => {
+    const user = userEvent.setup();
+    setup();
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openEdit(user);
+    expect(dialog.queryByLabelText('Giá bán (VND)')).toBeNull();
+  });
+
+  it('prefills the stored sale price when editing a retail product and clears it with null', async () => {
+    const user = userEvent.setup();
+    const calls = setup({ list: () => page([product, retailProduct]) });
+    renderScreen(<ProductsTab me={owner} />);
+    await loaded();
+    await user.click(table().getByRole('button', { name: 'Sửa Kem bán' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Sửa sản phẩm' }));
+    const input = dialog.getByLabelText('Giá bán (VND)') as HTMLInputElement;
+    expect(input.value).toBe('5000');
+    await user.clear(input);
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    await screen.findByText('Đã lưu sản phẩm.');
+    expect(writes(calls)[0]).toMatchObject({
+      method: 'PATCH',
+      path: `/inventory/products/${retailProduct.id}`,
+      body: { expectedVersion: 7, salePriceVnd: null },
+    });
+  });
+
+  it('shows an inline alert and focuses an invalid sale price without saving', async () => {
+    const user = userEvent.setup();
+    const calls = setup();
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openCreate(user);
+    await user.selectOptions(dialog.getByLabelText('Loại'), 'retail');
+    await user.type(dialog.getByLabelText('Giá bán (VND)'), '12.5');
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    expect((await dialog.findByRole('alert')).textContent).toBe(
+      'Giá bán phải là số nguyên từ 0 đến 2.147.483.647.',
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(dialog.getByLabelText('Giá bán (VND)')),
+    );
+    expect(writes(calls)).toHaveLength(0);
   });
 
   it('requires confirmation to archive and restores archived products', async () => {
@@ -445,6 +515,154 @@ describe('inventory products', () => {
     renderScreen(<ProductsTab me={owner} />);
     expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+  });
+});
+
+describe('inventory product images', () => {
+  const SLOT = 'https://storage.test/slot';
+  const png = () => new File([new Uint8Array([1, 2, 3])], 'a.png', { type: 'image/png' });
+  const imageCalls = (calls: Call[]) =>
+    calls.filter((call) => call.path.includes('/image') || call.path === '/slot');
+
+  function setupImage({
+    conflict = false,
+    storage,
+    initial,
+  }: {
+    conflict?: boolean;
+    storage?: () => Response;
+    initial?: Partial<Product>;
+  } = {}) {
+    let current: Product = { ...product, ...initial };
+    const calls = mockApi((call) => {
+      if (call.path === '/me') return json(owner);
+      if (call.path === '/inventory/warehouses') return json({ items: [], nextCursor: null });
+      if (call.path === '/inventory/products' && call.method === 'GET') return page([current]);
+      if (call.path === '/inventory/products/image-uploads')
+        return json({
+          url: SLOT,
+          fields: { key: 'k' },
+          uploadKey: 'up-1',
+          expiresAt: '2026-12-20T00:00:00Z',
+        });
+      if (call.path === '/slot') return storage?.() ?? new Response(null, { status: 204 });
+      if (call.path === `/inventory/products/${current.id}/image`) {
+        if (conflict) return problem(409, 'VERSION_CONFLICT');
+        current = {
+          ...current,
+          hasImage: true,
+          imageUrl: 'https://cdn.test/p.png',
+          version: current.version + 1,
+        };
+        return json(current);
+      }
+      if (call.path === `/inventory/products/${current.id}/image/remove`) {
+        current = { ...current, hasImage: false, imageUrl: null, version: current.version + 1 };
+        return json(current);
+      }
+      if (call.path === `/inventory/products/${current.id}` && call.method === 'PATCH') {
+        current = {
+          ...current,
+          name: String(call.body.name ?? current.name),
+          version: current.version + 1,
+        };
+        return json(current);
+      }
+      return undefined;
+    });
+    return calls;
+  }
+
+  it('shows lazy thumbnails on desktop and mobile only when an imageUrl exists', async () => {
+    const withImage: Product = {
+      ...product,
+      id: uid(44),
+      name: 'Tinh chất có ảnh',
+      imageUrl: 'https://cdn.test/p.png',
+      hasImage: true,
+    };
+    setup({ list: () => page([withImage]) });
+    const view = renderScreen(<ProductsTab me={owner} />);
+    await loaded();
+    const images = view.container.querySelectorAll('img');
+    expect(images).toHaveLength(2);
+    for (const img of images) {
+      expect(img.getAttribute('src')).toBe('https://cdn.test/p.png');
+      expect(img.getAttribute('alt')).toBe('');
+      expect(img.getAttribute('loading')).toBe('lazy');
+      expect(img.getAttribute('width')).toBe('48');
+      expect(img.getAttribute('height')).toBe('48');
+    }
+  });
+
+  it('shows a fixed-size placeholder without an img when imageUrl is null', async () => {
+    setup({ list: () => page([product]) });
+    const view = renderScreen(<ProductsTab me={owner} />);
+    await loaded();
+    expect(view.container.querySelectorAll('img')).toHaveLength(0);
+    expect(view.container.querySelectorAll('[aria-hidden="true"].h-12.w-12')).toHaveLength(2);
+  });
+
+  it('uploads, stores and associates with the expectedVersion, then saves with the new version', async () => {
+    const user = userEvent.setup();
+    const calls = setupImage();
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openEdit(user);
+    fireEvent.change(dialog.getByLabelText('Tải ảnh lên'), { target: { files: [png()] } });
+    await screen.findByText('Đã lưu ảnh sản phẩm');
+    expect(imageCalls(calls).map((call) => call.path)).toEqual([
+      '/inventory/products/image-uploads',
+      '/slot',
+      `/inventory/products/${product.id}/image`,
+    ]);
+    expect(imageCalls(calls)[0]!.body).toEqual({ contentType: 'image/png' });
+    expect(imageCalls(calls)[2]!.body).toEqual({ uploadKey: 'up-1', expectedVersion: 7 });
+    expect(await dialog.findByRole('img', { name: 'Tinh chất' })).toBeTruthy();
+    await user.clear(dialog.getByLabelText('Tên sản phẩm'));
+    await user.type(dialog.getByLabelText('Tên sản phẩm'), 'Tinh chất ảnh');
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    await screen.findByText('Đã lưu sản phẩm.');
+    expect(calls.find((call) => call.method === 'PATCH')!.body).toMatchObject({
+      expectedVersion: 8,
+      name: 'Tinh chất ảnh',
+    });
+  });
+
+  it('removes the image after confirmation with the current version', async () => {
+    const user = userEvent.setup();
+    const calls = setupImage({ initial: { hasImage: true, imageUrl: 'https://cdn.test/a.png' } });
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openEdit(user);
+    fireEvent.click(dialog.getByRole('button', { name: 'Gỡ ảnh' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Gỡ ảnh sản phẩm?' });
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Gỡ ảnh' }));
+    await screen.findByText('Đã gỡ ảnh sản phẩm');
+    expect(calls.find((call) => call.path.endsWith('/image/remove'))!.body).toEqual({
+      expectedVersion: 7,
+    });
+  });
+
+  it('create mode asks to save first and has no file input', async () => {
+    const user = userEvent.setup();
+    setupImage();
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openCreate(user);
+    expect(dialog.getByText('Lưu sản phẩm trước, rồi chọn Sửa để thêm ảnh.')).toBeTruthy();
+    expect(dialog.queryByLabelText('Tải ảnh lên')).toBeNull();
+  });
+
+  it('shows the version conflict with a reload action on associate 409', async () => {
+    const user = userEvent.setup();
+    setupImage({ conflict: true });
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openEdit(user);
+    fireEvent.change(dialog.getByLabelText('Tải ảnh lên'), { target: { files: [png()] } });
+    await waitFor(() =>
+      expect(
+        dialog.getAllByText('Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.').length,
+      ).toBeGreaterThan(0),
+    );
+    expect(dialog.getByRole('button', { name: 'Tải lại' })).toBeTruthy();
   });
 });
 

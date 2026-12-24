@@ -35,7 +35,7 @@ export async function uploadClinicalPhoto(
   api: ApiClient,
   id: string,
   file: File,
-  meta: Pick<ClinicalPhotoCreate, 'kind' | 'takenOn'>,
+  meta: Pick<ClinicalPhotoCreate, 'kind' | 'takenOn' | 'appointmentId'>,
 ) {
   const params = { params: { path: { id } } };
   const slot = await unwrap(
@@ -57,7 +57,12 @@ export async function uploadClinicalPhoto(
   return unwrap(
     api.POST('/customers/{id}/clinical/photos', {
       ...params,
-      body: { uploadId: slot.uploadId, kind: meta.kind, takenOn: meta.takenOn ?? null },
+      body: {
+        uploadId: slot.uploadId,
+        kind: meta.kind,
+        takenOn: meta.takenOn ?? null,
+        appointmentId: meta.appointmentId ?? null,
+      },
     }),
   );
 }
@@ -79,8 +84,12 @@ function usePhotoWrite<T>(id: string, write: (api: ApiClient, input: T) => Promi
   return useClinicalWrite(id, (input: T) => write(session.api(), input));
 }
 export const useUploadClinicalPhoto = (id: string) =>
-  usePhotoWrite(id, (api, input: { file: File } & Pick<ClinicalPhotoCreate, 'kind' | 'takenOn'>) =>
-    uploadClinicalPhoto(api, id, input.file, input),
+  usePhotoWrite(
+    id,
+    (
+      api,
+      input: { file: File } & Pick<ClinicalPhotoCreate, 'kind' | 'takenOn' | 'appointmentId'>,
+    ) => uploadClinicalPhoto(api, id, input.file, input),
   );
 export const useDeleteClinicalPhoto = (id: string) =>
   usePhotoWrite(id, async (api, photoId: string) => {

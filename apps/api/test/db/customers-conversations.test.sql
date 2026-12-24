@@ -56,7 +56,7 @@ BEGIN
   SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,source,created_at,updated_at,full_name,birth_date,gender,address,tier,stage,custom_fields,merged_into_id,merged_at,version,name_fold,provisional'
+   WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,source,created_at,updated_at,full_name,birth_date,gender,address,tier,stage,custom_fields,merged_into_id,merged_at,version,name_fold,provisional,nickname,customer_code,nickname_fold'
    WHEN 'public.customer_identities'::regclass THEN 'id,tenant_id,customer_id,kind,channel_account_id,value,value_bidx,display_name,created_at,updated_at,phone_tail'
    WHEN 'public.customer_assignees'::regclass THEN 'tenant_id,customer_id,user_id,kind,assigned_by,created_at,updated_at'
    WHEN 'public.conversations'::regclass THEN 'id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,title,status,status_at,last_message_at,last_message_id,last_message_preview,last_message_direction,last_inbound_at,created_at,updated_at,awaiting_reply_since,sla_notified_since'
@@ -65,7 +65,7 @@ BEGIN
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: columns are %', tbl, got; END IF;
   SELECT string_agg(conname, ',' ORDER BY conname COLLATE "C") INTO got FROM pg_constraint WHERE conrelid = tbl;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'customers_address_length,customers_custom_fields_object,customers_custom_fields_size,customers_display_name_length,customers_full_name_length,customers_gender,customers_merged_into_fk,customers_merged_pair,customers_not_merged_into_self,customers_pkey,customers_source,customers_stage,customers_tenant_id_id_key,customers_tier,customers_version_positive'
+   WHEN 'public.customers'::regclass THEN 'customers_address_length,customers_custom_fields_object,customers_custom_fields_size,customers_customer_code_length,customers_display_name_length,customers_full_name_length,customers_gender,customers_merged_into_fk,customers_merged_pair,customers_nickname_length,customers_not_merged_into_self,customers_pkey,customers_source,customers_stage,customers_tenant_id_id_key,customers_tier,customers_version_positive'
    WHEN 'public.customer_identities'::regclass THEN 'customer_identities_bidx_length,customer_identities_channel_account_fk,customer_identities_customer_fk,customer_identities_display_name_length,customer_identities_kind,customer_identities_phone_has_bidx,customer_identities_phone_value,customer_identities_pkey,customer_identities_tenant_id_id_key,customer_identities_zalo_uid_has_account,customer_identities_zalo_uid_value'
    WHEN 'public.customer_assignees'::regclass THEN 'customer_assignees_assigned_by_fk,customer_assignees_customer_fk,customer_assignees_kind,customer_assignees_pkey,customer_assignees_user_fk'
    WHEN 'public.conversations'::regclass THEN 'conversations_awaiting_user_only,conversations_channel_account_fk,conversations_customer_fk,conversations_customer_matches_thread,conversations_last_direction,conversations_pkey,conversations_preview_length,conversations_status,conversations_tenant_id_id_key,conversations_thread_id_length,conversations_thread_key,conversations_thread_type,conversations_title_group_only,conversations_title_length'
@@ -112,11 +112,13 @@ BEGIN
   'customers.address:spa_app:UPDATE,'
   'customers.birth_date:spa_app:UPDATE,'
   'customers.custom_fields:spa_app:UPDATE,'
+  'customers.customer_code:spa_app:UPDATE,'
   'customers.display_name:spa_app:UPDATE,'
   'customers.full_name:spa_app:UPDATE,'
   'customers.gender:spa_app:UPDATE,'
   'customers.merged_at:spa_app:UPDATE,'
   'customers.merged_into_id:spa_app:UPDATE,'
+  'customers.nickname:spa_app:UPDATE,'
   'customers.provisional:spa_app:UPDATE,'
   'customers.source:spa_app:UPDATE,'
   'customers.stage:spa_app:UPDATE,'
@@ -151,6 +153,24 @@ BEGIN
   UPDATE customers SET display_name = repeat('x',2001) WHERE id = c1;
   RAISE EXCEPTION 'expected check_violation';
  EXCEPTION WHEN check_violation THEN NULL; END;
+ -- S29-01, migration 0123: nickname (Zalo alias) and nullable customer_code bounds.
+ UPDATE customers SET nickname = repeat('x',200), customer_code = repeat('y',50) WHERE id = c1;
+ SELECT count(*) INTO n FROM customers WHERE id = c1 AND nickname = repeat('x',200) AND customer_code = repeat('y',50);
+ IF n <> 1 THEN RAISE EXCEPTION 'nickname/customer_code bounds refused'; END IF;
+ UPDATE customers SET nickname = NULL, customer_code = NULL WHERE id = c1;
+ FOR got IN SELECT * FROM unnest(ARRAY[
+  'nickname', 'customer_code'
+ ]) LOOP
+  BEGIN
+   EXECUTE format('UPDATE customers SET %I = repeat(''x'', %s) WHERE id = %L', got,
+     CASE got WHEN 'nickname' THEN 201 ELSE 51 END, c1);
+   RAISE EXCEPTION 'expected check_violation for %', got;
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN
+   EXECUTE format('UPDATE customers SET %I = ''   '' WHERE id = %L', got, c1);
+   RAISE EXCEPTION 'expected check_violation for blank %', got;
+  EXCEPTION WHEN check_violation THEN NULL; END;
+ END LOOP;
  BEGIN
   UPDATE customer_identities SET display_name = repeat('x',2001) WHERE tenant_id = a AND value = 'long-name';
   RAISE EXCEPTION 'expected check_violation';
@@ -257,11 +277,11 @@ BEGIN
  EXCEPTION WHEN unique_violation THEN NULL; END;
  -- 3. Include referencing tables so PostgreSQL reaches the guard before FK refusal.
  BEGIN
-    TRUNCATE customers, customer_orders, customer_order_items, customer_payments, customer_accounts, customer_credentials, customer_verification_codes, customer_verification_tickets, customer_sessions, opt_outs, opt_out_events, consents, customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos, customer_tags, customer_notes, customer_merges, customer_phone_claims, customer_global_ids, channel_contacts, customer_identity_conflicts, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, appointments, appointment_reminders, appointment_status_history, booking_links, appointment_holds, campaign_recipients, campaign_enrollments, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
+    TRUNCATE customers, customer_orders, customer_order_items, customer_payments, customer_order_returns, customer_accounts, customer_credentials, customer_verification_codes, customer_verification_tickets, customer_sessions, customer_push_subscriptions, opt_outs, opt_out_events, consents, customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos, customer_tags, customer_notes, customer_merges, customer_phone_claims, customer_global_ids, channel_contacts, customer_identity_conflicts, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, appointments, appointment_reminders, appointment_status_history, booking_links, appointment_holds, campaign_recipients, campaign_enrollments, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_packages, customer_package_items, customer_package_usages, customer_clinical_session_metrics, customer_clinical_visibility;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN
-    TRUNCATE conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, campaign_recipients, campaign_enrollments, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
+    TRUNCATE conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, campaign_recipients, campaign_enrollments, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN

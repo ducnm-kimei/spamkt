@@ -1,6 +1,7 @@
 // HTTP contracts shared by apps/api (response shape, later Swagger DTOs) and apps/web (parsing).
 import { z } from 'zod';
 import { brandColorInputSchema, brandHexSchema } from './brand-color.ts';
+import { orderShortageDetailsSchema } from './customer-billing.ts';
 import { consentTextVersionSchema } from './customer-clinical.ts';
 import { errorCodeSchema } from './errors.ts';
 import { loginOtpModeSchema } from './otp.ts';
@@ -27,8 +28,15 @@ export const problemSchema = z.object({
   requestId: z.string(),
   detail: z.string().max(PROBLEM_DETAIL_MAX).optional(),
   lineNo: z.int().min(1).max(200).optional(),
-  // Business extras the server may attach (e.g. the dates of a SHIFT_OVERLAP); nothing else passes.
-  details: z.object({ dates: z.array(z.string()).max(84) }).optional(),
+  // Business extras the server may attach (the dates of a SHIFT_OVERLAP, the shortages of an
+  // ORDER_INSUFFICIENT_STOCK); nothing else passes.
+  details: z
+    .object({
+      dates: z.array(z.string()).max(84).optional(),
+      shortages: orderShortageDetailsSchema.shape.shortages.optional(),
+    })
+    .refine((d) => d.dates !== undefined || d.shortages !== undefined)
+    .optional(),
 });
 export type Problem = z.infer<typeof problemSchema>;
 
@@ -71,7 +79,12 @@ export type Page<Item> = z.infer<ReturnType<typeof pageSchema<z.ZodType<Item>>>>
 // when no root domain is configured.
 // Brand colour (S21-05a): responses carry lowercase hex; requests take hex or a legacy name and the
 // server darkens it to 4.5:1 against white text (warning BRAND_COLOR_DARKENED).
-export const TENANT_PROFILE_WARNINGS = ['BRAND_COLOR_DARKENED'] as const;
+export const TENANT_PROFILE_WARNINGS = [
+  'BRAND_COLOR_DARKENED',
+  'LOGO_TOO_SMALL',
+  'LOGO_NOT_SQUARE',
+  'LOGO_LOW_CONTRAST',
+] as const;
 
 export const tenantProfileResponseSchema = z.strictObject({
   id: z.uuid(),

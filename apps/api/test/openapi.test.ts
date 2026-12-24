@@ -110,6 +110,9 @@ import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.control
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
+import { CUSTOMER_PACKAGE_MODELS } from '../src/modules/customer/packages/customer-package.controller.js';
+import { BRANCH_ORDER_MODELS } from '../src/modules/customer/billing/branch-orders.controller.js';
+import { CUSTOMER_BALANCE_ADJUSTMENT_MODELS } from '../src/modules/customer/billing/customer-balance-adjustment.controller.js';
 import { CUSTOMER_BILLING_MODELS } from '../src/modules/customer/billing/customer-billing.controller.js';
 import { BOOKING_SERVICE_MODELS } from '../src/modules/booking/services.controller.js';
 import { APPOINTMENT_MODELS } from '../src/modules/booking/appointments.controller.js';
@@ -275,6 +278,7 @@ describe('OpenAPI generation', () => {
       '/branches/{branchId}/shift-templates/suggested',
       '/branches/{branchId}/shift-templates/{id}',
       '/branches/{branchId}/shifts', // S5-05b
+      '/branches/{branchId}/shifts/bulk',
       '/branches/{branchId}/shifts/copy-week',
       '/branches/{branchId}/shifts/{userId}/{workDate}',
       '/branches/{branchId}/staff-skills', // S4-05e
@@ -286,6 +290,8 @@ describe('OpenAPI generation', () => {
       '/branches/{branchId}/time-off/{id}/reject',
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
+      '/brand/icon/{name}', // S23-02c
+      '/brand/info',
       '/campaigns', // S6
       '/campaigns/eligibility-preview', // S7-06g
       '/campaigns/{id}',
@@ -308,6 +314,7 @@ describe('OpenAPI generation', () => {
       '/channel-accounts/{id}',
       '/channel-accounts/{id}/qr',
       '/channel-accounts/{id}/rescan',
+      '/channel-accounts/{id}/sync-messages',
       '/conversations', // S2-13b
       '/conversations/counts',
       '/conversations/{id}',
@@ -324,10 +331,12 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/messages/{messageId}/recalled-content', // S3-09b
       '/conversations/{id}/notes', // S3-07a
       '/conversations/{id}/notes/{noteId}',
+      '/conversations/{id}/portal-code', // S24-03a3
       '/conversations/{id}/quick-replies', // S3-08c
       '/conversations/{id}/read',
       '/customer-fields', // S3-10c
       '/customer-fields/{id}',
+      '/customer-package-templates', // S25-07
       '/customer-tags', // S3-10c
       '/customer-tags/{id}',
       '/customers', // S3-10a
@@ -342,6 +351,8 @@ describe('OpenAPI generation', () => {
       '/customers/lookup', // S18-07a
       '/customers/{id}', // S3-10b
       '/customers/{id}/appointments', // S4-07c
+      '/customers/{id}/balance-adjustments', // S33-04a
+      '/customers/{id}/balance-adjustments/{gid}/void',
       '/customers/{id}/billing', // S20-01a
       '/customers/{id}/clinical', // S3-12e
       '/customers/{id}/clinical/notes',
@@ -350,12 +361,23 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/clinical/photos/{photoId}',
       '/customers/{id}/clinical/photos/{photoId}/url',
       '/customers/{id}/clinical/profile', // S3-12f
+      '/customers/{id}/clinical/sessions/{appointmentId}/metrics', // S13-03b
+      '/customers/{id}/clinical/visibility',
       '/customers/{id}/consents', // S3-12d
       '/customers/{id}/merge', // S3-11e
       '/customers/{id}/opt-in', // S6
       '/customers/{id}/opt-out',
       '/customers/{id}/orders', // S19-03b
       '/customers/{id}/orders/{oid}/cancel',
+      '/customers/{id}/orders/{oid}/returns', // S33-03c
+      '/customers/{id}/package-sales', // S20-03b
+      '/customers/{id}/packages', // S13-01b
+      '/customers/{id}/packages/{pid}',
+      '/customers/{id}/packages/{pid}/cancel',
+      '/customers/{id}/packages/{pid}/conversions/{uid}/reverse', // S33-01b
+      '/customers/{id}/packages/{pid}/convert',
+      '/customers/{id}/packages/{pid}/usages', // S13-01c
+      '/customers/{id}/packages/{pid}/usages/{uid}/reverse',
       '/customers/{id}/payments', // S19-04b
       '/customers/{id}/payments/{pid}/reverse',
       '/customers/{id}/phone/reveal',
@@ -363,9 +385,11 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/phones/{identityId}',
       '/customers/{id}/portal', // S11-06a
       '/customers/{id}/portal/code',
+      '/customers/{id}/portal/code/{codeId}/reveal',
       '/customers/{id}/portal/revoke',
       '/customers/{id}/tags/{tagId}', // S3-10c
       '/customers/{id}/timeline', // S3-13a
+      '/customers/{id}/walk-in', // S30-02a
       '/dashboard', // S5-11b
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
@@ -384,9 +408,17 @@ describe('OpenAPI generation', () => {
       '/inventory/pending-issues',
       '/inventory/pending-issues/{id}/dismiss',
       '/inventory/pending-issues/{id}/retry',
+      // S25-04
+      '/inventory/product-imports',
+      '/inventory/product-imports/template',
+      '/inventory/product-imports/{id}',
+      '/inventory/product-imports/{id}/confirm',
       '/inventory/products',
+      '/inventory/products/image-uploads', // S28-02b
       '/inventory/products/{id}',
       '/inventory/products/{id}/archive',
+      '/inventory/products/{id}/image',
+      '/inventory/products/{id}/image/remove',
       '/inventory/products/{id}/restore',
       '/inventory/purchase-orders',
       '/inventory/purchase-orders/{id}',
@@ -416,6 +448,7 @@ describe('OpenAPI generation', () => {
       '/messages/{id}/retry', // S2-14a
       '/notifications', // S3-07c
       '/notifications/read',
+      '/orders', // S25-05a
       '/permissions', // S1-14b
       '/platform/auth/login',
       '/platform/auth/logout',
@@ -436,7 +469,10 @@ describe('OpenAPI generation', () => {
       '/portal-settings/assets',
       '/portal-settings/assets/remove',
       '/portal-settings/branches/{branchId}',
+      '/portal-settings/packages/{packageId}',
+      '/portal-settings/products/{productId}',
       '/portal-settings/services/{serviceId}',
+      '/portal/auth/change-password',
       '/portal/auth/login',
       '/portal/auth/logout',
       '/portal/auth/register',
@@ -444,10 +480,27 @@ describe('OpenAPI generation', () => {
       '/portal/auth/start',
       '/portal/auth/verify',
       '/portal/me',
+      '/portal/me/appointments',
+      '/portal/me/appointments/{id}',
+      '/portal/me/appointments/{id}/accept-proposal',
+      '/portal/me/balance-history', // S33-06e
+      '/portal/me/consents', // S13-04a
+      '/portal/me/holds',
+      '/portal/me/orders',
+      '/portal/me/packages',
+      '/portal/me/packages/{id}',
+      '/portal/me/packages/{id}/clinical',
+      '/portal/me/packages/{id}/sessions',
+      '/portal/me/payments',
+      '/portal/me/push-subscriptions', // S12-03b
+      '/portal/me/treatment-history',
       '/portal/public/branches',
       '/portal/public/branches/{id}',
       '/portal/public/home',
       '/portal/public/manifest',
+      '/portal/public/packages',
+      '/portal/public/packages/{id}',
+      '/portal/public/products',
       '/portal/public/services',
       '/portal/public/services/{id}',
       '/portal/public/slots',
@@ -466,16 +519,30 @@ describe('OpenAPI generation', () => {
       '/readyz',
       '/reports/appointments', // S5-11a
       '/reports/campaigns', // S7-11a
+      '/reports/customer-balance', // S32-08b
       '/reports/customer-debt', // S19-05b
       '/reports/response-times', // S3-16e
+      '/reports/returns-conversions', // S33-06b
       '/reports/revenue', // S19-05a
       '/roles', // S1-14b
       '/roles/{id}',
       '/segments', // S6
       '/segments/preview',
       '/segments/{id}',
+      '/service-packages', // S13-08b
+      '/service-packages/image-uploads',
+      '/service-packages/imports', // S13-08c
+      '/service-packages/imports/template',
+      '/service-packages/imports/{id}',
+      '/service-packages/imports/{id}/confirm',
+      '/service-packages/{id}',
+      '/service-packages/{id}/image',
+      '/service-packages/{id}/image/remove',
       '/services', // S4-05c
+      '/services/image-uploads', // S28-02b
       '/services/{id}',
+      '/services/{id}/image',
+      '/services/{id}/image/remove',
       '/tenant', // S1-12a
       '/tenant/booking', // S4-05f
       '/tenant/campaign', // S6
@@ -493,6 +560,9 @@ describe('OpenAPI generation', () => {
       '/users/{id}/sessions', // S1-09f
       '/users/{id}/sessions/{sessionId}',
       '/users/{id}/unlock',
+      '/voucher-options', // S32-06
+      '/vouchers', // S32-04
+      '/vouchers/{id}',
     ]);
     expect(calls()).toBe(0);
     // The database pool attaches its 'error' listener when created: none was created.
@@ -915,6 +985,9 @@ describe('pagination schemas', () => {
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
         ...Object.keys(CUSTOMER_BILLING_MODELS), // S19-03b
+        ...Object.keys(CUSTOMER_BALANCE_ADJUSTMENT_MODELS), // S33-04a
+        ...Object.keys(BRANCH_ORDER_MODELS), // S25-05a
+        ...Object.keys(CUSTOMER_PACKAGE_MODELS), // S13-01b
         'CustomerImportPreviewDto',
         'CustomerImportRowErrorDto',
         'CustomerImportStatusDto',
@@ -933,6 +1006,7 @@ describe('pagination schemas', () => {
         'CompleteAppointmentDto',
         'CompleteAppointmentResultDto',
         'ConfirmAppointmentDto',
+        'CreateWalkInDto', // S30-02a
         'CreateBookingLinkDto',
         'ProposeAppointmentDto',
         'ProposeAppointmentResultDto',
@@ -963,10 +1037,12 @@ describe('pagination schemas', () => {
         'TemplatePatchDto',
         'UpdateBookingResourceBodyDto',
         // S5-05a..c: shift templates, roster and coverage.
+        'BulkPutShiftsBodyDto',
         'CopyShiftWeekBodyDto',
         'CreateShiftTemplateBodyDto',
         'PutShiftDayBodyDto',
         'PutShiftTemplateBodyDto',
+        'ShiftBulkResultDto',
         'ShiftCopyResultDto',
         'ShiftCoverageDto',
         'ShiftDayResultDto',
@@ -1170,7 +1246,7 @@ describe('pagination schemas', () => {
         ),
       );
     };
-    const trigger = ['type', 'serviceIds', 'delayMinutes', 'inactiveDays'];
+    const trigger = ['type', 'serviceIds', 'delayMinutes', 'inactiveDays', 'daysBefore'];
     const steps = ['delayDays', 'template'];
     inspect(schema('CreateCampaignBodyDto'), {
       $: [
@@ -1193,6 +1269,10 @@ describe('pagination schemas', () => {
       $: ['version', 'name', 'segmentId', 'template', 'startsAt', 'trigger', 'steps', 'endsAt'],
       '$.trigger': trigger,
       '$.steps[]': steps,
+    });
+    expect(schema('CampaignTriggerInputDto').properties?.daysBefore).toMatchObject({
+      type: 'integer',
+      enum: [7, 1],
     });
     inspect(schema('CampaignEligibilityPreviewBodyDto'), {
       $: ['branchId', 'channelAccountId', 'channelAccountIds', 'segmentId', 'kind', 'trigger'],
@@ -1294,6 +1374,7 @@ describe('pagination schemas', () => {
       'campaign_ended',
       'campaign_cancelled',
       'steps_changed',
+      'package_changed',
     ];
     expect(query('reason')?.schema?.enum).toEqual(stopReasons);
     const enrollment = schema('CampaignEnrollmentReadDto');
@@ -1493,12 +1574,15 @@ describe('pipeline responses, declared once (S1-02b)', () => {
     }
     for (const [path, method] of [
       ['/healthz', 'get'],
+      ['/brand/info', 'get'],
+      ['/brand/icon/{name}', 'get'],
       ['/auth/login', 'post'],
       ['/auth/refresh', 'post'],
       ['/auth/otp/verify', 'post'],
       ['/auth/otp/resend', 'post'],
       ['/auth/credential-token/consume', 'post'],
       ['/dev/push/test', 'post'],
+      ['/portal/auth/change-password', 'post'],
       ['/portal/auth/login', 'post'],
       ['/portal/auth/logout', 'post'],
       ['/portal/auth/register', 'post'],
@@ -1506,6 +1590,21 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/portal/auth/start', 'post'],
       ['/portal/auth/verify', 'post'],
       ['/portal/me', 'get'],
+      ['/portal/me/appointments', 'get'],
+      ['/portal/me/appointments', 'post'],
+      ['/portal/me/appointments/{id}', 'get'],
+      ['/portal/me/appointments/{id}/accept-proposal', 'post'],
+      ['/portal/me/balance-history', 'get'],
+      ['/portal/me/consents', 'get'],
+      ['/portal/me/consents', 'post'],
+      ['/portal/me/holds', 'post'],
+      ['/portal/me/orders', 'get'],
+      ['/portal/me/packages', 'get'],
+      ['/portal/me/packages/{id}', 'get'],
+      ['/portal/me/packages/{id}/clinical', 'get'],
+      ['/portal/me/packages/{id}/sessions', 'get'],
+      ['/portal/me/payments', 'get'],
+      ['/portal/me/treatment-history', 'get'],
     ] as const) {
       expect(op(path, method)?.security).toBeUndefined();
       expect(op(path, method)).toHaveProperty(['x-route-access'], 'public');
@@ -1754,6 +1853,20 @@ it('documents the customer merge (S3-11e)', async () => {
   ]);
 });
 
+it('documents the recent branch orders route (S25-05a)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/orders'] ?? {})).toEqual(['get']);
+  const list = doc.paths['/orders']?.get;
+  expect(list?.operationId).toBe('listBranchOrders');
+  expect(list).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(list?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403']),
+  );
+  expect(list?.parameters).toEqual(
+    expect.arrayContaining([expect.objectContaining({ name: 'branchId', required: true })]),
+  );
+});
+
 it('documents the customer order routes (S19-03b)', async () => {
   const doc = await createOpenApiDocument();
   expect(Object.keys(doc.paths['/customers/{id}/orders'] ?? {})).toEqual(['get', 'post']);
@@ -1767,9 +1880,13 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(create?.operationId).toBe('createCustomerOrder');
   expect(create).toHaveProperty('x-permission', 'customer.order');
   expect(Object.keys(create?.responses ?? {})).toEqual(
-    expect.arrayContaining(['201', '400', '401', '403', '404', '422']),
+    expect.arrayContaining(['200', '201', '400', '401', '403', '404', '409', '422']),
   );
-  expect(create?.responses?.['409']).toBeUndefined();
+  expect(create?.parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: false }),
+    ]),
+  );
   const text = (op: typeof list, status: string) => {
     const response = op?.responses?.[status];
     return response && 'description' in response ? response.description : '';
@@ -1777,19 +1894,128 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(text(create, '403')).toMatch(/PERMISSION_DENIED/);
   expect(text(create, '404')).toMatch(/NOT_FOUND/);
   expect(text(create, '422')).toMatch(
-    /BRANCH_UNAVAILABLE.*ORDER_SERVICE_UNAVAILABLE.*ORDER_CUSTOMER_MISMATCH/s,
+    /BRANCH_UNAVAILABLE.*ORDER_SERVICE_UNAVAILABLE.*ORDER_CUSTOMER_MISMATCH.*ORDER_PACKAGE_UNAVAILABLE.*ORDER_PRODUCT_UNAVAILABLE/s,
   );
+  expect(text(create, '422')).toMatch(/ORDER_INSUFFICIENT_STOCK/);
+  expect(text(create, '409')).toMatch(/ORDER_PACKAGE_ALREADY_SOLD/);
+  expect(text(create, '409')).toMatch(/IDEMPOTENCY_KEY_REUSED/);
   expect(Object.keys(doc.paths['/customers/{id}/orders/{oid}/cancel'] ?? {})).toEqual(['post']);
   const cancel = doc.paths['/customers/{id}/orders/{oid}/cancel']?.post;
   expect(cancel?.operationId).toBe('cancelCustomerOrder');
   expect(cancel).toHaveProperty('x-permission', 'customer.order');
   expect(Object.keys(cancel?.responses ?? {})).toEqual(
-    expect.arrayContaining(['200', '400', '401', '403', '404', '409']),
+    expect.arrayContaining(['200', '400', '401', '403', '404', '409', '422']),
   );
   expect(cancel?.responses?.['201']).toBeUndefined();
+  expect(text(cancel, '422')).toMatch(/PRODUCT_ARCHIVED/);
   expect(text(cancel, '403')).toMatch(/PERMISSION_DENIED/);
   expect(text(cancel, '404')).toMatch(/NOT_FOUND/);
   expect(text(cancel, '409')).toMatch(/ORDER_NOT_EDITABLE/);
+});
+
+it('documents the balance adjustment routes (S33-04a)', async () => {
+  const doc = await createOpenApiDocument();
+  const base = '/customers/{id}/balance-adjustments';
+  for (const [path, operationId, statuses] of [
+    [base, 'adjustCustomerBalance', ['201', '400', '401', '403', '404', '422']],
+    [
+      `${base}/{gid}/void`,
+      'voidCustomerBalanceAdjustment',
+      ['201', '400', '401', '403', '404', '409'],
+    ],
+  ] as const) {
+    expect(Object.keys(doc.paths[path] ?? {})).toEqual(['post']);
+    const op = doc.paths[path]?.post;
+    expect(op?.operationId).toBe(operationId);
+    expect(op).toHaveProperty('x-permission', 'customer.refund');
+    expect(Object.keys(op?.responses ?? {})).toEqual(expect.arrayContaining([...statuses]));
+  }
+  const text = (path: string, status: string) => {
+    const response = doc.paths[path]?.post?.responses?.[status];
+    return response && 'description' in response ? response.description : '';
+  };
+  expect(doc.paths[base]?.post?.description).toMatch(/not idempotent/i);
+  expect(doc.paths[base]?.post?.description).toMatch(/not revenue/i);
+  expect(text(base, '422')).toContain('BRANCH_UNAVAILABLE');
+  for (const code of ['GRANT_IN_USE', 'GRANT_ALREADY_CLOSED', 'GRANT_NOT_ADJUSTMENT'])
+    expect(text(`${base}/{gid}/void`, '409')).toContain(code);
+});
+
+it('documents the customer order return routes (S33-03c, S33-05a)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/{id}/orders/{oid}/returns'] ?? {}).sort()).toEqual([
+    'get',
+    'post',
+  ]);
+  const read = doc.paths['/customers/{id}/orders/{oid}/returns']?.get;
+  expect(read?.operationId).toBe('listCustomerOrderReturns');
+  expect(read).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(read?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403', '404']),
+  );
+  expect(Object.keys(schemaOf(doc, 'OrderReturnListDto')?.properties ?? {}).sort()).toEqual([
+    'cancelBlockedBy',
+    'items',
+    'nextCursor',
+    'returned',
+  ]);
+  expect(Object.keys(schemaOf(doc, 'OrderReturnEntryDto')?.properties ?? {}).sort()).toEqual([
+    'actorName',
+    'createdAt',
+    'handling',
+    'id',
+    'orderItemId',
+    'quantity',
+    'reason',
+    'valueVnd',
+  ]);
+  const op = doc.paths['/customers/{id}/orders/{oid}/returns']?.post;
+  expect(op?.operationId).toBe('createCustomerOrderReturn');
+  expect(op).toHaveProperty('x-permission', 'customer.refund');
+  expect(op?.description).toMatch(/total of each line.*never paid out in cash/s);
+  expect(op?.parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+    ]),
+  );
+  expect(Object.keys(op?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '201', '400', '401', '403', '404', '409', '422']),
+  );
+  const text = (status: string) => {
+    const response = op?.responses?.[status];
+    return response && 'description' in response ? response.description : '';
+  };
+  expect(text('403')).toMatch(/customer\.refund.*PERMISSION_DENIED/s);
+  expect(text('404')).toMatch(/NOT_FOUND/);
+  for (const code of [
+    'ORDER_NOT_EDITABLE',
+    'ORDER_RETURN_UNPAID',
+    'RETURN_QUANTITY_EXCEEDED',
+    'IDEMPOTENCY_KEY_REUSED',
+  ])
+    expect(text('409')).toContain(code);
+  for (const code of [
+    'RETURN_ITEM_NOT_FOUND',
+    'RETURN_ITEM_NOT_RETURNABLE',
+    'RETURN_HANDLING_INVALID',
+    'WAREHOUSE_ARCHIVED',
+    'PRODUCT_ARCHIVED',
+  ])
+    expect(text('422')).toContain(code);
+  expect(Object.keys(schemaOf(doc, 'OrderReturnDto')?.properties ?? {}).sort()).toEqual([
+    'lines',
+    'orderId',
+    'totalValueVnd',
+  ]);
+  expect(Object.keys(schemaOf(doc, 'OrderReturnLineDto')?.properties ?? {}).sort()).toEqual([
+    'grantId',
+    'handling',
+    'id',
+    'lineNo',
+    'orderItemId',
+    'quantity',
+    'valueVnd',
+  ]);
 });
 
 it('documents the customer payment routes (S19-04b)', async () => {
@@ -1807,6 +2033,7 @@ it('documents the customer payment routes (S19-04b)', async () => {
   expect(record?.operationId).toBe('recordCustomerPayment');
   expect(record).toHaveProperty('x-permission', 'customer.payment');
   expect(record?.description).toMatch(/not idempotent/);
+  expect(JSON.stringify(record?.responses?.['201'])).toContain('RecordedCustomerPaymentDto');
   expect(Object.keys(record?.responses ?? {})).toEqual(
     expect.arrayContaining(['201', '400', '401', '403', '404', '409', '422']),
   );
@@ -1930,7 +2157,7 @@ it('documents customer appointments and the minimal appointment timeline item (S
     Object.keys(schemaOf(doc, 'CustomerAppointmentsPageDto')?.properties ?? {}).sort(),
   ).toEqual(['items', 'nextCursor']);
   expect(Object.keys(schemaOf(doc, 'AppointmentTimelineItemDto')?.properties ?? {}).sort()).toEqual(
-    ['at', 'id', 'kind', 'serviceName', 'status'],
+    ['at', 'id', 'kind', 'serviceName', 'source', 'status'],
   );
 });
 
@@ -2118,6 +2345,31 @@ it('documents staff appointment writes and idempotency header', async () => {
     expect.arrayContaining([
       expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
     ]),
+  );
+});
+
+it('documents the walk-in write, its permission and idempotency header (S30-02a)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/{id}/walk-in'] ?? {})).toEqual(['post']);
+  const walkIn = doc.paths['/customers/{id}/walk-in']?.post;
+  expect(walkIn?.operationId).toBe('createCustomerWalkIn');
+  expect(walkIn).toHaveProperty('x-permission', 'appointment.create');
+  expect(walkIn?.parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'id', in: 'path', required: true }),
+      expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+    ]),
+  );
+  expect(walkIn?.requestBody).toMatchObject({
+    required: true,
+    content: { 'application/json': { schema: { $ref: '#/components/schemas/CreateWalkInDto' } } },
+  });
+  // The customer comes from the path only.
+  const body = schemaOf(doc, 'CreateWalkInDto');
+  expect(body?.properties).not.toHaveProperty('customerId');
+  expect([...(body?.required ?? [])].sort()).toEqual(['branchId', 'finish', 'serviceId']);
+  expect(Object.keys(walkIn?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '403', '404', '409', '422']),
   );
 });
 

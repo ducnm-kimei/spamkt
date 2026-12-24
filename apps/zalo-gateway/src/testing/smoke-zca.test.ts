@@ -36,6 +36,15 @@ afterEach(() => {
 });
 
 describe('smokeSdk', () => {
+  it('reports SMOKE_SELF_UID by default and the self-uid file override when present', async () => {
+    const dir = fresh();
+    const client = smokeSdk(dir)(SDK_OPTIONS);
+    const api = await client.login(OWN);
+    expect(api.getOwnId()).toBe(SMOKE_SELF_UID);
+    writeFileSync(join(dir, 'self-uid'), '7100000000000000002\n');
+    expect(api.getOwnId()).toBe('7100000000000000002');
+  });
+
   it('shows a QR, waits for the scan file, then logs in with synthetic credentials', async () => {
     const dir = fresh();
     const client = smokeSdk(dir)(SDK_OPTIONS);

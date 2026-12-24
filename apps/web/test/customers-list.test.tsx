@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // S3-18a; US-CUS-01, US-CUS-04; brainstorm §3.2; invariants 2, 7: the customer list page. The API
 // is a scripted fetch; the page shows the masked phone verbatim and never offers a reveal here.
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,6 +42,7 @@ const item = (n: number, over: Record<string, unknown> = {}) => ({
   tier: 'new',
   stage: 'consulting',
   createdAt: '2026-10-01T00:00:00.000Z',
+  avatarUrl: null,
   saleAssignees: [{ userId: STAFF, name: 'Hoa Sale' }],
   ...over,
 });
@@ -80,6 +81,32 @@ describe('customer list page', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Khách hàng' })).toBeTruthy();
     expect(screen.getByText('MỖI KHÁCH HÀNG LÀ MỘT CÂU CHUYỆN')).toBeTruthy();
     expect(listCalls(calls)[0]?.search).toBe('?limit=30');
+  });
+
+  it('shows the signed avatar image, and the person icon (no digit initials) without one', async () => {
+    const url = 'https://files.example/c1.jpg?sig=1';
+    setup(viewer, () => ({
+      items: [item(1, { avatarUrl: url }), item(2, { name: '090 123 456' })],
+      nextCursor: null,
+    }));
+    renderScreen(<Page />);
+    await screen.findByText('Khách 1');
+    const imgs = Array.from(document.querySelectorAll('img'));
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0]?.getAttribute('src')).toBe(url);
+    expect(screen.getByText('090 123 456')).toBeTruthy();
+    expect(screen.queryByText('09')).toBeNull();
+  });
+
+  it('falls back when the image fails to load', async () => {
+    setup(viewer, () => ({
+      items: [item(1, { avatarUrl: 'https://files.example/c1.jpg?sig=1' })],
+      nextCursor: null,
+    }));
+    renderScreen(<Page />);
+    await screen.findByText('Khách 1');
+    fireEvent.error(document.querySelector('img') as HTMLImageElement);
+    await waitFor(() => expect(document.querySelector('img')).toBeNull());
   });
 
   it('shows the masked phone verbatim and offers no reveal here', async () => {

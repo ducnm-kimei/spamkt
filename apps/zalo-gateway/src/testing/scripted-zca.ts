@@ -143,9 +143,11 @@ class ScriptedListener extends EventEmitter implements ZcaListener {
   }
 }
 
-type ContactCall = 'getAllFriends' | 'getAllGroups' | 'getGroupInfo' | 'getGroupChatHistory';
+type ContactCall = 'getAllFriends' | 'getAllGroups' | 'getGroupInfo' | 'getCloudMessage';
 export interface ScriptedContacts {
   friends?: unknown[][];
+  /** S29-01: alias list pages, e.g. `[{ items: [{ userId, alias }] }]`. */
+  aliases?: unknown[];
   groups?: unknown;
   groupInfo?: unknown;
   groupHistory?: unknown;
@@ -169,6 +171,10 @@ export function scriptedSdk(stateFile: string, script: ScriptedContacts = {}): Z
         findUser: () => Promise.reject(new Error('SCRIPTED_LOOKUP_NOT_CONFIGURED')),
         getAllFriends: async (_count, page = 1) =>
           answer('getAllFriends', script.friends?.[page - 1] ?? []),
+        getAliasList: async (count = 100, page = 1) => {
+          void count;
+          return script.aliases?.[page - 1] ?? { items: [], updateTime: '' };
+        },
         getAllGroups: async () =>
           answer('getAllGroups', script.groups === undefined ? { gridVerMap: {} } : script.groups),
         getGroupInfo: async () =>
@@ -176,10 +182,10 @@ export function scriptedSdk(stateFile: string, script: ScriptedContacts = {}): Z
             'getGroupInfo',
             script.groupInfo === undefined ? { gridInfoMap: {} } : script.groupInfo,
           ),
-        getGroupChatHistory: async () =>
+        getCloudMessage: async () =>
           answer(
-            'getGroupChatHistory',
-            script.groupHistory === undefined ? { groupMsgs: [], more: 0 } : script.groupHistory,
+            'getCloudMessage',
+            script.groupHistory === undefined ? { groupMsgs: [], hasMore: 0 } : script.groupHistory,
           ),
       };
       return api;

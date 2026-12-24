@@ -20,7 +20,10 @@ import {
 } from '@/lib/portal/settings';
 import { BrandForm } from './brand-form';
 import { BranchesPanel } from './branches-panel';
+import { PackagesPanel } from './packages-panel';
+import { ProductsPanel } from './products-panel';
 import { ServicesPanel } from './services-panel';
+import { TermsPanel } from './terms-panel';
 
 export function PortalSettingsPage() {
   const me = useMe();
@@ -50,7 +53,11 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
   const settings = view?.settings;
   const key = query.isError ? portalErrorKey(query.error) : null;
   const isAll = me.permissions['portal.settings']?.all === true;
-  const empty = ![...(view?.branches ?? []), ...(view?.services ?? [])].some((r) => r.published);
+  const empty = ![
+    ...(view?.branches ?? []),
+    ...(view?.services ?? []),
+    ...(view?.packages ?? []),
+  ].some((r) => r.published);
   const handleError = (failure: unknown) => {
     // Reset drafts only after a conflict has reloaded the current server values.
     setError(failure);
@@ -139,8 +146,11 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
             </CardHeader>
           </Card>
           <BrandForm key={formReset} settings={settings} me={me} onError={handleError} />
+          <TermsPanel settings={settings} me={me} onError={handleError} />
           <BranchesPanel rows={view.branches} />
           <ServicesPanel rows={view.services} editable={isAll} />
+          <PackagesPanel rows={view.packages} editable={isAll} />
+          <ProductsPanel rows={view.products} editable={isAll} />
           <ConfirmDialog
             open={confirmEnable}
             title={t('publication.emptyTitle')}

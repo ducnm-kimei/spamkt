@@ -482,7 +482,7 @@ test('setup modes map driver failures to their reserved exit codes', () => {
   const handler = driver.slice(driver.lastIndexOf('} catch (err) {') + 2, driver.lastIndexOf('} finally {') + 1);
   for (const [mode, code] of [['e2e-setup-s3', 20], ['e2e-setup-s4', 30], ['e2e-setup-s5', 40],
     ['e2e-setup-s5b', 50], ['e2e-setup-s6', 60], ['e2e-setup-s7', 70],
-    ['e2e-advance-s7', 79], ['e2e-verify-s7', 80], ['e2e-setup-s8', 90]]) {
+    ['e2e-advance-s7', 79], ['e2e-verify-s7', 80], ['e2e-setup-s8', 90], ['e2e-setup-s12', 110], ['e2e-setup-s24', 140], ['e2e-run-s24', 141], ['e2e-verify-s24', 142]]) {
     for (const failure of [new Error('private failure details'), { step: 'login', reason: 'HTTP 500' }]) {
       const process = { exitCode: undefined, stderr: { write: () => undefined } };
       const context = vm.createContext({ process, Error, failure,
@@ -557,7 +557,7 @@ for (const [step, code] of [['s4-exact', 81], ['s4-overlap', 82], ['s4-confirm',
 
 test('the S6 campaign spec precedes S7 in the browser command', () => {
   const browser = source.slice(source.indexOf('log "e2e: the browser'), source.indexOf('case "$step" in'));
-  assert.match(browser, /s5-leave-flow\.spec\.mjs\s+s6-campaign-flow\.spec\.mjs\s+\\?\s*s7-campaign-flow\.spec\.mjs\s+s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
+  assert.match(browser, /s5-leave-flow\.spec\.mjs\s+s6-campaign-flow\.spec\.mjs\s+\\?\s*s7-campaign-flow\.spec\.mjs\s+s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+\\?\s*s12-customer-booking\.spec\.mjs\s+>"\$E2E_OUT"/);
 });
 
 const campaignSpec = () => readFileSync(new URL('./s6-campaign-flow.spec.mjs', import.meta.url), 'utf8');
@@ -967,7 +967,7 @@ test('S8 shell setup follows S7 and forwards its handoff to the appended browser
   const browser = source.slice(browserAt, source.indexOf('case "$step" in'));
   assert.ok(browser.includes('-e E2E_S8_HANDOFF="$S8_HANDOFF"'));
   assert.match(browser, /zalo-connect-reply\.spec\.mjs s3-inbox-flow\.spec\.mjs s4-booking-flow\.spec\.mjs/);
-  assert.match(browser, /s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
+  assert.match(browser, /s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+\\?\s*s12-customer-booking\.spec\.mjs\s+>"\$E2E_OUT"/);
 });
 
 test('failed S8 setup cleans S3 before mapped exit 90', () => {
@@ -1123,4 +1123,252 @@ test('S8 fetch capture preserves streamed Requests and correlates the exact UI P
     assert.equal(window.fetch, native, 'native rejection must still allow cleanup');
     assert.throws(() => failedCapture.take('failed-key'), /S8 request capture is missing or invalid/);
   }
+});
+
+test('S12 setup block sits after S8 and before the browser, with one driver call', () => {
+  const begin = source.indexOf('log "e2e setup S12:');
+  assert.ok(begin > source.indexOf('log "e2e setup S8:'), 'S12 block must follow S8');
+  const block = source.slice(begin, source.indexOf('log "e2e: the browser'));
+  assert.equal(block.match(/^driver /gm).length, 1);
+  assert.match(block, /driver -e SMOKE_MODE=e2e-setup-s12 -e SMOKE_HANDOFF="\$S12_HANDOFF"/);
+  assert.equal((source.match(/fail 110/g) ?? []).length, 1);
+  assert.match(source.slice(source.indexOf('log "e2e: the browser'), source.indexOf('case "$step" in')),
+    /-e E2E_S12_HANDOFF="\$S12_HANDOFF"/);
+});
+
+test('S12 failed setup cleans S3 before mapped exit 110', () => {
+  const block = source.slice(source.indexOf('log "e2e setup S12:'), source.indexOf('log "e2e: the browser'));
+  const result = spawnSync('sh', ['-c', `
+    log() { :; }
+    driver() { return 1; }
+    cleanup_s3() { printf '%s\\n' "$*"; }
+    fail() { exit "$1"; }
+    COMPOSE=cleanup_s3
+    S3_HANDOFF=/zalodata/scripted-zca/e2e/s3.json
+    S12_HANDOFF=/zalodata/scripted-zca/e2e/s12.json
+    ${block}
+  `], { encoding: 'utf8' });
+  assert.equal(result.status, 110);
+  assert.match(result.stdout, /E2E_S3_CLEANUP_ONLY=1/);
+  assert.match(result.stdout, /e2e-zalo s3-inbox-flow\.spec\.mjs/);
+});
+
+test('S12 common cleanup removes the final and temporary handoffs on success and failure', () => {
+  const cleanup = source.slice(source.indexOf('cleanup() {'), source.indexOf('trap cleanup EXIT'));
+  assert.ok(cleanup.includes('"$S12_HANDOFF" "$S12_HANDOFF.tmp"'));
+  const dir = mkdtempSync(join(tmpdir(), 'e2e-cleanup-'));
+  const commandLog = join(dir, 'commands');
+  try {
+    for (const status of [0, 1]) {
+      writeFileSync(commandLog, '', { mode: 0o600 });
+      const result = spawnSync('sh', ['-c', `
+      docker() { :; }
+      compose() { printf '%s\\n' "$*" >>"$CLEANUP_COMMAND_LOG"; }
+      COMPOSE=compose
+      WORKER_SWAPPED=1
+      S12_HANDOFF=/zalodata/scripted-zca/e2e/test-s12.json
+      ${cleanup}
+      (exit ${status})
+      cleanup
+    `], { encoding: 'utf8', env: { ...process.env, CLEANUP_COMMAND_LOG: commandLog } });
+      assert.equal(result.status, status);
+      assert.match(readFileSync(commandLog, 'utf8'),
+        /\/test-s12\.json \/zalodata\/scripted-zca\/e2e\/test-s12\.json\.tmp/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('S12 failure markers map to 110 and unknown S12 steps to 1', () => {
+  const mapping = source.slice(source.indexOf('case "$step" in'));
+  for (const [step, code] of [['s12-setup', 110], ['s12-bogus', 1]]) {
+    const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
+      env: { ...process.env, step }, encoding: 'utf8',
+    });
+    assert.equal(result.status, code, step);
+  }
+});
+
+async function runSetupS12({ s4Fails } = {}) {
+  const driver = driverSource();
+  const js = transpile(driver.slice(driver.indexOf('/** The Vietnam calendar date'), driver.indexOf('/** Resolves `true`')));
+  const writes = [], fixtureCalls = [];
+  class StepError extends Error {
+    constructor(step, reason) { super(`${step}: ${reason}`); this.step = step; this.reason = reason; }
+  }
+  const run = vm.runInNewContext(`${js}\nsetupS12;`, {
+    say: () => undefined, StepError, CONTROL_DIR: '/zalodata/scripted-zca',
+    setupS4: async (host, token, ctx, emit) => {
+      assert.equal(emit, false);
+      if (s4Fails) throw new StepError('s4-setup', 'no system role technician');
+      return handoff();
+    },
+    setupTenant: async () => ({ tenant: { tenantId: id(80), activation: { token: 'private-activation' } },
+      email: 'other@example.invalid', host: 'other.spa.localhost' }),
+    loginOwner: async () => ({ token: 'other-token', password: 'other-password' }),
+    s12E2eFixture: async (ctx, request, staff, base) => {
+      fixtureCalls.push(ctx);
+      return { ...base, serviceId: id(81), other: ctx.other,
+        branch1: { id: id(52), name: 'B1' }, branch2: { id: id(82), name: 'B2' } };
+    },
+    writeHandoff: (step, data) => writes.push({ step, data }),
+    expectStatus: async () => ({}), call: async () => ({ status: 200, body: {} }), createStaff: async () => person(9),
+  });
+  const result = await run('e2e.spa.localhost', 'test-token',
+    { tenantId: id(1), branchId: id(52), accountId: id(2), owner: person(3) });
+  return { result, writes, fixtureCalls };
+}
+
+test('S12 setup keeps the S4 handoff keys, adds new ones and uses another tenant', async () => {
+  const { result, writes, fixtureCalls } = await runSetupS12();
+  assert.equal(result, undefined);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].step, 's12-setup');
+  for (const key of Object.keys(handoff())) assert.deepEqual(writes[0].data[key], handoff()[key], key);
+  assert.equal(writes[0].data.serviceId, id(81));
+  assert.deepEqual(writes[0].data.branch1, { id: id(52), name: 'B1' });
+  assert.deepEqual(writes[0].data.branch2, { id: id(82), name: 'B2' });
+  assert.notEqual(writes[0].data.other.tenantId, id(1));
+  assert.equal(fixtureCalls[0].controlDir, '/zalodata/scripted-zca');
+});
+
+test('S12 a failed s4-setup surfaces as s12-setup', async () => {
+  await assert.rejects(runSetupS12({ s4Fails: true }), (err) => err.step === 's12-setup' && /technician/.test(err.reason));
+});
+
+test('S12 run() sets up after the connection and keeps the account', async () => {
+  const driver = driverSource();
+  const begin = driver.indexOf('async function run()');
+  const end = driver.indexOf('\ntry {', begin);
+  const calls = [];
+  const run = vm.runInNewContext(`${transpile(driver.slice(begin, end))}\nrun;`, {
+    MODE: 'e2e-setup-s12', readSettings: () => undefined, say: () => undefined,
+    setupTenant: async (options) => {
+      calls.push('tenant');
+      assert.equal(options.customerApp, true);
+      return { tenant: { tenantId: id(1), activation: { token: 'private-activation' } }, email: 'o@example.invalid', host: 'h.spa.localhost' };
+    },
+    loginOwner: async () => { calls.push('login'); return { token: 'private-token', password: 'pw' }; },
+    connectAccount: async () => { calls.push('connect'); return { branchId: id(52), accountId: id(2) }; },
+    waitQr: async () => { calls.push('qr'); },
+    scanConnected: async () => { calls.push('connected'); return '/zalodata/scripted-zca/' + id(2); },
+    setupS12: async (host, token, ctx) => {
+      calls.push('s12');
+      assert.equal(ctx.accountId, id(2));
+      assert.equal(ctx.branchId, id(52));
+    },
+    call: (host, method, path) => { calls.push(`${method} ${path}`); return Promise.resolve({ status: 204, body: {} }); },
+  });
+  assert.equal(await run(), false);
+  assert.deepEqual(calls, ['tenant', 'login', 'connect', 'qr', 'connected', 's12']);
+});
+
+// S12-06b: the customer-app browser spec (static checks only; the browser runs at the sprint gate).
+const s12Spec = () => {
+  const file = new URL('./s12-customer-booking.spec.mjs', import.meta.url);
+  assert.ok(existsSync(file), 'S12 customer booking spec is missing');
+  return readFileSync(file, 'utf8');
+};
+const S12_STEP_NAMES = ['s12-login', 's12-push-optin', 's12-book', 's12-pending', 's12-approve',
+  's12-status', 's12-notice', 's12-push', 's12-deeplink', 's12-propose', 's12-nonotice', 's12-reject', 's12-token'];
+
+test('S12 spec static: imports, forbidden constructs and console literals', () => {
+  const spec = s12Spec();
+  for (const match of spec.matchAll(/^import [^;]*? from '([^']+)';/gm))
+    assert.ok(match[1].startsWith('node:') || match[1] === '@playwright/test', match[1]);
+  for (const bad of ['.skip(', '.only(', 'test.fixme', 'waitForTimeout']) assert.ok(!spec.includes(bad), bad);
+  for (const match of spec.matchAll(/console\.log\((['`])([^'`]*)\1/g))
+    assert.match(match[2], /^e2e-zalo: ((detail|FAILED at|ok) |S12 cleanup failed \()/, match[2]);
+});
+
+test('S12 step map: thirteen steps in order map to 111-123 and unknown to 1', () => {
+  const names = [...s12Spec().matchAll(/await step\('(s12-[a-z-]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(names, S12_STEP_NAMES);
+  assert.equal(new Set(names).size, 13);
+  const mapping = source.slice(source.indexOf('case "$step" in'));
+  for (const [index, name] of [...S12_STEP_NAMES, 's12-bogus'].entries()) {
+    const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
+      env: { ...process.env, step: name }, encoding: 'utf8',
+    });
+    assert.equal(result.status, name === 's12-bogus' ? 1 : 111 + index, name);
+  }
+});
+
+test('S12 browser command appends the spec after S8 and before the output redirect', () => {
+  const browser = source.slice(source.indexOf('log "e2e: the browser'), source.indexOf('case "$step" in'));
+  assert.match(browser, /s8-inventory-flow\.spec\.mjs\s+\\?\s*s12-customer-booking\.spec\.mjs\s+>"\$E2E_OUT"/);
+  assert.ok(browser.includes('-e E2E_S12_HANDOFF="$S12_HANDOFF"'));
+});
+
+function readS12Handoff(data, { removed = [] } = {}) {
+  const spec = s12Spec();
+  const code = spec.slice(spec.indexOf('const isPerson ='), spec.indexOf('function recordFile()'));
+  return vm.runInNewContext(`${code}\ntakeHandoff();`, {
+    UUID: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    HANDOFF_DIR: '/zalodata/scripted-zca/e2e/', ROOT_DOMAIN: 'spa.localhost', resolve: (file) => file,
+    process: { env: { E2E_S12_HANDOFF: '/zalodata/scripted-zca/e2e/test-s12.json' } },
+    readFileSync: () => JSON.stringify(data), rmSync: (file) => removed.push(file),
+  });
+}
+const s12Handoff = () => ({ ...handoff(), serviceId: id(8), branch1: { id: id(9), name: 'Branch 1' },
+  branch2: { id: id(10), name: 'Branch 2' }, ktv2: person(11),
+  customers: { a: { phone: '0900000001', uid: 'uid-a' }, b: { phone: '0900000002', uid: 'uid-b' } },
+  other: { tenantId: id(12), host: 'other.spa.localhost', owner: { login: 'o@example.invalid', password: 'test-only-password' } } });
+
+test('S12 gate paths: customer app code selects the browser gate, tests and assets do not', () => {
+  const result = spawnSync('sh', ['scripts/smoke-zalo.sh', '--e2e-paths'], { encoding: 'utf8' });
+  assert.equal(result.status, 0);
+  const paths = new RegExp(result.stdout.trim());
+  for (const file of ['apps/customer-web/components/booking-flow.tsx', 'apps/customer-web/lib/portal/booking.ts',
+    'apps/customer-web/app/dat-lich/page.tsx', 'apps/customer-web/messages/vi.json'])
+    assert.ok(paths.test(file), `browser gate must include ${file}`);
+  for (const file of ['apps/customer-web/test/booking-flow.test.tsx', 'apps/customer-web/public/icon.png',
+    'apps/web/components/customer/x.tsx', 'apps/api/src/modules/campaign/x.ts'])
+    assert.equal(paths.test(file), false, file);
+});
+
+test('S12 spec static: bookViaApi only in the 06c steps, distinct days 1-4, day 5 for the token link', () => {
+  const spec = s12Spec();
+  assert.doesNotMatch(spec, /\.(skip|only)\(|waitForTimeout/);
+  const calls = [...spec.matchAll(/bookViaApi\(([^)]*)\)/g)].map((m) => m[1]);
+  const defIndex = spec.indexOf('async function bookViaApi(');
+  assert.ok(defIndex > 0, 'bookViaApi helper is missing');
+  const used = [];
+  for (const match of spec.matchAll(/bookViaApi\((\w+), ([\w.]+), (\d+)\)/g)) {
+    const at = match.index;
+    if (at === defIndex + 'async function '.length) continue;
+    const before = [...spec.slice(0, at).matchAll(/await step\('(s12-[a-z-]+)'/g)].at(-1)?.[1];
+    assert.ok(['s12-propose', 's12-nonotice', 's12-reject', 's12-token'].includes(before), `bookViaApi in ${before}`);
+    used.push(Number(match[3]));
+  }
+  assert.ok(calls.length >= 4);
+  assert.deepEqual([...used].sort(), [1, 2, 3, 4]);
+  assert.equal(spec.match(/vietnamDay\(5\)/g)?.length, 1, 'day 5 belongs to the token step only');
+});
+
+test('S12 handoff: a valid file reads, every invalid one throws and the file is always removed', () => {
+  const removed = [];
+  assert.equal(readS12Handoff(s12Handoff(), { removed }).customers.a.uid, 'uid-a');
+  assert.equal(removed.length, 1);
+  const bad = [];
+  const same = s12Handoff(); same.customers.b.phone = same.customers.a.phone; bad.push(same);
+  const sameUid = s12Handoff(); sameUid.customers.b.uid = 'uid-a'; bad.push(sameUid);
+  const host = s12Handoff(); host.other.host = host.host; bad.push(host);
+  const noBranch = s12Handoff(); delete noBranch.branch2; bad.push(noBranch);
+  const root = s12Handoff(); root.host = 'e2e.example.com'; bad.push(root);
+  const hash = s12Handoff(); hash.endpointHash = 'xyz'; bad.push(hash);
+  for (const data of bad) {
+    const gone = [];
+    assert.throws(() => readS12Handoff(data, { removed: gone }), /S12 handoff file is missing or invalid/);
+    assert.equal(gone.length, 1, 'rmSync must run on invalid data too');
+  }
+});
+
+test('S12 spec asserts the boundaries: one booking POST, idempotent replay, isolation and no extra send', () => {
+  const spec = s12Spec();
+  for (const part of ["expect(apptPosts).toHaveLength(1)", "expect(replay.body?.id).toBe(appointmentId)",
+    "'idempotency-key'", "expect([401, 404]).toContain(crossRes.status)", "'cancel-404'", "'b-detail-404'",
+    "'no-extra-send'", 'Chưa báo khách', 'allow', 'portal-codes.jsonl', 'lookups.json'])
+    assert.ok(spec.includes(part), part);
 });

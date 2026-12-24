@@ -181,7 +181,11 @@ function Frame({
           onLogout={onLogout}
         />
         <div className="ml-[236px] box-border flex min-h-0 flex-1 flex-col pb-[var(--app-bottom-offset)] min-[761px]:max-[1350px]:ml-[212px] phone:ml-0">
-          <Topbar userName={me.user.fullName} />
+          <Topbar
+            userName={me.user.fullName}
+            tenantName={tenant.data?.name}
+            tenantLogoUrl={tenant.data?.logoUrl}
+          />
           {/* The owner's Zalo alert on every page (US-CH-07); nothing for anyone else. */}
           <ChannelAlertBar me={me} />
           <div

@@ -1,4 +1,5 @@
 'use client';
+import { customerDisplayName } from '@spamkt/shared';
 import { UserRound } from 'lucide-react';
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
@@ -13,6 +14,7 @@ import { can, useMe } from '@/lib/auth/use-me';
 import { useCustomerNotes, useCustomerSummary } from '@/lib/inbox/customer';
 import { conversationAvatarOf } from '@/lib/inbox/model';
 import { BookingLinkButton } from './booking-link-button';
+import { PortalCodeSendButton } from './portal-code-send-button';
 import { AssigneeSection } from './assignee-section';
 import { CustomerTagsEditor } from './customer-tags-editor';
 
@@ -36,11 +38,10 @@ export function CustomerPanel({
   if (!customer) return null;
   const profile = summary.data;
   const name =
-    profile?.fullName ??
-    profile?.displayName ??
+    (profile ? customerDisplayName(profile) : null) ??
     customer.displayName ??
     conversation.name ??
-    t('unknownName');
+    t(conversation.threadType === 'group' ? 'unnamedGroup' : 'unknownName');
   const avatar = conversationAvatarOf({ ...conversation, name });
   const fields: [string, string | null][] = [
     [t('customer.account'), conversation.channelAccount.displayName],
@@ -51,6 +52,7 @@ export function CustomerPanel({
         <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[55px] bg-brand-soft" />
         <div className="relative">
           <Avatar
+            src={conversation.avatarUrl ?? profile?.avatarUrl ?? null}
             name={avatar.kind === 'initials' ? avatar.name : ''}
             icon={avatar.kind === 'initials' ? undefined : UserRound}
             size="lg"
@@ -120,6 +122,14 @@ export function CustomerPanel({
       </div>
       <div className="flex w-full flex-col gap-3 px-4 pb-4 text-left">
         <BookingLinkButton conversationId={conversationId} canSend={conversation.canSend} />
+        {conversation.threadType === 'user' ? (
+          <PortalCodeSendButton
+            conversationId={conversationId}
+            customerId={customer.id}
+            customerName={name}
+            canSend={conversation.canSend}
+          />
+        ) : null}
         <CreateAppointmentButton
           customer={{ id: customer.id, name: customer.displayName }}
           branchId={conversation.branchId}

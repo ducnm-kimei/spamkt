@@ -44,3 +44,39 @@ describe('reminder.appointment v1 (S5-08b)', () => {
     expect(jobRequestSchema.safeParse(reminder(data)).success).toBe(false);
   });
 });
+
+describe('appointment.notice_lookup v1 (S12-02a)', () => {
+  const lookup = (data: Record<string, unknown>) => ({
+    tenantId,
+    type: 'appointment.notice_lookup',
+    version: 1,
+    data,
+  });
+  const reminderId = '0198b0f0-0000-7000-8000-000000000003';
+  it.each(['received', 'confirmed', 'rejected', 'reminder_24h', 'reminder_2h'])(
+    'accepts kind %s with nullable ids',
+    (kind) => {
+      expect(
+        jobRequestSchema.safeParse(
+          lookup({ appointmentId, kind, reminderId: null, reasonCode: null }),
+        ).success,
+      ).toBe(true);
+      expect(
+        jobRequestSchema.safeParse(
+          lookup({ appointmentId, kind, reminderId, reasonCode: 'unavailable' }),
+        ).success,
+      ).toBe(true);
+    },
+  );
+  const ok = { appointmentId, kind: 'confirmed', reminderId: null, reasonCode: null };
+  it.each([
+    ['phone', { ...ok, phone: '0900000000' }],
+    ['uid', { ...ok, uid: 'u1' }],
+    ['text', { ...ok, text: 'hi' }],
+    ['a bad id', { ...ok, appointmentId: 'x' }],
+    ['an unknown kind', { ...ok, kind: 'proposed' }],
+    ['a missing reminderId', { appointmentId, kind: 'confirmed', reasonCode: null }],
+  ])('rejects %s', (_name, data) => {
+    expect(jobRequestSchema.safeParse(lookup(data)).success).toBe(false);
+  });
+});

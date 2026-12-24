@@ -5,6 +5,7 @@ import {
   zaloProfileCommandKey,
   zaloProfileReplyKey,
   zaloProfileRequestSchema,
+  type ZaloProfileAnswer,
   type ZaloProfileReply,
 } from '@spamkt/shared';
 import type { Redis } from 'ioredis';
@@ -177,14 +178,21 @@ export class ProfileServer {
     }
   }
 
-  #profile(account: string, uid: string): Promise<ZaloProfileReply> {
+  #profile(account: string, uid: string | string[]): Promise<ZaloProfileAnswer> {
+    // A batch is never cached: each of its uids is asked once by the sweep that claimed it.
+    if (Array.isArray(uid))
+      return Promise.try(() => this.#supervisor.profile(account, uid)).catch(
+        (): ZaloProfileAnswer => ({ status: 'error', code: 'failed' }),
+      );
     const key = `${account}:${uid}`;
     const cached = this.#cache.get(key);
     if (cached && Date.now() - cached.at < CACHE_MS) return Promise.resolve(cached.reply);
     this.#cache.delete(key);
     const pending = this.#pending.get(key);
     if (pending) return pending;
-    const result = Promise.try(() => this.#supervisor.profile(account, uid))
+    const result = Promise.try(
+      () => this.#supervisor.profile(account, uid) as Promise<ZaloProfileReply>,
+    )
       .catch((): ZaloProfileReply => ({ status: 'error', code: 'failed' }))
       .then((reply) => {
         if (

@@ -1,7 +1,11 @@
+import type { AddressInfo } from 'node:net';
+import { createLogger } from '@spamkt/logger';
 import {
   localDateTimeToUtcMs,
   portalPublicBranchDetailSchema,
   portalPublicBranchListSchema,
+  portalPublicHomeSchema,
+  portalPublicProductListSchema,
   portalPublicServiceDetailSchema,
   portalPublicServiceListSchema,
   portalPublicSlotsSchema,
@@ -11,9 +15,11 @@ import {
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { withTenant } from '../../src/platform/db/index.js';
+import { createApp } from '../../src/app.module.js';
+import { openDatabase, withTenant } from '../../src/platform/db/index.js';
 import { documentOf } from '../../src/platform/openapi/document.js';
-import type { Reply } from '../support/http.js';
+import { type Reply, send } from '../support/http.js';
+import { config } from '../support/session-http.js';
 import { portalWorld } from './portal.fixture.js';
 
 let f: Awaited<ReturnType<typeof portalWorld>>;
@@ -46,6 +52,41 @@ const setStartMode = (tenant: string, mode: 'step' | 'exact') =>
       sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) || jsonb_build_object('startMode', ${mode}::text))`,
     ),
   );
+const endpoint = 'https://storage.example.test';
+const imageKey = (tenant: string) => `tenants/${tenant}/portal/${uuid()}.png`;
+type World = Awaited<ReturnType<typeof portalWorld>>;
+const storageConfig = {
+  endpoint,
+  publicEndpoint: endpoint,
+  region: 'vn-test',
+  bucket: 'portal-test',
+  accessKeyId: 'fake-access',
+  secretAccessKey: () => 'fake-secret',
+};
+// A second app of the same database with explicit object storage (or none), so the signed read
+// URLs do not depend on the STORAGE_* environment of the machine running the tests.
+const withPortalApp = async <T>(
+  tenant: string,
+  storage: typeof storageConfig | null,
+  run: (get: (route: string) => Promise<Reply>) => Promise<T>,
+) => {
+  const app = await createApp(
+    { ...config, storage: storage ?? undefined },
+    createLogger('silent'),
+    [],
+    { tenantResolver: { resolve: async () => tenant } },
+  );
+  try {
+    await app.listen(0, '127.0.0.1');
+    const port = (app.getHttpServer().address() as AddressInfo).port;
+    return await run((route) =>
+      send(port, 'GET', 'portal-images.spa.localhost', `/portal/public/${route}`, {}),
+    );
+  } finally {
+    await app.close();
+    openDatabase(createLogger('silent'), config.database, config.platformDatabase);
+  }
+};
 const holds = () =>
   withTenant(
     f.ta,
@@ -136,7 +177,7 @@ it('lists public branches with curated contacts and returns hours, date-only clo
   );
   expect(detail.closures).toEqual([{ date: closure }]);
   expect(detail.services).toEqual([
-    { id: f.svc, name: 'Portal service', category: 'Care', durationMinutes: 45 },
+    { id: f.svc, name: 'Portal service', category: 'Care', durationMinutes: 45, imageUrl: null },
   ]);
   for (const secret of ['phone_e164', '+84901234567', 'REASON', f.description])
     expect(reply.text).not.toContain(secret);
@@ -166,7 +207,7 @@ it('uses one NOT_FOUND body for unpublished, archived, malformed and foreign IDs
 it('returns only published services and public descriptions, with prices gated and null prices omitted', async () => {
   const list = portalPublicServiceListSchema.parse(body(await read('services')));
   expect(list.services).toEqual([
-    { id: f.svc, name: 'Portal service', category: 'Care', durationMinutes: 30 },
+    { id: f.svc, name: 'Portal service', category: 'Care', durationMinutes: 30, imageUrl: null },
   ]);
   const detail = portalPublicServiceDetailSchema.parse(
     body(await read(`services/${f.svc.toUpperCase()}`)),
@@ -197,6 +238,141 @@ it('returns only published services and public descriptions, with prices gated a
   } finally {
     await update({ showPrices: false });
   }
+});
+
+it('signs imageUrl only for published, active services and retail products of the host tenant (S28-02c)', async () => {
+  const w: World = f;
+  const owner = w.actors.owner.userId;
+  const unpublished = uuid();
+  const onlyUnpublishedBranch = uuid();
+  const plain = uuid();
+  const retail = uuid();
+  const hiddenProduct = uuid();
+  const archivedProduct = uuid();
+  const consumable = uuid();
+  const foreignProduct = uuid();
+  const key = imageKey(w.ta);
+  const hiddenKeys = [
+    imageKey(w.ta),
+    imageKey(w.ta),
+    imageKey(w.ta),
+    imageKey(w.ta),
+    imageKey(w.ta),
+  ];
+  const product = (tenant: string, creator: string, id: string, kind: string, image: string) =>
+    withTenant(tenant, (tx) =>
+      tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, sale_price_vnd, image_key, created_by)
+        VALUES (${id}::uuid, ${tenant}::uuid, ${id.slice(-12)}, ${`Product ${id.slice(-4)}`}, ${kind}, 'chai', ${kind === 'retail' ? 250000 : null},
+          ${image}, ${creator}::uuid)`),
+    );
+  await withTenant(w.ta, async (tx) => {
+    await tx.execute(sql`UPDATE services SET image_key=${key} WHERE id=${w.svc}`);
+    await tx.execute(sql`UPDATE services SET image_key=${hiddenKeys[0]} WHERE id=${svc2}`);
+    await tx.execute(sql`UPDATE services SET image_key=${hiddenKeys[1]} WHERE id=${w.svcArchived}`);
+    await tx.execute(sql`INSERT INTO services(id,tenant_id,name,duration_minutes,image_key) VALUES
+      (${unpublished},${w.ta},'Unpublished image',30,${hiddenKeys[2]}),
+      (${onlyUnpublishedBranch},${w.ta},'Unpublished branch image',30,${hiddenKeys[3]}),
+      (${plain},${w.ta},'Plain service',30,NULL)`);
+    await tx.execute(sql`INSERT INTO branch_services(tenant_id,branch_id,service_id) VALUES
+      (${w.ta},${w.branchA},${unpublished}), (${w.ta},${w.branchA},${plain}),
+      (${w.ta},${w.branchB},${onlyUnpublishedBranch})`);
+    await tx.execute(sql`INSERT INTO portal_services(tenant_id,service_id,published,updated_by) VALUES
+      (${w.ta},${unpublished},false,${owner}), (${w.ta},${plain},true,${owner}),
+      (${w.ta},${onlyUnpublishedBranch},true,${owner})`);
+  });
+  await product(w.ta, owner, retail, 'retail', imageKey(w.ta));
+  await product(w.ta, owner, hiddenProduct, 'retail', hiddenKeys[4]!);
+  await product(w.ta, owner, archivedProduct, 'retail', imageKey(w.ta));
+  await product(w.ta, owner, consumable, 'consumable', imageKey(w.ta));
+  await product(w.tb, w.actors.ownerB.userId, foreignProduct, 'retail', imageKey(w.tb));
+  await withTenant(w.ta, async (tx) => {
+    await tx.execute(
+      sql`UPDATE products SET status='archived', archived_at=now() WHERE id=${archivedProduct}::uuid`,
+    );
+    await tx.execute(sql`INSERT INTO portal_products (tenant_id, product_id, published, updated_by)
+      VALUES (${w.ta}::uuid, ${retail}::uuid, true, ${owner}::uuid),
+        (${w.ta}::uuid, ${hiddenProduct}::uuid, false, ${owner}::uuid),
+        (${w.ta}::uuid, ${archivedProduct}::uuid, true, ${owner}::uuid),
+        (${w.ta}::uuid, ${consumable}::uuid, true, ${owner}::uuid)`);
+  });
+  await withTenant(w.tb, (tx) =>
+    tx.execute(sql`UPDATE services SET image_key=${imageKey(w.tb)} WHERE id=${w.foreignService}`),
+  );
+  const signed = (url: string | null) => {
+    expect(url).not.toBeNull();
+    expect(url!.startsWith(`${endpoint}/`)).toBe(true);
+  };
+  const forbidden = ['imageKey', 'image_key', 'stock', 'cost', 'tenants/', w.ta, w.tb];
+  await withPortalApp(w.ta, storageConfig, async (get) => {
+    const home = portalPublicHomeSchema.parse(body(await get('home')));
+    const homeServices = home.serviceGroups.flatMap((g) => g.services);
+    expect(homeServices.map((s) => s.id).sort()).toEqual([noPrice, plain, w.svc].sort());
+    signed(homeServices.find((s) => s.id === w.svc)!.imageUrl);
+    expect(homeServices.find((s) => s.id === plain)!.imageUrl).toBeNull();
+
+    const list = portalPublicServiceListSchema.parse(body(await get('services')));
+    expect(list.services.map((s) => s.id).sort()).toEqual([noPrice, plain, w.svc].sort());
+    signed(list.services.find((s) => s.id === w.svc)!.imageUrl);
+    expect(list.services.find((s) => s.id === plain)!.imageUrl).toBeNull();
+
+    const detail = portalPublicServiceDetailSchema.parse(body(await get(`services/${w.svc}`)));
+    signed(detail.imageUrl);
+    expect(
+      portalPublicServiceDetailSchema.parse(body(await get(`services/${plain}`))).imageUrl,
+    ).toBeNull();
+
+    const branch = portalPublicBranchDetailSchema.parse(body(await get(`branches/${w.branchA}`)));
+    expect(branch.services.map((s) => s.id).sort()).toEqual([noPrice, plain, w.svc].sort());
+    signed(branch.services.find((s) => s.id === w.svc)!.imageUrl);
+    expect(branch.services.find((s) => s.id === plain)!.imageUrl).toBeNull();
+
+    for (const hidden of [
+      svc2,
+      w.svcArchived,
+      unpublished,
+      onlyUnpublishedBranch,
+      w.foreignService,
+    ]) {
+      const reply = await get(`services/${hidden}`);
+      expect(reply.status, reply.text).toBe(404);
+      expect(reply.text).not.toContain('tenants/');
+    }
+
+    const products = portalPublicProductListSchema.parse(body(await get('products'))).products;
+    expect(products.map((p) => p.id)).toEqual([retail]);
+    signed(products[0]!.imageUrl);
+
+    for (const route of [
+      'home',
+      'services',
+      `services/${w.svc}`,
+      `branches/${w.branchA}`,
+      'products',
+    ]) {
+      const raw = (await get(route)).text;
+      const text = raw.replaceAll(/"imageUrl":"[^"]*"/g, '"imageUrl":null');
+      for (const word of forbidden) expect(text, `${route} ${word}`).not.toContain(word);
+      for (const hiddenKey of hiddenKeys)
+        expect(raw, route).not.toContain(hiddenKey.split('/').pop()!);
+    }
+  });
+  // Without object storage configured, every imageUrl is null and the reads stay 200.
+  await withPortalApp(w.ta, null, async (get) => {
+    expect(
+      portalPublicServiceDetailSchema.parse(body(await get(`services/${w.svc}`))).imageUrl,
+    ).toBeNull();
+    expect(portalPublicServiceListSchema.parse(body(await get('services'))).services).toSatisfy(
+      (rows: { imageUrl: string | null }[]) => rows.every((r) => r.imageUrl === null),
+    );
+    const noStorage = portalPublicProductListSchema.parse(body(await get('products'))).products;
+    expect(noStorage.map((p) => p.imageUrl)).toEqual([null]);
+  });
+  // Tenant B's host never shows tenant A's image.
+  await withPortalApp(w.tb, storageConfig, async (get) => {
+    const reply = await get('services');
+    expect(reply.text).not.toContain(key.split('/').pop()!);
+    expect(reply.text).not.toContain(w.ta);
+  });
 });
 
 it('computes only slot times, ignores tenant and performer hints, and creates no holds', async () => {

@@ -56,6 +56,7 @@ const detail = (over: Record<string, unknown> = {}) => ({
   customer: { id: null, name: null },
   contactName: null,
   contactPhoneE164: null,
+  source: 'staff',
   customerNotNotified: false,
   customerNote: null,
   internalNote: null,

@@ -86,7 +86,11 @@ it('serves an anonymous strict allowlist, masks text and ignores tenant hints', 
   expect(value.spa.intro).not.toContain('+84901234567');
   expect(value.branches.map((b) => b.id)).toEqual([f.branchA]);
   expect(value.serviceGroups.map((g) => g.category)).toEqual(['Care', null]);
-  expect(value.serviceGroups[0]!.services[0]).toMatchObject({ id: f.svc, name: 'Portal service' });
+  expect(value.serviceGroups[0]!.services[0]).toMatchObject({
+    id: f.svc,
+    name: 'Portal service',
+    imageUrl: null,
+  });
   for (const group of value.serviceGroups)
     for (const service of group.services) expect(service).not.toHaveProperty('referencePriceVnd');
   const hinted = home(
@@ -116,14 +120,59 @@ it('only exposes non-null prices when enabled and returns a tenant-free manifest
     theme_color: value.spa.primaryColor,
     short_name: '😀'.repeat(12),
   });
-  // No logo: same-origin default icons keep the app installable (US-KH-04).
+  // The icons always come from the same-origin brand route (S23-03a), cache-keyed by the icon
+  // version so an existing browser/OS icon cache cannot keep serving an older logo.
+  const versioned = (name: string) => new RegExp(`^/api/brand/icon/${name}\\?v=([0-9a-f]{20})$`);
   expect(manifest.icons).toEqual([
-    { src: '/khach/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-    { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-    { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    {
+      src: expect.stringMatching(versioned('icon-192')),
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: expect.stringMatching(versioned('icon-512')),
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: expect.stringMatching(versioned('icon-512-maskable')),
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
   ]);
+  const versions = manifest.icons.map((icon) => /v=([0-9a-f]{20})$/.exec(icon.src)?.[1]);
+  expect(new Set(versions).size).toBe(1);
+  expect(versions[0]).toBeTruthy();
+  expect(reply.text).not.toMatch(/X-Amz|https?:/);
   expect(reply.text).not.toContain(f.ta);
 });
+
+it('shortens the manifest short_name at a word boundary', async () => {
+  await update({ displayName: 'Lavender Spa Clinic Quận Một' });
+  const manifest = portalPublicManifestSchema.parse(JSON.parse((await read('manifest')).text));
+  expect(manifest.short_name).toBe('Lavender Spa');
+});
+
+it.each(['https://x/y.png', '/khach/icons/icon-192.png'])(
+  'rejects the manifest icon source %s',
+  (src) => {
+    const icon = { src, sizes: '192x192', type: 'image/png', purpose: 'any' };
+    const base = {
+      id: '/khach/',
+      start_url: '/khach/',
+      scope: '/khach/',
+      name: 'A',
+      short_name: 'A',
+      display: 'standalone',
+      background_color: '#ffffff',
+      theme_color: '#112233',
+    };
+    expect(() => portalPublicManifestSchema.parse({ ...base, icons: [icon] })).toThrow();
+  },
+);
 
 it('removes unpublished branches and their services on the next request', async () => {
   await withTenant(f.ta, (tx) =>
@@ -169,6 +218,50 @@ it('exposes the portal terms version scoped to its tenant', async () => {
   expect(JSON.parse(closed.text).code).toBe('PORTAL_UNAVAILABLE');
   await update({ enabled: true });
   await update({ termsVersion: null });
+});
+
+it('reports features.phase2 from the plan of the Host tenant only', async () => {
+  const setPlan = (tenantId: string, plan: string) =>
+    asOwnerTenant(tenantId, async (c) => {
+      const result = await c.query<{ plan_id: string }>(
+        'SELECT plan_id FROM subscriptions WHERE tenant_id=$1',
+        [tenantId],
+      );
+      await c.query('UPDATE subscriptions SET plan_id=$1 WHERE tenant_id=$2', [plan, tenantId]);
+      return result.rows[0]!.plan_id;
+    });
+  const setPortalB = async (enabled: boolean) => {
+    const view = portalSettingsViewSchema.parse(JSON.parse((await f.call('ownerB', 'GET')).text));
+    const reply = await f.call('ownerB', 'PUT', '/portal-settings', {
+      ...portalSettingsBodySchema.strip().parse(view.settings),
+      enabled,
+    });
+    expect(reply.status, reply.text).toBe(200);
+  };
+  expect(home(await read()).features).toEqual({ phase2: false });
+  const phase2 = await createTestPlan(3, 10, {
+    features: ['customer_app', 'customer_app_phase2'],
+  });
+  const only = await createTestPlan(3, 10, { features: ['customer_app_phase2'] });
+  const previous = await setPlan(f.ta, phase2);
+  try {
+    expect(home(await read()).features).toEqual({ phase2: true });
+    const hinted = await read(`home?tenantId=${f.tb}`, 'owner', { 'x-tenant-id': f.tb });
+    expect(home(hinted).features).toEqual({ phase2: true });
+    await setPortalB(true);
+    try {
+      expect(home(await read('home', 'ownerB')).features).toEqual({ phase2: false });
+    } finally {
+      await setPortalB(false);
+    }
+    await setPlan(f.ta, only);
+    const closed = await read();
+    expect(closed.status, closed.text).toBe(404);
+    expect(JSON.parse(closed.text).code).toBe('PORTAL_UNAVAILABLE');
+  } finally {
+    await setPlan(f.ta, previous);
+  }
+  expect(home(await read()).features).toEqual({ phase2: false });
 });
 
 it('conceals all unavailable states with the same bytes across routes and immediately observes recovery', async () => {

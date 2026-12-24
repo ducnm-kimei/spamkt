@@ -82,8 +82,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(data).encode()
             model = upstream.model(data['model'])
             monthly = min(model['go']['monthly_usage'].values())
-            meter = upstream.get('/v1/usage')['usage']['weekly']
-            lease = upstream.budget.reserve(meter, request_bound(model))
+            usage = upstream.get('/v1/usage')['usage']
+            lease = upstream.budget.reserve(usage['weekly'], request_bound(model), usage['rolling'])
             headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + upstream.key,
                        'User-Agent': self.headers.get('User-Agent', 'spamkt-workflow/go-reserve')}
             session = self.headers.get('x-opencode-session')

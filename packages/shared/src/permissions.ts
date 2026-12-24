@@ -89,12 +89,16 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'customer.export': p('customer', BRANCH, SENSITIVE),
   /** Issue customer-app codes/QRs at the counter (A4, permissions.md §7.12). */
   'customer.portal_invite': p('customer', ASSIGNED),
+  /** Show a counter code's 6 digits again while it is live (S24-03a, permissions.md §7.12); owner and manager only. */
+  'customer.portal_code_view': p('customer', ALL, { systemOnly: true, sensitive: true }),
   /** Manage customer treatment packages (A4, permissions.md §7.12). */
   'customer.package': p('customer', ASSIGNED),
   /** Create or cancel a customer's service/package orders (T5, permissions.md §7.14). */
   'customer.order': p('customer', ASSIGNED),
   /** Record or reverse customer payments at the counter (T5, permissions.md §7.14). */
   'customer.payment': p('customer', ASSIGNED),
+  /** Void a voucher or otherwise close granted balance (V12, S32-07); off for Sale/KTV. */
+  'customer.refund': p('customer', BRANCH, SENSITIVE),
   'conversation.delete': p('conversation', BRANCH, SENSITIVE),
   'appointment.approve': p('appointment', BRANCH),
   'appointment.create': p('appointment', ASSIGNED),
@@ -118,6 +122,8 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'inventory.view': p('inventory', BRANCH),
   'inventory.consume': p('inventory', ASSIGNED),
   'inventory.manage': p('inventory', BRANCH),
+  /** View lot cost prices (Q-89 lot cost, Q-92; Owner + Manager). Sensitive: cost keys are omitted without it. */
+  'inventory.cost_view': p('inventory', BRANCH, SENSITIVE),
   'tenant.settings': p('tenant', ALL),
   'subscription.manage': p('subscription', ALL),
   /**

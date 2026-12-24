@@ -37,6 +37,9 @@ export type PublicBranch =
 /** One published branch with its hours, closures of the next 30 days and services there. */
 export type PublicBranchDetail =
   paths['/portal/public/branches/{id}']['get']['responses'][200]['content']['application/json'];
+/** One published service package (the home block and the list; the detail has the same shape). */
+export type PublicPackage =
+  paths['/portal/public/packages']['get']['responses'][200]['content']['application/json']['packages'][number];
 
 /** '+842812345678' -> '02812345678' for display; any other number is shown unchanged. */
 export function nationalPhone(e164: string): string {
@@ -121,6 +124,9 @@ export const PUBLIC_KEYS = {
   home: ['portal', 'public', 'home'] as const,
   branches: ['portal', 'public', 'branches'] as const,
   branch: (id: string) => ['portal', 'public', 'branch', id] as const,
+  packages: ['portal', 'public', 'packages'] as const,
+  package: (id: string) => ['portal', 'public', 'package', id] as const,
+  products: ['portal', 'public', 'products'] as const,
 };
 
 export function usePublicHome() {
@@ -138,6 +144,32 @@ export function usePublicBranches(enabled: boolean) {
     queryKey: PUBLIC_KEYS.branches,
     enabled,
     queryFn: () => call(() => portalClient().GET('/portal/public/branches')),
+  });
+}
+
+/** The published service packages of the spa, fetched only while `enabled`. */
+export function usePublicPackages(enabled: boolean) {
+  return useQuery({
+    queryKey: PUBLIC_KEYS.packages,
+    enabled,
+    queryFn: () => call(() => portalClient().GET('/portal/public/packages')),
+  });
+}
+
+/** One published package by a lower-case id; the id only travels in the path. */
+export function usePublicPackage(id: string) {
+  return useQuery({
+    queryKey: PUBLIC_KEYS.package(id),
+    queryFn: () =>
+      call(() => portalClient().GET('/portal/public/packages/{id}', { params: { path: { id } } })),
+  });
+}
+
+/** The retail products the spa chose to show. */
+export function usePublicProducts() {
+  return useQuery({
+    queryKey: PUBLIC_KEYS.products,
+    queryFn: () => call(() => portalClient().GET('/portal/public/products')),
   });
 }
 

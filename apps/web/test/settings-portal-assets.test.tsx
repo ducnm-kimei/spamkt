@@ -74,7 +74,14 @@ function setup(
           : owner,
       );
     if (c.path === '/portal-settings')
-      return json({ settings: current, branches: [], services: [], warnings: [] });
+      return json({
+        settings: current,
+        branches: [],
+        services: [],
+        packages: [],
+        products: [],
+        warnings: [],
+      });
     if (c.path === '/portal-settings/asset-uploads') {
       order.push(c.path);
       return json(slot);
@@ -87,7 +94,14 @@ function setup(
         version: current.version + 1,
         logoUrl: c.path.endsWith('/remove') ? null : 'https://storage.test/logo',
       };
-      return json({ settings: current, branches: [], services: [], warnings: [] });
+      return json({
+        settings: current,
+        branches: [],
+        services: [],
+        packages: [],
+        products: [],
+        warnings: [],
+      });
     }
     return undefined;
   });

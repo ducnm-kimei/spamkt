@@ -7,6 +7,8 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { insertSubscription } from '../support/bare-tenant-fixture.js';
+import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { codeOf, json } from '../support/session-http.js';
 import {
   buildProfileWorld,
@@ -15,9 +17,15 @@ import {
   type ProfileWorld,
   request,
 } from './customer-profile-fixture.js';
+import { saleRowsOf, seedStock, seedWarehouse } from './sale-stock-fixture.js';
 
 let w: ProfileWorld;
 let serviceId: string;
+let retailId: string;
+let consumableId: string;
+let archivedId: string;
+let noPriceId: string;
+let foreignProductId: string;
 
 const REASON = 'Khach doi lich';
 const serviceLine = (id = serviceId, unitPriceVnd = 100_000) => ({
@@ -29,6 +37,35 @@ const create = (key: Key, customerId: string, branchId = w.B, items: unknown[] =
   request(w, key, 'POST', `/customers/${customerId}/orders`, { branchId, items });
 const list = (key: Key, customerId: string, query = '') =>
   request(w, key, 'GET', `/customers/${customerId}/orders${query}`);
+const productLine = (productId = retailId, quantity = 1, unitPriceVnd = 150_000) => ({
+  kind: 'product',
+  productId,
+  quantity,
+  unitPriceVnd,
+});
+const insertProduct = async (
+  tenantId: string,
+  createdBy: string,
+  columns: { kind?: string; salePrice?: number | null; archived?: boolean },
+) => {
+  const id = uuidv7();
+  await withTenant(tenantId, (tx) =>
+    tx.execute(sql`INSERT INTO products
+      (id, tenant_id, code, name, kind, base_unit, sale_price_vnd, status, archived_at, created_by)
+      VALUES (${id}, ${tenantId}, ${`P-${id.slice(-12)}`}, ${`Serum ${id.slice(-8)}`},
+        ${columns.kind ?? 'retail'}, 'cai', ${columns.salePrice ?? null},
+        ${columns.archived ? 'archived' : 'active'}, ${columns.archived ? sql`now()` : null},
+        ${createdBy})`),
+  );
+  return id;
+};
+const stockCounts = () =>
+  withTenant(w.ta, async (tx) => {
+    const { rows } = await tx.execute<{ movements: number; documents: number }>(sql`SELECT
+      (SELECT count(*)::int FROM stock_movements) AS movements,
+      (SELECT count(*)::int FROM stock_documents) AS documents`);
+    return rows[0];
+  });
 const cancel = (
   key: Key,
   customerId: string,
@@ -43,11 +80,140 @@ beforeAll(async () => {
     tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
       VALUES (${serviceId}, ${w.ta}, 'Treatment', 30, 0)`),
   );
+  const planId = await createTestPlan(3, 10, { features: ['inventory'] });
+  await insertSubscription(w.ta, { planId, branchQuota: 3, userQuota: 10 });
+  const ownerId = w.actors.owner.userId;
+  retailId = await insertProduct(w.ta, ownerId, { salePrice: 99_000 });
+  noPriceId = await insertProduct(w.ta, ownerId, { salePrice: null });
+  consumableId = await insertProduct(w.ta, ownerId, { kind: 'consumable' });
+  archivedId = await insertProduct(w.ta, ownerId, { archived: true });
+  foreignProductId = await insertProduct(w.tb, w.actors.ownerT2.userId, { salePrice: 1000 });
+  const warehouseId = await seedWarehouse(w.ta, {
+    branchId: w.B,
+    name: 'Orders default',
+    isDefault: true,
+  });
+  // Plenty: the quantity-999 case and every 201 case above sell from these two products.
+  for (const productId of [retailId, noPriceId])
+    await seedStock(w.ta, ownerId, {
+      warehouseId,
+      productId,
+      lots: [{ lotCode: 'L1', quantity: '100000', unitCostVnd: 12_000 }],
+    });
 }, 60_000);
 
 afterAll(async () => {
   await w?.server.app.close();
   await closeDatabase();
+});
+
+describe('product lines (S25-02c)', () => {
+  it('owner sells 2 x 120000 on kB: 201, total 240000, no cost in the answer', async () => {
+    const created = await create('owner', w.k.kB, w.B, [productLine(retailId, 2, 120_000)]);
+    expect(created.status, created.text).toBe(201);
+    const order = customerOrderSchema.parse(json(created.text));
+    expect(order.totalVnd).toBe(240_000);
+    expect(order.items).toHaveLength(1);
+    expect(order.items[0]).toMatchObject({
+      kind: 'product',
+      productId: retailId,
+      quantity: 2,
+      unitPriceVnd: 120_000,
+    });
+    expect(order.items[0]?.productName).toEqual(expect.any(String));
+    expect(json(created.text)).not.toHaveProperty('items.0.costTotalVnd');
+    expect(created.text).not.toContain('costTotalVnd');
+  });
+
+  it('mgrB (inventory.view at branch B) sells on kB at branch B: 201', async () => {
+    const created = await create('mgrB', w.k.kB, w.B, [productLine()]);
+    expect(created.status, created.text).toBe(201);
+  });
+
+  it('saleB without inventory permissions: product line 403, service-only order 201', async () => {
+    expect(codeOf(await create('saleB', w.k.kSale, w.B, [productLine()]))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect((await create('saleB', w.k.kSale)).status).toBe(201);
+  });
+
+  it('ktvB and doctor product lines answer 403 PERMISSION_DENIED', async () => {
+    for (const key of ['ktvB', 'doctor'] as const)
+      expect(codeOf(await create(key, w.k.kB, w.B, [productLine()]))).toBe('403 PERMISSION_DENIED');
+  });
+
+  it('mgrB with inventory coverage {B} ordering at branch C answers 404', async () => {
+    expect(codeOf(await create('mgrB', w.k.kC, w.C, [productLine()]))).toBe('404 NOT_FOUND');
+  });
+
+  it('a tenant without an inventory plan answers 403 INVENTORY_DISABLED; kB is still a 404 for it', async () => {
+    expect(codeOf(await create('ownerT2', w.k.kForeign, w.B, [productLine()]))).toBe(
+      '403 INVENTORY_DISABLED',
+    );
+    expect(codeOf(await create('ownerT2', w.k.kB, w.B))).toBe('404 NOT_FOUND');
+  });
+
+  it.each([
+    { name: 'another tenant product', id: () => foreignProductId },
+    { name: 'consumable product', id: () => consumableId },
+    { name: 'archived product', id: () => archivedId },
+    { name: 'unknown product', id: () => uuidv7() },
+  ])('$name answers 422 ORDER_PRODUCT_UNAVAILABLE', async ({ id }) => {
+    expect(codeOf(await create('owner', w.k.kB, w.B, [productLine(id())]))).toBe(
+      '422 ORDER_PRODUCT_UNAVAILABLE',
+    );
+  });
+
+  it.each<{ name: string; items: () => unknown[] }>([
+    { name: 'quantity 0', items: () => [productLine(retailId, 0)] },
+    { name: 'quantity 1000', items: () => [productLine(retailId, 1000)] },
+    { name: 'quantity 1.5', items: () => [productLine(retailId, 1.5)] },
+    {
+      name: 'duplicate productId',
+      items: () => [productLine(retailId, 1), productLine(retailId, 2)],
+    },
+    { name: 'quantity on a service line', items: () => [{ ...serviceLine(), quantity: 2 }] },
+    {
+      name: 'line total above the maximum',
+      items: () => [productLine(retailId, 2, 1_073_741_824)],
+    },
+  ])('$name answers 400', async ({ items }) => {
+    expect(codeOf(await create('owner', w.k.kB, w.B, items()))).toBe('400 BAD_REQUEST');
+  });
+
+  it.each([1, 999])('quantity %i is accepted', async (quantity) => {
+    const created = await create('owner', w.k.kB, w.B, [productLine(retailId, quantity, 1000)]);
+    expect(created.status, created.text).toBe(201);
+    expect(customerOrderSchema.parse(json(created.text)).totalVnd).toBe(quantity * 1000);
+  });
+
+  it('keeps the price sent when sale_price_vnd changes later; a product without a price is sellable', async () => {
+    const created = await create('owner', w.k.kB, w.B, [productLine(retailId, 1, 70_000)]);
+    const order = customerOrderSchema.parse(json(created.text));
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`UPDATE products SET sale_price_vnd = 1 WHERE id = ${retailId}`),
+    );
+    const listed = customerOrderListSchema.parse(json((await list('owner', w.k.kB)).text));
+    expect(listed.items.find((item) => item.id === order.id)?.items[0]?.unitPriceVnd).toBe(70_000);
+    const noPrice = await create('owner', w.k.kB, w.B, [productLine(noPriceId, 1, 5000)]);
+    expect(noPrice.status, noPrice.text).toBe(201);
+  });
+
+  it('posts one sale_issue document with its movements for a product order', async () => {
+    const created = await create('owner', w.k.kB, w.B, [productLine(retailId, 3, 1000)]);
+    expect(created.status, created.text).toBe(201);
+    const rows = await saleRowsOf(w.ta, customerOrderSchema.parse(json(created.text)).id);
+    expect(rows.documents).toHaveLength(1);
+    expect(rows.documents[0]).toMatchObject({ kind: 'sale_issue', source: 'manual' });
+    expect(rows.movements).toEqual([{ lotCode: 'L1', quantity: -3, kind: 'sale_issue' }]);
+    expect(rows.items).toEqual([{ productId: retailId, costTotalVnd: '36000' }]);
+  });
+
+  it('a service-only order writes no stock movement or stock document', async () => {
+    const before = await stockCounts();
+    expect((await create('owner', w.k.kB)).status).toBe(201);
+    expect(await stockCounts()).toEqual(before);
+  });
 });
 
 describe('customer order routes', () => {

@@ -118,6 +118,30 @@ describe('PATCH /customers/:id', () => {
     expect(merged[0]).toEqual({ tier: 'new', version: 1 });
   });
 
+  it('stores a nullable customer code, clears it and never accepts a nickname edit', async () => {
+    const id = await fresh();
+    const set = await patch('owner', id, { version: 1, customerCode: ' KH-001 ' });
+    expect(set.status, set.text).toBe(200);
+    expect(customerDetailSchema.parse(json(set.text))).toMatchObject({
+      id,
+      customerCode: 'KH-001',
+      nickname: null,
+      version: 2,
+    });
+    expect((await stored(id)).version).toBe(2);
+    const audits = await updatedAudits(id);
+    expect(audits).toMatchObject([
+      { before: { fields: ['customer_code'] }, after: { fields: ['customer_code'] } },
+    ]);
+    const clear = await patch('owner', id, { version: 2, customerCode: '   ' });
+    expect(clear.status, clear.text).toBe(200);
+    expect(customerDetailSchema.parse(json(clear.text)).customerCode).toBeNull();
+    const noop = await patch('owner', id, { version: 3 });
+    expect(noop.status, noop.text).toBe(400);
+    const forged = await patch('owner', id, { version: 3, nickname: 'Tự đặt' });
+    expect(forged.status, forged.text).toBe(400);
+  });
+
   it('a stale version is 409 VERSION_CONFLICT; two concurrent edits: one 200, one 409', async () => {
     const id = await fresh();
     expect((await patch('owner', id, { version: 1, tier: 'loyal' })).status).toBe(200);

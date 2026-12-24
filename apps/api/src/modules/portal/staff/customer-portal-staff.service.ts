@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
+import { z } from 'zod';
 import { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { Sensitive } from '../../../platform/crypto/sensitive.js';
 import { withTenant } from '../../../platform/db/index.js';
@@ -13,7 +14,11 @@ import { permissionsOf, scopeIn } from '../../customer/customer.service.js';
 import { PERMISSION_DENIED } from '../../rbac/permission.guard.js';
 import { scopedNotFound } from '../../rbac/scope-sql.js';
 import { PORTAL_PROOF_KEY } from '../auth/customer-auth.service.js';
-import { issueCode, lockCodeIdentity } from '../auth/customer-proof.repository.js';
+import {
+  issueCode,
+  lockCodeIdentity,
+  readRetainedCode,
+} from '../auth/customer-proof.repository.js';
 import { revokeSessions } from '../auth/customer-session.repository.js';
 import { portalState, requirePortalAvailable, requirePortalPlan } from '../portal-gate.js';
 import * as repo from './customer-portal-staff.repository.js';
@@ -27,8 +32,11 @@ const phoneRequired = () =>
 const notApplicable = () =>
   new AppException(409, shared.PORTAL_STAFF_ERROR_CODES.PORTAL_CODE_NOT_APPLICABLE);
 
-const CUSTOMER_CODE_LIMIT = 5;
-const USER_CODE_LIMIT = 30;
+const codeUnavailable = () =>
+  new AppException(409, shared.PORTAL_STAFF_ERROR_CODES.PORTAL_CODE_UNAVAILABLE);
+
+export const CUSTOMER_CODE_LIMIT = 5;
+export const USER_CODE_LIMIT = 30;
 
 @Injectable()
 export class CustomerPortalStaffService {
@@ -128,22 +136,58 @@ export class CustomerPortalStaffService {
         code,
         issuedBy: actor.userId,
         customerId,
+        lifetimeMinutes: 15,
+        retainCode: true,
         ...(purpose === 'reset' && account !== undefined ? { customerAccountId: account.id } : {}),
       });
       await this.audit.record(tx, {
         action: 'portal.code_issued',
         actor: { kind: 'user', id: actor.userId },
         objectId: codeId,
-        after: { purpose, source: 'counter', customerId },
+        after: { purpose, source: 'counter', customerId, origin: 'customer' },
         ...(context === undefined ? {} : { context }),
       });
       const expires = await repo.codeExpiry(tx, codeId);
       if (expires === undefined) throw new AppException(500, shared.API_ERROR_CODES.INTERNAL_ERROR);
       return shared.portalStaffCodeSchema.parse({
-        code,
+        codeId,
         purpose,
         expiresAt: expires.toISOString(),
+        masked: shared.PORTAL_STAFF_CODE_MASKED,
         phoneMasked: shared.maskPhone(e164),
+      });
+    });
+  }
+
+  /** S24-03a2: returns the retained counter code to a holder of customer.portal_code_view, audited. */
+  reveal(
+    actor: Actor,
+    id: string,
+    codeId: string,
+    context?: AuditContext,
+  ): Promise<shared.PortalStaffCodeReveal> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const view = scopeIn(effective, 'customer.portal_code_view');
+      if (view === undefined) throw denied();
+      const access = customerAccessOf(effective, actor.userId);
+      await requirePortalPlan(tx);
+      const customerId = await repo.assertInScope(tx, access, view, id);
+      await requirePortalAvailable(tx);
+      if (!z.uuid().safeParse(codeId).success) throw scopedNotFound();
+      const found = await readRetainedCode(tx, this.crypto, actor.tenantId, customerId, codeId);
+      if (found === undefined) throw scopedNotFound();
+      if (found === 'gone') throw codeUnavailable();
+      await this.audit.record(tx, {
+        action: 'portal.code_revealed',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: codeId,
+        after: { customerId },
+        ...(context === undefined ? {} : { context }),
+      });
+      return shared.portalStaffCodeRevealSchema.parse({
+        code: found.code,
+        expiresAt: found.expiresAt.toISOString(),
       });
     });
   }

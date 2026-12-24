@@ -3,11 +3,17 @@ import {
   campaignItemSchema,
   customerDebtReportSchema,
   customerOrderListSchema,
+  customerPackageListSchema,
+  customerPackageUsageListSchema,
+  billingSummarySchema,
   customerPaymentListSchema,
-  debtSummarySchema,
+  portalStaffCodeRevealSchema,
+  summarizeCustomerPackage,
 } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  CUSTOMER_EMPTY_FIXTURE_ID,
+  CUSTOMER_ERROR_FIXTURE_ID,
   CUSTOMER_FIXTURE_ID,
   CUSTOMER_FIXTURE_PATTERNS,
   customersFixture,
@@ -64,18 +70,31 @@ describe('ui-shots customers fixture', () => {
     const code = customersFixture(`/api/customers/${CUSTOMER_FIXTURE_ID}/portal/code`, 'POST');
     expect(code.status).toBe(201);
     const body = code.body as {
-      code: string;
+      codeId: string;
+      masked: string;
       purpose: string;
       expiresAt: string;
       phoneMasked: string;
     };
     expect(body).toMatchObject({
-      code: '000000',
+      codeId: '00000000-0000-7000-8000-0000000000c1',
+      masked: 'XXXXXX',
       purpose: 'register',
       phoneMasked: '09xx xxx 123',
     });
     expect(Date.parse(body.expiresAt)).toBeGreaterThan(Date.now());
     expect(JSON.stringify(code.body)).not.toMatch(PHONE);
+  });
+
+  it('reveals the fake counter code and keeps other POSTs read-only', () => {
+    const base = `/api/customers/${CUSTOMER_FIXTURE_ID}/portal/code`;
+    const reveal = customersFixture(`${base}/00000000-0000-7000-8000-0000000000c1/reveal`, 'POST');
+    expect(reveal.status).toBe(200);
+    portalStaffCodeRevealSchema.parse(reveal.body);
+    expect(customersFixture(`${base}/other/reveal`, 'POST').status).toBe(409);
+    expect(
+      customersFixture(`/api/customers/${CUSTOMER_FIXTURE_ID}/portal/revoke`, 'POST').status,
+    ).toBe(409);
   });
 
   it('serves fake billing bodies that match the shared schemas', () => {
@@ -89,7 +108,45 @@ describe('ui-shots customers fixture', () => {
     customerDebtReportSchema.parse(get('/api/reports/customer-debt?limit=30'));
     customerOrderListSchema.parse(get(`${base}/orders?limit=30`));
     customerPaymentListSchema.parse(get(`${base}/payments?limit=50`));
-    debtSummarySchema.parse(get(`${base}/billing`));
+    billingSummarySchema.parse(get(`${base}/billing`));
+  });
+
+  it('serves fake packages that match the shared schemas and summary', () => {
+    const base = `/api/customers/${CUSTOMER_FIXTURE_ID}/packages`;
+    const result = customersFixture(`${base}?limit=50`, 'GET');
+    expect(result.status).toBe(200);
+    const list = customerPackageListSchema.parse(result.body);
+    expect(list.items).toHaveLength(4);
+    for (const pkg of list.items) {
+      expect(
+        summarizeCustomerPackage({
+          kind: pkg.kind,
+          status: pkg.status,
+          expiresOn: pkg.expiresOn,
+          vnToday: '2026-11-03',
+          items: pkg.items,
+        }),
+      ).toEqual({
+        totalSessions: pkg.totalSessions,
+        usedSessions: pkg.usedSessions,
+        remainingSessions: pkg.remainingSessions,
+        nearEmpty: pkg.nearEmpty,
+        displayStatus: pkg.displayStatus,
+      });
+    }
+    expect(list.items.filter((pkg) => pkg.displayStatus === 'near_empty')).toHaveLength(1);
+    const first = list.items[0]!;
+    const usages = customersFixture(`${base}/${first.id}/usages?limit=50`, 'GET');
+    const rows = customerPackageUsageListSchema.parse(usages.body).items;
+    expect(rows.map((row) => row.kind)).toContain('manual_reversal');
+    expect(rows.some((row) => row.reversed)).toBe(true);
+    const other = customersFixture(`${base}/${list.items[1]!.id}/usages`, 'GET');
+    expect(customerPackageUsageListSchema.parse(other.body).items).toEqual([]);
+    expect(JSON.stringify([result.body, usages.body])).not.toMatch(PHONE);
+    const empty = customersFixture(`/api/customers/${CUSTOMER_EMPTY_FIXTURE_ID}/packages`, 'GET');
+    expect(customerPackageListSchema.parse(empty.body).items).toEqual([]);
+    const failing = customersFixture(`/api/customers/${CUSTOMER_ERROR_FIXTURE_ID}/packages`, 'GET');
+    expect(failing.status).toBe(500);
   });
 
   it('is read only and returns 404 for anything unknown', () => {

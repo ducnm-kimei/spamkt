@@ -20,11 +20,17 @@ import {
   CONSENT_STATUSES,
   CONSENT_TEXT_VERSION_PATTERN,
   CUSTOMER_FIELD_TYPES,
+  CUSTOMER_GRANT_CLOSE_REASONS,
+  CUSTOMER_GRANT_SOURCES,
   CUSTOMER_ORDER_STATUSES,
   CUSTOMER_PAYMENT_METHODS,
+  CUSTOMER_PAYMENT_RECORD_METHODS,
+  CUSTOMER_RETURN_HANDLINGS,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
   INVENTORY_SETTINGS_FIELDS,
+  ORDER_ITEM_QUANTITY_MAX,
+  ORDER_RETURN_LINES_MAX,
   OVERLAP_OVERRIDE_REASON_CODES,
   REMINDER_KINDS,
   SEGMENT_FILTER_FIELDS,
@@ -103,10 +109,18 @@ const assigneeFields = {
   mode: z.enum(['auto', 'manual']),
   conversationId: uuid,
 };
+// S13-04a: a portal customer grants or withdraws their own portal_clinical_view consent.
+const portalConsentFields = {
+  consentId: uuid,
+  kind: z.enum(['portal_clinical_view']),
+  method: z.enum(['customer_app']),
+  textVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
+};
 const defChange = z.enum(['created', 'updated', 'archived', 'restored']);
 // S3-10d: the editable customer columns (PATCH /customers/:id), in their audit order.
 export const CUSTOMER_UPDATED_FIELDS = [
   'full_name',
+  'customer_code',
   'birth_date',
   'gender',
   'address',
@@ -115,6 +129,15 @@ export const CUSTOMER_UPDATED_FIELDS = [
   'custom_fields',
 ] as const;
 const customerColumn = z.enum(CUSTOMER_UPDATED_FIELDS);
+// S13-01a: what a package edit changed (names only).
+export const CUSTOMER_PACKAGE_UPDATED_FIELDS = [
+  'title',
+  'branch_id',
+  'expires_on',
+  'reference_price_vnd',
+  'internal_note',
+  'items',
+] as const;
 // S4-05c: service catalogue columns and per-branch service columns (service.changed).
 export const SERVICE_CHANGED_FIELDS = [
   'name',
@@ -130,8 +153,29 @@ export const SERVICE_CHANGED_FIELDS = [
   'branch_enabled',
   'branch_duration_minutes',
   'branch_cleanup_minutes',
+  'image_key',
 ] as const;
 const serviceColumn = z.enum(SERVICE_CHANGED_FIELDS);
+// S13-08a: service package catalogue columns (booking.package_catalog_changed); names only.
+export const SERVICE_PACKAGE_CHANGED_FIELDS = [
+  'name',
+  'description',
+  'image_key',
+  'reference_price_vnd',
+  'sort_order',
+  'status',
+  'items',
+  'valid_days',
+] as const;
+// S32-04: voucher catalogue columns (billing.voucher_catalog_changed); names only.
+export const VOUCHER_CHANGED_FIELDS = [
+  'name',
+  'face_value_vnd',
+  'sale_price_vnd',
+  'valid_days',
+  'sort_order',
+  'status',
+] as const;
 export const PRODUCT_CHANGED_FIELDS = [
   'code',
   'name',
@@ -140,6 +184,8 @@ export const PRODUCT_CHANGED_FIELDS = [
   'base_unit',
   'units',
   'status',
+  'sale_price_vnd',
+  'image_key',
 ] as const;
 export const SUPPLIER_CHANGED_FIELDS = [
   'name',
@@ -164,7 +210,15 @@ export const BRANCH_BOOKING_SETTING_FIELDS = [
 export const STAFF_SKILL_CHANGED_FIELDS = ['is_doctor', 'status', 'services'] as const;
 export const SEGMENT_CHANGED_FIELDS = ['name', 'status', ...SEGMENT_FILTER_FIELDS] as const;
 export const SHIFT_TEMPLATE_CHANGED_FIELDS = ['name', 'status', 'segments'] as const;
-export const SHIFT_CHANGE_MODES = ['set', 'clear', 'copy_week', 'repeat_weeks', 'swap'] as const;
+export const SHIFT_CHANGE_MODES = [
+  'set',
+  'clear',
+  'copy_week',
+  'repeat_weeks',
+  'swap',
+  'bulk_set',
+  'bulk_clear',
+] as const;
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -186,7 +240,7 @@ const campaignFields = {
 export const AUDIT_ACTIONS = Object.freeze({
   // objectId is the tenant id; targetId identifies the changed tenant, branch or service.
   'portal.settings_changed': define('portal_settings', BY_USER, REQUIRED, {
-    target: z.enum(['tenant', 'branch', 'service']),
+    target: z.enum(['tenant', 'branch', 'service', 'package', 'product']),
     targetId: uuid,
     fields: z.array(code).min(1).max(20).refine(distinct),
   }),
@@ -194,7 +248,17 @@ export const AUDIT_ACTIONS = Object.freeze({
   // No phone, code, ticket, token or password ever appears: ids and closed enums only.
   'portal.login': define('customer_account', [customerActor], REQUIRED),
   'portal.logout': define('customer_account', [customerActor], REQUIRED),
+  // S12-03b: objectId is the customer push subscription; ids and the closed enum only (no endpoint or keys).
+  'portal.push_subscription_changed': define(
+    'customer_push_subscription',
+    [customerActor],
+    REQUIRED,
+    {
+      action: z.enum(['registered', 'removed']),
+    },
+  ),
   'portal.password_reset': define('customer_account', [customerActor], REQUIRED),
+  'portal.password_changed': define('customer_account', [customerActor], REQUIRED),
   'portal.login_failed': define('customer_account', [anonymousActor], REQUIRED, {
     reason: z.enum(['locked']),
   }),
@@ -232,6 +296,18 @@ export const AUDIT_ACTIONS = Object.freeze({
     purpose: z.enum(['register', 'reset']),
     source: z.enum(['counter']),
     customerId: uuid,
+    // S24-03a2: who asked for the code. 'conversation' (S24-03c) names the chat and the confirming user.
+    origin: z.enum(['customer', 'conversation']),
+    conversationId: uuid.optional(),
+    confirmedBy: uuid.optional(),
+  }),
+  // S24-03a2: a holder of customer.portal_code_view read the retained counter code. objectId: the
+  // customer_verification_codes row; the code itself never appears.
+  'portal.code_revealed': define('customer_proof', BY_USER, REQUIRED, { customerId: uuid }),
+  // S24-03a2: the counter code was handed to the customer through the conversation (S24-03c).
+  'portal.code_delivered': define('customer_proof', BY_USER, REQUIRED, {
+    origin: z.enum(['conversation']),
+    delivery: z.enum(['sent', 'not_sent', 'unknown']),
   }),
   'shift.changed': define('branch', BY_USER, REQUIRED, {
     mode: z.enum(SHIFT_CHANGE_MODES),
@@ -352,10 +428,13 @@ export const AUDIT_ACTIONS = Object.freeze({
   'branch.created': define('branch', BY_USER, REQUIRED),
   'branch.updated': define('branch', BY_USER, REQUIRED, { fields: z.array(code).max(MAX_LIST) }),
   'branch.archived': define('branch', BY_USER, REQUIRED),
-  // S16-11b: the default booking frame copied into a new branch (objectId: the branch); ids only.
+  // S16-11b: the whole default set copied into a new branch (objectId: the branch); ids only: booking frame,
+  // sample-service offer, shift templates, weekly schedules and the default warehouse `Kho chính` (S27-03).
+  // The warehouse has no separate action.
   'branch.booking_defaults_applied': define('branch', BY_USER, REQUIRED),
   'channel.connected': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.rescanned': define('channel_account', BY_USER, REQUIRED, channelFields),
+  'channel.sync_requested': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.removed': define('channel_account', BY_USER, REQUIRED, channelFields),
   // S15-03b (ADR 0003 M9): an account's branch list or default changed (objectId: the account);
   // the sorted branch ids and the branches it is the default of, ids only.
@@ -380,6 +459,9 @@ export const AUDIT_ACTIONS = Object.freeze({
     textVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
     branchId: uuid,
   }),
+  // S13-04a: the portal customer's own consent (objectId = actor id); ids and codes only.
+  'customer.consent_granted': define('customer', [customerActor], REQUIRED, portalConsentFields),
+  'customer.consent_withdrawn': define('customer', [customerActor], REQUIRED, portalConsentFields),
   // S6-06a (Q-51 (a)): opt-out or opt-in of the kept profile; ids and codes only, never message text.
   'customer.opt_out_changed': define('customer', [userActor, systemActor], REQUIRED, {
     action: z.enum(['opted_out', 'opted_in']),
@@ -393,6 +475,19 @@ export const AUDIT_ACTIONS = Object.freeze({
     action: z.enum(['created', 'updated', 'deleted']),
     itemId: uuid,
     fields: z.array(z.enum(CLINICAL_PROFILE_FIELDS)).min(1).max(3).refine(distinct),
+  }),
+  // S13-03a: one appointment's session metrics saved (values never logged: ids and codes only).
+  'customer.clinical_metrics_saved': define('customer', BY_USER, REQUIRED, {
+    appointmentId: uuid,
+    metricsId: uuid,
+    action: z.enum(['created', 'updated']),
+  }),
+  // S13-03a: a note or photo shown to / hidden from the customer in the app (ids and codes only).
+  'customer.clinical_visibility_changed': define('customer', BY_USER, REQUIRED, {
+    itemKind: z.enum(['note', 'photo']),
+    itemId: uuid,
+    from: z.enum(['customer', 'internal']),
+    to: z.enum(['customer', 'internal']),
   }),
   'customer.phone_viewed': define('customer', BY_USER, REQUIRED),
   /** A message page shown with phones unmasked (text, sender names, file names): one per page. */
@@ -453,9 +548,45 @@ export const AUDIT_ACTIONS = Object.freeze({
     fieldCodes: z.array(serviceColumn).min(1).max(SERVICE_CHANGED_FIELDS.length).refine(distinct),
     branchId: uuid,
   }),
+  // S13-08a: the service package catalogue; objectId the package. Column codes only, never a name,
+  // description, price or image key.
+  'booking.package_catalog_changed': define('service_package', BY_USER, REQUIRED, {
+    action: z.enum(['created', 'updated', 'archived', 'restored', 'image_changed']),
+    fieldCodes: z.array(z.enum(SERVICE_PACKAGE_CHANGED_FIELDS)).min(1).max(8).refine(distinct),
+  }),
+  // S32-04: the voucher catalogue; objectId the voucher. Column codes only, never a name, face
+  // value or price.
+  'billing.voucher_catalog_changed': define('voucher', BY_USER, REQUIRED, {
+    action: z.enum(['created', 'updated', 'archived', 'restored']),
+    fieldCodes: z.array(z.enum(VOUCHER_CHANGED_FIELDS)).min(1).max(6).refine(distinct),
+  }),
+  // objectId the import; counts by outcome only, no row, name or file key.
+  'booking.package_catalog_imported': define('service_package_import', BY_USER, REQUIRED, {
+    status: z.enum(['completed', 'failed']),
+    created: count,
+    updated: count,
+    invalid: count,
+  }),
+  // objectId the import; counts by outcome only, no row, name, SKU, quantity detail or file key.
+  'inventory.product_catalog_imported': define('product_import', BY_USER, REQUIRED, {
+    status: z.literal('completed'),
+    created: count,
+    updated: count,
+    invalid: count,
+    documents: count,
+    stockLines: count,
+  }),
   'inventory.product_changed': define('product', BY_USER, REQUIRED, {
     action: z.enum(['create', 'update', 'archive', 'restore']),
-    fields: z.array(z.enum(PRODUCT_CHANGED_FIELDS)).min(1).max(7).refine(distinct),
+    fields: z
+      .array(z.enum(PRODUCT_CHANGED_FIELDS))
+      .min(1)
+      .max(PRODUCT_CHANGED_FIELDS.length)
+      .refine(distinct),
+  }),
+  'inventory.product_price_changed': define('product', BY_USER, REQUIRED, {
+    fromVnd: count.nullable(),
+    toVnd: count.nullable(),
   }),
   'inventory.supplier_changed': define('supplier', BY_USER, REQUIRED, {
     action: z.enum(['create', 'update', 'archive', 'restore']),
@@ -487,6 +618,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     lineCount: count,
     warehouseIds: z.array(uuid).min(1).max(2),
     appointmentId: uuid.optional(),
+    customerOrderId: uuid.optional(),
   }),
   'inventory.document_reversed': define('stock_document', BY_USER, REQUIRED, {
     documentId: uuid,
@@ -597,12 +729,38 @@ export const AUDIT_ACTIONS = Object.freeze({
     branchId: uuid,
     itemCount: count,
     totalVnd: z.int().min(0),
+    stockDocumentId: uuid.optional(),
+    warehouseId: uuid.optional(),
   }),
   'customer.order_cancelled': define('customer_order', BY_USER, REQUIRED, {
     status: z.enum(CUSTOMER_ORDER_STATUSES),
     customerId: uuid,
     itemCount: count,
     totalVnd: z.int().min(0),
+    reversalDocumentId: uuid.optional(),
+    // S32-02c: what the cancel released from the balance ledger (VND, only when above 0).
+    creditReleasedVnd: z.int().min(0).optional(),
+    grantReturnedVnd: z.int().min(0).optional(),
+    grantLostVnd: z.int().min(0).optional(),
+  }),
+  // S33-03c: a partial return; ids, quantities, VND and the handling only, never the reason or a cost.
+  'customer.order_returned': define('customer_order', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid,
+    totalValueVnd: z.int().min(0),
+    stockDocumentId: uuid.optional(),
+    lines: z
+      .array(
+        z.strictObject({
+          orderItemId: uuid,
+          quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+          valueVnd: z.int().min(0),
+          handling: z.enum(CUSTOMER_RETURN_HANDLINGS).nullable(),
+          grantId: uuid.nullable(),
+        }),
+      )
+      .min(1)
+      .max(ORDER_RETURN_LINES_MAX),
   }),
   // S19-04a: customer payments; ids, method and VND amount only, never a reason or phone.
   'customer.payment_recorded': define('customer_payment', BY_USER, REQUIRED, {
@@ -610,7 +768,32 @@ export const AUDIT_ACTIONS = Object.freeze({
     branchId: uuid,
     orderId: uuid.nullable(),
     amountVnd: z.int().min(1),
-    method: z.enum(CUSTOMER_PAYMENT_METHODS),
+    method: z.enum(CUSTOMER_PAYMENT_RECORD_METHODS),
+    // S32-03: a credit's slices (grant id or null for cash, VND), ids and amounts only.
+    // No max length: the V3 ledger spends every grant a customer holds, so the audit entry
+    // must list every slice or the payment transaction would roll back (AUDIT_ENTRY_INVALID).
+    allocations: z
+      .array(z.strictObject({ grantId: uuid.nullable(), amountVnd: z.int().min(1) }))
+      .min(1)
+      .optional(),
+  }),
+  // S32-02d: balance grants; ids, VND, enums and one date only, never a reason, note, name or phone.
+  'customer.balance_granted': define('customer_payment', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid,
+    amountVnd: z.int().min(1),
+    source: z.enum(CUSTOMER_GRANT_SOURCES),
+    expiresOn: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable(),
+    orderItemId: uuid.optional(),
+  }),
+  'customer.balance_grant_closed': define('customer_payment', BY_USER_OR_SYSTEM, REQUIRED, {
+    customerId: uuid,
+    grantId: uuid,
+    amountVnd: z.int().min(1),
+    closeReason: z.enum(CUSTOMER_GRANT_CLOSE_REASONS),
   }),
   'customer.payment_reversed': define('customer_payment', BY_USER, REQUIRED, {
     customerId: uuid,
@@ -619,6 +802,64 @@ export const AUDIT_ACTIONS = Object.freeze({
     amountVnd: z.int().min(1),
     method: z.enum(CUSTOMER_PAYMENT_METHODS),
     reversesPaymentId: uuid,
+  }),
+  // S13-01a: customer packages; ids, counts and codes only, never a title, note or reason.
+  'customer.package_created': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid.nullable(),
+    itemCount: count,
+    totalSessions: count,
+    catalogPackageId: uuid.optional(), // S25-07: the template id only
+    discountVnd: z.int().min(0).optional(), // S31-01: custom package sale
+    kind: z.literal('time').optional(), // S31-03: absent for a session package
+    validDays: z.int().min(1).optional(),
+  }),
+  'customer.package_updated': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+    fields: z.array(z.enum(CUSTOMER_PACKAGE_UPDATED_FIELDS)).min(1).max(6).refine(distinct),
+  }),
+  'customer.package_cancelled': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+  }),
+  'customer.package_adjusted': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+    itemId: uuid,
+    usageId: uuid,
+    kind: z.enum(['manual_use', 'manual_reversal']),
+    reversesUsageId: uuid.nullable(),
+  }),
+  // S33-01b (Q-102, Q-106): sessions turned into granted balance, and the undo. The reason stays on
+  // the usage row; `grantId` is null when the sessions were worth 0.
+  'customer.package_converted': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid,
+    itemId: uuid,
+    usageId: uuid,
+    sessions: z.int().min(1).max(100),
+    valuePerSessionVnd: z.int().min(0),
+    amountVnd: z.int().min(0),
+    grantId: uuid.nullable(),
+  }),
+  'customer.package_conversion_reversed': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+    itemId: uuid,
+    usageId: uuid,
+    reversesUsageId: uuid,
+    sessions: z.int().min(1).max(100),
+    grantId: uuid.nullable(),
+  }),
+  // S31-04: the daily job closed an overdue package; counts only.
+  'customer.package_expired': define('customer_package', [systemActor], REQUIRED, {
+    customerId: uuid,
+    itemCount: count,
+    expiredSessions: count,
+  }),
+  'customer.package_auto_used': define('customer_package', [systemActor], REQUIRED, {
+    appointmentId: uuid,
+    customerId: uuid,
+    itemId: uuid,
+    usageId: uuid,
+    completed: flag,
   }),
   // S3-10d: field names and fixed codes only, never a name, address, birth date or custom value.
   // `fields`: the columns that changed, in a fixed order; tier/stage only when they changed.
@@ -629,7 +870,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     withPhone: flag,
   }),
   'customer.updated': define('customer', BY_USER, REQUIRED, {
-    fields: z.array(customerColumn).min(1).max(7).refine(distinct),
+    fields: z.array(customerColumn).min(1).max(8).refine(distinct),
     customFieldKeys: z.array(code).max(30).refine(distinct),
     tier: z.enum(CUSTOMER_TIERS),
     stage: z.enum(CUSTOMER_STAGES),
@@ -642,15 +883,27 @@ export const AUDIT_ACTIONS = Object.freeze({
   'appointment.created': define('appointment', [userActor, anonymousActor], REQUIRED, {
     source: z.enum(['staff', 'booking_link']),
   }),
+  // S30-02a: an appointment made at the counter; the chosen package line, if any, by id only.
+  'appointment.walk_in_created': define('appointment', BY_USER, REQUIRED, {
+    finish: z.enum(['start', 'complete']),
+    customerPackageItemId: uuid.optional(),
+  }),
   'appointment.status_changed': define(
     'appointment',
-    [userActor, systemActor, anonymousActor],
+    [userActor, systemActor, anonymousActor, customerActor],
     REQUIRED,
     {
       from: z.enum(APPOINTMENT_STATUSES),
       to: z.enum(APPOINTMENT_STATUSES),
       reasonCode: z
-        .enum(['customer_request', 'unavailable', 'other', 'proposal_expired'])
+        .enum([
+          'customer_request',
+          'unavailable',
+          'other',
+          'proposal_expired',
+          'appointment_expired',
+          'appointment_auto_no_show',
+        ])
         .optional(),
       fieldCodes: z
         .array(z.enum(['performer', 'resource']))
@@ -660,6 +913,10 @@ export const AUDIT_ACTIONS = Object.freeze({
         .optional(),
     },
   ),
+  // S12-01b: a portal customer requested an appointment (the link-token twin is appointment.created).
+  'appointment.requested': define('appointment', [customerActor], REQUIRED, {
+    source: z.literal('customer_app'),
+  }),
   'appointment.updated': define('appointment', BY_USER, REQUIRED, {
     fieldCodes: z
       .array(z.enum(['starts_at', 'performer', 'resource', 'internal_note']))
@@ -876,6 +1133,10 @@ function contradicts(d: {
     customerId?: unknown;
     purpose?: unknown;
     source?: unknown;
+    origin?: unknown;
+    conversationId?: unknown;
+    confirmedBy?: unknown;
+    from?: unknown;
     to?: unknown;
   };
 }): boolean {
@@ -883,12 +1144,28 @@ function contradicts(d: {
     // A customer revokes sessions only by resetting their own password (S11-03a).
     if (d.action.startsWith('portal.'))
       return d.action === 'portal.sessions_revoked' && d.after?.reason !== 'password_reset';
+    // S12-01b: a portal customer requests an appointment and accepts a proposal, nothing else.
+    if (d.action === 'appointment.requested') return d.after?.source !== 'customer_app';
+    if (d.action === 'appointment.status_changed')
+      return d.after?.from !== 'proposed' || d.after?.to !== 'confirmed';
+    if (d.action === 'customer.consent_granted' || d.action === 'customer.consent_withdrawn')
+      return d.objectId !== d.actor.id;
     return d.action !== 'customer.clinical_viewed' || d.objectId !== d.actor.id;
   }
   if (d.action === 'portal.sessions_revoked' && d.after?.reason === 'password_reset') return true;
+  if (d.action === 'inventory.product_price_changed' && d.after !== undefined)
+    return !Object.hasOwn(d.after, 'fromVnd') || !Object.hasOwn(d.after, 'toVnd');
+  if (d.action === 'portal.code_revealed') return d.after?.customerId === undefined;
   if (d.action === 'portal.code_issued') {
     const a = d.after;
-    return a?.purpose === undefined || a.source === undefined || a.customerId === undefined;
+    return (
+      a?.purpose === undefined ||
+      a.source === undefined ||
+      a.customerId === undefined ||
+      a.origin === undefined ||
+      (a.origin === 'conversation' &&
+        (a.conversationId === undefined || a.confirmedBy === undefined))
+    );
   }
   if (d.action === 'appointment.status_changed' && d.actor.kind === 'anonymous')
     return d.after?.to !== 'confirmed';

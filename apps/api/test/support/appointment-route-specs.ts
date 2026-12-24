@@ -77,7 +77,7 @@ export const APPOINTMENT_ROUTE_TABLE: Record<string, AppointmentRouteRow> = {
     body: reason,
   },
   'POST /appointments/:id/check-in': {
-    permission: ['appointment.approve', 'appointment.create'],
+    permission: ['appointment.approve', 'appointment.create', 'appointment.view'],
     kind: 'transition',
     transition: 'check-in',
     body: version,
@@ -139,6 +139,22 @@ export const APPOINTMENT_ROUTE_TABLE: Record<string, AppointmentRouteRow> = {
     permission: ['booking.settings'],
     kind: 'settings',
     body: (c) => ({ ...version(c), sortOrder: 1 }),
+  },
+  // S28-02b: image upload, associate and remove are `booking.settings` writes at scope `all`.
+  'POST /services/image-uploads': {
+    permission: ['booking.settings'],
+    kind: 'settings',
+    body: () => ({ contentType: 'image/png' }),
+  },
+  'POST /services/:id/image': {
+    permission: ['booking.settings'],
+    kind: 'settings',
+    body: (c) => ({ uploadKey: 'x', ...version(c) }),
+  },
+  'POST /services/:id/image/remove': {
+    permission: ['booking.settings'],
+    kind: 'settings',
+    body: version,
   },
   'GET /branches/:branchId/services': {
     permission: ['booking.settings', 'appointment.view', 'appointment.create'],

@@ -117,6 +117,17 @@ describe('POST /customers', () => {
     }
   });
 
+  it('accepts an optional customer code and keeps it null when omitted', async () => {
+    const withCode = await created('owner', { customerCode: ' KH-42 ' });
+    expect(withCode.customerCode).toBe('KH-42');
+    const without = await created('owner', {});
+    expect(without.customerCode).toBeNull();
+    const persisted = await inTenant<{ customerCode: string | null }>(
+      sql`SELECT customer_code AS "customerCode" FROM customers WHERE id = ${withCode.id}`,
+    );
+    expect(persisted).toEqual([{ customerCode: 'KH-42' }]);
+  });
+
   it('rejects primaryBranchId for existing, foreign, random, archived, malformed and null values', async () => {
     const before = await customerCount();
     const audits = await auditCount('customer.created');

@@ -11,6 +11,7 @@ import {
   customerScopeWhere,
   notMerged,
 } from '../../customer/customer-scope.js';
+import { CONVERSATION_VIEW } from '../../chat/conversation-scope.js';
 import { scopePredicate, scopedNotFound } from '../../rbac/scope-sql.js';
 
 const TENANT = sql`current_setting('app.tenant_id')::uuid`;
@@ -38,6 +39,42 @@ export type RecentCounterCodes = {
   readonly secUser: number | null;
   readonly secCustomer: number | null;
 };
+
+export type ConversationForCode = {
+  readonly customerId: string | null;
+  readonly threadType: string;
+  readonly threadId: string;
+  readonly accountId: string;
+  readonly kind: string;
+  readonly lifecycle: string;
+  readonly desiredState: string;
+  readonly sessionState: string;
+};
+
+/**
+ * The conversation `id` inside the caller's chat.send scope (S24-03a3): a malformed id, another
+ * tenant and an out-of-scope conversation are one `undefined`/404. Carries the delivery account.
+ */
+export async function conversationForCode(
+  tx: Tx,
+  userId: string,
+  send: Scope,
+  id: string,
+): Promise<ConversationForCode | undefined> {
+  if (!isUuid(id)) throw scopedNotFound();
+  const { rows } = await tx.execute<ConversationForCode>(sql`
+    SELECT conversations.customer_id::text AS "customerId",
+      conversations.thread_type AS "threadType", conversations.thread_id AS "threadId",
+      conversations.channel_account_id::text AS "accountId", a.kind,
+      a.lifecycle, a.desired_state AS "desiredState", a.session_state AS "sessionState"
+    FROM conversations
+    JOIN channel_accounts a
+      ON a.tenant_id = conversations.tenant_id AND a.id = conversations.channel_account_id
+    WHERE conversations.tenant_id = ${TENANT}
+      AND conversations.id = ${id}::uuid
+      AND ${scopePredicate(CONVERSATION_VIEW, { userId, scope: send })}`);
+  return rows[0];
+}
 
 /**
  * The customer `id` inside customer.view (and, for a staff POST, inside the invite scope as well):
@@ -121,6 +158,37 @@ export async function lockIssuers(
   ]) {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
   }
+}
+
+/** Serialises counter-code issuing of one tenant (the tenant-wide hourly limit) until commit. */
+export async function lockTenantIssuers(tx: Tx, tenantId: string): Promise<void> {
+  const key = `portal_code_tenant:${tenantId}`;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+}
+
+/** Counter codes of the tenant in the last hour; `sec` = seconds until the oldest passes 1 hour. */
+export async function tenantCounterCodes(
+  tx: Tx,
+): Promise<{ readonly n: number; readonly sec: number | null }> {
+  const { rows } = await tx.execute<{ n: number; sec: number | null }>(sql`
+    SELECT count(*)::int AS n,
+      ceil(extract(epoch FROM (min(created_at) + interval '1 hour' - now())))::int AS sec
+    FROM customer_verification_codes
+    WHERE tenant_id = ${TENANT} AND source = 'counter'
+      AND created_at > now() - interval '1 hour'`);
+  return rows[0] ?? { n: 0, sec: null };
+}
+
+/** Seconds until the customer may be sent a new counter code (live codes' `resend_after`), or null. */
+export async function resendWaitSeconds(tx: Tx, customerId: string): Promise<number | null> {
+  const { rows } = await tx.execute<{ sec: number | null }>(sql`
+    SELECT ceil(extract(epoch FROM (max(resend_after) - now())))::int AS sec
+    FROM customer_verification_codes
+    WHERE tenant_id = ${TENANT} AND source = 'counter' AND customer_id = ${customerId}::uuid
+      AND consumed_at IS NULL AND invalidated_at IS NULL AND expires_at > now()
+      AND resend_after > now()`);
+  const sec = rows[0]?.sec;
+  return sec === null || sec === undefined ? null : sec;
 }
 
 export async function recentCounterCodes(

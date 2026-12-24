@@ -4,6 +4,8 @@ import { useId, useState, type Dispatch, type FormEvent } from 'react';
 import { t } from '../lib/i18n';
 import { classifyAuthError } from '../lib/portal/auth-errors';
 import { phoneOrNull, portalAuth } from '../lib/portal/auth';
+import { usePublicBranches } from '../lib/portal/public';
+import { ContactSheet } from './contact-sheet';
 import {
   MAX_WRONG_CODES,
   secondsLeft,
@@ -63,6 +65,7 @@ export function PhoneStep({ state, now, dispatch }: StepProps) {
       <h2 className="khach-section-title" tabIndex={-1}>
         {t('auth.login.phone')}
       </h2>
+      <p className="khach-note">{t('auth.phone.requirement')}</p>
       <div className="khach-field">
         <label htmlFor={phoneId}>{t('auth.login.phone')}</label>
         <input
@@ -93,6 +96,35 @@ export function PhoneStep({ state, now, dispatch }: StepProps) {
         </button>
       </div>
     </form>
+  );
+}
+
+function CodeHelp({ visible }: Readonly<{ visible: boolean }>) {
+  const branches = usePublicBranches(visible);
+  const [open, setOpen] = useState(false);
+  const titleId = useId();
+  const list = branches.data?.branches ?? [];
+  return (
+    <>
+      <div aria-live="polite">
+        {visible && (
+          <section aria-labelledby={titleId} className="khach-card">
+            <h3 className="khach-section-title" id={titleId}>
+              {t('auth.code.help.title')}
+            </h3>
+            <p>{t('auth.code.help.body')}</p>
+            {list.length > 0 && (
+              <button className="khach-action" onClick={() => setOpen(true)} type="button">
+                {t('auth.code.help.open')}
+              </button>
+            )}
+          </section>
+        )}
+      </div>
+      {visible && list.length > 0 && (
+        <ContactSheet branches={list} onClose={() => setOpen(false)} open={open} />
+      )}
+    </>
   );
 }
 
@@ -158,53 +190,56 @@ export function CodeStep({ state, now, dispatch }: StepProps) {
   }
 
   return (
-    <form
-      aria-busy={busy}
-      className="khach-card"
-      noValidate
-      onSubmit={(event) => void handleVerify(event)}
-    >
-      <h2 className="khach-section-title" tabIndex={-1}>
-        {t('auth.code.label')}
-      </h2>
-      <p>{t('auth.code.neutral')}</p>
-      <div className="khach-field">
-        <label htmlFor={codeId}>{t('auth.code.label')}</label>
-        <input
-          autoComplete="one-time-code"
-          id={codeId}
-          inputMode="numeric"
-          maxLength={6}
-          onChange={(event) => setCode(event.target.value)}
-          value={code}
-        />
-      </div>
-      {remainingLock > 0 && (
-        <p className="khach-field-error" role="alert">
-          {t('auth.countdown', { n: remainingLock })}
-        </p>
-      )}
-      {tooManyWrong && (
-        <p className="khach-field-error" role="alert">
-          {t('auth.code.locked')}
-        </p>
-      )}
-      <button aria-busy={busy} className="khach-action" disabled={verifyDisabled} type="submit">
-        {t('auth.code.submit')}
-      </button>
-      <div className="khach-actions">
-        <button
-          aria-disabled={resendDisabled}
-          className="khach-link-button"
-          onClick={() => void handleResend()}
-          type="button"
-        >
-          {remainingResend > 0
-            ? t('auth.code.resendIn', { n: remainingResend })
-            : t('auth.code.resend')}
+    <>
+      <form
+        aria-busy={busy}
+        className="khach-card"
+        noValidate
+        onSubmit={(event) => void handleVerify(event)}
+      >
+        <h2 className="khach-section-title" tabIndex={-1}>
+          {t('auth.code.label')}
+        </h2>
+        <p>{t('auth.code.neutral')}</p>
+        <div className="khach-field">
+          <label htmlFor={codeId}>{t('auth.code.label')}</label>
+          <input
+            autoComplete="one-time-code"
+            id={codeId}
+            inputMode="numeric"
+            maxLength={6}
+            onChange={(event) => setCode(event.target.value)}
+            value={code}
+          />
+        </div>
+        {remainingLock > 0 && (
+          <p className="khach-field-error" role="alert">
+            {t('auth.countdown', { n: remainingLock })}
+          </p>
+        )}
+        {tooManyWrong && (
+          <p className="khach-field-error" role="alert">
+            {t('auth.code.locked')}
+          </p>
+        )}
+        <button aria-busy={busy} className="khach-action" disabled={verifyDisabled} type="submit">
+          {t('auth.code.submit')}
         </button>
-        <span>{t('auth.code.lockHint')}</span>
-      </div>
-    </form>
+        <div className="khach-actions">
+          <button
+            aria-disabled={resendDisabled}
+            className="khach-link-button"
+            onClick={() => void handleResend()}
+            type="button"
+          >
+            {remainingResend > 0
+              ? t('auth.code.resendIn', { n: remainingResend })
+              : t('auth.code.resend')}
+          </button>
+          <span>{t('auth.code.lockHint')}</span>
+        </div>
+      </form>
+      <CodeHelp visible={remainingResend === 0 && purpose !== null} />
+    </>
   );
 }

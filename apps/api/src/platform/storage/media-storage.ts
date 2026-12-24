@@ -10,6 +10,8 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { ApiStorageConfig } from '../config/config.module.js';
 
 export const MEDIA_READ_EXPIRY_SECONDS = 300;
+export const AVATAR_KINDS = ['user', 'group'] as const;
+export type AvatarKind = (typeof AVATAR_KINDS)[number];
 
 export class MediaStorageError extends Error {
   constructor(readonly code: 'invalid_key' | 'storage_failed') {
@@ -24,6 +26,9 @@ const uuid = (id: string) => {
     throw new MediaStorageError('invalid_key');
   return lower;
 };
+
+const AVATAR_EXTERNAL_ID = /^[0-9A-Za-z_-]{1,64}$/u;
+const AVATAR_HASH = /^[0-9a-f]{32}$/u;
 
 export class MediaStorage {
   private signer: S3Client | undefined;
@@ -54,13 +59,39 @@ export class MediaStorage {
       throw new MediaStorageError('invalid_key');
   }
 
+  avatarKey(
+    tenantId: string,
+    channelAccountId: string,
+    kind: AvatarKind,
+    externalId: string,
+    hash: string,
+  ): string {
+    const t = uuid(tenantId);
+    const a = uuid(channelAccountId);
+    if (!AVATAR_KINDS.some((k) => k === kind)) throw new MediaStorageError('invalid_key');
+    if (!AVATAR_EXTERNAL_ID.test(externalId) || !AVATAR_HASH.test(hash))
+      throw new MediaStorageError('invalid_key');
+    return `tenants/${t}/avatars/${a}/${kind}/${externalId}/${hash}.webp`;
+  }
+
+  assertAvatarKey(tenantId: string, key: string): void {
+    const pattern = `^tenants/${uuid(tenantId)}/avatars/${UUID}/(user|group)/[0-9A-Za-z_-]{1,64}/[0-9a-f]{32}\\.webp$`;
+    if (key.includes('..') || new RegExp(pattern, 'u').exec(key)?.[0] !== key)
+      throw new MediaStorageError('invalid_key');
+  }
+
+  private assertKey(tenantId: string, key: string): void {
+    if (key.startsWith(`tenants/${uuid(tenantId)}/avatars/`)) this.assertAvatarKey(tenantId, key);
+    else this.assertMediaKey(tenantId, key);
+  }
+
   async putObject(
     tenantId: string,
     key: string,
     bytes: Uint8Array,
     contentType: string,
   ): Promise<void> {
-    this.assertMediaKey(tenantId, key);
+    this.assertKey(tenantId, key);
     try {
       await this.ensureDevBucket();
       await this.client().send(
@@ -97,7 +128,7 @@ export class MediaStorage {
   }
 
   async deleteObject(tenantId: string, key: string): Promise<void> {
-    this.assertMediaKey(tenantId, key);
+    this.assertKey(tenantId, key);
     try {
       await this.client().send(new DeleteObjectCommand({ Bucket: this.config.bucket, Key: key }));
     } catch {
@@ -106,7 +137,7 @@ export class MediaStorage {
   }
 
   async createReadUrl(tenantId: string, key: string, mimeType: string): Promise<string> {
-    this.assertMediaKey(tenantId, key);
+    this.assertKey(tenantId, key);
     try {
       this.signer ??= new S3Client({
         endpoint: this.config.publicEndpoint,

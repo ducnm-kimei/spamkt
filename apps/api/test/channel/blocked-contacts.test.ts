@@ -12,6 +12,11 @@ import {
   isBlockedThread,
 } from '../../src/modules/channel/blocked-contacts.js';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import {
+  findConversationInScope,
+  listConversationIdsInScope,
+} from '../../src/modules/chat/conversation-scope.js';
+import { customerScopeWhere } from '../../src/modules/customer/customer-scope.js';
 import { matchingCustomerIds } from '../../src/modules/campaign/segment-preview.repository.js';
 import {
   queueCampaignMessage,
@@ -148,5 +153,21 @@ describe('platform blocked contacts', () => {
     const ids = await withTenant(tenantId, (tx) => matchingCustomerIds(tx, parsed.filter));
     expect(ids).toContain(plain.customerId);
     expect(ids).not.toContain(system.customerId);
+  });
+
+  it('shows neither the conversation nor the customer in any list, even to an owner', async () => {
+    const page = await thread(PLATFORM_BLOCKED_GLOBAL_IDS[1]!);
+    const plain = await thread(null);
+    const all = { all: true, branchIds: [], assigned: false, own: false };
+    const access = { userId: uuidv7(), view: all, queue: all };
+    await withTenant(tenantId, async (tx) => {
+      expect(await listConversationIdsInScope(tx, access, { limit: 50 })).toEqual([
+        plain.conversationId,
+      ]);
+      await expect(findConversationInScope(tx, access, page.conversationId)).rejects.toThrow();
+      const { rows } = await tx.execute<{ id: string }>(sql`SELECT id FROM customers
+        WHERE ${customerScopeWhere({ userId: access.userId, view: all, phone: undefined })}`);
+      expect(rows.map((r) => r.id)).toEqual([plain.customerId]);
+    });
   });
 });

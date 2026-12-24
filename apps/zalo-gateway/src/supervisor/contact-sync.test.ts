@@ -18,6 +18,7 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const PRIVATE_NAME = 'Chị Lan Spa';
 const PRIVATE_GLOBAL = 'PRIVATEGLOBAL99';
+const PRIVATE_AVATAR = 'PRIVATEAVATAR77';
 
 const user = (i: number): ContactUser => ({
   kind: 'user',
@@ -25,12 +26,14 @@ const user = (i: number): ContactUser => ({
   displayName: PRIVATE_NAME,
   globalId: `${PRIVATE_GLOBAL}${i}`,
   isFriend: true,
+  avatarUrl: i % 2 === 1 ? `https://s120-ava-talk.zadn.vn/${PRIVATE_AVATAR}${i}.jpg` : null,
 });
 const group = (i: number): ContactGroup => ({
   kind: 'group',
   externalId: `7${String(i).padStart(18, '0')}`,
   displayName: PRIVATE_NAME,
   memberCount: 12,
+  avatarUrl: null,
 });
 const snapshot = (o: Partial<ContactSnapshot> = {}): ContactSnapshot => ({
   users: [user(1), user(2)],
@@ -51,6 +54,8 @@ function setup(
     history?: (groupId: string) => GroupHistoryResult;
     /** Orders the pending groups per groupsToPull call (the SQL picks at random); default as is. */
     pick?: (pending: string[], call: number) => string[];
+    /** S26-01: the answer of `syncAvatars` per call (1-based); default: every row written. */
+    avatarResult?: (call: number, rows: number) => number | null;
   } = {},
 ) {
   let now = T0;
@@ -86,6 +91,10 @@ function setup(
   const upserts: number[] = [];
   const gone: string[] = [];
   let upsertCalls = 0;
+  // S26-01: `<withTenant call>:<what>` in call order, and what syncAvatars received.
+  let tenantCall = 0;
+  const events: string[] = [];
+  const avatarRows: { kind: string; externalId: string; avatarUrl: string | null }[][] = [];
   // S15-15d: the groups never pulled, by row id = `row-<externalId>`, and every history call.
   const unpulled = new Set(o.toPull ?? []);
   const marked: string[] = [];
@@ -109,6 +118,7 @@ function setup(
     },
     upsertContacts: async (_id, syncAt, chunk) => {
       upsertCalls++;
+      events.push(`${tenantCall}:upsert`);
       if (o.failChunk === upsertCalls || (o.failEveryChunk && upsertCalls % o.failEveryChunk === 0))
         throw new Error('DB_FAILED');
       upserts.push(chunk.length);
@@ -119,6 +129,12 @@ function setup(
           goneAt: null,
         });
       return chunk.length;
+    },
+    syncAvatars: async (_id, avatarChunk) => {
+      events.push(`${tenantCall}:avatars`);
+      avatarRows.push([...avatarChunk]);
+      const result = o.avatarResult?.(avatarRows.length, avatarChunk.length);
+      return result === undefined ? avatarChunk.length : result;
     },
     markContactsGone: async (_id, kind, syncAt) => {
       gone.push(kind);
@@ -135,6 +151,7 @@ function setup(
   const db = {
     withTenant: async <T>(tenantId: string, fn: (q: ContactQueries) => Promise<T>) => {
       tenants.push(tenantId);
+      tenantCall++;
       return fn(queries);
     },
   };
@@ -172,6 +189,8 @@ function setup(
     advance,
     rows,
     upserts,
+    events,
+    avatarRows,
     gone,
     tenants,
     requests,
@@ -212,12 +231,88 @@ describe('ContactSync', () => {
           users: 2,
           groups: 1,
           dropped: 0,
+          aliases: 0,
+          withNumber: 0,
+          aliasesIncomplete: false,
           usersComplete: true,
           groupsComplete: true,
           gone: 2,
+          avatars: 3,
+          avatarsFailed: 0,
         },
       },
     ]);
+  });
+
+  describe('avatars (S26-01)', () => {
+    it('syncs each 500-row chunk right after its upsert, in the same withTenant call', async () => {
+      const users = Array.from({ length: 1201 }, (_, i) => user(i));
+      const s = setup({ result: { ok: true, snapshot: snapshot({ users, groups: [] }) } });
+      await s.sync.onConnected(SCOPE);
+      expect(s.upserts).toEqual([500, 500, 201]);
+      expect(s.avatarRows.map((c) => c.length)).toEqual([500, 500, 201]);
+      const writes = s.events.filter((e) => !e.endsWith('gone'));
+      // Call 1 is the last-sync lookup; each chunk then gets its own withTenant call.
+      expect(writes).toEqual([
+        '2:upsert',
+        '2:avatars',
+        '3:upsert',
+        '3:avatars',
+        '4:upsert',
+        '4:avatars',
+      ]);
+      expect(s.avatarRows[0]?.[1]).toEqual({
+        kind: 'user',
+        externalId: user(1).externalId,
+        avatarUrl: user(1).avatarUrl,
+      });
+      expect(s.avatarRows[0]?.[0]?.avatarUrl).toBeNull();
+    });
+
+    it('treats a null result as best effort: counted, never a failure, same retry and lastRun', async () => {
+      const s = setup({ avatarResult: () => null });
+      await s.sync.onConnected(SCOPE);
+      expect(s.gone.sort()).toEqual(['group', 'user']);
+      expect(s.logs).toHaveLength(1);
+      expect(s.logs[0]).toMatchObject({
+        level: 'info',
+        msg: 'contacts.synced',
+        fields: { avatars: 0, avatarsFailed: 1 },
+      });
+      expect(s.logs.some((l) => l.msg === 'contacts.sync_failed')).toBe(false);
+      await s.sync.onConnected(SCOPE);
+      expect(s.requests).toHaveLength(1); // the normal interval guard holds: no retry
+    });
+
+    it('counts written rows and failed chunks across chunks', async () => {
+      const users = Array.from({ length: 600 }, (_, i) => user(i));
+      const s = setup({
+        result: { ok: true, snapshot: snapshot({ users, groups: [] }) },
+        avatarResult: (call, rows) => (call === 1 ? null : rows),
+      });
+      await s.sync.onConnected(SCOPE);
+      expect(s.logs[0]).toMatchObject({ fields: { avatars: 100, avatarsFailed: 1 } });
+    });
+
+    it('logs counts only: no avatar URL', async () => {
+      const s = setup();
+      await s.sync.onConnected(SCOPE);
+      const text = JSON.stringify(s.logs);
+      for (const secret of [PRIVATE_AVATAR, 'zadn.vn', 'https://'])
+        expect(text).not.toContain(secret);
+    });
+  });
+
+  it('retries 10 min after busy (a phone sync holds the slot), not after a stop', async () => {
+    const s = setup({ result: { ok: false, code: 'busy' } });
+    void s.sync.onConnected(SCOPE);
+    await s.advance(0);
+    expect(s.requests).toHaveLength(1);
+    await s.advance(10 * MIN);
+    expect(s.requests).toHaveLength(2);
+    s.sync.onStopped(SCOPE);
+    await s.advance(HOUR);
+    expect(s.requests).toHaveLength(2);
   });
 
   it('skips a connected 30 min after a sync, runs one 61 min after', async () => {

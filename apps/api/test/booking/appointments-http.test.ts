@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { type Permission, maskPhone } from '@spamkt/shared';
+import { type Permission, maskPhone, pastDueCutoffMs, WALK_IN_REFUSALS } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -377,6 +377,61 @@ describe('appointments HTTP', () => {
       codeOf(await call('owner', query(branchA, serviceA, '2026-02-30'))).startsWith('422'),
     ).toBe(true);
   });
+  it('adds the state at the current minute only with includeNow=true and today (S30-03a)', async () => {
+    const day = (offset: number) =>
+      new Date(Date.now() + 7 * 3600_000 + offset * 86400_000).toISOString().slice(0, 10);
+    const query = (branchId: string, date = day(0)) =>
+      `/appointments/availability?branchId=${branchId}&serviceId=${serviceA}&date=${date}`;
+    const reply = await call('manager', `${query(branchA)}&includeNow=true`);
+    expect(reply.status, reply.text).toBe(200);
+    // `refusal` and `free` depend on the hour the test runs; the shared test covers their values.
+    const now = json(reply.text).now as { refusal: string | null };
+    const { refusal } = now;
+    expect([null, ...WALK_IN_REFUSALS]).toContain(refusal);
+    expect(now).toEqual({
+      startsAt: expect.stringMatching(/:00\.000Z$/),
+      refusal,
+      performers: [
+        {
+          userId: actors.staff.userId,
+          name: expect.any(String),
+          free: expect.any(Boolean),
+          overlappable: expect.any(Boolean),
+        },
+      ],
+      freeResourceIds: [],
+    });
+    expect(reply.text).not.toContain('+84912345678');
+
+    // A chosen performer is the only one reported; one who cannot do the service is refused.
+    const chosen = await call(
+      'manager',
+      `${query(branchA)}&includeNow=true&performerUserId=${actors.owner.userId}`,
+    );
+    expect(chosen.status, chosen.text).toBe(200);
+    expect(json(chosen.text).now).toMatchObject({
+      refusal: 'PERFORMER_NOT_QUALIFIED',
+      performers: [],
+    });
+
+    for (const path of [query(branchA), `${query(branchA, day(2))}&includeNow=true`]) {
+      const without = await call('manager', path);
+      expect(without.status, without.text).toBe(200);
+      expect(json(without.text)).not.toHaveProperty('now');
+    }
+    expect(
+      codeOf(await call('manager', `${query(branchA)}&includeNow=yes`)).startsWith('422'),
+    ).toBe(true);
+    for (const [actor, branchId, status] of [
+      ['manager', branchB, '404'],
+      ['tenantB', branchA, '404'],
+      ['viewOnly', branchA, '403'],
+    ] as const) {
+      const refused = await call(actor, `${query(branchId)}&includeNow=true`);
+      expect(codeOf(refused).startsWith(status), refused.text).toBe(true);
+      expect(refused.text).not.toContain('"now"');
+    }
+  });
   it('exposes overlapOverrideAllowed from the tenant policy (default false)', async () => {
     const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
     const path = `/appointments/availability?branchId=${branchA}&serviceId=${serviceA}&date=${date}`;
@@ -598,6 +653,46 @@ describe('appointments HTTP', () => {
       );
     }
   });
+  it('leaves a past-due pending request out of the pending tab and badge, not out of the calendar', async () => {
+    const cutoff = pastDueCutoffMs(Date.now());
+    const past = uuid();
+    const today = uuid();
+    await withTenant(ta, async (tx) => {
+      for (const [id, startMs] of [
+        [past, cutoff - 60_000],
+        [today, cutoff + 60_000],
+      ] as const) {
+        const start = new Date(startMs).toISOString();
+        await tx.execute(
+          sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) SELECT ${id}, tenant_id, customer_id, branch_id, service_id, performer_user_id, ${start}::timestamptz, ${start}::timestamptz+interval '30 minutes', ${start}::timestamptz+interval '30 minutes', 'pending', 'staff', created_by FROM appointments WHERE id=${appointmentA}`,
+        );
+      }
+    });
+    const ids = async (key: Key, query: string) => {
+      const reply = await call(key, `/appointments${query}`);
+      expect(reply.status, reply.text).toBe(200);
+      return (json(reply.text).items as { id: string }[]).map((item) => item.id);
+    };
+    const count = async (key: Key) =>
+      json((await call(key, '/appointments/pending-count')).text).count;
+    const iso = (ms: number) => encodeURIComponent(new Date(ms).toISOString());
+    try {
+      const yesterday = iso(cutoff - 86400_000);
+      for (const query of ['?tab=pending', `?tab=pending&from=${yesterday}`])
+        expect((await ids('manager', query)).sort(), query).toEqual([appointmentA, today].sort());
+      expect(await count('manager')).toBe(2);
+      expect(await count('owner')).toBe(3);
+      expect(await count('tenantB')).toBe(1);
+      expect(await ids('tenantB', '?tab=pending')).toEqual([appointmentTenantB]);
+      expect(await ids('manager', `?from=${yesterday}&to=${iso(cutoff + 86400_000)}`)).toContain(
+        past,
+      );
+    } finally {
+      await withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE appointments SET status='cancelled' WHERE id IN (${past}, ${today})`),
+      );
+    }
+  });
   it('audits a phone present only in the customer name', async () => {
     const requestId = uuid();
     const id = uuid();
@@ -696,5 +791,47 @@ describe('appointments HTTP', () => {
     });
     const detail = json((await call('sale', `/appointments/${mergedAppointmentId}`)).text);
     expect(detail.customer).toEqual({ id: customerB, name: 'Mai' });
+  });
+
+  it('falls back to the Zalo display name when the customer has no full name', async () => {
+    const zaloOnly = uuid();
+    const both = uuid();
+    const zaloAppointment = uuid();
+    const bothAppointment = uuid();
+    const insertAppointment = (appointmentId: string, customerId: string, day: number) =>
+      sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) SELECT ${appointmentId}, ${ta}, ${customerId}, ${branchA}, s.id, ${actors.staff.userId}, now()+${`${day} days`}::interval, now()+${`${day} days 30 minutes`}::interval, now()+${`${day} days 30 minutes`}::interval, 'pending', 'staff', ${actors.owner.userId} FROM services s JOIN branch_services bs ON bs.service_id=s.id AND bs.tenant_id=s.tenant_id WHERE s.tenant_id=${ta} LIMIT 1`;
+    await withTenant(ta, async (tx) => {
+      await tx.execute(
+        sql`INSERT INTO customers (id, tenant_id, source, display_name) VALUES (${zaloOnly}, ${ta}, 'zalo', 'Hoa Zalo')`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customers (id, tenant_id, source, full_name, display_name) VALUES (${both}, ${ta}, 'zalo', 'Hoa Nguyen', 'Hoa Zalo 2')`,
+      );
+      await tx.execute(insertAppointment(zaloAppointment, zaloOnly, 5));
+      await tx.execute(insertAppointment(bothAppointment, both, 6));
+    });
+    const zalo = json((await call('owner', `/appointments/${zaloAppointment}`)).text);
+    expect(zalo.customer).toEqual({ id: zaloOnly, name: 'Hoa Zalo' });
+    const full = json((await call('owner', `/appointments/${bothAppointment}`)).text);
+    expect(full.customer).toEqual({ id: both, name: 'Hoa Nguyen' });
+  });
+
+  it('names a merged-away customer by the surviving profile first, Zalo name included', async () => {
+    const survivor = uuid();
+    const source = uuid();
+    const appointmentId = uuid();
+    await withTenant(ta, async (tx) => {
+      await tx.execute(
+        sql`INSERT INTO customers (id, tenant_id, source, display_name) VALUES (${survivor}, ${ta}, 'zalo', 'Survivor Zalo')`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customers (id, tenant_id, source, full_name, merged_into_id, merged_at) VALUES (${source}, ${ta}, 'manual', 'Old Full Name', ${survivor}, now())`,
+      );
+      await tx.execute(
+        sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) SELECT ${appointmentId}, ${ta}, ${source}, ${branchA}, s.id, ${actors.staff.userId}, now()+interval '7 days', now()+interval '7 days 30 minutes', now()+interval '7 days 30 minutes', 'pending', 'staff', ${actors.owner.userId} FROM services s JOIN branch_services bs ON bs.service_id=s.id AND bs.tenant_id=s.tenant_id WHERE s.tenant_id=${ta} LIMIT 1`,
+      );
+    });
+    const detail = json((await call('owner', `/appointments/${appointmentId}`)).text);
+    expect(detail.customer).toEqual({ id: survivor, name: 'Survivor Zalo' });
   });
 });

@@ -154,6 +154,16 @@ Mobile: [i] mở panel khách dạng trang trượt; bàn phím mở thì ô so�
 | Custom role chỉ `chat.view` | theo phạm vi | ẩn | "Bạn chỉ có quyền xem hội thoại này" |
 | Thiếu `customer.phone.full` | — | — | tên/SĐT dạng che `09xx xxx 123` ở danh sách, đầu hội thoại, panel |
 
+### Biến thể theo quyền (S24-03b)
+
+| Người dùng | "Gửi mã app khách" | "Xem mã" |
+| --- | --- | --- |
+| Sale (`chat.send` + `customer.portal_invite`) | có | không bao giờ |
+| Chủ sở hữu / Quản lý (+ `customer.portal_code_view`) | có | có |
+| Thiếu `chat.send` hoặc `customer.portal_invite` | ẩn | ẩn |
+| `canSend=false`, hội thoại nhóm, chưa có khách | ẩn | ẩn |
+| Gói không có `customer_app` / tenant tắt app khách | ẩn | ẩn |
+
 ## S3: người phụ trách, hàng chờ, ghi chú nội bộ, tin mẫu, SLA, chuông
 
 Story: US-INB-09…17, US-PUSH-07 (bấm thông báo). Quyền: `permissions.md` §7.1 mục 2b–2h. Dữ liệu: `erd.md` mục 9, 10, 12. Chuẩn hình ảnh: demo `Chat.tsx` (nút "Tin mẫu", "Nội bộ", lọc nhãn); task S3-17. Tên và SĐT dưới đây là dữ liệu giả.

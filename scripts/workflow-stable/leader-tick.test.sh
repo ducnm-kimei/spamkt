@@ -72,4 +72,14 @@ mkdir -p .cook2/locks; echo "phiên abc còn sống, chưa nhả khóa phiên" >
 ev=$(tick "$T/pt/S9.md"); check "LOCK of a task of this sprint wakes the leader (not another sprint's)" 'grep -q "^LOCK S9-01: phiên abc" <<<"$ev" && ! grep -q "S10-01" <<<"$ev"'
 rm -rf .cook2/locks
 ev=$(tick "$T/pt/S9.md"); check "lock freed: no LOCK event" '! grep -q "^LOCK" <<<"$ev"'
+# Wake-up identity: a SLOT/PLAN line is the same event whatever free=N says (S21 woke the leader 12 times for free=1 <-> free=2)
+tickrc() { COOK2_TICK_TABLE="$1" COOK2_TICK_FREE="$2" bash scripts/workflow-stable/leader-tick.sh S9 >/dev/null 2>&1; echo $?; }
+rm -f .cook2/boards/S9.events.acked
+check "SLOT seen the first time wakes the leader (exit 10)" '[ "$(tickrc "$T/pt/S9.md" 1)" = 10 ]'
+bash scripts/workflow-stable/leader-tick.sh S9 --ack >/dev/null 2>&1
+check "acked SLOT, same candidates, only free=N changed: no wake-up (exit 0)" '[ "$(tickrc "$T/pt/S9.md" 2)" = 0 ] && grep -q "^SLOT free=2 candidates=S9-01$" .cook2/boards/S9.events.md'
+check "no free slot: the line is gone, no wake-up (exit 0)" '[ "$(tickrc "$T/pt/S9.md" 0)" = 0 ] && ! grep -q "^SLOT" .cook2/boards/S9.events.md'
+check "slot free again for the same candidate after it vanished: wakes the leader again (exit 10)" '[ "$(tickrc "$T/pt/S9.md" 1)" = 10 ]'
+bash scripts/workflow-stable/leader-tick.sh S9 --ack >/dev/null 2>&1
+check "a different candidate set is a new event (exit 10)" '[ "$(tickrc "$T/pt/S9b.md" 1)" = 10 ]'
 [ "$fails" = 0 ] && echo "leader-tick.test.sh: all ok" || { echo "leader-tick.test.sh: $fails failed"; exit 1; }

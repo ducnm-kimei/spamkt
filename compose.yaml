@@ -37,8 +37,8 @@ x-storage-env: &storage-env
   STORAGE_ENDPOINT: http://minio:9000
   STORAGE_PUBLIC_ENDPOINT: http://127.0.0.1:${S3_HOST_PORT:-58343}
   STORAGE_BUCKET: ${STORAGE_BUCKET:-spamkt-dev}
-  STORAGE_ACCESS_KEY_ID: spamkt-dev
-  STORAGE_SECRET_ACCESS_KEY: minio-dev-only
+  STORAGE_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-spamkt-dev}
+  STORAGE_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minio-dev-only}
 x-db-location: &db-location
   DB_HOST: postgres
   DB_PORT: '5432'
@@ -152,8 +152,9 @@ services:
     restart: unless-stopped
     command: [server, /data]
     environment:
-      MINIO_ROOT_USER: spamkt-dev
-      MINIO_ROOT_PASSWORD: minio-dev-only
+      # Dev defaults; a server reachable from the internet sets both in .env (security review of #2043).
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-spamkt-dev}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minio-dev-only}
       # Browser uploads (presigned POST from the tenant web origin). Buckets are private by default.
       MINIO_API_CORS_ALLOW_ORIGIN: ${STORAGE_CORS_ORIGINS:-http://*.spa.localhost}
     ports: ['127.0.0.1:${S3_HOST_PORT:-58343}:9000']
@@ -223,6 +224,8 @@ services:
     environment:
       # The Super Admin area (/quan-tri) is served on this host only (apps/web/proxy.ts).
       PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
+      # Where the web server asks the api for the brand of the host (favicon, title, manifest; S23-02d).
+      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://api:3000}
     volumes:
       - ./apps/web:/app/apps/web
       - ./packages:/app/packages
@@ -245,6 +248,10 @@ services:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/customer-web.Dockerfile, target: dev }
     cpus: ${WEB_CPUS:-0} # as web
+    environment:
+      PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
+      # Where the customer app asks the api for the host brand (versioned shortcut icons; S23-03).
+      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://api:3000}
     volumes:
       - ./apps/customer-web:/app/apps/customer-web
       - ./packages:/app/packages

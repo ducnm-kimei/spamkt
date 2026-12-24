@@ -27,6 +27,47 @@ wfcoc_jev_wt() { # $1 target -> dedicated candidate-trial worktree
   local m; m=$(cook_main) || return 1
   printf '%s/%s-wfcoc-jev-%s\n' "$(dirname "$m")" "$(basename "$m")" "$(cook_lower "$1")"
 }
+cook2_login_fp() { # $1 Claude config dir, or empty for this shell's default -> the login's expiry stamp ("-": not logged in)
+  # `claude auth status` is local (no model call). The stamp tells two logins apart without printing who they are.
+  ( cd /tmp && if [ -n "$1" ]; then CLAUDE_CONFIG_DIR=$1 claude auth status; else claude auth status; fi ) 2>/dev/null \
+    | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin); print((d.get("loggedIn") and d.get("loginExpiresAt")) or "-")
+except Exception:
+    print("-")'
+}
+cook2_account_login_note() { # $1 pinned config dir -> a warning when this shell is signed in as another login than the pin
+  # S22-01, 17/12/2026: /login in an interactive session reached the default login, the runners kept the pinned dir (the old,
+  # exhausted account) and every lane got "5-hour limit" for an hour. A lane always uses the pin.
+  local pin=$1 mine theirs
+  [ -n "$pin" ] || return 0
+  theirs=$(cook2_login_fp "$pin"); mine=$(cook2_login_fp "")
+  [ "$theirs" != - ] && [ "$mine" != - ] && [ "$theirs" != "$mine" ] || return 0
+  echo "WARNING: the pinned account ($pin) is a different login than this shell's. A /login done here does not reach the runners."
+  echo "         Sign in on the pin:  CLAUDE_CONFIG_DIR=$pin claude   (then /login)    or re-pin: scripts/cook2-account.sh switch <account>"
+}
+wfcoc_carry_jev_config() { # $1 main checkout, $2 control worktree, $3 target -> 0 when a config was copied
+  # `make wfcoc-jev T=<t>` writes the target's Jev config in the checkout where make runs, but the runner works in its own
+  # control worktree (../<checkout>-cook2-<t>) and reads the config there: without this copy Jev stayed off (17/12/2026,
+  # S22-01). Only when the worktree has none, so a config made there by hand wins.
+  local src="$1/.cook2/$3/jev/config.json" dst="$2/.cook2/$3/jev/config.json"
+  [ "$1" != "$2" ] && [ -f "$src" ] && [ ! -e "$dst" ] || return 1
+  mkdir -p "$(dirname "$dst")" && cp "$src" "$dst"
+}
+wfcoc_inherit_parent_jev_config() { # $1 main checkout, $2 control worktree, $3 lane target, $4 parent sprint -> 0 when copied
+  # `make wfcoc-jev T=S25` writes the config for the sprint target S25 in the main checkout; a lane spawned later has its
+  # own target (S25-01) and no config, so without this copy Jev stayed off and the lane followed the old per-phase-PR flow
+  # (19/12/2026). A lane's own config (make wfcoc-jev-config T=S25-01), and a controller-inherited config written by
+  # callbacks.inherit, stay untouched. A parent config in the leader's control worktree wins when main has none.
+  local dst="$2/.cook2/$3/jev/config.json" pwt
+  [ "$1" != "$2" ] && [ -n "$4" ] && [[ "$4" =~ ^S[0-9]+$ ]] && [ "$4" != "$3" ] && [ ! -e "$dst" ] || return 1
+  pwt="$(dirname "$1")/$(basename "$1")-cook2-$(printf '%s' "$4" | tr '[:upper:]' '[:lower:]')"
+  for src in "$1/.cook2/$4/jev/config.json" "$pwt/.cook2/$4/jev/config.json"; do
+    [ -f "$src" ] || continue
+    mkdir -p "$(dirname "$dst")" && cp "$src" "$dst" && return 0
+  done
+  return 1
+}
 cook2_trial_marker() { # $1 worktree, $2 target -> trial ownership, even without a valid grant
   [ -f "$1/.cook2/$2/trial/config.json" ] || grep -qs '"mode": *"trial"' "$1/.cook2/$2/jev/publication-registration.json"
 }
@@ -110,6 +151,14 @@ cook2_runners() {
 }
 cook2_is_task() { [[ "$1" =~ ^S[0-9]+-[0-9]+[a-zA-Z]?$ ]]; }
 cook2_is_sprint() { [[ "$1" =~ ^S[0-9]+$ ]]; }
+cook2_is_target() { cook2_is_sprint "$1" || cook2_is_task "$1"; }
+cook2_port_base() { # $1 target (S6, S6-03, S6-03a) -> first host port of its stack; a letter shifts 30 tasks per letter so S6-03a never shares ports with S6-03
+  local sp tk n=0
+  [[ "$1" =~ ^S([0-9]+)(-([0-9]+)([a-zA-Z])?)?$ ]] || return 1
+  sp=${BASH_REMATCH[1]}; tk=${BASH_REMATCH[3]:-0}
+  [ -n "${BASH_REMATCH[4]:-}" ] && n=$(( $(printf '%d' "'$(cook_lower "${BASH_REMATCH[4]}")") - 96 ))
+  echo $(( 40000 + (10#$sp * 100 + 10#$tk + 30 * n) % 2000 * 10 ))
+}
 cook2_timeout() { # $1 seconds, then a program or script (not a shell function): GNU timeout, gtimeout, perl alarm, else unbounded
   local s=$1; shift
   if command -v timeout >/dev/null 2>&1; then timeout "$s" "$@"

@@ -186,6 +186,24 @@ describe('normalizeMessage: each msgType from the spike', () => {
 });
 
 describe('normalizeMessage: unknown and malformed content', () => {
+  const card = (...actionIds: string[]) => ({
+    title: 'x',
+    action: 'show.profile',
+    params: JSON.stringify({ actions: actionIds.map((actionId) => ({ actionId })) }),
+  });
+  it.each<[string, unknown, true | undefined]>([
+    ['sticker offer', card('action.open.sendsticker'), true],
+    ['reminder', card('action.open.reminder'), undefined],
+    ['both', card('action.open.sendsticker', 'action.open.reminder'), undefined],
+    ['no action', card(), undefined],
+    ['broken params', { params: '{' }, undefined],
+    ['no params', {}, undefined],
+    ['text', 'x', undefined],
+  ])('marks a card as automatic only for a %s', (_, content, automatic) => {
+    expect(ok(raw({ msgType: 'chat.ecard', content })).event.automatic).toBe(automatic);
+    expect(ok(raw({ msgType: 'chat.photo', content })).event.automatic).toBeUndefined();
+  });
+
   it('keeps an unknown msgType without interpreting its content', () => {
     const { event, supported } = ok(
       raw({ msgType: 'chat.location.new', content: { lat: 10.7, lng: 106.6, title: 'x' } }),

@@ -11,6 +11,8 @@ export const OVERVIEW_FIXTURE_PATTERNS = [
   '**/api/reports/response-times**',
   '**/api/reports/campaigns**',
   '**/api/reports/revenue**',
+  '**/api/reports/customer-balance**',
+  '**/api/reports/returns-conversions**',
   '**/api/reports/customer-debt**',
   '**/api/appointments**',
 ];
@@ -114,6 +116,7 @@ function overviewAppointment(input) {
     customer: { id: id(`c${input.suffix.slice(1)}`), name: input.customerName },
     contactName: null,
     contactPhoneE164: null,
+    source: 'staff',
     customerNotNotified: false,
     customerNote: null,
     internalNote: null,
@@ -176,6 +179,7 @@ function appointmentReport(url) {
     ...range(url),
     timeZone: 'Asia/Ho_Chi_Minh',
     totals: { ...metrics(sumStatus, 17, 1260, 2400), unassignedCount: 1 },
+    bySource: { booking_link: 16, staff: 9, customer_app: 0, walk_in: 5 },
     byBranch: [
       { ...branches[0], ...metrics(statusA, 10, 840, 1440) },
       { ...branches[1], ...metrics(statusB, 7, 420, 960) },
@@ -265,6 +269,67 @@ function revenueReport(url) {
       { userId: id('e101'), name: 'Kỹ thuật viên Lan mẫu', netVnd: 7_000_000 },
       { userId: id('e102'), name: 'Bác sỹ Minh mẫu', netVnd: 5_500_000 },
     ],
+    byKind: [
+      { kind: 'service', netVnd: 7_000_000 },
+      { kind: 'package', netVnd: 3_000_000 },
+      { kind: 'product', netVnd: 2_500_000 },
+      { kind: 'voucher', netVnd: 0 },
+    ],
+    unallocatedVnd: 0,
+    bestSellers: [
+      {
+        productId: id('e103'),
+        name: 'Serum phục hồi mẫu',
+        collectedVnd: 2_500_000,
+        soldQuantity: 5,
+      },
+    ],
+  };
+}
+
+/** @param {number} openingVnd @param {number} issuedVnd @param {number} spentVnd @param {number} expiredVnd */
+function balanceAmounts(openingVnd, issuedVnd, spentVnd, expiredVnd) {
+  const closingVnd = openingVnd + issuedVnd - spentVnd - expiredVnd;
+  return { openingVnd, issuedVnd, spentVnd, expiredVnd, voidedVnd: 0, closingVnd };
+}
+
+/** @param {URL} url */
+function customerBalanceReport(url) {
+  return {
+    ...range(url),
+    timeZone: 'Asia/Ho_Chi_Minh',
+    ...balanceAmounts(12_000_000, 10_000_000, 3_000_000, 1_000_000),
+    byBranch: [
+      { ...branches[0], ...balanceAmounts(8_000_000, 6_000_000, 2_000_000, 1_000_000) },
+      { ...branches[1], ...balanceAmounts(4_000_000, 4_000_000, 1_000_000, 0) },
+    ],
+  };
+}
+
+/** @param {number} returnValueVnd @param {number} conversionValueVnd @param {number} units */
+function exchangeAmounts(returnValueVnd, conversionValueVnd, units) {
+  return {
+    restockedQuantity: 2 * units,
+    discardedQuantity: units,
+    serviceQuantity: units,
+    returnValueVnd,
+    convertedSessions: 3 * units,
+    conversionValueVnd,
+    reversedSessions: 0,
+    reversedValueVnd: 0,
+  };
+}
+
+/** @param {URL} url */
+function returnsConversionsReport(url) {
+  return {
+    ...range(url),
+    timeZone: 'Asia/Ho_Chi_Minh',
+    ...exchangeAmounts(1_200_000, 2_400_000, 2),
+    byBranch: [
+      { ...branches[0], ...exchangeAmounts(800_000, 1_600_000, 1) },
+      { ...branches[1], ...exchangeAmounts(400_000, 800_000, 1) },
+    ],
   };
 }
 
@@ -289,6 +354,12 @@ export function overviewFixture(path, method) {
   }
   if (url.pathname === '/api/reports/revenue') {
     return { status: 200, body: revenueReport(url) };
+  }
+  if (url.pathname === '/api/reports/customer-balance') {
+    return { status: 200, body: customerBalanceReport(url) };
+  }
+  if (url.pathname === '/api/reports/returns-conversions') {
+    return { status: 200, body: returnsConversionsReport(url) };
   }
   if (url.pathname === '/api/reports/customer-debt') {
     return { status: 200, body: customerDebtReport };

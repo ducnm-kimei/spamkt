@@ -50,6 +50,14 @@ const revenue = (patch: Record<string, unknown> = {}) => ({
     { userId: uid(11), name: 'Thu ngân Lan', netVnd: 7_000_000 },
     { userId: uid(12), name: 'Thu ngân Minh', netVnd: 5_500_000 },
   ],
+  byKind: [
+    { kind: 'service', netVnd: 7_000_000 },
+    { kind: 'package', netVnd: 3_000_000 },
+    { kind: 'product', netVnd: 2_500_000 },
+    { kind: 'voucher', netVnd: 0 },
+  ],
+  unallocatedVnd: 0,
+  bestSellers: [],
   ...patch,
 });
 const debt = (patch: Record<string, unknown> = {}) => ({
@@ -110,7 +118,7 @@ describe('billing blocks on ReportPage', () => {
     expect(within(staffTable).getByText('Thu ngân Minh')).toBeTruthy();
     expect(await screen.findByText('4.200.000đ')).toBeTruthy();
     expect(screen.getByText('2 khách đang nợ')).toBeTruthy();
-    expect(screen.getByText('Tính đến hiện tại, không theo khoảng ngày.')).toBeTruthy();
+    expect(screen.getByText('Tính đến hiện tại.')).toBeTruthy();
     expect(container.querySelector('section#doanh-thu')).toBeTruthy();
   });
 
@@ -177,7 +185,12 @@ describe('billing blocks on ReportPage', () => {
       to: '2026-11-07',
       branchIds: B1,
     });
-    expect(query(calls, '/reports/customer-debt')).toEqual({ limit: '1', branchIds: B1 });
+    expect(query(calls, '/reports/customer-debt')).toEqual({
+      limit: '1',
+      branchIds: B1,
+      asOf: '2026-11-07',
+    });
+    expect(screen.getByText('Tính đến hết ngày 07/11/2026.')).toBeTruthy();
     expect(screen.getByText('Bộ lọc “Người làm” không áp dụng cho doanh thu.')).toBeTruthy();
   });
 
@@ -243,6 +256,7 @@ describe('billing blocks on ReportPage', () => {
           },
           byBranch: [],
           byPerformer: [],
+          bySource: { booking_link: 0, staff: 0, customer_app: 0, walk_in: 0 },
         }),
     ],
   ])('still shows the blocks when the appointment report %s', async (_l, appointments) => {
@@ -253,7 +267,21 @@ describe('billing blocks on ReportPage', () => {
   });
 
   it('shows zero and the empty text', async () => {
-    mockAll(() => json(revenue({ totalVnd: 0, byBranch: [], byStaff: [] })));
+    mockAll(() =>
+      json(
+        revenue({
+          totalVnd: 0,
+          byBranch: [],
+          byStaff: [],
+          byKind: [
+            { kind: 'service', netVnd: 0 },
+            { kind: 'package', netVnd: 0 },
+            { kind: 'product', netVnd: 0 },
+            { kind: 'voucher', netVnd: 0 },
+          ],
+        }),
+      ),
+    );
     renderScreen(<ReportPage me={meOf({ 'report.view': ALL })} />);
     expect(await screen.findByText('0đ')).toBeTruthy();
     expect(screen.getByText('Chưa có khoản thu trong khoảng ngày này.')).toBeTruthy();
@@ -332,5 +360,183 @@ describe('billing blocks on ReportPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'narrow' }));
     expect(screen.queryByText('12.500.000đ')).toBeNull();
     expect(screen.queryByText('4.200.000đ')).toBeNull();
+  });
+});
+
+describe('revenue by line kind, best sellers and product profit', () => {
+  const profit = (patch: Record<string, unknown> = {}) => ({
+    revenueWithCostVnd: 2_000_000,
+    costVnd: 900_000,
+    returnedCostVnd: 0,
+    grossProfitVnd: 1_100_000,
+    revenueWithoutCostVnd: 300_000,
+    linesWithoutCost: 2,
+    ...patch,
+  });
+  const show = async (patch: Record<string, unknown>) => {
+    mockAll(() => json(revenue(patch)));
+    const view = renderScreen(<ReportPage me={meOf({ 'report.view': ALL })} />);
+    await screen.findByRole('table', { name: 'Theo cơ sở thu' });
+    return view;
+  };
+
+  it('shows the kind table and no cost without productProfit', async () => {
+    const { container } = await show({});
+    const table = screen.getByRole('table', { name: 'Theo loại dòng' });
+    expect(within(table).getByText('Dịch vụ')).toBeTruthy();
+    expect(within(table).getByText('Gói liệu trình')).toBeTruthy();
+    expect(within(table).getByText('Sản phẩm')).toBeTruthy();
+    expect(within(table).getByText('7.000.000đ')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Lãi gộp sản phẩm' })).toBeNull();
+    expect(container.textContent).not.toContain('Giá vốn');
+    expect(within(table).queryByText('Thu chưa gắn đơn')).toBeNull();
+  });
+
+  it('shows the voucher row, and the four cells plus unallocated match the total', async () => {
+    await show({
+      totalVnd: 14_500_000,
+      byKind: [
+        { kind: 'service', netVnd: 7_000_000 },
+        { kind: 'package', netVnd: 3_000_000 },
+        { kind: 'product', netVnd: 2_500_000 },
+        { kind: 'voucher', netVnd: 1_500_000 },
+      ],
+      unallocatedVnd: 500_000,
+    });
+    const table = screen.getByRole('table', { name: 'Theo loại dòng' });
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(rows).toHaveLength(5);
+    expect(rows[3]?.textContent).toContain('Voucher');
+    expect(rows[3]?.textContent).toContain('1.500.000đ');
+    const sum = rows.reduce(
+      (total, row) =>
+        total +
+        Number(
+          within(row)
+            .getByRole('cell')
+            .textContent!.replace(/[^\d-]/g, ''),
+        ),
+      0,
+    );
+    expect(sum).toBe(14_500_000);
+    expect(screen.getByText('14.500.000đ')).toBeTruthy();
+  });
+
+  it('adds the unallocated row only when not zero', async () => {
+    await show({ unallocatedVnd: 500_000 });
+    const table = screen.getByRole('table', { name: 'Theo loại dòng' });
+    expect(within(table).getByText('Thu chưa gắn đơn')).toBeTruthy();
+    expect(within(table).getByText('500.000đ')).toBeTruthy();
+  });
+
+  it('lists best sellers in order and hides the table when empty', async () => {
+    await show({
+      bestSellers: [
+        { productId: uid(30), name: 'Serum A', collectedVnd: 1_500_000, soldQuantity: 5 },
+        { productId: uid(31), name: 'Kem B', collectedVnd: 800_000, soldQuantity: 3 },
+      ],
+    });
+    const table = screen.getByRole('table', { name: 'Sản phẩm bán chạy' });
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(rows[0]?.textContent).toContain('Serum A');
+    expect(rows[0]?.textContent).toContain('1.500.000đ');
+    expect(rows[1]?.textContent).toContain('Kem B');
+    expect(within(table).getByText('3')).toBeTruthy();
+  });
+
+  it('hides the best seller table when there are none', async () => {
+    await show({});
+    expect(screen.queryByRole('table', { name: 'Sản phẩm bán chạy' })).toBeNull();
+  });
+
+  it('shows the profit section with the missing-cost row', async () => {
+    await show({ productProfit: profit() });
+    expect(screen.getByRole('heading', { name: 'Lãi gộp sản phẩm' })).toBeTruthy();
+    expect(screen.getByText('900.000đ')).toBeTruthy();
+    expect(screen.getByText('1.100.000đ')).toBeTruthy();
+    expect(screen.getByText('2.000.000đ')).toBeTruthy();
+    expect(screen.getByText('2 dòng · 300.000đ chưa tính lãi')).toBeTruthy();
+  });
+
+  it('shows the returned-goods row only when something was taken out', async () => {
+    await show({ productProfit: profit({ returnedCostVnd: 70_000 }) });
+    expect(screen.getByText('Đã trừ hàng nhập lại')).toBeTruthy();
+    expect(screen.getByText('70.000đ')).toBeTruthy();
+  });
+
+  it('hides the returned-goods row at zero', async () => {
+    await show({ productProfit: profit() });
+    expect(screen.queryByText('Đã trừ hàng nhập lại')).toBeNull();
+  });
+
+  it('hides the missing-cost row when no line lacks a cost', async () => {
+    await show({ productProfit: profit({ linesWithoutCost: 0, revenueWithoutCostVnd: 0 }) });
+    expect(screen.queryByText('Dòng thiếu giá vốn')).toBeNull();
+  });
+
+  it('still renders the profit section when all values are zero', async () => {
+    await show({
+      productProfit: profit({
+        revenueWithCostVnd: 0,
+        costVnd: 0,
+        grossProfitVnd: 0,
+        revenueWithoutCostVnd: 0,
+        linesWithoutCost: 0,
+      }),
+    });
+    expect(screen.getByRole('heading', { name: 'Lãi gộp sản phẩm' })).toBeTruthy();
+  });
+
+  it('shows a negative kind amount', async () => {
+    await show({
+      byKind: [
+        { kind: 'service', netVnd: -250_000 },
+        { kind: 'package', netVnd: 0 },
+        { kind: 'product', netVnd: 0 },
+        { kind: 'voucher', netVnd: 0 },
+      ],
+    });
+    const table = screen.getByRole('table', { name: 'Theo loại dòng' });
+    expect(within(table).getByText('-250.000đ')).toBeTruthy();
+  });
+
+  it('renders none of the new blocks for empty data', async () => {
+    mockAll(() =>
+      json(revenue({ totalVnd: 0, byBranch: [], byStaff: [], productProfit: profit() })),
+    );
+    renderScreen(<ReportPage me={meOf({ 'report.view': ALL })} />);
+    await screen.findByText('Chưa có khoản thu trong khoảng ngày này.');
+    expect(screen.queryByRole('table', { name: 'Theo loại dòng' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Lãi gộp sản phẩm' })).toBeNull();
+  });
+
+  it.each([
+    [10_000, true],
+    [0, false],
+  ])('without payments, returnedCostVnd %i shows the profit summary: %s', async (cost, shown) => {
+    mockAll(() =>
+      json(
+        revenue({
+          totalVnd: 0,
+          byBranch: [],
+          byStaff: [],
+          // The schema requires the four kind rows, all zero without payments.
+          byKind: ['service', 'package', 'product', 'voucher'].map((kind) => ({ kind, netVnd: 0 })),
+          bestSellers: [],
+          productProfit: profit({
+            revenueWithCostVnd: 0,
+            costVnd: 0 - cost,
+            returnedCostVnd: cost,
+            grossProfitVnd: cost,
+            revenueWithoutCostVnd: 0,
+            linesWithoutCost: 0,
+          }),
+        }),
+      ),
+    );
+    renderScreen(<ReportPage me={meOf({ 'report.view': ALL })} />);
+    await screen.findByText('Chưa có khoản thu trong khoảng ngày này.');
+    expect(screen.queryByRole('heading', { name: 'Lãi gộp sản phẩm' }) !== null).toBe(shown);
+    expect(screen.queryByText('Đã trừ hàng nhập lại') !== null).toBe(shown);
   });
 });

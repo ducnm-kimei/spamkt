@@ -7,6 +7,7 @@ export interface ProductForm {
   category: string;
   kind: 'retail' | 'consumable';
   baseUnit: string;
+  salePrice: string;
   units: { name: string; factor: string }[];
 }
 
@@ -16,6 +17,7 @@ export type ProductFormField =
   | 'category'
   | 'kind'
   | 'baseUnit'
+  | 'salePrice'
   | 'units'
   | `units.${number}.name`
   | `units.${number}.factor`;
@@ -25,6 +27,7 @@ export type ProductValidationMessage =
   | 'category'
   | 'kind'
   | 'baseUnit'
+  | 'salePrice'
   | 'unitName'
   | 'unitFactor'
   | 'unitDuplicate'
@@ -33,11 +36,13 @@ export type ProductFormErrors = Partial<Record<ProductFormField, ProductValidati
 
 export function toCreateBody(form: ProductForm): components['schemas']['CreateProductBodyDto'] {
   const category = form.category.trim();
+  const price = form.kind === 'retail' ? form.salePrice.trim() : '';
   return {
     code: form.code.trim(),
     name: form.name.trim(),
     kind: form.kind,
     baseUnit: form.baseUnit.trim(),
+    ...(price ? { salePriceVnd: /^\d+$/.test(price) ? Number(price) : Number.NaN } : {}),
     ...(category ? { category } : {}),
     units: form.units.map(({ name, factor }) => ({ name: name.trim(), factor: factor.trim() })),
   };
@@ -47,8 +52,16 @@ export function toUpdateBody(
   form: ProductForm,
   expectedVersion: number,
 ): components['schemas']['UpdateProductBodyDto'] {
+  const price = form.kind === 'retail' ? form.salePrice.trim() : '';
   const { name, category, baseUnit, units } = toCreateBody(form);
-  return { expectedVersion, name, category: category ?? null, baseUnit, units };
+  return {
+    expectedVersion,
+    name,
+    category: category ?? null,
+    baseUnit,
+    salePriceVnd: price ? (/^\d+$/.test(price) ? Number(price) : Number.NaN) : null,
+    units,
+  };
 }
 
 export function validateProductForm(form: ProductForm): ProductFormErrors {
@@ -65,6 +78,8 @@ export function validateProductForm(form: ProductForm): ProductFormErrors {
       } else {
         errors.units = issue.code === 'too_big' ? 'unitsMax' : 'unitDuplicate';
       }
+    } else if (field === 'salePriceVnd') {
+      errors.salePrice = 'salePrice';
     } else if (
       field === 'code' ||
       field === 'name' ||

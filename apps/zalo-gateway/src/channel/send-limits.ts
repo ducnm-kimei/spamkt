@@ -28,6 +28,8 @@ export interface SendLimits {
   lookupsPerHour: number;
   /** zca `getUserInfo` calls (S15-09, ADR 0003 M14): their own window, separate from lookups. */
   profilesPerHour: number;
+  /** Minimum time between the starts of two `getUserInfo` calls (kept across restarts). */
+  profileGapMs: number;
   /** Minimum gap between the end of one provider call and the start of the next. */
   minGapMs: number;
   /** Extra random gap, uniform in [0, jitterMs), added to every `minGapMs`. */
@@ -50,6 +52,7 @@ export interface SendLimits {
 export const DEFAULT_SEND_LIMITS: Readonly<SendLimits> = Object.freeze({
   lookupsPerHour: ZALO_SEND_LIMITS.lookupsPerHour,
   profilesPerHour: ZALO_SEND_LIMITS.profilesPerHour,
+  profileGapMs: ZALO_SEND_LIMITS.profileGapMs,
   minGapMs: ZALO_SEND_LIMITS.minGapMs,
   jitterMs: ZALO_SEND_LIMITS.jitterMs,
   maxWaitMs: 60_000,
@@ -68,6 +71,7 @@ type DefaultKey = Exclude<keyof SendLimits, CeilingKey>;
 const TIGHTEN_ONLY: Partial<Record<DefaultKey, 'max' | 'min'>> = {
   lookupsPerHour: 'max',
   profilesPerHour: 'max',
+  profileGapMs: 'min',
   minGapMs: 'min',
   jitterMs: 'min',
   sendTimeoutMs: 'min',
@@ -196,6 +200,7 @@ const quotaWindows = (limits: SendLimits): readonly QuotaWindow[] => [
     : [{ list: 'sends' as const, span: DAY_MS, max: limits.sendsPerDay }]),
   { list: 'lookups', span: HOUR_MS, max: limits.lookupsPerHour },
   { list: 'profiles', span: HOUR_MS, max: limits.profilesPerHour },
+  { list: 'profiles', span: limits.profileGapMs, max: 1 },
 ];
 
 /** How long a list keeps a start (its longest span) and how many (its largest ceiling). */

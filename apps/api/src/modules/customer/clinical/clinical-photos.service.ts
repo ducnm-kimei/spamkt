@@ -21,9 +21,15 @@ import { cutOf } from '../../chat/content-mask.js';
 import { scopedNotFound } from '../../rbac/scope-sql.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import { permissionsOf } from '../customer.service.js';
-import { clinicalCustomer, effectiveConsent, requireConsent } from './clinical-access.js';
+import {
+  clinicalCustomer,
+  effectiveConsent,
+  requireConsent,
+  sessionAppointment,
+} from './clinical-access.js';
 import { scrubClinicalImage, sniffClinicalImage } from './clinical-image.js';
 import * as repo from './clinical-photos.repository.js';
+import { insertDefaultVisibility } from './clinical.repository.js';
 
 type Actor = { tenantId: string; userId: string };
 const C = shared.CLINICAL_ERROR_CODES;
@@ -68,9 +74,12 @@ export class ClinicalPhotosService {
     const parsed = shared.clinicalPhotoCreateSchema.safeParse(rawBody ?? {});
     if (!parsed.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
     const { kind, takenOn } = parsed.data;
+    const appointmentId = parsed.data.appointmentId?.toLowerCase() ?? null;
     const uploadId = parsed.data.uploadId.toLowerCase();
     // 403/404 leave the upload alone; past them it is always deleted.
-    const { keptId, refusal } = await withTenant(actor.tenantId, (tx) => this.gate(tx, actor, id));
+    const { keptId, refusal } = await withTenant(actor.tenantId, (tx) =>
+      this.gate(tx, actor, id, undefined, appointmentId),
+    );
     const { tenantId } = actor;
     try {
       if (refusal !== undefined) throw refusal;
@@ -82,15 +91,17 @@ export class ClinicalPhotosService {
       const photoId = uuidv7();
       const storageKey = await this.storage.putPhoto(tenantId, keptId, photoId, mime, clean);
       const row = { id: photoId, kind, storageKey, mimeType: mime, sizeBytes: clean.byteLength };
-      const by = { takenOn: takenOn ?? null, uploadedBy: actor.userId };
+      const by = { takenOn: takenOn ?? null, uploadedBy: actor.userId, appointmentId };
       const meta = await withTenant(tenantId, async (tx) => {
-        const gate = await this.gate(tx, actor, id, 'update');
+        const gate = await this.gate(tx, actor, id, 'update', appointmentId);
         if (gate.refusal !== undefined) throw gate.refusal;
         const made = await repo.insertPhoto(tx, { ...row, ...by, customerId: gate.keptId });
+        const item = { itemKind: 'photo', itemId: photoId, customerId: gate.keptId } as const;
+        const visibility = await insertDefaultVisibility(tx, { ...item, userId: actor.userId });
         const after = { section: 'photo', action: 'created', itemId: photoId } as const;
         const audit = byOf(actor, gate.keptId, context);
         await this.audit.record(tx, { action: CHANGED, after, ...audit });
-        return made;
+        return { ...made, visibility };
       }).catch(async (error: unknown) => {
         await quietly(this.storage.deleteObject(tenantId, storageKey));
         throw error;
@@ -130,14 +141,30 @@ export class ClinicalPhotosService {
   }
 
   /** 403 -> 404 (customer.clinical.note), then the 409 to answer, if any: consent, then the cap. */
-  private async gate(tx: Tx, actor: Actor, id: string, lock?: 'update') {
+  private async gate(
+    tx: Tx,
+    actor: Actor,
+    id: string,
+    lock?: 'update',
+    appointmentId?: string | null,
+  ) {
     const effective = await permissionsOf(tx, actor.userId);
     const keptId = await clinicalCustomer(tx, effective, actor.userId, id, 'clinical.note', lock);
     // requireConsent's rule (clinical-access.ts), answered instead of thrown.
     if ((await effectiveConsent(tx, keptId))?.status !== 'granted')
       return { keptId, refusal: new AppException(409, C.CONSENT_REQUIRED) };
     const full = (await repo.countPhotos(tx, lineageOf(keptId))) >= shared.CLINICAL_PHOTO_MAX;
-    return { keptId, refusal: full ? new AppException(409, C.PHOTO_LIMIT_REACHED) : undefined };
+    if (full) return { keptId, refusal: new AppException(409, C.PHOTO_LIMIT_REACHED) };
+    // The session of a photo: scoped 404 for a foreign appointment, 409 before check-in.
+    // Answered as a refusal like the others, so the upload is still deleted.
+    const session =
+      appointmentId == null
+        ? undefined
+        : await sessionAppointment(tx, keptId, appointmentId).then(
+            () => undefined,
+            (e: unknown) => (e instanceof AppException ? e : Promise.reject(e)),
+          );
+    return { keptId, refusal: session };
   }
 
   /** 403 -> 404 -> 409 CONSENT_REQUIRED -> the photo of the lineage, else the scoped 404. */

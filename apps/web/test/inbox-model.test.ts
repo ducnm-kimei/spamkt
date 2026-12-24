@@ -101,6 +101,7 @@ describe('mergeConversationPages', () => {
       status: 'open',
       // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
       awaitingReplySince: null,
+      avatarUrl: null,
       slaOverdue: false,
       lastMessageAt: at,
       lastMessagePreview: null,
@@ -199,6 +200,9 @@ describe('S3-17c inbox filters in the query string', () => {
     ['assignee=me', { tab: 'all' }],
     [`tag=${UPPER}`, { tab: 'all', tag: uid(7) }],
     ['tag=12345', { tab: 'all' }],
+    ['q=Lan', { tab: 'all', q: 'Lan' }],
+    ['q=%20%20', { tab: 'all' }],
+    [`q=${'😀'.repeat(101)}`, { tab: 'all', q: '😀'.repeat(100) }],
   ])('parse %s', (query, expected) => {
     expect(parse(query)).toEqual(expected);
   });
@@ -212,10 +216,11 @@ describe('S3-17c inbox filters in the query string', () => {
       overdue: true,
       assignee: uid(7),
       tag: uid(8),
+      q: 'Lan',
     } as const;
     const query = inboxQueryString(filters);
     expect(query).toBe(
-      `tab=all&status=open&account=${uid(9)}&unread=1&sla=overdue&assignee=${uid(7)}&tag=${uid(8)}`,
+      `tab=all&status=open&account=${uid(9)}&unread=1&sla=overdue&assignee=${uid(7)}&tag=${uid(8)}&q=Lan`,
     );
     expect(parse(query)).toEqual(filters);
     expect(inboxQueryString(parse(query))).toBe(query);
@@ -230,6 +235,7 @@ describe('S3-17c inbox filters in the query string', () => {
     [{ tab: 'all', overdue: true }, true],
     [{ tab: 'all', assignee: uid(7) }, true],
     [{ tab: 'all', tag: uid(8) }, true],
+    [{ tab: 'all', q: 'Lan' }, true],
   ] as const)('hasNarrowingFilter %j -> %s', (filters, expected) => {
     expect(hasNarrowingFilter(filters)).toBe(expected);
   });

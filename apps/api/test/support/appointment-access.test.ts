@@ -117,7 +117,10 @@ describe('appointment transition outcomes', () => {
     ['createOnly', 'complete', q1Assigned, 'forbidden'],
     ['technician', 'start', q1Assigned, 'ok'],
     ['technician', 'complete', q1Assigned, 'ok'],
-    ['technician', 'check-in', q1Assigned, 'forbidden'],
+    ['technician', 'check-in', q1Assigned, 'ok'],
+    ['technician', 'check-in', otherPerformer, 'notfound'],
+    ['viewOnly', 'check-in', q1Assigned, 'notfound'],
+    ['settingsOnly', 'check-in', q1Assigned, 'forbidden'],
     ['technician', 'start', otherPerformer, 'notfound'],
     ['viewOnly', 'cancel', q1Assigned, 'forbidden'],
     ['viewOnly', 'start', q1Assigned, 'notfound'],
@@ -142,7 +145,7 @@ describe('appointment transition outcomes', () => {
         ...actors.technician!,
         grants: { 'appointment.view': scope },
       };
-      for (const route of ['start', 'complete'] as const) {
+      for (const route of ['check-in', 'start', 'complete'] as const) {
         expect(transitionAllowed(actor, route, otherPerformer)).toBe('notfound');
         expect(transitionAllowed(actor, route, q1Assigned)).toBe('ok');
       }

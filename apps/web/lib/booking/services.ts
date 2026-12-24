@@ -1,7 +1,9 @@
+import { LOGO_CONTENT_TYPES } from '@spamkt/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
+import { putToSlot } from '@/lib/portal/image-upload';
 
 export const SERVICES_KEY = ['settings', 'booking', 'services'] as const;
 type Service = components['schemas']['BookingServiceDto'];
@@ -45,6 +47,44 @@ export function useCreateService() {
         client.invalidateQueries({ queryKey: SERVICES_KEY }),
         client.invalidateQueries({ queryKey: ['settings', 'booking', 'branch-services'] }),
       ]),
+  });
+}
+
+export function useUploadServiceImage() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, file, version }: { id: string; file: File; version: number }) => {
+      const api = session.api();
+      const slot = await unwrap(
+        api.POST('/services/image-uploads', {
+          body: { contentType: file.type as (typeof LOGO_CONTENT_TYPES)[number] },
+        }),
+      );
+      await putToSlot(slot, file);
+      return unwrap(
+        api.POST('/services/{id}/image', {
+          params: { path: { id } },
+          body: { uploadKey: slot.uploadKey, version },
+        }),
+      );
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: SERVICES_KEY }),
+  });
+}
+
+export function useRemoveServiceImage() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, version }: { id: string; version: number }) =>
+      unwrap(
+        session.api().POST('/services/{id}/image/remove', {
+          params: { path: { id } },
+          body: { version },
+        }),
+      ),
+    onSuccess: () => client.invalidateQueries({ queryKey: SERVICES_KEY }),
   });
 }
 

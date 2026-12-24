@@ -1,7 +1,7 @@
 // S3-10b: one tenant world for the customer profile, the full phone reveal and the response scan
 // (real HTTP, real RLS and permissions, Compose only). Branches B and C, system roles plus custom
 // roles, customers with phones, a Zalo identity, tags, assignees, conversations in both branches,
-// merged customers, and a second tenant. The API log is captured for the leak checks.
+// merged customers, and a second tenant. The doctor is a performer (is_doctor) of branch B. The API log is captured for the leak checks.
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
 import type { Permission } from '@spamkt/shared';
@@ -175,6 +175,9 @@ export async function buildProfileWorld(prefix: string): Promise<ProfileWorld> {
       await tx
         .insert(userBranchRoles)
         .values({ tenantId: ta, userId: actors[key].userId, roleId, branchId });
+    // S13-09a: appointments.performer_user_id has a composite FK to branch_performers (0055).
+    await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id, is_doctor)
+      VALUES (${ta}, ${B}, ${actors.doctor.userId}, true)`);
     await tx.insert(customers).values([
       {
         id: k.kB,
@@ -284,14 +287,21 @@ export async function buildProfileWorld(prefix: string): Promise<ProfileWorld> {
 }
 
 /** One request as `key` (tenant B's host for ownerT2); a body for POST, or when given. */
-export function request(w: ProfileWorld, key: Key, method: string, path: string, body?: unknown) {
+export function request(
+  w: ProfileWorld,
+  key: Key,
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders: readonly (readonly [string, string])[] = [],
+) {
   return send(
     w.server.port,
     method,
     `${key === 'ownerT2' ? w.foreignHost : w.host}:${w.server.port}`,
     path,
     {
-      lines: [['authorization', `Bearer ${w.actors[key].token}`]],
+      lines: [['authorization', `Bearer ${w.actors[key].token}`], ...extraHeaders],
       ...(method === 'POST' || body !== undefined ? { body: JSON.stringify(body ?? {}) } : {}),
     },
   );

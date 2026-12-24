@@ -52,6 +52,7 @@ function appointment(input) {
     },
     contactName: null,
     contactPhoneE164: null,
+    source: 'staff',
     customerNotNotified: input.customerNotNotified ?? false,
     customerNote: input.customerNote ?? null,
     internalNote: input.internalNote ?? null,

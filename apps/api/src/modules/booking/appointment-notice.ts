@@ -10,6 +10,7 @@ import {
 import type { Tx } from '../../platform/db/index.js';
 import { nameOf } from '../chat/content-mask.js';
 import { queueSystemMessage } from '../chat/send/outbound.repository.js';
+import { enqueueNoticeLookup } from './appointment-notice-lookup.job.js';
 import { resolveNoticeTarget } from './notice-target.repository.js';
 
 type NoticeInput = {
@@ -19,8 +20,10 @@ type NoticeInput = {
   readonly link?: string;
   /** Reason shown to the customer; only for `rejected`. */
   readonly reason?: string;
+  /** Set by the lookup job itself: never defer again. */
+  readonly noLookup?: boolean;
 };
-export type NoticeResult = 'queued' | 'replayed' | 'not_notified' | 'not_found';
+export type NoticeResult = 'queued' | 'replayed' | 'not_notified' | 'not_found' | 'pending_lookup';
 
 const REJECT_REASON_TEXT = {
   customer_request: 'theo yêu cầu của quý khách',
@@ -52,7 +55,7 @@ async function loadNotice(tx: Tx, appointmentId: string) {
   return (
     await tx.execute<Loaded>(sql`SELECT a.tenant_id::text AS "tenantId",
         a.starts_at AS "startsAt", a.proposed_starts_at AS "proposedStartsAt",
-        COALESCE(kept.full_name, c.full_name) AS "customerName",
+        COALESCE(kept.full_name, kept.display_name, c.full_name, c.display_name) AS "customerName",
         s.name AS "serviceName", b.name AS "branchName", t.settings
       FROM appointments a
       LEFT JOIN customers c ON c.tenant_id = a.tenant_id AND c.id = a.customer_id
@@ -85,8 +88,21 @@ export async function queueAppointmentNotice(tx: Tx, input: NoticeInput): Promis
     await setFlag(true);
     return 'not_notified';
   }
-  const target = await resolveNoticeTarget(tx, appointmentId, preferred);
+  const target = await resolveNoticeTarget(tx, appointmentId, preferred, {
+    deferLookup: kind !== 'proposed' && !input.noLookup,
+  });
   if (target === undefined) return 'not_found';
+  if (target.conversationId === null && target.reason === 'needs_lookup') {
+    const code = (Object.keys(REJECT_REASON_TEXT) as (keyof typeof REJECT_REASON_TEXT)[]).find(
+      (k) => REJECT_REASON_TEXT[k] === input.reason,
+    );
+    await enqueueNoticeLookup(tx, {
+      appointmentId,
+      kind: kind as 'received' | 'confirmed' | 'rejected',
+      ...(kind === 'rejected' ? { reasonCode: code ?? 'other' } : {}),
+    });
+    return 'pending_lookup';
+  }
   if (target.conversationId === null) {
     await setFlag(true);
     return 'not_notified';
@@ -122,7 +138,10 @@ export async function queueReminderNotice(
   input: { appointmentId: string; kind: ReminderKind; reminderId: string },
 ): Promise<
   | { queued: true; messageId: string }
-  | { queued: false; reason: 'no_conversation' | 'channel_removed' | 'replayed' | 'not_found' }
+  | {
+      queued: false;
+      reason: 'no_conversation' | 'channel_removed' | 'replayed' | 'not_found' | 'pending_lookup';
+    }
 > {
   const { appointmentId, kind, reminderId } = input;
   const loaded = await loadNotice(tx, appointmentId);
@@ -131,9 +150,16 @@ export async function queueReminderNotice(
     tx,
     appointmentId,
     sql`(SELECT l.conversation_id FROM booking_links l WHERE l.id = a.booking_link_id)`,
+    { deferLookup: true },
   );
   if (target === undefined) return { queued: false, reason: 'not_found' };
-  if (target.conversationId === null) return { queued: false, reason: target.reason };
+  if (target.conversationId === null) {
+    if (target.reason === 'needs_lookup') {
+      await enqueueNoticeLookup(tx, { appointmentId, kind, reminderId });
+      return { queued: false, reason: 'pending_lookup' };
+    }
+    return { queued: false, reason: target.reason };
+  }
   const text = renderBookingTemplate(
     kind,
     effectiveBookingSettings(loaded.settings).messageTemplates[kind].text,

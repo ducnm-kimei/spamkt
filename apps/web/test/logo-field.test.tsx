@@ -3,6 +3,7 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { messages } from '../lib/i18n';
 import { LogoField } from '../components/settings/logo-field';
 import {
   json,
@@ -104,6 +105,32 @@ describe('LogoField', () => {
     await pick(png(1024 * 1024 + 1));
     expect((await screen.findByRole('alert')).textContent).toContain('lớn hơn 1 MiB');
     expect(calls.some((c) => c.path === '/tenant/logo-upload')).toBe(false);
+  });
+
+  it.each([
+    ['no logo', null],
+    ['a logo', 'http://signed.test/logo.png'],
+  ])('shows the reinstall note with %s, outside the input description', async (_n, logoUrl) => {
+    setup({ logoUrl });
+    renderScreen(<LogoField />);
+    const note = await screen.findByText(messages.settings.logo.reinstallNote);
+    const input = screen.getByLabelText('Chọn ảnh', { selector: 'input' });
+    const described = document.getElementById(input.getAttribute('aria-describedby') ?? '');
+    expect(described?.textContent).toBe(messages.settings.logo.hint);
+    expect(described?.contains(note)).toBe(false);
+  });
+
+  it('keeps the note next to an error row', async () => {
+    setup();
+    renderScreen(<LogoField />);
+    await screen.findByText('Chưa có logo.');
+    await userEvent.upload(
+      screen.getByLabelText('Chọn ảnh', { selector: 'input' }),
+      new File(['x'], 'a.gif', { type: 'image/gif' }),
+      { applyAccept: false },
+    );
+    expect((await screen.findByRole('alert')).textContent).toContain('PNG, JPEG hoặc WebP');
+    expect(screen.getByText(messages.settings.logo.reinstallNote)).toBeTruthy();
   });
 
   /** Runs one failing upload and returns the alert text; fails if anything is logged. */

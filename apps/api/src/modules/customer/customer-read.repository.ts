@@ -13,13 +13,15 @@ import * as scope from './customer-scope.js';
 export type CustomerSearch =
   | { kind: 'none' }
   | { kind: 'name'; q: string }
+  | { kind: 'alias'; q: string }
   | { kind: 'phone'; bidx: Buffer | null }
   // A phone search after its one-row lookup (listCustomers): the planner sees a constant id.
   | { kind: 'id'; id: string };
 type Filters = Pick<CustomerListQuery, 'source' | 'tier' | 'stage' | 'tagId' | 'assigneeUserId'>;
-type Row = Omit<CustomerListItem, 'name' | 'tags' | 'saleAssignees' | 'createdAt'> & {
+type Row = Omit<CustomerListItem, 'name' | 'tags' | 'saleAssignees' | 'createdAt' | 'avatarUrl'> & {
   fullName: string | null;
   displayName: string | null;
+  nickname: string | null;
   phoneFull: boolean;
   createdAt: string;
   cursorAt: string;
@@ -37,8 +39,12 @@ function searchWhere(search: CustomerSearch) {
       AND i.customer_id = ${customers.id} AND i.kind = 'phone' AND i.value_bidx = ${search.bidx})`;
   const folded = sql`customer_name_fold(${search.q})`;
   const escaped = sql`replace(replace(replace(${folded}, chr(92), chr(92) || chr(92)), '%', chr(92) || '%'), '_', chr(92) || '_')`;
-  return sql`((${customers.nameFold} ~>=~ ${folded} AND ${customers.nameFold} ~<~ (${folded} || chr(1114111)))
-    OR ${customers.nameFold} LIKE ('% ' || ${escaped} || '%'))`;
+  // The start of any word of the name or of the alias.
+  const matches = (column: typeof customers.nameFold | typeof customers.nicknameFold) =>
+    sql`(${column} ~>=~ ${folded} AND ${column} ~<~ (${folded} || chr(1114111)))
+    OR ${column} LIKE ('% ' || ${escaped} || '%')`;
+  if (search.kind === 'alias') return sql`(${matches(customers.nicknameFold)})`;
+  return sql`(${matches(customers.nameFold)} OR ${matches(customers.nicknameFold)})`;
 }
 /** SQL, not executed: the serial benchmark EXPLAINs this exact production query. */
 export function buildCustomerListQuery(
@@ -75,7 +81,7 @@ export function buildCustomerListQuery(
   );
   // No branch column: a customer belongs to the tenant, not to a branch (S15-07, ADR 0003 M19).
   return sql`SELECT customers.id, customers.full_name AS "fullName", customers.display_name AS "displayName",
-      customers.source, customers.tier, customers.stage, customers.created_at AS "createdAt",
+      customers.nickname, customers.source, customers.tier, customers.stage, customers.created_at AS "createdAt",
       ${scope.phoneFullOf(access)} AS "phoneFull",
       (SELECT i.value FROM customer_identities i WHERE i.tenant_id = customers.tenant_id
         AND i.customer_id = customers.id AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) AS phone,
@@ -91,6 +97,26 @@ async function customerIdByPhone(tx: Tx, bidx: Buffer): Promise<string | undefin
     FROM customer_identities WHERE tenant_id = current_setting('app.tenant_id')::uuid
       AND kind = 'phone' AND value_bidx = ${bidx}`);
   return rows[0]?.id;
+}
+/** S26-02c: per customer, the storage key of the newest stored Zalo avatar copy (any account of the
+ * tenant; a merge moves the identities to the kept customer). One statement per page, never per
+ * row; ties on `fetched_at` go to the lower row id. The service signs the keys after the tx. */
+export async function findCustomerAvatarKeys(
+  tx: Tx,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  const keys = new Map<string, string>();
+  if (ids.length === 0) return keys;
+  const { rows } = await tx.execute<{ customerId: string; storageKey: string }>(sql`
+    SELECT DISTINCT ON (i.customer_id) i.customer_id AS "customerId", a.storage_key AS "storageKey"
+    FROM customer_identities i
+    JOIN channel_avatars a ON a.tenant_id = i.tenant_id
+      AND a.channel_account_id = i.channel_account_id AND a.kind = 'user' AND a.external_id = i.value
+    WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.kind = 'zalo_uid'
+      AND i.customer_id = ANY(${sql.param([...ids])}::uuid[]) AND a.storage_key IS NOT NULL
+    ORDER BY i.customer_id, a.fetched_at DESC NULLS LAST, a.id`);
+  for (const r of rows) keys.set(r.customerId, r.storageKey);
+  return keys;
 }
 export async function listCustomers(...args: Parameters<typeof buildCustomerListQuery>) {
   const [tx, access, filters, search, after, limit] = args;
@@ -135,7 +161,7 @@ export async function listCustomers(...args: Parameters<typeof buildCustomerList
 type Detail = shared.CustomerDetail;
 type Raw<K extends keyof Detail> = Omit<
   Detail,
-  K | 'customFields' | 'createdAt' | 'updatedAt' | 'optedOutAt'
+  K | 'customFields' | 'createdAt' | 'updatedAt' | 'optedOutAt' | 'avatarUrl'
 > & {
   customFields: Record<string, unknown>;
   createdAt: string;
@@ -180,7 +206,8 @@ export async function findCustomerDetail(
     await list<Main>(
       tx,
       sql`SELECT customers.id, customers.version, customers.full_name AS "fullName",
-      customers.display_name AS "displayName", (SELECT i.value FROM customer_identities i
+      customers.display_name AS "displayName", customers.nickname,
+      customers.customer_code AS "customerCode", (SELECT i.value FROM customer_identities i
         WHERE i.tenant_id = customers.tenant_id AND i.customer_id = customers.id AND i.kind = 'phone'
         ORDER BY i.created_at, i.id LIMIT 1) AS phone,
       to_char(customers.birth_date, 'YYYY-MM-DD') AS "birthDate", customers.gender,
@@ -271,10 +298,12 @@ export async function lookupCustomers(
     id: string;
     fullName: string | null;
     displayName: string | null;
+    nickname: string | null;
     phone: string | null;
   }>(
     tx,
     sql`SELECT customers.id, customers.full_name AS "fullName", customers.display_name AS "displayName",
+      customers.nickname,
       (SELECT i.value FROM customer_identities i WHERE i.tenant_id = customers.tenant_id
         AND i.customer_id = customers.id AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) AS phone
     FROM customers

@@ -21,6 +21,7 @@ const report = {
   totals: { ...metrics, unassignedCount: 0 },
   byBranch: [],
   byPerformer: [],
+  bySource: { booking_link: 0, staff: 0, customer_app: 0, walk_in: 0 },
 };
 
 describe('appointment report contracts', () => {
@@ -63,5 +64,16 @@ describe('appointment report contracts', () => {
         totals: { ...report.totals, byStatus: missing },
       }).success,
     ).toBe(false);
+  });
+  it('refuses a missing source, an extra source and a negative count', () => {
+    const { walk_in: _walkIn, ...missing } = report.bySource;
+    void _walkIn;
+    for (const bySource of [
+      missing,
+      { ...report.bySource, phone: 0 },
+      { ...report.bySource, walk_in: -1 },
+    ]) {
+      expect(appointmentReportSchema.safeParse({ ...report, bySource }).success).toBe(false);
+    }
   });
 });

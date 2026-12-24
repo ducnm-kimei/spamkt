@@ -20,6 +20,8 @@ export type BookingErrorKey =
   | 'limit'
   | 'inUse'
   | 'serviceArchived'
+  | 'imageInvalid'
+  | 'imageNotUploaded'
   | 'hoursOverlap'
   | 'notQualified'
   | 'notEligible'
@@ -42,6 +44,10 @@ export function bookingErrorKey(error: unknown): BookingErrorKey {
       return 'inUse';
     case BOOKING_CONFIG_ERROR_CODES.SERVICE_ARCHIVED:
       return 'serviceArchived';
+    case BOOKING_CONFIG_ERROR_CODES.SERVICE_IMAGE_INVALID:
+      return 'imageInvalid';
+    case BOOKING_CONFIG_ERROR_CODES.SERVICE_IMAGE_NOT_UPLOADED:
+      return 'imageNotUploaded';
     case BOOKING_CONFIG_ERROR_CODES.OPENING_HOURS_OVERLAP:
       return 'hoursOverlap';
     case BOOKING_CONFIG_ERROR_CODES.PERFORMER_NOT_QUALIFIED:

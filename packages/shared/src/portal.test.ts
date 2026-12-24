@@ -3,11 +3,13 @@ import {
   contrastRatio,
   darkenForWhiteText,
   portalBranchBodySchema,
+  portalPackagePublicationSchema,
   portalServiceBodySchema,
   portalSettingsBodySchema,
   portalSettingsSchema,
   portalSettingsViewSchema,
 } from './portal.ts';
+import { portalPublicPackageSchema } from './portal-public.ts';
 
 const body = {
   version: 0,
@@ -125,11 +127,74 @@ describe('portal contracts', () => {
       settings: { ...body, logoUrl: null, coverUrl: 'https://example.test/cover' },
       branches: [],
       services: [],
+      packages: [],
+      products: [],
       warnings: ['PRIMARY_COLOR_DARKENED'],
     };
     expect(portalSettingsViewSchema.safeParse(view).success).toBe(true);
     expect(portalSettingsViewSchema.safeParse({ ...view, warnings: ['OTHER'] }).success).toBe(
       false,
     );
+  });
+});
+
+const uuidA = '0190a3a0-0000-7000-8000-000000000001';
+const publicPackage = {
+  id: uuidA,
+  name: 'Package',
+  description: null,
+  imageUrl: null,
+  items: [{ serviceName: 'Facial', sessionsIncluded: 3 }],
+};
+describe('package publication schemas', () => {
+  it('requires packages and products in the settings view', () => {
+    const view = {
+      settings: { ...body, logoUrl: null, coverUrl: null },
+      branches: [],
+      services: [],
+      warnings: [],
+    };
+    expect(portalSettingsViewSchema.safeParse(view).success).toBe(false);
+    expect(
+      portalSettingsViewSchema.safeParse({ ...view, packages: [], products: [] }).success,
+    ).toBe(true);
+  });
+  it('rejects extra keys on a publication row', () => {
+    const row = {
+      packageId: uuidA,
+      name: 'Package',
+      itemCount: 1,
+      blockedByArchivedService: false,
+      version: 0,
+      published: false,
+      publicDescription: null,
+      sortOrder: 0,
+    };
+    expect(portalPackagePublicationSchema.safeParse(row).success).toBe(true);
+    expect(portalPackagePublicationSchema.safeParse({ ...row, extra: 1 }).success).toBe(false);
+  });
+  it('bounds public package items and sessions', () => {
+    expect(portalPublicPackageSchema.safeParse(publicPackage).success).toBe(true);
+    expect(portalPublicPackageSchema.safeParse({ ...publicPackage, items: [] }).success).toBe(
+      false,
+    );
+    const item = { serviceName: 'Facial', sessionsIncluded: 1 };
+    expect(
+      portalPublicPackageSchema.safeParse({ ...publicPackage, items: Array(6).fill(item) }).success,
+    ).toBe(false);
+    // S31-03: null is an unlimited line of a time package.
+    expect(
+      portalPublicPackageSchema.safeParse({
+        ...publicPackage,
+        items: [{ serviceName: 'Facial', sessionsIncluded: null }],
+      }).success,
+    ).toBe(true);
+    for (const sessionsIncluded of [0, 101])
+      expect(
+        portalPublicPackageSchema.safeParse({
+          ...publicPackage,
+          items: [{ serviceName: 'Facial', sessionsIncluded }],
+        }).success,
+      ).toBe(false);
   });
 });

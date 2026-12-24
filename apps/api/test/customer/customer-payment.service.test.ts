@@ -665,7 +665,7 @@ describe('CustomerPaymentService', () => {
     expect(outbox).toHaveLength(1);
   }, 15_000);
 
-  it('allows two payments on one order concurrently while the first audit is held', async () => {
+  it('serializes two payments on one order: the second waits for the first, both succeed', async () => {
     const customerId = await newCustomer();
     const totalVnd = 300_000;
     const order = await createOrder(customerId, w.B, totalVnd);
@@ -676,20 +676,22 @@ describe('CustomerPaymentService', () => {
       customerId,
       paymentBody({ orderId: order, amountVnd: 120_000 }),
     );
-    let second: Promise<unknown> | undefined;
+    let second: ReturnType<CustomerPaymentService['record']> | undefined;
     try {
-      await gate.entered;
+      const holderPid = await gate.entered;
       second = service.record(
         actorOf('owner'),
         customerId,
         paymentBody({ orderId: order, amountVnd: 80_000, method: 'transfer' }),
       );
-      await second;
+      await waitBlockedBy(holderPid);
     } finally {
       gate.release();
     }
     const firstResult = await first;
     expect(firstResult.kind).toBe('payment');
+    const secondResult = await second!;
+    expect(secondResult.kind).toBe('payment');
 
     const rows = await query<{ id: string }>(
       sql`SELECT id FROM customer_payments WHERE order_id = ${order}`,

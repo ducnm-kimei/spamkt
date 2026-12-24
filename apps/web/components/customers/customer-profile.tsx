@@ -9,6 +9,9 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { WalkInDialog, type WalkInCustomer } from '@/components/appointments/walk-in-dialog';
+import type { WalkInPreset } from '@/lib/appointments/walk-in';
+import { PackagesTab } from '@/components/packages/packages-tab';
 import { BillingTab } from '@/components/billing/billing-tab';
 import { ClinicalTab } from '@/components/customers/clinical-tab';
 import { ConsentTab } from '@/components/customers/consent-tab';
@@ -26,10 +29,57 @@ import { ApiError } from '@/lib/api/client';
 import { can, useMe } from '@/lib/auth/use-me';
 import { useCustomerSummary } from '@/lib/inbox/customer';
 
-const TABS = ['overview', 'history', 'conversations', 'billing', 'clinical', 'consent'] as const;
+const TABS = [
+  'overview',
+  'history',
+  'conversations',
+  'packages',
+  'billing',
+  'clinical',
+  'consent',
+] as const;
 type TabKey = (typeof TABS)[number];
 
+/** Holds the walk-in dialog above the profile: a failed summary refetch replaces the whole profile,
+ * and an unmounted dialog would lose the key it needs to resend an uncertain write. */
 export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initialTab?: string }>) {
+  const me = useMe();
+  const [walkIn, setWalkIn] = useState<{
+    routeId: string;
+    customer: WalkInCustomer;
+    preset?: WalkInPreset;
+  } | null>(null);
+  // Another profile closes the dialog for good: coming back must not reopen it.
+  if (walkIn && walkIn.routeId !== id) setWalkIn(null);
+  return (
+    <>
+      <ProfileView
+        id={id}
+        initialTab={initialTab}
+        onWalkIn={(customer, preset) => setWalkIn({ routeId: id, customer, preset })}
+      />
+      {walkIn?.routeId === id && me.data && can(me.data, 'customer.view') ? (
+        <WalkInDialog
+          key={id}
+          me={me.data}
+          customer={walkIn.customer}
+          preset={walkIn.preset}
+          onClose={() => setWalkIn(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function ProfileView({
+  id,
+  initialTab,
+  onWalkIn,
+}: Readonly<{
+  id: string;
+  initialTab?: string;
+  onWalkIn: (customer: WalkInCustomer, preset?: WalkInPreset) => void;
+}>) {
   const t = useTranslations('customers');
   const router = useRouter();
   const panelId = useId();
@@ -87,6 +137,11 @@ export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initi
     );
   }
   if (profile.id !== id) return null;
+  const customerName = profile.nickname ?? profile.fullName ?? profile.displayName;
+  // No parameter: the walk-in button passes its click event.
+  const openWalkIn = () => onWalkIn({ id: profile.id, name: customerName });
+  const openFirstUse = (preset: WalkInPreset) =>
+    onWalkIn({ id: profile.id, name: customerName }, preset);
   const items = TABS.map((key) => ({
     value: key,
     label: t(`tabs.${key}`),
@@ -97,26 +152,23 @@ export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initi
       {back}
       <ProfileHeader profile={profile} />
       <PortalCard customerId={profile.id} />
-      <div className="overflow-x-auto">
-        <Tabs
-          label={t('profile.tabs')}
-          items={items}
-          value={tab}
-          onChange={(v) => setTab(v as TabKey)}
-        />
-      </div>
+      <Tabs
+        label={t('profile.tabs')}
+        items={items}
+        value={tab}
+        onChange={(v) => setTab(v as TabKey)}
+      />
       <div role="tabpanel" id={`${panelId}-${tab}`} aria-label={t(`tabs.${tab}`)} tabIndex={0}>
         {tab === 'overview' ? (
-          <OverviewTab profile={profile} />
+          <OverviewTab profile={profile} onWalkIn={openWalkIn} />
         ) : tab === 'history' ? (
           <TimelineTab customerId={profile.id} />
         ) : tab === 'conversations' ? (
           <ConversationsTab conversations={profile.conversations} />
+        ) : tab === 'packages' ? (
+          <PackagesTab customerId={profile.id} onWalkIn={openWalkIn} onFirstUse={openFirstUse} />
         ) : tab === 'billing' ? (
-          <BillingTab
-            customerId={profile.id}
-            customerName={profile.fullName ?? profile.displayName ?? t('unnamed')}
-          />
+          <BillingTab customerId={profile.id} customerName={customerName ?? t('unnamed')} />
         ) : tab === 'consent' ? (
           <ConsentTab customerId={profile.id} />
         ) : tab === 'clinical' ? (

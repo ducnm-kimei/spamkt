@@ -16,6 +16,7 @@ export const PORTAL_AUTH_ERROR_CODES = {
   PORTAL_REGISTER_UNAVAILABLE: 'PORTAL_REGISTER_UNAVAILABLE',
   PORTAL_ACCOUNT_EXISTS: 'PORTAL_ACCOUNT_EXISTS',
   PORTAL_TERMS_OUTDATED: 'PORTAL_TERMS_OUTDATED',
+  PORTAL_CURRENT_PASSWORD_INVALID: 'PORTAL_CURRENT_PASSWORD_INVALID',
 } as const;
 
 const phone = z.string().trim().min(1).max(32);
@@ -44,6 +45,12 @@ export const portalAuthResetRequestSchema = z.strictObject({
   password: passwordSchema.refine((p) => passwordPolicyIssues(p).length === 0),
 });
 
+// S13-07a: a signed-in customer changes the password (the current one is the proof).
+export const portalAuthChangePasswordRequestSchema = z.strictObject({
+  currentPassword: passwordSchema,
+  newPassword: portalAuthResetRequestSchema.shape.password,
+});
+
 // S11-05b: register with a `register` ticket. Strict: the customer, phone, UID and globalId come from
 // the proof, never from the body. No transform: the schema is rendered by z.toJSONSchema.
 const registerFullName = z
@@ -70,5 +77,6 @@ export type PortalAuthVerifyRequest = z.infer<typeof portalAuthVerifyRequestSche
 export type PortalAuthVerifyResponse = z.infer<typeof portalAuthVerifyResponseSchema>;
 export type PortalAuthLoginRequest = z.infer<typeof portalAuthLoginRequestSchema>;
 export type PortalAuthResetRequest = z.infer<typeof portalAuthResetRequestSchema>;
+export type PortalAuthChangePasswordRequest = z.infer<typeof portalAuthChangePasswordRequestSchema>;
 export type PortalAuthRegisterRequest = z.infer<typeof portalAuthRegisterRequestSchema>;
 export type PortalMeResponse = z.infer<typeof portalMeResponseSchema>;

@@ -95,7 +95,9 @@ const owner = {
 const ID = uid(70);
 const PHONE = { identityId: uid(201), masked: '09xx xxx 123' };
 
-function setup(code: string) {
+const CODE_ID = '018f3a2b-4c5d-7e6f-8a9b-c1d2e3f4a5b6';
+
+function setup() {
   const status = {
     state: 'available',
     hasAccount: false,
@@ -110,7 +112,8 @@ function setup(code: string) {
     if (c.method === 'POST' && c.path === `/customers/${ID}/portal/code`) {
       return json(
         {
-          code,
+          codeId: CODE_ID,
+          masked: 'XXXXXX',
           purpose: 'register',
           expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
           phoneMasked: PHONE.masked,
@@ -129,7 +132,7 @@ const openCodeDialog = async () => {
 
 describe('portal code dialog QR', () => {
   it('shows no QR before a code is created', async () => {
-    setup('123456');
+    setup();
     renderScreen(<PortalCard customerId={ID} />);
     const dialog = await openCodeDialog();
     expect(within(dialog).queryByRole('img', { name: QR_LABEL })).toBeNull();
@@ -137,7 +140,7 @@ describe('portal code dialog QR', () => {
   });
 
   it('shows a QR of the public app link without the code and drops it on close', async () => {
-    setup('123456');
+    setup();
     const preview = render(<PortalQr value={`${window.location.origin}/khach/`} label="x" />);
     const expectedPath = pathOf(preview.container);
     preview.unmount();
@@ -145,15 +148,14 @@ describe('portal code dialog QR', () => {
     renderScreen(<PortalCard customerId={ID} />);
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
-    expect(await within(dialog).findByText('123 456')).toBeTruthy();
+    expect(await within(dialog).findByText('XXXXXX')).toBeTruthy();
 
     const qr = within(dialog).getByRole('img', { name: QR_LABEL });
     expect(qr.tagName.toLowerCase()).toBe('svg');
     expect(qr.querySelector('path')?.getAttribute('d')).toBe(expectedPath);
-    expect(qr.outerHTML).not.toContain('123456');
-    expect(qr.outerHTML).not.toContain('123 456');
-    expect(qr.getAttribute('aria-label')).not.toContain('123456');
-    expect(qr.getAttribute('aria-label')).not.toContain('123 456');
+    expect(qr.outerHTML).not.toContain(CODE_ID);
+    expect(qr.getAttribute('aria-label')).not.toMatch(/\d{6}/);
+    expect(dialog.textContent).not.toMatch(/\d{6}/);
 
     // jsdom does not implement the native Escape default action: emulate its close event.
     act(() => (dialog as HTMLDialogElement).close());

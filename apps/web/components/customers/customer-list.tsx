@@ -304,6 +304,7 @@ function CustomerRow({ customer }: Readonly<{ customer: CustomerListItem }>) {
           <Avatar
             decorative
             size="sm"
+            src={customer.avatarUrl}
             name={name}
             icon={avatar.kind === 'initials' ? undefined : UserRound}
           />

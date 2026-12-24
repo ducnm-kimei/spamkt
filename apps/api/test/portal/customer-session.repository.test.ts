@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import {
   insertSession,
   resolveSession,
+  resolveSessionById,
   revokeSession,
   revokeSessions,
   touchSession,
@@ -152,6 +153,49 @@ describe('customer session repository', () => {
     expect((await resolve(a.tenantId, s.tokenDigest))?.sessionId).toBe(s.sessionId);
   });
 
+  it('resolveSessionById applies the same conditions as the cookie digest', async () => {
+    const byId = (tenantId: string, id: string) =>
+      withTenant(tenantId, (tx) => resolveSessionById(tx, id));
+    const w = await world();
+    const live = await open(w.tenantId, w.accountId);
+    expect(await byId(w.tenantId, live.sessionId)).toEqual({
+      sessionId: live.sessionId,
+      accountId: w.accountId,
+      customerId: w.customerId,
+    });
+    expect(await byId(w.tenantId, uuidv7())).toBeUndefined();
+    expect(await byId((await world()).tenantId, live.sessionId)).toBeUndefined();
+
+    const revoked = await open(w.tenantId, w.accountId);
+    await withTenant(w.tenantId, (tx) => revokeSession(tx, revoked.sessionId, 'logout'));
+    expect(await byId(w.tenantId, revoked.sessionId)).toBeUndefined();
+
+    const expiredId = uuidv7();
+    await asOwnerTenant(w.tenantId, (c) =>
+      c.query(
+        `INSERT INTO customer_sessions (id, tenant_id, customer_account_id, token_digest, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, now() - interval '91 days', now() - interval '1 day')`,
+        [expiredId, w.tenantId, w.accountId, digest()],
+      ),
+    );
+    expect(await byId(w.tenantId, expiredId)).toBeUndefined();
+
+    await sleep(5);
+    await setTenantStatus(w.tenantId, 'suspended');
+    expect(await byId(w.tenantId, live.sessionId)).toBeUndefined();
+    await setTenantStatus(w.tenantId, 'active');
+    expect(await byId(w.tenantId, live.sessionId)).toBeUndefined();
+
+    const m = await world();
+    const merged = await open(m.tenantId, m.accountId);
+    const kept = await newCustomer(m.tenantId);
+    await withTenant(m.tenantId, (tx) =>
+      tx.execute(sql`UPDATE customers SET merged_into_id = ${kept}::uuid, merged_at = now()
+        WHERE id = ${m.customerId}::uuid`),
+    );
+    expect(await byId(m.tenantId, merged.sessionId)).toBeUndefined();
+  });
+
   it('touches last_seen_at at most every five minutes', async () => {
     const w = await world();
     const s = await open(w.tenantId, w.accountId);
@@ -234,5 +278,52 @@ describe('customer session repository', () => {
         }),
       ),
     ).toBe(0);
+  });
+
+  it('exceptSessionId keeps that session live and revokes the others of the account (S13-07a)', async () => {
+    const w = await world();
+    const other = await newAccount(w.tenantId, w.customerId);
+    const keep = await open(w.tenantId, w.accountId);
+    const gone1 = await open(w.tenantId, w.accountId);
+    const gone2 = await open(w.tenantId, w.accountId);
+    const untouched = await open(w.tenantId, other);
+    const push = (sessionId: string, accountId: string) =>
+      withTenant(w.tenantId, async (tx) => {
+        const id = uuidv7();
+        await tx.execute(sql`INSERT INTO customer_push_subscriptions
+          (id, tenant_id, customer_account_id, customer_session_id, endpoint_enc, p256dh_enc,
+           auth_enc, key_version, endpoint_bidx)
+          VALUES (${id}::uuid, ${w.tenantId}::uuid, ${accountId}::uuid, ${sessionId}::uuid,
+            ${randomBytes(40)}, ${randomBytes(40)}, ${randomBytes(40)}, 1, ${randomBytes(32)})`);
+        return id;
+      });
+    const keptPush = await push(keep.sessionId, w.accountId);
+    const gonePush = await push(gone1.sessionId, w.accountId);
+    const otherPush = await push(untouched.sessionId, other);
+    const revoke = (tenantId: string) =>
+      withTenant(tenantId, (tx) =>
+        revokeSessions(tx, {
+          where: { accountId: w.accountId, exceptSessionId: keep.sessionId },
+          reason: 'password_reset',
+          actor: { kind: 'customer', id: w.customerId },
+        }),
+      );
+    const other2 = await world();
+    expect(await revoke(other2.tenantId)).toBe(0);
+    expect(await revoke(w.tenantId)).toBe(2);
+    expect(await resolve(w.tenantId, keep.tokenDigest)).toBeDefined();
+    expect(await resolve(w.tenantId, gone1.tokenDigest)).toBeUndefined();
+    expect(await resolve(w.tenantId, gone2.tokenDigest)).toBeUndefined();
+    expect(await resolve(w.tenantId, untouched.tokenDigest)).toBeDefined();
+    const left = await withTenant(w.tenantId, async (tx) => {
+      const { rows } = await tx.execute<{ id: string }>(
+        sql`SELECT id FROM customer_push_subscriptions`,
+      );
+      return rows.map((r) => r.id);
+    });
+    expect(left).toContain(keptPush);
+    expect(left).toContain(otherPush);
+    expect(left).not.toContain(gonePush);
+    expect(await revoke(w.tenantId)).toBe(0);
   });
 });

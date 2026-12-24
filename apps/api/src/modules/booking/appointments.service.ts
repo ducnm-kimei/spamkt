@@ -115,7 +115,11 @@ export class AppointmentsService {
       const rows = await repo.listAppointments(tx, {
         scopeWhere: appointmentScope,
         customerAccess: access.customer,
-        from,
+        // S28-06: past-due requests leave the pending tab; the calendar keeps them.
+        from:
+          query.tab === 'pending'
+            ? new Date(Math.max(from?.getTime() ?? 0, shared.pastDueCutoffMs(now.getTime())))
+            : from,
         to,
         branchId: query.branchId,
         performerUserId: query.performerUserId,
@@ -143,6 +147,7 @@ export class AppointmentsService {
         count: await repo.countPending(
           tx,
           and(access.where, appointmentScopeWhere({ userId: actor.userId, scope: approve }))!,
+          new Date(shared.pastDueCutoffMs(Date.now())),
         ),
       };
     });
@@ -317,7 +322,12 @@ export class AppointmentsService {
           : { excludeAppointmentId: parsed.data.excludeAppointmentId }),
       };
       const slots = await this.availabilityService.getAvailableSlots(tx, params);
-      return this.availabilityService.getStaffAvailability(tx, params, slots);
+      return this.availabilityService.getStaffAvailability(
+        tx,
+        params,
+        slots,
+        parsed.data.includeNow === 'true',
+      );
     });
   }
 

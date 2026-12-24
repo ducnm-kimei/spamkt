@@ -1,13 +1,20 @@
 'use client';
 
-import { CalendarDays, House, Sparkles, UserRound } from 'lucide-react';
+import { CalendarDays, House, ShoppingBag, Sparkles, UserRound } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { t } from '../lib/i18n';
-import { activeTab, TABS } from '../lib/tabs';
+import { useFeatures } from '../lib/portal/features';
+import { activeTab, tabsFor } from '../lib/tabs';
 
-const icons = { home: House, treatments: Sparkles, appointments: CalendarDays, account: UserRound };
+const icons = {
+  home: House,
+  treatments: Sparkles,
+  appointments: CalendarDays,
+  account: UserRound,
+  orders: ShoppingBag,
+};
 
 export function CustomerShell({
   title,
@@ -19,7 +26,9 @@ export function CustomerShell({
   logoUrl?: string | null;
   children: ReactNode;
 }) {
-  const current = activeTab(usePathname());
+  const { phase2 } = useFeatures();
+  const tabs = tabsFor(phase2);
+  const current = activeTab(usePathname(), phase2);
 
   return (
     <>
@@ -33,7 +42,7 @@ export function CustomerShell({
         {children}
       </main>
       <nav aria-label={t('nav.label')} className="khach-tabbar">
-        {TABS.map((tab) => {
+        {tabs.map((tab) => {
           const Icon = icons[tab.id];
           return (
             <Link

@@ -354,7 +354,13 @@ describe('Supervisor profile()', () => {
     const [request] = a.of('profile_request');
     expect(request).toMatchObject({ ...A, type: 'profile_request', uid: 'PRIVATE-UID' });
     expect(b.of('profile_request')).toEqual([]);
-    const reply = { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL' };
+    const reply = {
+      status: 'found',
+      phone: '+84912345678',
+      globalId: 'PRIVATE-GLOBAL',
+      avatarUrl: null,
+      displayName: null,
+    };
     a.emit('message', { type: 'profile_result', ...A, requestId: request!.requestId, reply });
     await expect(pending).resolves.toEqual(reply);
     await s.advance(ZALO_PROFILE_WAIT_MS);
@@ -429,6 +435,7 @@ describe('Supervisor contacts()', () => {
             displayName: 'Private Name',
             globalId: 'PRIVATE-GLOBAL',
             isFriend: true,
+            avatarUrl: null,
           },
         ],
         groups: [],

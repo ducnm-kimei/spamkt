@@ -2,7 +2,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
@@ -12,6 +11,7 @@ import { scopedNotFound } from '../rbac/scope-sql.js';
 import * as access from './inventory-access.js';
 import { requireInventoryEnabled } from './inventory-scope.js';
 import * as ledger from './stock-ledger.repository.js';
+import { postOrReplay, requestHash } from './stock-post.js';
 import * as warehouses from './warehouses.repository.js';
 
 type Actor = access.Actor;
@@ -28,6 +28,7 @@ type ParsedPostBody = {
     countedQuantity?: string | undefined;
     lotCode?: string | undefined;
     expiryDate?: string | undefined;
+    unitCostVnd?: number | null | undefined;
   }[];
 };
 const C = shared.INVENTORY_ERROR_CODES;
@@ -35,6 +36,10 @@ const badRequest = () => new AppException(400, shared.API_ERROR_CODES.BAD_REQUES
 export const parse = <T extends z.ZodType>(schema: T, raw: unknown): z.output<T> => {
   const result = schema.safeParse(raw);
   if (result.success) return result.data;
+  if (result.error.issues.some((issue) => issue.message === 'lot code reserved'))
+    throw new AppException(422, C.LOT_CODE_RESERVED);
+  if (result.error.issues.some((issue) => issue.message === 'lot code too long'))
+    throw new AppException(422, C.LOT_CODE_TOO_LONG);
   const quantityOnly = result.error.issues.every(
     (issue) =>
       issue.path.length === 3 &&
@@ -64,6 +69,8 @@ export const mapped = (error: unknown): never => {
     throw new AppException(409, C.INSUFFICIENT_STOCK, undefined, {}, undefined, lineNo);
   if (access.hasPgError(error, '23514', (e) => e.constraint === 'stock_lots_expiry_match'))
     throw new AppException(409, C.LOT_EXPIRY_MISMATCH);
+  if (access.hasPgError(error, '23514', (e) => e.constraint === 'stock_lots_cost_match'))
+    throw new AppException(409, C.LOT_COST_MISMATCH);
   if (access.hasPgError(error, '23505', (e) => e.constraint === 'stock_documents_idempotency_key'))
     throw new AppException(409, C.IDEMPOTENCY_KEY_REUSED);
   if (
@@ -78,42 +85,6 @@ export const mapped = (error: unknown): never => {
     throw new AppException(409, C.ALREADY_REVERSED);
   throw error;
 };
-function requestHash(
-  userId: string,
-  kind: 'receipt' | 'disposal' | 'stocktake' | 'transfer',
-  b: {
-    warehouseId: string;
-    destWarehouseId?: string | undefined;
-    reasonCode?: string | undefined;
-    note?: string | undefined;
-    lines: readonly {
-      productId: string;
-      enteredUnit?: string | undefined;
-      enteredQuantity?: string | undefined;
-      countedQuantity?: string | undefined;
-      lotCode?: string | undefined;
-      expiryDate?: string | undefined;
-    }[];
-  },
-) {
-  const canonical = {
-    u: userId.toLowerCase(),
-    k: kind,
-    w: b.warehouseId.toLowerCase(),
-    d: b.destWarehouseId?.toLowerCase() ?? null,
-    r: b.reasonCode ?? null,
-    n: b.note ?? null,
-    l: b.lines.map((line) => [
-      line.productId.toLowerCase(),
-      line.enteredUnit ?? null,
-      line.enteredQuantity ?? line.countedQuantity ?? null,
-      line.lotCode ?? '',
-      line.expiryDate ?? null,
-    ]),
-  };
-  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
-}
-
 @Injectable()
 export class StockDocumentsService {
   constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
@@ -141,14 +112,23 @@ export class StockDocumentsService {
         )
           throw new AppException(422, C.TRANSFER_SAME_WAREHOUSE);
         const b: ParsedPostBody =
-          kind === 'stocktake'
-            ? parse(shared.stockStocktakeBodySchema, rest)
-            : kind === 'transfer'
-              ? parse(shared.stockTransferBodySchema, rest)
-              : parse(shared.stockDocumentBodySchema, rest);
+          kind === 'receipt'
+            ? parse(shared.stockReceiptBodySchema, rest)
+            : kind === 'stocktake'
+              ? parse(shared.stockStocktakeBodySchema, rest)
+              : kind === 'transfer'
+                ? parse(shared.stockTransferBodySchema, rest)
+                : parse(shared.stockDocumentBodySchema, rest);
+        const costCov = access.costCoverage(permissions);
+        const hasCostInput =
+          kind === 'receipt' && b.lines.some((line) => line.unitCostVnd !== undefined);
+        if (hasCostInput && costCov === null) throw new AppException(403, PERMISSION_DENIED);
         if ('appointmentId' in b && b.appointmentId !== undefined) throw badRequest();
         const coverage = access.coverageOf(permissions, ['inventory.manage']);
-        if (!(await warehouses.findWarehouse(tx, b.warehouseId, coverage))) throw scopedNotFound();
+        const warehouse = await warehouses.findWarehouse(tx, b.warehouseId, coverage);
+        if (!warehouse) throw scopedNotFound();
+        if (hasCostInput && costCov !== null && !access.covers(costCov, warehouse.branchId))
+          throw new AppException(403, PERMISSION_DENIED);
         if (
           kind === 'transfer' &&
           !(await warehouses.findWarehouse(tx, b.destWarehouseId!, coverage))
@@ -163,16 +143,6 @@ export class StockDocumentsService {
           }
         }
         const hash = requestHash(actor.userId, kind, b);
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${actor.tenantId + ':stock-doc:' + rawKey}, 0))`,
-        );
-        const prior = await ledger.findByIdempotencyKey(tx, rawKey);
-        if (prior) {
-          if (prior.requestHash !== hash) throw new AppException(409, C.IDEMPOTENCY_KEY_REUSED);
-          const document = await ledger.readDocument(tx, prior.id);
-          if (!document) throw new Error('stock document replay target missing');
-          return { document, replayed: true };
-        }
         const lines: ledger.LedgerLine[] =
           kind === 'stocktake'
             ? b.lines.map((line, index) => ({
@@ -208,8 +178,9 @@ export class StockDocumentsService {
                   enteredQuantity: line.enteredQuantity!,
                   lotCode: line.lotCode ?? '',
                   expiryDate: line.expiryDate ?? null,
+                  ...(kind === 'receipt' ? { unitCostVnd: line.unitCostVnd ?? null } : {}),
                 }));
-        const documentId = await ledger.postDocument(tx, {
+        const posted = await postOrReplay(tx, actor.tenantId, {
           kind,
           source: 'manual',
           warehouseId: b.warehouseId,
@@ -221,8 +192,14 @@ export class StockDocumentsService {
           note: b.note ?? null,
           lines,
         });
-        const document = await ledger.readDocument(tx, documentId);
-        if (!document) throw new Error('posted stock document missing');
+        const document = await ledger.readDocument(tx, posted.documentId, undefined, costCov);
+        if (!document)
+          throw new Error(
+            posted.replayed
+              ? 'stock document replay target missing'
+              : 'posted stock document missing',
+          );
+        if (posted.replayed) return { document, replayed: true };
         await this.audit.record(tx, {
           action: 'inventory.document_posted',
           actor: { kind: 'user', id: actor.userId },
@@ -264,6 +241,8 @@ export class StockDocumentsService {
           throw scopedNotFound();
         if (
           original.kind === 'reversal' ||
+          original.kind === 'sale_issue' ||
+          original.kind === 'sale_return' ||
           original.source === 'purchase_receipt' ||
           original.lines.length === 0
         )
@@ -285,7 +264,12 @@ export class StockDocumentsService {
           reasonCode: b.reasonCode ?? null,
           note: b.note ?? null,
         });
-        const document = await ledger.readDocument(tx, reversalId);
+        const document = await ledger.readDocument(
+          tx,
+          reversalId,
+          undefined,
+          access.costCoverage(permissions),
+        );
         if (!document) throw new Error('posted stock reversal missing');
         const warehouseIds = [...new Set(document.lines.map((line) => line.warehouseId))].sort();
         await this.audit.record(tx, {

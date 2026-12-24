@@ -120,6 +120,17 @@ if [ -z "$LOGF" ]; then
 fi
 mkdir -p "$(dirname "$LOGF")" || die "cannot create the log directory for $LOGF"
 LOGF="$(cd "$(dirname "$LOGF")" && pwd)/$(basename "$LOGF")"
+# Token accounting is on by default for a real run inside a sprint (read it with scripts/wfcoc/usage-report.py <target>).
+# Numbers only, never prompts or prose (jev/receipts.py); an explicit --receipts/WFC_RECEIPTS_DIR wins. Absolute here because
+# a review changes directory below.
+if [ -z "$RECEIPTS" ] && [ -z "$DRY" ] && [ -n "${COOK2_SPRINT:-}" ] && [ -d ".cook2/$COOK2_SPRINT" ]; then
+  RECEIPTS="$PWD/.cook2/$COOK2_SPRINT/usage-receipts"
+fi
+# A leader passes --log .cook2/<target>/wfcoc-<role>.log without COOK2_SPRINT (S22-01, 17/12/2026: three real runs, no receipt):
+# the log already says which target directory this run belongs to.
+if [ -z "$RECEIPTS" ] && [ -z "$DRY" ]; then
+  case "$LOGF" in */.cook2/*/*) RECEIPTS="$(dirname "$LOGF")/usage-receipts" ;; esac
+fi
 cleanup() {
   [ -z "${USAGE_LOG:-}" ] || rm -f "$USAGE_LOG"
   [ -z "${FAIL_LOG:-}" ] || rm -f "$FAIL_LOG"
@@ -148,12 +159,12 @@ oc_auth_key() { # $1 provider -> its API key from the owner's OpenCode login (au
 }
 
 RUN_START=0
-CLASS=execution; REASON=-; HSTATUS=-
-classify_attempt() { # $1 backend $2 rc -> CLASS REASON HSTATUS from trusted evidence only (never the shared log: it holds model prose)
+CLASS=execution; REASON=-; HSTATUS=-; RESETAT=-
+classify_attempt() { # $1 backend $2 rc -> CLASS REASON HSTATUS RESETAT from trusted evidence only (never the shared log: it holds model prose)
   local words
   if words=$("$PY" -I "$HERE/jev/availability.py" classify --backend "$1" --rc "$2" ${CL_OUT:+--stdout-file "$CL_OUT"} ${FAIL_LOG:+--failure-file "$FAIL_LOG"} 2>/dev/null) \
-      && read -r CLASS REASON HSTATUS <<< "$words" && [ -n "$CLASS" ]; then return 0; fi
-  REASON=-; HSTATUS=-
+      && read -r CLASS REASON HSTATUS RESETAT <<< "$words" && [ -n "$CLASS" ]; then return 0; fi
+  REASON=-; HSTATUS=-; RESETAT=-
   case "$2" in 0) CLASS=success ;; 124) CLASS=timeout ;; *) CLASS=execution ;; esac   # the helper itself failed: no evidence, no switch
 }
 report_failure() { # $1 blocked (no further candidate): the durable fact first, before any switch; fails closed when Jev is enabled
@@ -163,6 +174,7 @@ report_failure() { # $1 blocked (no further candidate): the durable fact first, 
   "$PY" -I "$HERE/jev/availability.py" record --state-dir "$failure_state" --run-id "$RUN_ID" --attempt "$receipt_attempt" \
     --provider "$provider" --backend "$backend" --model "$model" --role "$ROLE" --class "$CLASS" \
     --reason "$([ "$REASON" = - ] || echo "$REASON")" --http-status "$([ "$HSTATUS" = - ] || echo "$HSTATUS")" \
+    --reset-at "$([ "${RESETAT:--}" = - ] || echo "$RESETAT")" \
     --never-downgrade "$NEVER" --pinned "$PINNED" --blocked "$1" --reconcile "$reconcile" >/dev/null 2>> "$LOGF"
 }
 

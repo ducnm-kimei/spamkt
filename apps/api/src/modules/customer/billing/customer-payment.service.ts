@@ -4,16 +4,21 @@
 // reads write none; every returned reason is masked (stored raw). Nothing logged.
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
-import { withTenant } from '../../../platform/db/index.js';
+import { type Tx, withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { type AuditContext } from '../../audit/audit-entry.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
 import { customerAccessOf } from '../customer-scope.js';
 import { permissionsOf } from '../customer.service.js';
 import {
+  type BillingWriteAccess,
   billingWriteAccessOf,
+  applyCredit,
+  type ApplyCreditResult,
   recordPayment,
+  type RecordPaymentResult,
   reversePayment,
+  type ReversePaymentResult,
 } from './customer-billing.repository.js';
 import {
   customerBalance,
@@ -21,6 +26,7 @@ import {
   listPayments,
   readPayment,
 } from './customer-billing-read.repository.js';
+import { settleVoucherOrder } from './voucher-settlement.js';
 
 type Actor = { tenantId: string; userId: string };
 const ORDER_CODES = shared.CUSTOMER_ORDER_ERROR_CODES;
@@ -44,6 +50,44 @@ function present(payment: shared.CustomerPayment): shared.CustomerPayment {
   };
 }
 
+/** Reverses one payment and writes its audit row in the caller's transaction. */
+export async function reversePaymentWithAudit(
+  tx: Tx,
+  audit: AuditWriter,
+  actor: Actor,
+  access: BillingWriteAccess,
+  input: { customerId: string; paymentId: string; reason: string },
+  context?: AuditContext,
+): Promise<ReversePaymentResult> {
+  const result = await reversePayment(tx, access, input);
+  if (!result.ok) return result;
+  await audit.record(tx, {
+    action: 'customer.payment_reversed',
+    actor: { kind: 'user', id: actor.userId },
+    objectId: result.reversalId,
+    after: {
+      customerId: result.customerId,
+      branchId: result.branchId,
+      orderId: result.orderId,
+      amountVnd: result.amountVnd,
+      method: result.method,
+      reversesPaymentId: input.paymentId.toLowerCase(),
+    },
+    ...withContext(context),
+  });
+  // S32-05: after the audit; a refusal throws and rolls the reversal back.
+  if (result.orderId !== null) {
+    await settleVoucherOrder(
+      tx,
+      audit,
+      actor.userId,
+      { orderId: result.orderId, cause: { kind: 'reversal' } },
+      context,
+    );
+  }
+  return result;
+}
+
 @Injectable()
 export class CustomerPaymentService {
   constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
@@ -53,37 +97,104 @@ export class CustomerPaymentService {
     customerId: string,
     rawBody: unknown,
     context?: AuditContext,
-  ): Promise<shared.CustomerPayment> {
+  ): Promise<shared.RecordedCustomerPayment> {
     return withTenant(actor.tenantId, async (tx) => {
-      const effective = await permissionsOf(tx, actor.userId);
-      const access = billingWriteAccessOf(effective, actor.userId, 'customer.payment');
-      const parsed = shared.recordCustomerPaymentBodySchema.safeParse(rawBody ?? {});
-      if (!parsed.success) throw badRequest();
-      const { branchId, amountVnd, method } = parsed.data;
-      const orderId = parsed.data.orderId ?? null;
-      const result = await recordPayment(tx, access, {
+      const { payment, allocations } = await this.recordDetailed(
+        tx,
+        actor,
         customerId,
+        rawBody,
+        context,
+      );
+      // `allocations` only for `credit`: the first ledger row plus how the whole amount was spent.
+      return shared.recordedCustomerPaymentSchema.parse(
+        allocations ? { ...payment, allocations } : payment,
+      );
+    });
+  }
+
+  /** S20-03b: the whole record inside the caller's transaction; every failure throws. */
+  async recordInTx(
+    tx: Tx,
+    actor: Actor,
+    customerId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerPayment> {
+    return (await this.recordDetailed(tx, actor, customerId, rawBody, context)).payment;
+  }
+
+  private async recordDetailed(
+    tx: Tx,
+    actor: Actor,
+    customerId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<{
+    payment: shared.CustomerPayment;
+    allocations: shared.CreditAllocation[] | null;
+  }> {
+    const effective = await permissionsOf(tx, actor.userId);
+    const access = billingWriteAccessOf(effective, actor.userId, 'customer.payment');
+    const parsed = shared.recordCustomerPaymentBodySchema.safeParse(rawBody ?? {});
+    if (!parsed.success) throw badRequest();
+    const { branchId, amountVnd, method } = parsed.data;
+    const orderId = parsed.data.orderId ?? null;
+    const result: ApplyCreditResult | RecordPaymentResult =
+      method === 'credit'
+        ? await applyCredit(tx, access, { customerId, branchId, amountVnd, orderId: orderId! })
+        : await recordPayment(tx, access, {
+            customerId,
+            branchId,
+            amountVnd,
+            method,
+            orderId,
+          });
+    if (!result.ok) {
+      if (result.code === 'CREDIT_INSUFFICIENT' || result.code === 'CREDIT_EXCEEDS_REMAINING') {
+        throw new AppException(422, PAYMENT_CODES[result.code]);
+      }
+      throw orderRefusal(result.code);
+    }
+    const allocations: shared.CreditAllocation[] | null =
+      'allocations' in result
+        ? (result as Extract<ApplyCreditResult, { ok: true }>).allocations.map(
+            ({ grantId, amountVnd: sliceVnd }) => ({ grantId, amountVnd: sliceVnd }),
+          )
+        : null;
+    await this.audit.record(tx, {
+      action: 'customer.payment_recorded',
+      actor: { kind: 'user', id: actor.userId },
+      objectId: result.paymentId,
+      after: {
+        customerId: result.customerId,
         branchId,
+        orderId,
         amountVnd,
         method,
-        orderId,
-      });
-      if (!result.ok) throw orderRefusal(result.code);
-      await this.audit.record(tx, {
-        action: 'customer.payment_recorded',
-        actor: { kind: 'user', id: actor.userId },
-        objectId: result.paymentId,
-        after: {
-          customerId: result.customerId,
-          branchId,
-          orderId,
-          amountVnd,
-          method,
-        },
-        ...withContext(context),
-      });
-      return shared.customerPaymentSchema.parse(present(await readPayment(tx, result.paymentId)));
+        ...(allocations ? { allocations } : {}),
+      },
+      ...withContext(context),
     });
+    // S32-05: a voucher order that is now fully paid gets its grants in this same transaction.
+    if (orderId !== null) {
+      await settleVoucherOrder(
+        tx,
+        this.audit,
+        actor.userId,
+        { orderId, cause: { kind: 'payment', amountVnd } },
+        context,
+      );
+    }
+    const stored = present(await readPayment(tx, result.paymentId));
+    // A credit may be several ledger rows (grants first, then cash): the payment is the first row
+    // carrying the whole amount applied, and `allocations` lists the slices that match the ledger.
+    return {
+      payment: shared.customerPaymentSchema.parse(
+        method === 'credit' ? { ...stored, amountVnd } : stored,
+      ),
+      allocations,
+    };
   }
 
   async reverse(
@@ -98,26 +209,15 @@ export class CustomerPaymentService {
       const access = billingWriteAccessOf(effective, actor.userId, 'customer.payment');
       const parsed = shared.reverseCustomerPaymentBodySchema.safeParse(rawBody ?? {});
       if (!parsed.success) throw badRequest();
-      const result = await reversePayment(tx, access, {
-        customerId,
-        paymentId,
-        reason: parsed.data.reason,
-      });
+      const result = await reversePaymentWithAudit(
+        tx,
+        this.audit,
+        actor,
+        access,
+        { customerId, paymentId, reason: parsed.data.reason },
+        context,
+      );
       if (!result.ok) throw new AppException(409, PAYMENT_CODES[result.code]);
-      await this.audit.record(tx, {
-        action: 'customer.payment_reversed',
-        actor: { kind: 'user', id: actor.userId },
-        objectId: result.reversalId,
-        after: {
-          customerId: result.customerId,
-          branchId: result.branchId,
-          orderId: result.orderId,
-          amountVnd: result.amountVnd,
-          method: result.method,
-          reversesPaymentId: paymentId.toLowerCase(),
-        },
-        ...withContext(context),
-      });
       return shared.customerPaymentSchema.parse(present(await readPayment(tx, result.reversalId)));
     });
   }
@@ -143,11 +243,11 @@ export class CustomerPaymentService {
     });
   }
 
-  async balance(actor: Actor, customerId: string): Promise<shared.DebtSummary> {
+  async balance(actor: Actor, customerId: string): Promise<shared.BillingSummary> {
     return withTenant(actor.tenantId, async (tx) => {
       const effective = await permissionsOf(tx, actor.userId);
       const access = customerAccessOf(effective, actor.userId);
-      return shared.debtSummarySchema.parse(await customerBalance(tx, access, customerId));
+      return shared.billingSummarySchema.parse(await customerBalance(tx, access, customerId));
     });
   }
 }
