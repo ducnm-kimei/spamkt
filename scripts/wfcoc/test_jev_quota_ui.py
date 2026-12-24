@@ -202,3 +202,29 @@ class QuotaUI(unittest.TestCase):
         self.form = {'questions': []}
         with self.assertRaises(ValueError): quota_ui.step(self.controller, self.api)
         self.assertIsNotNone(self.controller.read()['case'])
+
+    def leader_ended_without_question(self, method, path, body=None):
+        if '/message?' in path:
+            return [{'info': {'id': 'msg_response', 'parentID': self.message_id, 'role': 'assistant',
+                              'time': {'completed': 1}}, 'parts': []}]
+        return QuotaUI.api(self, method, path, body)
+
+    def test_unanswerable_form_auto_rescues_in_policy_order(self):
+        """A non-interactive leader cannot show the form: the fixed policy order picks the first available profile."""
+        self.start()
+        self.api = self.leader_ended_without_question
+        result = quota_ui.step(self.controller, self.api)
+        self.assertEqual(result['status'], 'quota_auto_rescued')
+        self.assertIn(result['profile'], ('claude_sonnet55', 'openai_luna', 'openai_sol', 'go_glm53'))
+        self.assertEqual(self.controller.read()['jobs'][self.job['job_id']].get('model_selection', {}).get('profile'),
+                         result['profile'])
+
+    def test_auto_rescue_off_keeps_the_case_for_the_owner(self):
+        self.start()
+        self.api = self.leader_ended_without_question
+        import router
+        policy = router.load()
+        policy['quota_auto_rescue'] = {'enabled': False}
+        with patch('jev.quota._dispatch_policy', return_value=policy), self.assertRaises(ValueError):
+            quota_ui.step(self.controller, self.api)
+        self.assertIsNotNone(self.controller.read()['case'])
