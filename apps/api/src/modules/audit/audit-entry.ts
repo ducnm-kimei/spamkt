@@ -839,7 +839,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     revokedLinkIds: z.array(uuid).max(3),
   }),
   'appointment.created': define('appointment', [userActor, anonymousActor], REQUIRED, {
-    source: z.enum(['staff', 'booking_link']),
+    source: z.enum(['staff', 'booking_link', 'walk_in']),
   }),
   'appointment.status_changed': define(
     'appointment',

@@ -27,8 +27,20 @@ export const updateAppointmentSchema = z
     ...overlapOverrideFields,
   })
   .refine(overridePaired);
+/** S30-01c: no startsAt, status, source or overlap override: the server decides them. */
+export const walkInSchema = z.strictObject({
+  customerId: id,
+  branchId: id,
+  serviceId: id,
+  performerUserId: id.optional(),
+  resourceId: id.optional(),
+  internalNote: fields.internalNote,
+  customerPackageItemId: id.optional(),
+  finish: z.enum(['start', 'complete']),
+});
 export const idempotencySchema = z.string().min(8).max(64);
 export type CreateAppointment = z.output<typeof createAppointmentSchema>;
+export type WalkIn = z.output<typeof walkInSchema>;
 export type UpdateAppointment = z.output<typeof updateAppointmentSchema>;
 export class CreateAppointmentDto {
   @ApiProperty({ format: 'uuid' }) customerId!: string;
