@@ -392,3 +392,6 @@ Hiện vẫn đảo được khoản thu của đơn đã có dòng trả, nên 
 
 ## S33-08 (PR #2811): đua giữa đảo khoản thu và gộp hồ sơ
 Lỗi có từ trước, không do S33-08: lệnh ghi tiền xác định khách trước khi lấy khóa, còn gộp hồ sơ không lấy khóa số dư. Nếu hai việc chạy đúng cùng lúc thì có thể đảo (lấy lại) khoản tiền mà khách đã tiêu; cửa sổ rất hẹp. Đã chọn sửa ở task riêng (issue #2814), không đổi code S33-08. PR #2811 (R3, tiền) đã tự merge, gắn `owner-spot-check`.
+
+## S33-08b (PR #2815): sửa khoản thu gõ nhầm có thể dừng giữa chừng
+Sửa khoản gõ nhầm gồm hai bước rời (ghi khoản đúng, rồi đảo khoản sai); bước đảo vẫn có thể bị từ chối khi phần thu dư đã được dùng cho đơn khác, hoặc khi số đúng nhỏ hơn tổng đơn đã đổi trả/quy đổi buổi. Lúc đó sổ đang thừa đúng khoản vừa ghi; đảo khoản vừa ghi là về như cũ. Câu báo lỗi hiện chưa nói điều này. Đã chọn phương án ít thay đổi nhất: giữ nguyên, sửa câu chữ ở việc theo sau.
