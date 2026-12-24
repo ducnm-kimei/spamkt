@@ -338,6 +338,22 @@ function format(scaled: bigint, scale: number): string {
   return `${neg ? '-' : ''}${s.slice(0, -scale)}.${s.slice(-scale)}`;
 }
 
+/** Take `need` from the lots in the order given; every lot holds more than 0. */
+function takeInOrder(
+  need: bigint,
+  lots: readonly { lotCode: string; scaled: bigint }[],
+): { lines: { lotCode: string; quantity: string }[]; shortage: string | null } {
+  let remaining = need;
+  const lines: { lotCode: string; quantity: string }[] = [];
+  for (const lot of lots) {
+    if (remaining === 0n) break;
+    const take = remaining < lot.scaled ? remaining : lot.scaled;
+    lines.push({ lotCode: lot.lotCode, quantity: format(take, QUANTITY_SCALE) });
+    remaining -= take;
+  }
+  return { lines, shortage: remaining === 0n ? null : format(remaining, QUANTITY_SCALE) };
+}
+
 /** Allocate exact base-unit quantities by expiry, then ordinal lot code; never mutate the lots. */
 export function allocateFefo(
   need: string,
@@ -363,15 +379,25 @@ export function allocateFefo(
       }
       return a.lotCode < b.lotCode ? -1 : a.lotCode > b.lotCode ? 1 : 0;
     });
-  let remaining = parsed.scaled;
-  const lines: { lotCode: string; quantity: string }[] = [];
-  for (const lot of available) {
-    if (remaining === 0n) break;
-    const take = remaining < lot.scaled ? remaining : lot.scaled;
-    lines.push({ lotCode: lot.lotCode, quantity: format(take, QUANTITY_SCALE) });
-    remaining -= take;
-  }
-  return { lines, shortage: remaining === 0n ? null : format(remaining, QUANTITY_SCALE) };
+  return takeInOrder(parsed.scaled, available);
+}
+
+/** Give returned base units back to the lots they were sold from, in the order given (the sale
+ * document's line order: earliest expiry first). `quantity` is what each lot can still take back. */
+export function allocateSaleReturn(
+  need: string,
+  lots: readonly { lotCode: string; quantity: string }[],
+): { lines: { lotCode: string; quantity: string }[]; shortage: string | null } {
+  const parsed = parseScaled(need, QUANTITY_SCALE, false);
+  if (!parsed.ok || parsed.scaled === 0n) throw new Error('invalid quantity');
+  const open = lots
+    .map((lot) => {
+      const qty = parseScaled(lot.quantity, QUANTITY_SCALE, true);
+      if (!qty.ok) throw new Error('invalid quantity');
+      return { lotCode: lot.lotCode, scaled: qty.scaled };
+    })
+    .filter((lot) => lot.scaled > 0n);
+  return takeInOrder(parsed.scaled, open);
 }
 
 /** Cost of a sale line in whole VND: sum of lot quantity x lot unit cost, rounded half-up once.
