@@ -129,7 +129,8 @@ export const portalTreatmentHistorySchema = z.strictObject({
 export type PortalTreatmentHistoryEntry = z.infer<typeof portalTreatmentHistoryEntrySchema>;
 export type PortalTreatmentHistory = z.infer<typeof portalTreatmentHistorySchema>;
 
-// S33-06e: the customer's balance history. No reason, staff, grant id or order id.
+// S33-06e: the customer's balance history. No reason, staff or order id, and no link from a spend
+// to its grant (a grant entry's own id is its ledger row).
 export const PORTAL_BALANCE_ENTRY_KINDS = ['grant', 'spend', 'expired', 'voided'] as const;
 
 export const portalBalanceEntrySchema = z.strictObject({

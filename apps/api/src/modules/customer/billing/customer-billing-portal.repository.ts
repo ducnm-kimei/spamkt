@@ -248,7 +248,7 @@ export async function listOwnPayments(
 
 /**
  * S33-06e: each time balance was granted, spent, expired or voided for the customer (merged profiles
- * included). Cash collected is in the payment history, not here. Selects no reason, staff, grant id
+ * included). Cash collected is in the payment history, not here. Selects no reason, staff, grant link
  * or order id.
  */
 export async function listOwnBalanceEntries(
