@@ -532,10 +532,11 @@ describe('undo a conversion (S33-05e)', () => {
   it('sends one POST with the reason, refetches packages and billing, and closes', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const stale = [BILLING_KEYS.orders(ID), ['customers', 'timeline', ID]];
-    for (const key of stale) client.setQueryData(key, { pages: [], pageParams: [] });
     const calls = start({ client });
     await openUndo();
     await pickAndFill();
+    // Seeded after sign-in: AuthProvider clears the query cache on every session boundary.
+    for (const key of stale) client.setQueryData(key, { pages: [], pageParams: [] });
     const reads = () => calls.filter((c) => c.path === `/customers/${ID}/packages`).length;
     const before = reads();
     expect(stale.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([false, false]);
