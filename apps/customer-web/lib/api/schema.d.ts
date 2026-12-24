@@ -3064,6 +3064,8 @@ export interface components {
       actorUserId: string | null;
       /** Format: uuid */
       appointmentId: string | null;
+      /** @description Balance granted by a 'conversion' row, 0 when it granted none; null on every other kind. */
+      balanceVnd: number | null;
       /** Format: date-time */
       createdAt: string;
       /** Format: uuid */
@@ -3720,6 +3722,25 @@ export interface components {
       /** @description Balance granted by this return; not a cash refund. */
       totalValueVnd: number;
     };
+    OrderReturnEntryDto: {
+      actorName: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /**
+       * @description null for a service line.
+       * @enum {string|null}
+       */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      orderItemId: string;
+      quantity: number;
+      /** @description Raw reason stored; phones masked in the answer. */
+      reason: string;
+      /** @description Total value of the whole line, not per unit. */
+      valueVnd: number;
+    };
     OrderReturnLineDto: {
       /**
        * Format: uuid
@@ -3740,6 +3761,23 @@ export interface components {
       quantity: number;
       /** @description Total value of the whole line, not per unit. */
       valueVnd: number;
+    };
+    OrderReturnListDto: {
+      /**
+       * @description Why a cancel is refused: a line was returned, or package sessions were turned into balance and not undone. null otherwise, and on a cancelled order.
+       * @enum {string|null}
+       */
+      cancelBlockedBy: 'returned' | 'converted' | null;
+      items: components['schemas']['OrderReturnEntryDto'][];
+      nextCursor: string | null;
+      /** @description Over every return of the order, whatever the page; lines never returned are absent. */
+      returned: components['schemas']['OrderReturnedLineDto'][];
+    };
+    OrderReturnedLineDto: {
+      /** Format: uuid */
+      orderItemId: string;
+      /** @description Returned so far, over every return. */
+      quantity: number;
     };
     OtpResendRequestDto: {
       /** Format: uuid */

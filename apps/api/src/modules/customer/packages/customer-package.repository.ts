@@ -512,7 +512,7 @@ export async function listPackages(
   };
 }
 
-type UsageRow = Omit<shared.CustomerPackageUsage, 'reversed'> & { reversed: boolean };
+type UsageRow = Omit<shared.CustomerPackageUsage, 'balanceVnd'> & { balanceVnd: string | null };
 
 /** Usages of one package of the customer, newest first (uses, reversals, expiry and conversion rows). */
 export async function listUsages(
@@ -534,7 +534,9 @@ export async function listUsages(
   const rows = await list<UsageRow>(
     tx,
     sql`SELECT u.id, u.package_item_id AS "itemId", s.name AS "serviceName", u.kind,
-        u.sessions, u.appointment_id AS "appointmentId",
+        u.sessions,
+        CASE WHEN u.kind = 'conversion' THEN coalesce(g.amount_vnd, 0)::text END AS "balanceVnd",
+        u.appointment_id AS "appointmentId",
         u.reverses_usage_id AS "reversesUsageId",
         EXISTS (SELECT 1 FROM customer_package_usages r
           WHERE r.tenant_id = u.tenant_id AND r.reverses_usage_id = u.id) AS "reversed",
@@ -544,12 +546,16 @@ export async function listUsages(
       JOIN customer_package_items i ON i.tenant_id = u.tenant_id AND i.id = u.package_item_id
       JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
       LEFT JOIN users actor ON actor.tenant_id = u.tenant_id AND actor.id = u.actor_user_id
+      LEFT JOIN customer_payments g ON g.tenant_id = u.tenant_id AND g.id = u.grant_id
       WHERE u.tenant_id = ${tenant} AND u.package_id = ${packageId}
         ${afterCursor(sql`u.created_at`, sql`u.id`, query.after)}
       ORDER BY u.created_at DESC, u.id DESC
       LIMIT ${query.limit + 1}`,
   );
-  const items = rows.slice(0, query.limit);
+  const items = rows.slice(0, query.limit).map((row) => ({
+    ...row,
+    balanceVnd: row.balanceVnd === null ? null : shared.vndFromText(row.balanceVnd),
+  }));
   const last = items[items.length - 1];
   return {
     items,

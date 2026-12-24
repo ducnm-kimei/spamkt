@@ -40,6 +40,7 @@ import {
   orderItemsSchema,
   customerOrderItemSchema,
   orderPaidVnd,
+  orderReturnListSchema,
   orderReturnSchema,
   orderShortageDetailsSchema,
   orderTotalVnd,
@@ -380,6 +381,58 @@ describe('orderReturnSchema (S33-03c)', () => {
     expect(orderReturnSchema.safeParse({ ...answer, reason: 'x' }).success).toBe(false);
     const costed = { ...answer, lines: [{ ...answer.lines[0], costTotalVnd: 1 }] };
     expect(orderReturnSchema.safeParse(costed).success).toBe(false);
+  });
+});
+
+describe('orderReturnListSchema (S33-05a)', () => {
+  const entry = {
+    id: SERVICE_ID,
+    orderItemId: PRODUCT_ID,
+    quantity: 1,
+    valueVnd: 0,
+    handling: 'restock',
+    reason: 'Khách đổi ý',
+    actorName: 'Lan',
+    createdAt: '2026-12-24T03:00:00.000000Z',
+  };
+  const list = {
+    returned: [{ orderItemId: PRODUCT_ID, quantity: 2 }],
+    cancelBlockedBy: 'returned',
+    items: [entry],
+    nextCursor: null,
+  };
+  const ok = (value: unknown) => orderReturnListSchema.safeParse(value).success;
+
+  it.each<[string, object]>([
+    ['a returned order', {}],
+    ['nothing returned', { returned: [], cancelBlockedBy: null, items: [] }],
+    ['an open conversion', { returned: [], cancelBlockedBy: 'converted', items: [] }],
+    ['a service line', { items: [{ ...entry, handling: null }] }],
+    ['an unknown actor', { items: [{ ...entry, actorName: null }] }],
+    ['a next page', { nextCursor: 'abc' }],
+  ])('takes %s', (_name, over) => {
+    const value = { ...list, ...over };
+    expect(orderReturnListSchema.parse(value)).toEqual(value);
+  });
+
+  it.each<[string, object]>([
+    ['quantity 0', { quantity: 0 }],
+    ['a negative value', { valueVnd: -1 }],
+    ['an unknown handling', { handling: 'burn' }],
+    ['the grant id', { grantId: SERVICE_ID }],
+    ['a unit cost', { unitCostVnd: 1 }],
+  ])('refuses an entry with %s', (_name, over) => {
+    expect(ok({ ...list, items: [{ ...entry, ...over }] })).toBe(false);
+  });
+
+  it.each<[string, object]>([
+    ['no returned', { returned: undefined }],
+    ['a returned quantity of 0', { returned: [{ orderItemId: PRODUCT_ID, quantity: 0 }] }],
+    ['an unknown cancelBlockedBy', { cancelBlockedBy: 'paid' }],
+    ['no cancelBlockedBy', { cancelBlockedBy: undefined }],
+    ['an unknown key', { totalValueVnd: 0 }],
+  ])('refuses a list with %s', (_name, over) => {
+    expect(ok({ ...list, ...over })).toBe(false);
   });
 });
 

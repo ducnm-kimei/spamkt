@@ -13,6 +13,9 @@ import {
   type CustomerPayment,
   type CustomerPaymentKind,
   type CustomerPaymentRecordMethod,
+  type CustomerReturnHandling,
+  type OrderReturnEntry,
+  type OrderReturnList,
   DISPLAY_TIME_ZONE,
   balanceSummary,
   billingBalanceView,
@@ -28,6 +31,7 @@ import { customerLineage } from '../customer-merge.repository.js';
 import { type CustomerAccess, customerScopeWhere, notMerged } from '../customer-scope.js';
 import { readBalanceState } from './customer-balance-ledger.repository.js';
 import { resolveBillingCustomer } from './customer-billing.repository.js';
+import { orderHasOpenConversion } from './package-conversion-order.repository.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BILLING_CURSOR =
@@ -370,6 +374,84 @@ export async function readPayment(tx: Tx, paymentId: string): Promise<CustomerPa
   if (!UUID.test(paymentId)) throw scopedNotFound();
   const { items } = await loadPaymentPage(tx, sql`p.id = ${paymentId}`, 1);
   return foundInScope(items);
+}
+
+/**
+ * S33-05a: the return history of one order of the customer (cancelled orders included), newest
+ * first, with the returned count per line over the whole ledger and why a cancel is refused
+ * (Q-106). The reason is raw: the service masks phones. No cost is read and no lock is taken: the
+ * cancel checks again under its own locks.
+ */
+export async function listOrderReturns(
+  tx: Tx,
+  access: CustomerAccess,
+  customerId: string,
+  orderId: string,
+  query: BillingListQuery,
+): Promise<OrderReturnList> {
+  const kept = await resolveBillingCustomer(tx, access, customerId);
+  if (!UUID.test(orderId)) throw scopedNotFound();
+  const { rows: orders } = await tx.execute<{ status: CustomerOrderStatus }>(sql`
+    SELECT o.status AS "status" FROM customer_orders o
+     WHERE o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = ${orderId}::uuid
+       AND o.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})`);
+  const { status } = foundInScope(orders);
+  const { rows: returned } = await tx.execute<{ orderItemId: string; quantity: number }>(sql`
+    SELECT r.order_item_id::text AS "orderItemId", sum(r.quantity)::int AS "quantity"
+      FROM customer_order_returns r
+      JOIN customer_order_items i
+        ON i.tenant_id = current_setting('app.tenant_id')::uuid AND i.id = r.order_item_id
+     WHERE r.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = ${orderId}::uuid
+     GROUP BY r.order_item_id
+     ORDER BY r.order_item_id`);
+  const after = query.after
+    ? sql`AND (r.created_at, r.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
+    : sql``;
+  const { rows } = await tx.execute<{
+    id: string;
+    orderItemId: string;
+    quantity: number;
+    valueVnd: string;
+    handling: CustomerReturnHandling | null;
+    reason: string;
+    actorName: string | null;
+    createdAt: string;
+  }>(sql`
+    SELECT r.id::text AS "id", r.order_item_id::text AS "orderItemId", r.quantity AS "quantity",
+           r.value_vnd::text AS "valueVnd", r.handling AS "handling", r.reason AS "reason",
+           u.full_name AS "actorName",
+           to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt"
+      FROM customer_order_returns r
+      JOIN customer_order_items i
+        ON i.tenant_id = current_setting('app.tenant_id')::uuid AND i.id = r.order_item_id
+      LEFT JOIN users u ON u.tenant_id = current_setting('app.tenant_id')::uuid AND u.id = r.actor_user_id
+     WHERE r.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = ${orderId}::uuid
+       ${after}
+     ORDER BY r.created_at DESC, r.id DESC
+     LIMIT ${query.limit + 1}`);
+  const items: OrderReturnEntry[] = rows.slice(0, query.limit).map((row) => ({
+    id: row.id,
+    orderItemId: row.orderItemId,
+    quantity: row.quantity,
+    valueVnd: vndFromText(row.valueVnd),
+    handling: row.handling,
+    reason: row.reason,
+    actorName: row.actorName,
+    createdAt: row.createdAt,
+  }));
+  let cancelBlockedBy: OrderReturnList['cancelBlockedBy'] = null;
+  if (status === 'active') {
+    if (returned.length > 0) cancelBlockedBy = 'returned';
+    else if (await orderHasOpenConversion(tx, orderId)) cancelBlockedBy = 'converted';
+  }
+  const last = items[items.length - 1];
+  return {
+    returned,
+    cancelBlockedBy,
+    items,
+    nextCursor:
+      rows.length > query.limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
+  };
 }
 
 /**

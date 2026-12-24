@@ -1,8 +1,14 @@
-// S33-03c: POST /customers/:id/orders/:oid/returns over real HTTP, spa_app under RLS. Restocked goods
+// S33-03c (POST) and S33-05a (GET): /customers/:id/orders/:oid/returns over real HTTP, spa_app under RLS. Restocked goods
 // go back to the lots they were sold from, discarded goods and services leave the stock alone, each
 // valued line becomes a balance grant, and the order, its money and the revenue never change. Every
 // test uses its own customer and product, so no two cases share a balance.
-import { customerOrderSchema, orderReturnSchema, PLAN_FEATURE_CUSTOMER_APP } from '@spamkt/shared';
+import {
+  customerOrderSchema,
+  type OrderReturnList,
+  orderReturnListSchema,
+  orderReturnSchema,
+  PLAN_FEATURE_CUSTOMER_APP,
+} from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -506,6 +512,147 @@ describe('permissions and scope', () => {
       expect(problemOf(reply.text)).toEqual(problemOf(unknown.text));
     }
     expect(await stateOf(o)).toEqual(before);
+  });
+});
+
+describe('GET returns', () => {
+  const read = (o: Pick<Sold, 'customerId' | 'orderId'>, query = '', as: Key = 'owner') =>
+    request(w, as, 'GET', `/customers/${o.customerId}/orders/${o.orderId}/returns${query}`);
+  const listed = (reply: Reply): OrderReturnList => {
+    expect(reply.status, reply.text).toBe(200);
+    return orderReturnListSchema.parse(json(reply.text));
+  };
+  const NOTHING = { returned: [], cancelBlockedBy: null, items: [], nextCursor: null };
+
+  it('is empty for an order without returns, and never cached', async () => {
+    const reply = await read(await paid());
+    expect(reply.headers['cache-control']).toBe('no-store');
+    expect(listed(reply)).toEqual(NOTHING);
+  });
+
+  it('adds up the line over two returns, newest first, and says why a cancel is refused', async () => {
+    const o = await paid();
+    returned(await giveBack(o, [restock(o)]));
+    returned(await giveBack(o, [discard(o)], { reason: 'Hop bi mop' }));
+    const entry = {
+      id: expect.any(String),
+      orderItemId: o.productItem,
+      quantity: 1,
+      actorName: expect.any(String),
+      createdAt: expect.any(String),
+    };
+    expect(listed(await read(o))).toEqual({
+      returned: [{ orderItemId: o.productItem, quantity: 2 }],
+      cancelBlockedBy: 'returned',
+      items: [
+        { ...entry, valueVnd: 50_000, handling: 'discard', reason: 'Hop bi mop' },
+        { ...entry, valueVnd: 120_000, handling: 'restock', reason: REASON },
+      ],
+      nextCursor: null,
+    });
+    expect(codeOf(await cancel(o))).toBe('409 ORDER_NOT_EDITABLE');
+  });
+
+  it('a returned service has no handling', async () => {
+    const o = await paid();
+    returned(await giveBack(o, [service(o)]));
+    const list = listed(await read(o));
+    expect(list.returned).toEqual([{ orderItemId: o.serviceItem, quantity: 1 }]);
+    expect(list.items).toMatchObject([{ orderItemId: o.serviceItem, handling: null }]);
+  });
+
+  it('pages without a gap or a repeat, with the full returned count on every page', async () => {
+    const o = await paid();
+    const made: string[] = [];
+    for (let i = 0; i < 3; i += 1)
+      made.unshift(returned(await giveBack(o, [discard(o)])).lines[0]!.id);
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 1; page <= 3; page += 1) {
+      const query: string =
+        cursor === null ? '?limit=1' : `?limit=1&cursor=${encodeURIComponent(cursor)}`;
+      const list = listed(await read(o, query));
+      expect(list.items).toHaveLength(1);
+      expect(list.returned).toEqual([{ orderItemId: o.productItem, quantity: 3 }]);
+      expect(list.cancelBlockedBy).toBe('returned');
+      seen.push(list.items[0]!.id);
+      cursor = list.nextCursor;
+      expect(cursor === null).toBe(page === 3);
+    }
+    expect(seen).toEqual(made);
+  });
+
+  it('reads a cancelled order: nothing blocks a cancel any more', async () => {
+    const o = await sell();
+    expect((await cancel(o)).status).toBe(200);
+    expect(listed(await read(o))).toEqual(NOTHING);
+  });
+
+  it('masks a phone in the reason', async () => {
+    const phone = '0912345678';
+    const o = await paid();
+    returned(await giveBack(o, [discard(o)], { reason: `Goi ${phone} nhe` }));
+    const reply = await read(o);
+    expect(listed(reply).items[0]!.reason).toMatch(/^Goi .+ nhe$/);
+    expect(reply.text).not.toContain(phone);
+  });
+
+  it.each(['?limit=0', '?limit=51', '?cursor=hong', '?page=1'])(
+    'refuses %s with 400',
+    async (q) => {
+      expect(codeOf(await read(await sell(), q))).toBe('400 BAD_REQUEST');
+    },
+  );
+
+  it('needs customer.view only, and stops as soon as it is revoked', async () => {
+    const o = await paid();
+    returned(await giveBack(o, [discard(o)]));
+    expect(codeOf(await read(o, '', 'chatOnly'))).toBe('403 PERMISSION_DENIED');
+    // viewPhoneB holds customer.view everywhere and never customer.refund.
+    expect(codeOf(await giveBack(o, [discard(o)], { as: 'viewPhoneB' }))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect(listed(await read(o, '', 'viewPhoneB')).items).toHaveLength(1);
+    // Straight in the database: a cached grant must not be enough, the service reads it again.
+    const [revoked] = await inTenant<{ roleId: string }>(sql`DELETE FROM role_permissions
+      WHERE permission_key = 'customer.view' AND role_id IN (SELECT role_id FROM user_branch_roles
+        WHERE user_id = ${w.actors.viewPhoneB.userId}::uuid)
+      RETURNING role_id::text AS "roleId"`);
+    try {
+      expect(codeOf(await read(o, '', 'viewPhoneB'))).toBe('403 PERMISSION_DENIED');
+    } finally {
+      await inTenant(sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+        VALUES (${w.ta}, ${revoked!.roleId}, 'customer.view', 'all')`);
+    }
+  });
+
+  it('answers the same 404 out of scope, for another tenant, another customer and a bad id', async () => {
+    const o = await paid();
+    returned(await giveBack(o, [discard(o)]));
+    const unknown = await read({ customerId: o.customerId, orderId: uuidv7() });
+    expect(codeOf(unknown)).toBe('404 NOT_FOUND');
+    for (const reply of [
+      // editB views the customers of branch B; this one has no conversation or appointment there.
+      await read(o, '', 'editB'),
+      await read(o, '', 'ownerT2'),
+      await read({ customerId: w.k.kForeign, orderId: o.orderId }, '', 'ownerT2'),
+      await read({ customerId: await newCustomer(), orderId: o.orderId }),
+      await read({ customerId: o.customerId, orderId: 'not-a-uuid' }),
+    ]) {
+      expect(reply.status, reply.text).toBe(404);
+      expect(problemOf(reply.text)).toEqual(problemOf(unknown.text));
+    }
+  });
+
+  it('follows a merge: the old and the kept id read the same returns', async () => {
+    const o = await paid();
+    returned(await giveBack(o, [discard(o)]));
+    const kept = await newCustomer();
+    await inTenant(sql`UPDATE customers SET merged_into_id = ${kept}, merged_at = now()
+      WHERE id = ${o.customerId}`);
+    const byKept = listed(await read({ customerId: kept, orderId: o.orderId }));
+    expect(byKept.items).toHaveLength(1);
+    expect(listed(await read(o))).toEqual(byKept);
   });
 });
 

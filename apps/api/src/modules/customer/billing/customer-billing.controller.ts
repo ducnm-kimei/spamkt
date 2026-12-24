@@ -1,4 +1,4 @@
-// S19-03b/S19-04b: the customer order routes (list, create, cancel; S33-03c: return) and payment routes (record,
+// S19-03b/S19-04b: the customer order routes (list, create, cancel; S33-03c: return, S33-05a: its history) and payment routes (record,
 // reverse; S20-01a: payment list and debt summary). The guard gates the route permission; the service reloads permissions and scope in its
 // transaction, parses bodies and answers the scoped 404, 400, 422 and 409; audit and masking stay
 // in the service. Every route is no-store.
@@ -246,6 +246,57 @@ export class OrderReturnDto implements shared.OrderReturn {
   lines!: OrderReturnLineDto[];
 }
 
+export class OrderReturnedLineDto {
+  @ApiProperty(UUID) orderItemId!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, description: 'Returned so far, over every return.' })
+  quantity!: number;
+}
+
+export class OrderReturnEntryDto implements shared.OrderReturnEntry {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty(UUID) orderItemId!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.ORDER_ITEM_QUANTITY_MAX })
+  quantity!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    description: 'Total value of the whole line, not per unit.',
+  })
+  valueVnd!: number;
+  @ApiProperty({
+    type: String,
+    enum: [...shared.CUSTOMER_RETURN_HANDLINGS],
+    nullable: true,
+    description: 'null for a service line.',
+  })
+  handling!: shared.CustomerReturnHandling | null;
+  @ApiProperty({ description: 'Raw reason stored; phones masked in the answer.' }) reason!: string;
+  @ApiProperty({ type: String, nullable: true }) actorName!: string | null;
+  @ApiProperty({ format: 'date-time' }) createdAt!: string;
+}
+
+export class OrderReturnListDto implements shared.OrderReturnList {
+  @ApiProperty({
+    type: [OrderReturnedLineDto],
+    maxItems: shared.ORDER_ITEMS_MAX,
+    description:
+      'Over every return of the order, whatever the page; lines never returned are absent.',
+  })
+  returned!: OrderReturnedLineDto[];
+  @ApiProperty({
+    type: String,
+    enum: ['returned', 'converted'],
+    nullable: true,
+    description:
+      'Why a cancel is refused: a line was returned, or package sessions were turned into balance and not undone. null otherwise, and on a cancelled order.',
+  })
+  cancelBlockedBy!: shared.OrderReturnList['cancelBlockedBy'];
+  @ApiProperty({ type: [OrderReturnEntryDto], maxItems: shared.ORDER_PAGE_MAX })
+  items!: OrderReturnEntryDto[];
+  @ApiProperty({ type: String, nullable: true, maxLength: 200 })
+  nextCursor!: string | null;
+}
+
 export class CustomerPaymentDto implements shared.CustomerPayment {
   @ApiProperty(UUID) id!: string;
   @ApiProperty({ ...UUID, type: String, nullable: true }) orderId!: string | null;
@@ -454,6 +505,9 @@ export const CUSTOMER_BILLING_MODELS = {
   CreateOrderReturnBodyDto,
   OrderReturnLineDto,
   OrderReturnDto,
+  OrderReturnedLineDto,
+  OrderReturnEntryDto,
+  OrderReturnListDto,
   CustomerPaymentDto,
   RecordedCustomerPaymentDto,
   CreditAllocationDto,
@@ -642,6 +696,39 @@ export class CustomerBillingController {
     return guarded(
       this.orders.cancel(actorOf(req), id, oid, req.body as unknown, auditContextOf(req)),
     );
+  }
+
+  @Get(':id/orders/:oid/returns')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.view')
+  @ApiOperation({
+    operationId: 'listCustomerOrderReturns',
+    description:
+      'Returns of one order, newest first, at most 50 per page; a merged id is followed one step. returned counts every return of the order, whatever the page. cancelBlockedBy says why a cancel would be refused. Reasons keep phones masked in text.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(OID_PARAM)
+  @ApiQuery(query('cursor', { type: 'string', maxLength: 200 }))
+  @ApiQuery(
+    query('limit', {
+      type: 'integer',
+      minimum: 1,
+      maximum: shared.ORDER_PAGE_MAX,
+      default: shared.ORDER_PAGE_DEFAULT,
+    }),
+  )
+  @ApiOkResponse({ type: OrderReturnListDto })
+  @ApiProblemResponse(400, `Invalid query or cursor (${shared.API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, NOT_FOUND)
+  async listReturns(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('oid') oid: string,
+  ): Promise<shared.OrderReturnList> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.returns.list(actorOf(req), id, oid, req.query));
   }
 
   @Post(':id/orders/:oid/returns')

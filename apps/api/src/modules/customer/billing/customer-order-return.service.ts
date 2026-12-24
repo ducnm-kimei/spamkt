@@ -6,6 +6,8 @@
 // body (400), scope is 404. Lock order: see order-return.repository.ts. Only a fully paid order can be
 // returned (Q-106): otherwise the customer would hold more balance than they paid. Audit holds ids,
 // counts and VND only, never the reason. Nothing is logged.
+//
+// S33-05a: `list` reads the returns of one order with customer.view; it writes and audits nothing.
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
 import { type Tx, withTenant } from '../../../platform/db/index.js';
@@ -19,9 +21,11 @@ import {
   requireReader,
 } from '../../inventory/inventory-access.js';
 import { scopedNotFound } from '../../rbac/scope-sql.js';
+import { customerAccessOf } from '../customer-scope.js';
 import { permissionsOf } from '../customer.service.js';
 import { postGrant, readBalanceState } from './customer-balance-ledger.repository.js';
 import { billingWriteAccessOf } from './customer-billing.repository.js';
+import { decodeBillingCursor, listOrderReturns } from './customer-billing-read.repository.js';
 import type { PlannedReturnLine } from './order-return-plan.js';
 import {
   type OrderReturnRow,
@@ -121,6 +125,31 @@ export class CustomerOrderReturnService {
       const returns = await recordOrderReturn(tx, prepared, grantIds);
       await this.record(tx, prepared, returns, stock, context);
       return { orderReturn: present(prepared.orderId, returns), replayed: false };
+    });
+  }
+
+  async list(
+    actor: Actor,
+    customerId: string,
+    orderId: string,
+    rawQuery: unknown,
+  ): Promise<shared.OrderReturnList> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const access = customerAccessOf(effective, actor.userId);
+      const parsed = shared.customerOrderListQuerySchema.safeParse(rawQuery);
+      if (!parsed.success) throw badRequest();
+      const { cursor, limit } = parsed.data;
+      const after = cursor === undefined ? undefined : decodeBillingCursor(cursor);
+      if (cursor !== undefined && after === undefined) throw badRequest();
+      const page = await listOrderReturns(tx, access, customerId, orderId, { after, limit });
+      return shared.orderReturnListSchema.parse({
+        ...page,
+        items: page.items.map((item) => ({
+          ...item,
+          reason: shared.maskPhonesInText(item.reason),
+        })),
+      });
     });
   }
 

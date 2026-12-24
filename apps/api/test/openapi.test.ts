@@ -1906,9 +1906,34 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(text(cancel, '409')).toMatch(/ORDER_NOT_EDITABLE/);
 });
 
-it('documents the customer order return route (S33-03c)', async () => {
+it('documents the customer order return routes (S33-03c, S33-05a)', async () => {
   const doc = await createOpenApiDocument();
-  expect(Object.keys(doc.paths['/customers/{id}/orders/{oid}/returns'] ?? {})).toEqual(['post']);
+  expect(Object.keys(doc.paths['/customers/{id}/orders/{oid}/returns'] ?? {}).sort()).toEqual([
+    'get',
+    'post',
+  ]);
+  const read = doc.paths['/customers/{id}/orders/{oid}/returns']?.get;
+  expect(read?.operationId).toBe('listCustomerOrderReturns');
+  expect(read).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(read?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403', '404']),
+  );
+  expect(Object.keys(schemaOf(doc, 'OrderReturnListDto')?.properties ?? {}).sort()).toEqual([
+    'cancelBlockedBy',
+    'items',
+    'nextCursor',
+    'returned',
+  ]);
+  expect(Object.keys(schemaOf(doc, 'OrderReturnEntryDto')?.properties ?? {}).sort()).toEqual([
+    'actorName',
+    'createdAt',
+    'handling',
+    'id',
+    'orderItemId',
+    'quantity',
+    'reason',
+    'valueVnd',
+  ]);
   const op = doc.paths['/customers/{id}/orders/{oid}/returns']?.post;
   expect(op?.operationId).toBe('createCustomerOrderReturn');
   expect(op).toHaveProperty('x-permission', 'customer.refund');
