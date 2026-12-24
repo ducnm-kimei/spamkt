@@ -674,6 +674,62 @@ describe('convertSessions and reverseConversion', () => {
     expect(await countsOf(w, p)).toEqual({ used: 1, converted: 0 });
   });
 
+  describe('with completed appointments whose automatic use has not run', () => {
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString();
+    /** Three sessions, sold long enough ago to serve any completion below. */
+    async function soldEarlier() {
+      const w = await world();
+      const p = await pack(w, { sessions: 3 });
+      await asOwnerTenant(w.tenantId, async (client) => {
+        await client.query(
+          `UPDATE customer_packages SET created_at = now() - interval '30 days' WHERE id = $1`,
+          [p.id],
+        );
+      });
+      return { w, p };
+    }
+
+    it('keeps the owed session on the line, then lets the automatic use take it', async () => {
+      const { w, p } = await soldEarlier();
+      const a = await appointment(w, { completedAt: hoursAgo(47) });
+      expect(await convert(w, p, 3)).toEqual({ ok: false, code: 'PACKAGE_SESSIONS_INSUFFICIENT' });
+      expect(await usageCount(w)).toBe(0);
+      expect(await balanceRows(w)).toEqual([]);
+
+      expect(await convert(w, p, 2)).toMatchObject({ ok: true });
+      expect(await convert(w, p, 1)).toEqual({ ok: false, code: 'PACKAGE_SESSIONS_INSUFFICIENT' });
+      expect(await auto(w, a)).toMatchObject({ status: 'used', itemId: p.itemId });
+      expect(await countsOf(w, p)).toEqual({ used: 1, converted: 2 });
+    });
+
+    it.each<[string, (w: World) => Promise<unknown>, number]>([
+      [
+        'an appointment of another service',
+        (w) => appointment(w, { serviceId: w.s2, completedAt: hoursAgo(1) }),
+        3,
+      ],
+      ['a completion older than 48 h', (w) => appointment(w, { completedAt: hoursAgo(49) }), 3],
+      [
+        'an appointment already used automatically',
+        async (w) => {
+          const used = await auto(w, await appointment(w, { completedAt: hoursAgo(1) }));
+          expect(used.status).toBe('used');
+        },
+        2,
+      ],
+      [
+        'an appointment of another tenant',
+        async () => appointment(await world(), { completedAt: hoursAgo(1) }),
+        3,
+      ],
+    ])('converts every session left despite %s', async (_name, arrange, left) => {
+      const { w, p } = await soldEarlier();
+      await arrange(w);
+      expect(await convert(w, p, left)).toMatchObject({ ok: true });
+      expect((await stateOf(w, p.id))?.status).toBe('completed');
+    });
+  });
+
   it('refuses a time, cancelled, overdue or foreign package and an unknown line', async () => {
     const w = await world();
     const time = await pack(w, { sessions: null, expiresOn: '2032-01-01' });

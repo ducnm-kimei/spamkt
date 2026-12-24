@@ -10,6 +10,9 @@ import { z } from 'zod';
 import type { Tx } from '../../../platform/db/index.js';
 import { customerLineage } from '../customer-merge.repository.js';
 
+/** How far back the hourly catch-up looks for completions whose automatic use was missed. */
+export const RECONCILE_WINDOW_MS = 48 * 3_600_000;
+
 const uuid = z.uuid();
 const tenant = sql`current_setting('app.tenant_id')::uuid`;
 const vnDate = (at: SQL) => sql`(${at} AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`;
@@ -227,7 +230,9 @@ export async function convertSessions(
   if (item.sessionsIncluded === null) {
     return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_CONVERTIBLE);
   }
-  if (input.sessions > item.sessionsIncluded - item.taken) {
+  // Sessions owed to completed appointments whose automatic use has not run yet stay on the line.
+  const pending = (await list(tx, recentPendingAutoUseSql(item.id))).length;
+  if (input.sessions > item.sessionsIncluded - item.taken - pending) {
     return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_SESSIONS_INSUFFICIENT);
   }
   const grantId = await input.postGrant();
@@ -394,17 +399,16 @@ export async function applyAutoUsage(tx: Tx, appointmentId: string): Promise<Aut
   return { status: (await alreadyUsed()) ? 'already' : 'no_match' };
 }
 
-/** Completed appointments that still owe their automatic use to a package overdue on `today`
- * (of `packageId` only, when given). Any age, unlike the 48 h catch-up: the expiry waits for them.
- * Returns a SELECT of `appointmentId`, with appointments as `a`, its completion as `done.at`. */
-export function pendingAutoUseSql(today: string, packageId?: string): SQL {
+/** Completed appointments without an automatic use that a (package p, item i) pair narrowed by
+ * `onlyPair` can serve. Returns a SELECT of `appointmentId`, with appointments as `a`, its
+ * completion as `done.at`; more `AND` conditions on those can follow. */
+function owedAutoUseSql(onlyPair: SQL): SQL {
   const match = packageMatchSql({
     customerId: sql`coalesce(cu.merged_into_id, cu.id)`,
     serviceId: sql`a.service_id`,
     branchId: sql`a.branch_id`,
     completedAt: sql`done.at`,
   });
-  const only = packageId === undefined ? sql`` : sql`AND p.id = ${packageId}`;
   return sql`SELECT a.id::text AS "appointmentId"
     FROM appointments a
     JOIN customers cu ON cu.tenant_id = a.tenant_id AND cu.id = a.customer_id
@@ -413,8 +417,21 @@ export function pendingAutoUseSql(today: string, packageId?: string): SQL {
     WHERE a.status = 'completed'
       AND NOT EXISTS (SELECT 1 FROM customer_package_usages x
         WHERE x.appointment_id = a.id AND x.kind = 'auto')
-      AND EXISTS (SELECT 1 ${match} AND p.expires_on < ${today}::date ${only})`;
+      AND EXISTS (SELECT 1 ${match} ${onlyPair})`;
 }
+
+/** Completed appointments that still owe their automatic use to a package overdue on `today`
+ * (of `packageId` only, when given). Any age, unlike the 48 h catch-up: the expiry waits for them.
+ * Same shape as `owedAutoUseSql`. */
+export function pendingAutoUseSql(today: string, packageId?: string): SQL {
+  const only = packageId === undefined ? sql`` : sql`AND p.id = ${packageId}`;
+  return owedAutoUseSql(sql`AND p.expires_on < ${today}::date ${only}`);
+}
+
+/** Completed appointments the catch-up can still charge to this line. */
+const recentPendingAutoUseSql = (itemId: string) =>
+  sql`${owedAutoUseSql(sql`AND i.id = ${itemId}`)}
+    AND done.at >= ${new Date(Date.now() - RECONCILE_WINDOW_MS)}`;
 
 export type ExpireResult =
   | { status: 'skipped' | 'pending' }
