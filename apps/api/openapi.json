@@ -650,6 +650,9 @@
             "maxItems": 200,
             "type": "array"
           },
+          "bySource": {
+            "$ref": "#/components/schemas/AppointmentSourceCountsDto"
+          },
           "from": {
             "format": "date",
             "type": "string"
@@ -666,7 +669,7 @@
             "$ref": "#/components/schemas/AppointmentReportTotalsDto"
           }
         },
-        "required": ["from", "to", "timeZone", "totals", "byBranch", "byPerformer"],
+        "required": ["from", "to", "timeZone", "totals", "byBranch", "byPerformer", "bySource"],
         "type": "object"
       },
       "AppointmentReportPerformerDto": {
@@ -757,6 +760,28 @@
           "noShowRate",
           "unassignedCount"
         ],
+        "type": "object"
+      },
+      "AppointmentSourceCountsDto": {
+        "properties": {
+          "booking_link": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "customer_app": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "staff": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "walk_in": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["booking_link", "staff", "customer_app", "walk_in"],
         "type": "object"
       },
       "AppointmentStatusCountsDto": {

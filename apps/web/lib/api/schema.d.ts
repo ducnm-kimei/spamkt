@@ -5652,6 +5652,7 @@ export interface components {
     AppointmentReportDto: {
       byBranch: components['schemas']['AppointmentReportBranchDto'][];
       byPerformer: components['schemas']['AppointmentReportPerformerDto'][];
+      bySource: components['schemas']['AppointmentSourceCountsDto'];
       /** Format: date */
       from: string;
       /** @enum {string} */
@@ -5686,6 +5687,12 @@ export interface components {
       unassignedCount: number;
       /** @description Minutes check-in to completion, completed only. */
       workedMinutes: number;
+    };
+    AppointmentSourceCountsDto: {
+      booking_link: number;
+      customer_app: number;
+      staff: number;
+      walk_in: number;
     };
     AppointmentStatusCountsDto: {
       cancelled: number;

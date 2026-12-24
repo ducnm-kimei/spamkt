@@ -320,6 +320,7 @@
     }
   },
   "appointments": {
+    "walkInBadge": "Tại quầy",
     "unnamedCustomer": "Khách chưa có tên",
     "customerCard": {
       "title": "Lịch hẹn sắp tới",
@@ -1186,6 +1187,12 @@
     }
   },
   "reports": {
+    "source": {
+      "booking_link": "Trang đặt lịch",
+      "staff": "Nhân viên tạo",
+      "customer_app": "App khách",
+      "walk_in": "Tại quầy"
+    },
     "title": "Báo cáo",
     "description": "Số liệu lịch hẹn và giờ làm trong phạm vi bạn được xem",
     "campaignBookings": {
@@ -1259,6 +1266,7 @@
       "tooLong": "Khoảng ngày tối đa là 92 ngày."
     },
     "cards": {
+      "bySource": "Lịch theo nguồn",
       "byStatus": "Lịch theo trạng thái",
       "customers": "Khách duy nhất",
       "worked": "Giờ làm thực tế",

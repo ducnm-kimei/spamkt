@@ -100,6 +100,28 @@ const withMe = (keys: string[]) => (call: Call) =>
   call.path === '/me' ? json(meWith(keys)) : undefined;
 
 describe('history tab', () => {
+  it.each([
+    ['walk_in', 1],
+    ['booking_link', 0],
+  ])('labels an appointment from %s with %i walk-in badge', async (source, count) => {
+    script({
+      items: [
+        {
+          kind: 'appointment',
+          id: uid(81),
+          at: '2026-11-13T02:30:00Z',
+          serviceName: 'Gội đầu dưỡng sinh',
+          status: 'completed',
+          source,
+        },
+      ],
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    await screen.findByText(/Gội đầu dưỡng sinh/);
+    expect(screen.queryAllByText('Tại quầy')).toHaveLength(count);
+  });
+
   it('renders appointment time, service and localized status, links to details and filters', async () => {
     const calls = script({
       items: [

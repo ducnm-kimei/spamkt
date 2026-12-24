@@ -178,6 +178,7 @@ function appointmentReport(url) {
     ...range(url),
     timeZone: 'Asia/Ho_Chi_Minh',
     totals: { ...metrics(sumStatus, 17, 1260, 2400), unassignedCount: 1 },
+    bySource: { booking_link: 16, staff: 9, customer_app: 0, walk_in: 5 },
     byBranch: [
       { ...branches[0], ...metrics(statusA, 10, 840, 1440) },
       { ...branches[1], ...metrics(statusB, 7, 420, 960) },

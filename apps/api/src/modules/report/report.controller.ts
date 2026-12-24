@@ -107,6 +107,12 @@ export class AppointmentStatusCountsDto {
   @ApiProperty({ ...COUNT }) cancelled!: number;
   @ApiProperty({ ...COUNT }) no_show!: number;
 }
+export class AppointmentSourceCountsDto {
+  @ApiProperty({ ...COUNT }) booking_link!: number;
+  @ApiProperty({ ...COUNT }) staff!: number;
+  @ApiProperty({ ...COUNT }) customer_app!: number;
+  @ApiProperty({ ...COUNT }) walk_in!: number;
+}
 export class AppointmentMetricsDto {
   @ApiProperty({ type: AppointmentStatusCountsDto }) byStatus!: AppointmentStatusCountsDto;
   @ApiProperty({ ...COUNT, description: 'Distinct customers of completed appointments.' })
@@ -139,10 +145,12 @@ export class AppointmentReportDto implements AppointmentReport {
   byBranch!: AppointmentReportBranchDto[];
   @ApiProperty({ type: [AppointmentReportPerformerDto], maxItems: APPOINTMENT_REPORT_MAX_ROWS })
   byPerformer!: AppointmentReportPerformerDto[];
+  @ApiProperty({ type: AppointmentSourceCountsDto }) bySource!: AppointmentSourceCountsDto;
 }
 
 export const REPORT_MODELS = {
   AppointmentStatusCountsDto,
+  AppointmentSourceCountsDto,
   AppointmentReportTotalsDto,
   AppointmentReportBranchDto,
   AppointmentReportPerformerDto,

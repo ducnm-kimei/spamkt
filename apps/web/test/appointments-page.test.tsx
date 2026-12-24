@@ -459,3 +459,29 @@ describe('appointments week view', () => {
     expect(screen.queryByRole('group', { name: 'Chọn ngày trong tuần' })).toBeNull();
   });
 });
+
+describe('walk-in label', () => {
+  const day = (source: Appointment['source']) => {
+    mocks.search = 'tab=ngay&date=2026-11-16';
+    mocks.query.data = { items: [makeAppt({ source })], truncated: false };
+    show(makeMe('owner'));
+  };
+
+  it('shows "Tại quầy" on a walk-in card in the day view', () => {
+    day('walk_in');
+    expect(screen.getAllByText('Tại quầy').length).toBeGreaterThan(0);
+  });
+
+  it('does not label a staff appointment', () => {
+    day('staff');
+    expect(screen.queryByText('Tại quầy')).toBeNull();
+  });
+
+  it('labels a walk-in in the desktop week cell', () => {
+    weekQuery([makeAppt({ source: 'walk_in' })]);
+    show(makeMe('owner'));
+    // Before the name, so truncating a long name cannot clip the label.
+    const link = desktopTable().getByRole('link', { name: /Tại quầy · Khách/ });
+    expect(link.getAttribute('title')).toContain('Tại quầy');
+  });
+});
