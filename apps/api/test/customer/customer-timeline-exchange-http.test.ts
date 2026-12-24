@@ -14,7 +14,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { insertSubscription } from '../support/bare-tenant-fixture.js';
+import { asOwnerTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
 import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { codeOf, json } from '../support/session-http.js';
 import {
@@ -28,6 +28,7 @@ import { seedProduct, seedStock, seedWarehouse } from './sale-stock-fixture.js';
 let w: ProfileWorld;
 let serviceId: string;
 let warehouseId: string;
+let planId: string;
 
 const UNIT = 100_000;
 const SERVICE_PRICE = 300_000;
@@ -50,6 +51,14 @@ const returnsOf = (items: readonly TimelineItem[]) =>
   items.flatMap((i) => (i.kind === 'order_return' ? [i] : []));
 const conversionsOf = (items: readonly TimelineItem[]) =>
   items.flatMap((i) => (i.kind === 'package_conversion' ? [i] : []));
+const setPlan = (id: string) =>
+  asOwnerTenant(w.ta, (client) =>
+    client.query('UPDATE subscriptions SET plan_id = $2 WHERE tenant_id = $1', [w.ta, id]),
+  );
+const rename = (table: 'products' | 'services', id: string, name: string) =>
+  asOwnerTenant(w.ta, (client) =>
+    client.query(`UPDATE ${table} SET name = $2 WHERE id = $1`, [id, name]),
+  );
 const idem = (): [string, string][] => [['idempotency-key', `tl-${uuidv7()}`]];
 
 /** A customer, belonging to the branch of `conversation` when one is given. */
@@ -67,8 +76,9 @@ async function newCustomer(conversation?: string): Promise<string> {
   return id;
 }
 
-/** A paid order at branch B (3 of a fresh product and one service), then one two-line return. */
-async function returned(customerId: string) {
+/** A paid order at branch B (3 of a fresh product and one service), then one two-line return.
+ * Answers the product's id. */
+async function returned(customerId: string): Promise<string> {
   const ownerId = w.actors.owner.userId;
   const productId = await seedProduct(w.ta, ownerId);
   await seedStock(w.ta, ownerId, {
@@ -108,6 +118,7 @@ async function returned(customerId: string) {
     idem(),
   );
   expect(reply.status, reply.text).toBe(201);
+  return productId;
 }
 
 /** A paid package of four sessions at branch B, `sessions` of them converted. */
@@ -161,7 +172,7 @@ async function reverse(base: string) {
 
 beforeAll(async () => {
   w = await buildProfileWorld('timeline-exchange');
-  const planId = await createTestPlan(3, 10, {
+  planId = await createTestPlan(3, 10, {
     features: ['inventory', PLAN_FEATURE_CUSTOMER_APP],
   });
   for (const tenantId of [w.ta, w.tb])
@@ -182,12 +193,21 @@ afterAll(async () => {
 describe('GET /customers/:id/timeline returns and conversions', () => {
   it('shows one order_return item per returned line', async () => {
     const customerId = await newCustomer();
-    await returned(customerId);
+    const productId = await returned(customerId);
+    const [product] = await inTenant<{ name: string }>(
+      sql`SELECT name FROM products WHERE id = ${productId}::uuid`,
+    );
+    expect(product!.name).not.toBe('');
     const items = returnsOf((await page(customerId)).items);
     expect(items).toHaveLength(2);
     expect(items).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ quantity: 2, valueVnd: 150_000, handling: 'restock' }),
+        expect.objectContaining({
+          itemName: product!.name,
+          quantity: 2,
+          valueVnd: 150_000,
+          handling: 'restock',
+        }),
         expect.objectContaining({
           itemName: 'Treatment',
           quantity: 1,
@@ -215,6 +235,47 @@ describe('GET /customers/:id/timeline returns and conversions', () => {
     for (const secret of ['0912 345 678', CONVERT_REASON, REVERSE_REASON])
       expect(text).not.toContain(secret);
     expect(text).not.toContain(w.actors.owner.userId);
+  });
+
+  it('masks a phone number inside a product name and a service name', async () => {
+    const customerId = await newCustomer(w.cv.cvB);
+    const productId = await returned(customerId);
+    await converted(customerId, 1, 0);
+    const productName = 'Kem 0987 654 321';
+    const serviceName = 'Treatment 0933 222 111';
+    await rename('products', productId, productName);
+    await rename('services', serviceId, serviceName);
+    try {
+      const { items, text } = await page(customerId);
+      expect(
+        returnsOf(items)
+          .map((i) => i.itemName)
+          .sort(),
+      ).toEqual([maskPhonesInText(productName), maskPhonesInText(serviceName)].sort());
+      expect(conversionsOf(items).map((i) => i.serviceName)).toEqual([
+        maskPhonesInText(serviceName),
+      ]);
+      for (const phone of ['0987 654 321', '0933 222 111']) expect(text).not.toContain(phone);
+    } finally {
+      await rename('services', serviceId, 'Treatment');
+    }
+  });
+
+  it('leaves conversions out, not returns, once the plan loses the customer app', async () => {
+    const customerId = await newCustomer(w.cv.cvB);
+    await returned(customerId);
+    await converted(customerId, 1, 0);
+    expect(conversionsOf((await page(customerId)).items)).toHaveLength(1);
+    await setPlan(await createTestPlan(3, 10, { features: ['inventory'] }));
+    try {
+      const { items, text } = await page(customerId);
+      expect(conversionsOf(items)).toEqual([]);
+      expect(returnsOf(items)).toHaveLength(2);
+      expect(text).not.toContain(maskPhonesInText(PHONE_TITLE));
+    } finally {
+      await setPlan(planId);
+    }
+    expect(conversionsOf((await page(customerId)).items)).toHaveLength(1);
   });
 
   it('answers value 0 for a conversion paid nothing', async () => {

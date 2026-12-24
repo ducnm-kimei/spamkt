@@ -5,6 +5,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import type { OrderReturnItem, PackageConversionItem } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { cutOf } from '../../chat/content-mask.js';
+import { hasPortalPlan } from '../../portal/portal-gate.js';
 import { itemAt, type TimelineSource } from './timeline-source.js';
 
 const masked = (name: string) => cutOf(200)(name, false)!;
@@ -66,6 +67,8 @@ export const packageConversionSource: TimelineSource = {
   kind: 'package_conversion',
   visible: () => true,
   async fetch(ctx) {
+    // Same plan gate as the staff package reads, but only this source is empty: no 403 here.
+    if (!(await hasPortalPlan(ctx.tx))) return [];
     // A reversal has no grant of its own: the value is that of the conversion it gives back.
     const { rows } = await ctx.tx.execute<ConversionRow>(sql`SELECT u.id::text AS "id",
         to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "at",

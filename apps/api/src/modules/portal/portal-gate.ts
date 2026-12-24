@@ -28,13 +28,17 @@ export async function portalState(tx: Tx): Promise<PortalState> {
   return row?.enabled === true ? 'available' : 'disabled';
 }
 
-/** Staff may configure a disabled portal; only the plan feature is required. */
-export async function requirePortalPlan(tx: Tx): Promise<void> {
+/** Whether the tenant's plan carries customer_app, for reads that leave data out instead of failing. */
+export async function hasPortalPlan(tx: Tx): Promise<boolean> {
   const { rows } = await tx.execute<{ features: string[] }>(sql`SELECT p.features
     FROM subscriptions s JOIN plans p ON p.id = s.plan_id
     WHERE s.tenant_id = current_setting('app.tenant_id')::uuid`);
-  if (!planHasCustomerApp(rows[0]?.features ?? []))
-    throw new AppException(403, PORTAL_ERROR_CODES.PORTAL_DISABLED);
+  return planHasCustomerApp(rows[0]?.features ?? []);
+}
+
+/** Staff may configure a disabled portal; only the plan feature is required. */
+export async function requirePortalPlan(tx: Tx): Promise<void> {
+  if (!(await hasPortalPlan(tx))) throw new AppException(403, PORTAL_ERROR_CODES.PORTAL_DISABLED);
 }
 
 export async function requirePortalAvailable(tx: Tx): Promise<void> {
