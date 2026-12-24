@@ -196,8 +196,8 @@ export type AutoUsageResult =
       completed: boolean;
     };
 
-/** Takes one session for a completed appointment, once (unique per appointment): the package that
- * expires first, then the oldest. Safe to replay. */
+/** Takes one session for a completed appointment, once (unique per appointment): the line chosen at
+ * the counter first, then the package that expires first, then the oldest. Safe to replay. */
 export async function applyAutoUsage(tx: Tx, appointmentId: string): Promise<AutoUsageResult> {
   if (!uuid.safeParse(appointmentId).success) return { status: 'skipped' };
   const [appointment] = await list<{
@@ -205,10 +205,12 @@ export async function applyAutoUsage(tx: Tx, appointmentId: string): Promise<Aut
     serviceId: string;
     branchId: string;
     customerId: string;
+    chosenItemId: string | null;
   }>(
     tx,
     sql`SELECT a.status, a.service_id AS "serviceId", a.branch_id AS "branchId",
-        coalesce(c.merged_into_id, c.id) AS "customerId"
+        coalesce(c.merged_into_id, c.id) AS "customerId",
+        a.customer_package_item_id AS "chosenItemId"
       FROM appointments a
       JOIN customers c ON c.tenant_id = a.tenant_id AND c.id = a.customer_id
       WHERE a.id = ${appointmentId}`,
@@ -236,7 +238,8 @@ export async function applyAutoUsage(tx: Tx, appointmentId: string): Promise<Aut
   const candidates = await list<{ packageId: string }>(
     tx,
     sql`SELECT p.id AS "packageId" ${match}
-      ORDER BY p.expires_on ASC NULLS LAST, p.created_at, i.created_at, p.id, i.id`,
+      ORDER BY coalesce(i.id = ${appointment.chosenItemId}::uuid, false) DESC,
+        p.expires_on ASC NULLS LAST, p.created_at, i.created_at, p.id, i.id`,
   );
   for (const { packageId } of candidates) {
     if (!(await lockPackage(tx, packageId))) continue;

@@ -95,6 +95,8 @@ async function appointment(
     serviceId?: string;
     completedAt?: string;
     status?: 'completed' | 'in_progress';
+    /** S30-01b: the package line chosen at the counter; makes the appointment a walk-in. */
+    chosenItemId?: string;
   } = {},
 ) {
   const id = uuidv7();
@@ -103,9 +105,10 @@ async function appointment(
   await asOwnerTenant(w.tenantId, async (client) => {
     await client.query(
       `INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
-         performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
+         performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by,
+         customer_package_item_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz - interval '1 hour', $7::timestamptz,
-         $7::timestamptz, $8, 'staff', $6)`,
+         $7::timestamptz, $8, $9, $6, $10)`,
       [
         id,
         w.tenantId,
@@ -115,6 +118,8 @@ async function appointment(
         w.userId,
         completedAt,
         status,
+        options.chosenItemId === undefined ? 'staff' : 'walk_in',
+        options.chosenItemId ?? null,
       ],
     );
     if (status === 'completed') {
@@ -264,6 +269,86 @@ describe('applyAutoUsage', () => {
       });
     },
   );
+});
+
+describe('applyAutoUsage with a line chosen at the counter (S30-01b)', () => {
+  /** A expires last, B first: without a choice B is charged. */
+  async function twoPackages(sessionsOfA = 2) {
+    const w = await world();
+    const a = await pack(w, { expiresOn: '2032-01-01', sessions: sessionsOfA });
+    const b = await pack(w, { expiresOn: '2031-01-01', sessions: 2 });
+    return { w, a, b };
+  }
+  const chargedItems = async (w: World) =>
+    (
+      await rows<{ itemId: string }>(
+        w,
+        sql`SELECT package_item_id AS "itemId" FROM customer_package_usages WHERE kind = 'auto'`,
+      )
+    ).map((row) => row.itemId);
+
+  it('charges the chosen line before a package that expires sooner', async () => {
+    const { w, a, b } = await twoPackages();
+    const result = await auto(w, await appointment(w, { chosenItemId: a.itemId }));
+    expect(result).toMatchObject({ status: 'used', packageId: a.id, itemId: a.itemId });
+    expect(await chargedItems(w)).toEqual([a.itemId]);
+    expect(await stateOf(w, b.id)).toEqual({ status: 'active', version: 1 });
+  });
+
+  it('charges the package that expires first when nothing was chosen', async () => {
+    const { w, b } = await twoPackages();
+    expect(await auto(w, await appointment(w))).toMatchObject({
+      status: 'used',
+      itemId: b.itemId,
+    });
+    expect(await chargedItems(w)).toEqual([b.itemId]);
+  });
+
+  it('falls back to the other package when the chosen line is used up', async () => {
+    const { w, a, b } = await twoPackages(1);
+    const chosen = await appointment(w, { chosenItemId: a.itemId });
+    expect(await use(w, a.id, a.itemId)).toMatchObject({ ok: true });
+    expect(await auto(w, chosen)).toMatchObject({ status: 'used', itemId: b.itemId });
+    expect(await chargedItems(w)).toEqual([b.itemId]);
+  });
+
+  it('charges nothing when the chosen package is cancelled and no other matches', async () => {
+    const w = await world();
+    const a = await pack(w, { sessions: 2 });
+    const chosen = await appointment(w, { chosenItemId: a.itemId });
+    await rows(
+      w,
+      sql`UPDATE customer_packages SET status = 'cancelled', cancel_reason = 'x' WHERE id = ${a.id}`,
+    );
+    expect(await auto(w, chosen)).toEqual({ status: 'no_match' });
+    expect(await usageCount(w)).toBe(0);
+  });
+
+  it('charges the chosen line once when run twice in a row', async () => {
+    const { w, a } = await twoPackages();
+    const chosen = await appointment(w, { chosenItemId: a.itemId });
+    expect((await auto(w, chosen)).status).toBe('used');
+    expect(await auto(w, chosen)).toEqual({ status: 'already' });
+    expect(await chargedItems(w)).toEqual([a.itemId]);
+  });
+
+  it('charges the chosen line once when run twice at once', async () => {
+    const { w, a } = await twoPackages();
+    const chosen = await appointment(w, { chosenItemId: a.itemId });
+    const results = await Promise.all([auto(w, chosen), auto(w, chosen)]);
+    expect(results.map((r) => r.status).sort()).toEqual(['already', 'used']);
+    expect(await chargedItems(w)).toEqual([a.itemId]);
+  });
+
+  it('does not charge again after the use was reversed', async () => {
+    const { w, a } = await twoPackages();
+    const chosen = await appointment(w, { chosenItemId: a.itemId });
+    const used = await auto(w, chosen);
+    if (used.status !== 'used') throw new Error('no usage');
+    expect(await reverse(w, a.id, used.usageId)).toMatchObject({ ok: true });
+    expect(await auto(w, chosen)).toEqual({ status: 'already' });
+    expect(await chargedItems(w)).toEqual([a.itemId]);
+  });
 });
 
 describe('useSession and reverseUsage', () => {

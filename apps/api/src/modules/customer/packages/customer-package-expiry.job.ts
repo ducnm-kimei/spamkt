@@ -184,7 +184,7 @@ export function createPackageExpiryHandlers(
   const logger = deps.logger ?? createLogger('warn');
 
   /** A failing item never stops the rest; the next day's run takes it up again. */
-  const isolated = async (job: ExpiryJob, work: () => Promise<void>) => {
+  const isolated = async (job: ExpiryJob, work: () => Promise<unknown>) => {
     try {
       await work();
     } catch {
