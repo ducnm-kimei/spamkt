@@ -1,6 +1,6 @@
 // S13-02a: pure helpers of the "Liệu trình" tab.
 import { createCustomerPackageBodySchema } from '@spamkt/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { permissionCovers } from '../lib/auth/use-me';
 import type { CustomerOrder, CustomerPayment } from '../lib/billing/model';
 import {
@@ -317,10 +317,48 @@ describe('session conversion (S33-05b)', () => {
           totalSessions,
           usedSessions,
           remainingSessions,
+          expiresOn: null,
         }),
       ).toBe(expected);
     },
   );
+
+  // The server refuses by the last day whatever the status (409 PACKAGE_NOT_ACTIVE).
+  it.each([
+    ['completed, the day after its last day', 'completed', '2026-12-23', false],
+    ['completed, on its last day', 'completed', '2026-12-24', true],
+    ['completed, before its last day', 'completed', '2026-12-25', true],
+    ['active, on its last day', 'active', '2026-12-24', true],
+  ] as const)('canUndoConversion by last day: %s', (_name, status, expiresOn, expected) => {
+    const pkg = {
+      status,
+      displayStatus: status,
+      totalSessions: 8,
+      usedSessions: 1,
+      remainingSessions: status === 'completed' ? 0 : 4,
+      expiresOn,
+    };
+    expect(canUndoConversion(pkg, '2026-12-24')).toBe(expected);
+  });
+
+  it('canUndoConversion reads today in Vietnam by default', () => {
+    vi.useFakeTimers();
+    try {
+      // 00:30 on 25/12 in Vietnam, still 24/12 in UTC.
+      vi.setSystemTime(new Date('2026-12-24T17:30:00.000Z'));
+      const pkg = {
+        status: 'completed',
+        displayStatus: 'completed',
+        totalSessions: 8,
+        usedSessions: 1,
+        remainingSessions: 0,
+      } as const;
+      expect(canUndoConversion({ ...pkg, expiresOn: '2026-12-24' })).toBe(false);
+      expect(canUndoConversion({ ...pkg, expiresOn: '2026-12-25' })).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('undoableConversions keeps only conversions not yet reversed', () => {
     const list = [

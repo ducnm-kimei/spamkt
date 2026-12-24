@@ -2,6 +2,7 @@
 // sends displayStatus.
 import { createCustomerPackageBodySchema, updateCustomerPackageBodySchema } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
+import { todayInVietnam } from '@/lib/appointments/model';
 import {
   orderMoney,
   splitPayments,
@@ -54,19 +55,27 @@ export const canConvertPackage = (
   pkg.items.some((item) => item.remaining !== null && item.remaining > 0);
 
 /** "Hoàn quy đổi" (S33-05e): sessions neither used nor remaining were converted. An expired package
- * also has such sessions (forfeited), but nothing can be undone on it. */
+ * also has such sessions (forfeited), but nothing can be undone on it. The last day is checked here
+ * because a completed package keeps displayStatus 'completed' after it. */
 export const canUndoConversion = (
   pkg: Pick<
     CustomerPackage,
-    'status' | 'displayStatus' | 'totalSessions' | 'usedSessions' | 'remainingSessions'
+    | 'status'
+    | 'displayStatus'
+    | 'totalSessions'
+    | 'usedSessions'
+    | 'remainingSessions'
+    | 'expiresOn'
   >,
+  today = todayInVietnam(),
 ): boolean =>
   pkg.totalSessions !== null &&
   pkg.remainingSessions !== null &&
   pkg.totalSessions - pkg.usedSessions - pkg.remainingSessions > 0 &&
   pkg.status !== 'cancelled' &&
   pkg.status !== 'expired' &&
-  pkg.displayStatus !== 'expired';
+  pkg.displayStatus !== 'expired' &&
+  (pkg.expiresOn === null || pkg.expiresOn >= today);
 
 export type PackageOrderState = 'paid' | 'unpaid' | 'unsold' | 'unknown';
 

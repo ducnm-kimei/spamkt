@@ -624,6 +624,18 @@ describe('undo a conversion (S33-05e)', () => {
     expect(confirm().disabled).toBe(false);
   });
 
+  it('says there is nothing to undo only after the last page', async () => {
+    start({
+      usages: (c) =>
+        c.search.includes('cursor=u2') ? page([rows[1]]) : page(rows.slice(0, 1), 'u2'),
+    });
+    await openUndo();
+    const more = await dialog().findByRole('button', { name: 'Xem thêm lượt' });
+    expect(dialog().queryByText('Không có lượt quy đổi nào để hoàn.')).toBeNull();
+    await userEvent.click(more);
+    expect(await dialog().findByText('Không có lượt quy đổi nào để hoàn.')).toBeTruthy();
+  });
+
   it('"Xem thêm lượt" reads the next page', async () => {
     start({
       usages: (c) =>

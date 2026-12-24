@@ -197,7 +197,9 @@ export function UndoConversionDialog({ customerId, pkg, onClose }: Readonly<Dial
     body = (
       <>
         {rows.length === 0 ? (
-          <p className="text-sm text-ink-muted">{t('none')}</p>
+          usages.hasNextPage ? null : (
+            <p className="text-sm text-ink-muted">{t('none')}</p>
+          )
         ) : (
           <fieldset className="flex min-w-0 flex-col gap-2">
             <legend className="text-sm font-medium">{t('pick')}</legend>
