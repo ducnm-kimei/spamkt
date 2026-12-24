@@ -74,6 +74,10 @@ beforeAll(async () => {
         .insert(userBranchRoles)
         .values({ tenantId: f.tenantId, userId: who.userId, branchId: branch!.id, roleId });
     }
+    // Staff may only send from a connected account.
+    await tx.execute(
+      sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${f.channelAccountId}`,
+    );
   });
   openOutboxRelay();
   await drain();

@@ -23,8 +23,10 @@ export type SessionState = z.infer<typeof sessionStateSchema>;
 /** States that only a person can leave (scan the QR again): no new staff message is accepted.
  * `disconnected` / `connecting` recover by themselves, so those messages wait in the queue. */
 export const RECONNECT_REQUIRED_STATES = ['qr_required', 'taken_over', 'blocked'] as const;
-/** `disconnected` with one of these: the gateway stopped for good (supervisor terminal exits). */
+/** `disconnected` with one of these: the gateway stopped for good (supervisor terminal exits), or
+ * will only show the QR nobody scanned once more (`qr_timeout`). */
 const TERMINAL_DISCONNECT_REASONS = [
+  'qr_timeout',
   'qr_declined',
   'qr_expired',
   'unknown_terminal',
