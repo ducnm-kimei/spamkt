@@ -109,12 +109,15 @@ describe('returns and conversions block on ReportPage', () => {
       ['Buổi đã hoàn', '4'],
       ['Giá trị hoàn', '250.000đ'],
     ]);
-    const table = within(section).getByRole('table');
+    expect(
+      within(section).getByRole('heading', { name: 'Đổi trả/quy đổi theo cơ sở', level: 3 }),
+    ).toBeTruthy();
+    const table = within(section).getByRole('table', { name: 'Đổi trả/quy đổi theo cơ sở' });
     expect(
       within(table)
         .getAllByRole('columnheader')
         .map((cell) => cell.textContent),
-    ).toEqual(['Cơ sở', 'Giá trị đổi', 'Giá trị quy đổi']);
+    ).toEqual(['Cơ sở', 'Giá trị đổi', 'Giá trị quy đổi', 'Giá trị hoàn']);
     const rows = within(table).getAllByRole('row').slice(1);
     expect(rows).toHaveLength(2);
     expect(rows[0]?.textContent).toContain('Chi nhánh đổi A');
@@ -122,8 +125,53 @@ describe('returns and conversions block on ReportPage', () => {
       within(rows[1]!)
         .getAllByRole('cell')
         .map((cell) => cell.textContent),
-    ).toEqual(['300.000đ', '500.000đ']);
+    ).toEqual(['300.000đ', '500.000đ', '250.000đ']);
     expect(within(section).getByText(NOTE)).toBeTruthy();
+  });
+
+  it.each([
+    [
+      'adds the reversed column when one branch has a reversal',
+      [0, 250_000],
+      ['Cơ sở', 'Giá trị đổi', 'Giá trị quy đổi', 'Giá trị hoàn'],
+      [
+        ['600.000đ', '1.000.000đ', '0đ'],
+        ['300.000đ', '500.000đ', '250.000đ'],
+      ],
+    ],
+    [
+      'keeps two value columns when no branch has a reversal',
+      [0, 0],
+      ['Cơ sở', 'Giá trị đổi', 'Giá trị quy đổi'],
+      [
+        ['600.000đ', '1.000.000đ'],
+        ['300.000đ', '500.000đ'],
+      ],
+    ],
+  ])('%s', async (_l, reversed, headers, cells) => {
+    const byBranch = report().byBranch.map((row, i) => ({
+      ...row,
+      reversedValueVnd: reversed[i],
+    }));
+    mockReturns(() => json(report({ byBranch })));
+    renderScreen(<ReportPage me={full()} />);
+    await findContent();
+    const table = within(block()).getByRole('table');
+    expect(
+      within(table)
+        .getAllByRole('columnheader')
+        .map((cell) => cell.textContent),
+    ).toEqual(headers);
+    expect(
+      within(table)
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) =>
+          within(row)
+            .getAllByRole('cell')
+            .map((cell) => cell.textContent),
+        ),
+    ).toEqual(cells);
   });
 
   it('hides the branch table for a single branch', async () => {
@@ -192,7 +240,7 @@ describe('returns and conversions block on ReportPage', () => {
       to: '2026-11-07',
       branchIds: B1,
     });
-    expect(screen.getByText('Khối này không lọc theo người thực hiện.')).toBeTruthy();
+    expect(screen.getByText('Bộ lọc “Người làm” không áp dụng cho đổi trả/quy đổi.')).toBeTruthy();
     view.unmount();
     mocks.search = `from=2026-11-01&to=2026-11-07&branch=${B2}`;
     renderScreen(<ReportPage me={full()} />, client);

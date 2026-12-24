@@ -42,22 +42,34 @@ function Group({
 
 function BranchTable({ rows }: Readonly<{ rows: ReturnsConversionsReport['byBranch'] }>) {
   const t = useTranslations('reports.returns');
+  const reversed = rows.some((row) => row.reversedValueVnd > 0);
   return (
-    <div className="overflow-x-auto">
-      <Table aria-label={t('title')}>
+    <div className="flex flex-col gap-2">
+      <h3 className="font-medium text-ink">{t('byBranch')}</h3>
+      <Table aria-label={t('byBranch')} stackOnPhone>
         <TableHeader>
           <TableRow>
             <TableHead>{t('branch')}</TableHead>
             <TableHead>{t('returnValue')}</TableHead>
             <TableHead>{t('conversionValue')}</TableHead>
+            {reversed ? <TableHead>{t('reversedValue')}</TableHead> : null}
           </TableRow>
         </TableHeader>
         <TableBody>
           {rows.map((row) => (
             <TableRow key={row.branchId}>
               <TableHead scope="row">{row.branchName}</TableHead>
-              <TableCell className="tabular-nums">{formatVnd(row.returnValueVnd)}</TableCell>
-              <TableCell className="tabular-nums">{formatVnd(row.conversionValueVnd)}</TableCell>
+              <TableCell label={t('returnValue')} className="tabular-nums">
+                {formatVnd(row.returnValueVnd)}
+              </TableCell>
+              <TableCell label={t('conversionValue')} className="tabular-nums">
+                {formatVnd(row.conversionValueVnd)}
+              </TableCell>
+              {reversed ? (
+                <TableCell label={t('reversedValue')} className="tabular-nums">
+                  {formatVnd(row.reversedValueVnd)}
+                </TableCell>
+              ) : null}
             </TableRow>
           ))}
         </TableBody>

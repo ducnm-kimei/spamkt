@@ -1268,8 +1268,9 @@
       "reversedSessions": "Buổi đã hoàn",
       "reversedValue": "Giá trị hoàn",
       "branch": "Cơ sở",
+      "byBranch": "Đổi trả/quy đổi theo cơ sở",
       "note": "Số dư đổi ra không phải doanh thu và không hoàn tiền mặt.",
-      "performerNote": "Khối này không lọc theo người thực hiện."
+      "performerNote": "Bộ lọc “Người làm” không áp dụng cho đổi trả/quy đổi."
     },
     "filters": {
       "label": "Bộ lọc báo cáo",
