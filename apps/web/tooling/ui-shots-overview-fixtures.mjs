@@ -12,6 +12,7 @@ export const OVERVIEW_FIXTURE_PATTERNS = [
   '**/api/reports/campaigns**',
   '**/api/reports/revenue**',
   '**/api/reports/customer-balance**',
+  '**/api/reports/returns-conversions**',
   '**/api/reports/customer-debt**',
   '**/api/appointments**',
 ];
@@ -305,6 +306,33 @@ function customerBalanceReport(url) {
   };
 }
 
+/** @param {number} returnValueVnd @param {number} conversionValueVnd @param {number} units */
+function exchangeAmounts(returnValueVnd, conversionValueVnd, units) {
+  return {
+    restockedQuantity: 2 * units,
+    discardedQuantity: units,
+    serviceQuantity: units,
+    returnValueVnd,
+    convertedSessions: 3 * units,
+    conversionValueVnd,
+    reversedSessions: 0,
+    reversedValueVnd: 0,
+  };
+}
+
+/** @param {URL} url */
+function returnsConversionsReport(url) {
+  return {
+    ...range(url),
+    timeZone: 'Asia/Ho_Chi_Minh',
+    ...exchangeAmounts(1_200_000, 2_400_000, 2),
+    byBranch: [
+      { ...branches[0], ...exchangeAmounts(800_000, 1_600_000, 1) },
+      { ...branches[1], ...exchangeAmounts(400_000, 800_000, 1) },
+    ],
+  };
+}
+
 const customerDebtReport = { items: [], nextCursor: null, count: 3, totalDebtVnd: 4_200_000 };
 
 /** @param {string} path @param {string} method */
@@ -329,6 +357,9 @@ export function overviewFixture(path, method) {
   }
   if (url.pathname === '/api/reports/customer-balance') {
     return { status: 200, body: customerBalanceReport(url) };
+  }
+  if (url.pathname === '/api/reports/returns-conversions') {
+    return { status: 200, body: returnsConversionsReport(url) };
   }
   if (url.pathname === '/api/reports/customer-debt') {
     return { status: 200, body: customerDebtReport };

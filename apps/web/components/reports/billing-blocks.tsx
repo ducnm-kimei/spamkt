@@ -23,6 +23,7 @@ import {
   Loading,
   type BlockProps,
 } from './billing-block-parts';
+import { ReturnsBlock } from './returns-block';
 
 function AmountTable({
   label,
@@ -269,7 +270,7 @@ function DebtBlock({ me, filters }: BlockProps) {
   );
 }
 
-/** Revenue, grant balance and debt totals. A block is mounted, and so requested, only when the grants cover it. */
+/** Revenue, grant balance, returns and debt totals. A block is mounted, and so requested, only when the grants cover it. */
 export function BillingBlocks({
   me,
   filters,
@@ -281,6 +282,7 @@ export function BillingBlocks({
     <>
       {allowed.revenue ? <RevenueBlock me={me} filters={filters} /> : null}
       {allowed.revenue ? <BalanceBlock me={me} filters={filters} /> : null}
+      {allowed.revenue ? <ReturnsBlock me={me} filters={filters} /> : null}
       {allowed.debt ? <DebtBlock me={me} filters={filters} /> : null}
     </>
   );
