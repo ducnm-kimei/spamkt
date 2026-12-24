@@ -333,10 +333,11 @@ const NAME_ENDINGS = new Set('n ng nh g h m p t c ch i y o u a e'.split(' '));
 /** A shorter name must begin a word: `Hồ An` is not in `Hoàn`. */
 const ANYWHERE = 8;
 /**
- * Another number for every letter, new on each run. V8 hashes numbers without a secret, so with the
- * letters' own numbers a file could be made whose keys all land in the same few places of a map.
+ * Another number for every letter, new each time the server starts. V8 hashes numbers without a
+ * secret, so with the letters' own numbers a file could be made whose keys all land in the same few
+ * places of a map.
  */
-function shuffledLetters(): Uint16Array {
+const LETTER = (() => {
   const letters = Uint16Array.from({ length: 0x10000 }, (_, i) => i);
   const random = randomFillSync(new Uint32Array(0x10000));
   for (let i = letters.length - 1; i > 0; i -= 1) {
@@ -344,7 +345,7 @@ function shuffledLetters(): Uint16Array {
     [letters[i], letters[other]] = [letters[other]!, letters[i]!];
   }
   return letters;
-}
+})();
 
 /**
  * Who holds each of the `wanted` names (folded, no spaces), whatever the spaces, case, marks and
@@ -358,8 +359,7 @@ function holdersOfNames<K>(
 ): Map<string, K[]> {
   // The names as a tree of letters; node 0 is the empty beginning.
   const edges = new Map<number, number>();
-  const letter = shuffledLetters();
-  const edge = (node: number, char: number) => node * 0x10000 + letter[char]!;
+  const edge = (node: number, char: number) => node * 0x10000 + LETTER[char]!;
   const parent = [0];
   const char = [0];
   const nameAt: (string | undefined)[] = [undefined];
