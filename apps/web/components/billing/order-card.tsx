@@ -96,6 +96,7 @@ export function OrderCard({
   linked,
   complete,
   onPay,
+  onCorrect,
   onCancel,
   onReturn,
   onReverse,
@@ -106,6 +107,8 @@ export function OrderCard({
   complete: boolean;
   /** Absent without `customer.payment`. Gets the amount to suggest, 0 while unknown. */
   onPay?: (suggestedVnd: number) => void;
+  /** Absent without `customer.payment`. */
+  onCorrect?: () => void;
   /** Absent without `customer.order`. */
   onCancel?: () => void;
   /** Absent without `customer.refund` at the branch of the order. */
@@ -121,6 +124,13 @@ export function OrderCard({
   const active = order.status === 'active';
   const remaining = complete ? orderMoney(order, linked).remainingVnd : null;
   const payable = remaining === null || remaining > 0;
+  // A mistyped payment is fixed by recording the right one first, then reversing the wrong one.
+  const canCorrect =
+    onCorrect !== undefined &&
+    active &&
+    remaining !== null &&
+    remaining <= 0 &&
+    linked.some(canReverse);
   // The server refuses a return until the order is paid in full.
   const returnable =
     onReturn !== undefined && active && remaining !== null && returnableItems(order).length > 0;
@@ -190,7 +200,7 @@ export function OrderCard({
         {returnable && !canReturn ? (
           <p className="text-sm text-ink-muted">{t('returnUnpaid')}</p>
         ) : null}
-        {active && ((onPay && payable) || canReturn || onCancel) ? (
+        {active && ((onPay && payable) || canCorrect || canReturn || onCancel) ? (
           <div className="flex flex-wrap gap-2">
             {onPay && payable ? (
               <Button
@@ -201,6 +211,11 @@ export function OrderCard({
                 onClick={() => onPay(remaining ?? 0)}
               >
                 {t('pay')}
+              </Button>
+            ) : null}
+            {canCorrect ? (
+              <Button variant="outline" aria-describedby={titleId} onClick={onCorrect}>
+                {t('correct')}
               </Button>
             ) : null}
             {canReturn ? (

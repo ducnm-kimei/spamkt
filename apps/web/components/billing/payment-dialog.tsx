@@ -10,6 +10,7 @@ import {
   useBranchChoice,
 } from '@/components/billing/billing-dialog';
 import { Input } from '@/components/ui/input';
+import { Notice } from '@/components/ui/notice';
 import {
   grantDay,
   orderNo,
@@ -26,6 +27,7 @@ export function PaymentDialog({
   orders,
   orderId: initialOrderId,
   suggestedVnd,
+  correction = false,
   availableCreditVnd,
   cashCreditVnd,
   grants,
@@ -33,11 +35,13 @@ export function PaymentDialog({
   onClose,
 }: Readonly<{
   customerId: string;
-  /** Active orders that still have a balance. */
+  /** Active orders that still have a balance, or only the order being corrected. */
   orders: readonly CustomerOrder[];
   /** Null for a general payment. */
   orderId: string | null;
   suggestedVnd: number;
+  /** Records the right payment on a fully paid order: the order is fixed and no balance is used. */
+  correction?: boolean;
   /** Cash collected but not yet allocated to active orders. */
   availableCreditVnd: number;
   /** Part of the balance that is leftover cash (the rest is grants). */
@@ -100,10 +104,10 @@ export function PaymentDialog({
 
   return (
     <BillingDialog
-      title={t('form.payment.title')}
+      title={t(correction ? 'form.payment.correctTitle' : 'form.payment.title')}
       submitLabel={t('form.payment.submit')}
-      savedTitle={t('form.payment.saved')}
-      invalidText={t('form.payment.invalid')}
+      savedTitle={t(correction ? 'form.payment.correctSaved' : 'form.payment.saved')}
+      invalidText={t(correction ? 'form.payment.correctInvalid' : 'form.payment.invalid')}
       disabled={!branch.branchId}
       mutation={useRecordPayment(customerId)}
       onClose={onClose}
@@ -118,6 +122,7 @@ export function PaymentDialog({
         return { branchId: branch.branchId, amountVnd, method, orderId: orderId || null };
       }}
     >
+      {correction ? <Notice tone="info">{t('form.payment.correctHint')}</Notice> : null}
       <div className="flex flex-col gap-1">
         <label htmlFor={amountId} className="text-sm font-medium">
           {t('form.payment.amount')}
@@ -142,22 +147,24 @@ export function PaymentDialog({
           ))}
         </SelectField>
       )}
-      <SelectField
-        label={t('form.payment.order')}
-        value={orderId}
-        onChange={(e) => pickOrder(e.target.value)}
-      >
-        <option value="">{t('form.payment.general')}</option>
-        {orders.map((order) => (
-          <option key={order.id} value={order.id}>
-            {t('form.payment.orderOption', {
-              no: orderNo(order.id),
-              remaining: formatVnd(remainingByOrder.get(order.id) ?? 0),
-            })}
-          </option>
-        ))}
-      </SelectField>
-      {availableCreditVnd > 0 && orders.length > 0 ? (
+      {correction ? null : (
+        <SelectField
+          label={t('form.payment.order')}
+          value={orderId}
+          onChange={(e) => pickOrder(e.target.value)}
+        >
+          <option value="">{t('form.payment.general')}</option>
+          {orders.map((order) => (
+            <option key={order.id} value={order.id}>
+              {t('form.payment.orderOption', {
+                no: orderNo(order.id),
+                remaining: formatVnd(remainingByOrder.get(order.id) ?? 0),
+              })}
+            </option>
+          ))}
+        </SelectField>
+      )}
+      {!correction && availableCreditVnd > 0 && orders.length > 0 ? (
         <label className="flex min-h-11 items-start gap-3 rounded-control border border-line bg-surface-raised p-3 text-sm">
           <input
             type="checkbox"
