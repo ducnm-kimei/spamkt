@@ -2,6 +2,12 @@
 // sends displayStatus.
 import { createCustomerPackageBodySchema, updateCustomerPackageBodySchema } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
+import {
+  orderMoney,
+  splitPayments,
+  type CustomerOrder,
+  type CustomerPayment,
+} from '@/lib/billing/model';
 import { parseVnd } from '@/lib/billing/mutations';
 
 export type CustomerPackage = components['schemas']['CustomerPackageDto'];
@@ -38,6 +44,33 @@ export const canUseSession = (pkg: Pick<CustomerPackage, 'displayStatus'>) =>
 /** "Hoàn 1 buổi" needs a session that was used and a package that is not cancelled or expired. */
 export const canReversePackage = (pkg: Pick<CustomerPackage, 'status' | 'usedSessions'>) =>
   pkg.status !== 'cancelled' && pkg.status !== 'expired' && pkg.usedSessions > 0;
+
+/** "Quy đổi buổi" (S33-05b): a live package sold by sessions with a session left. */
+export const canConvertPackage = (
+  pkg: Pick<CustomerPackage, 'kind' | 'displayStatus' | 'items'>,
+): boolean =>
+  pkg.kind === 'sessions' &&
+  canUseSession(pkg) &&
+  pkg.items.some((item) => item.remaining !== null && item.remaining > 0);
+
+export type PackageOrderState = 'paid' | 'unpaid' | 'unsold' | 'unknown';
+
+/** The payment state of the active order that sold a package (at most one). `loaded`: every page
+ * was read; `unknown` when the pages read so far cannot tell. */
+export function packageOrderState(
+  packageId: string,
+  orders: readonly CustomerOrder[],
+  payments: readonly CustomerPayment[],
+  loaded: { orders: boolean; payments: boolean },
+): PackageOrderState {
+  const order = orders.find(
+    (o) => o.status === 'active' && o.items.some((item) => item.customerPackageId === packageId),
+  );
+  if (!order) return loaded.orders ? 'unsold' : 'unknown';
+  if (!loaded.payments) return 'unknown';
+  const linked = splitPayments(payments).byOrder.get(order.id) ?? [];
+  return orderMoney(order, linked).remainingVnd > 0 ? 'unpaid' : 'paid';
+}
 
 /** Usages that "Hoàn 1 buổi" can still reverse: only a use, not yet reversed. The server refuses
  * every other kind (409 PACKAGE_USAGE_NOT_REVERSIBLE). */
