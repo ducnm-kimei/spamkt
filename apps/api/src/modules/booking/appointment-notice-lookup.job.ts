@@ -9,7 +9,11 @@ import type { PhoneLookupResult } from '@spamkt/shared';
 import type { Tx } from '../../platform/db/index.js';
 import { enqueue, JobError, type JobHandlers, type JobRunner } from '../../platform/queue/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
-import { applyGlobalId } from '../customer/customer-global-id.js';
+import {
+  absorbSyncedStranger,
+  applyGlobalId,
+  lockGlobalId,
+} from '../customer/customer-global-id.js';
 import { queueAppointmentNotice, rejectNoticeReason } from './appointment-notice.js';
 import { resolveNoticeTarget } from './notice-target.repository.js';
 
@@ -241,8 +245,17 @@ export async function processNoticeLookup(
       ).rows[0]?.id;
     const early = await uidOwner();
     if (early !== undefined && early !== target.customerId) {
-      await fail(tx, data);
-      return 'not_notified';
+      // cgid before the customer locks (M17); applyGlobalId below re-takes it.
+      if (result.globalId !== null) await lockGlobalId(tx, result.globalId);
+      const joined = await absorbSyncedStranger(tx, {
+        keptId: target.customerId,
+        strangerId: early,
+        accountId: first.accountId,
+      });
+      if (!joined) {
+        await fail(tx, data);
+        return 'not_notified';
+      }
     }
     // applyGlobalId first: it takes the g advisory lock and then the customer locks itself, so we
     // hold no customer lock yet (it may merge a clean provisional owner into the g owner).

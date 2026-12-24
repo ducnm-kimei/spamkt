@@ -15,7 +15,7 @@
 import { syncCustomerNickname } from '../../customer/customer-nickname.js';
 import { sql } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
-import { ZALO_PROFILE_BATCH_MAX } from '@spamkt/shared';
+import { ZALO_PROFILE_BATCH_MAX, ZALO_SEND_LIMITS } from '@spamkt/shared';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
 import { sqlStateOf, withTenant, type Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
@@ -69,9 +69,11 @@ const NAMED_STRANGER = sql`c.kind = 'user' AND NOT c.is_friend AND c.alias_name 
     SELECT 1 FROM customer_identities i WHERE i.tenant_id = c.tenant_id
       AND i.channel_account_id = c.channel_account_id AND i.kind = 'zalo_uid'
       AND i.value = c.external_id)`;
-/** Their lookups go out one batch per this interval: 15 of the 20 hourly calls at most, and due later
- * than the lookup of a customer who writes meanwhile. */
-const STRANGER_LOOKUP_GAP_S = 240;
+/** Their lookups are due in slots, each a little longer than the gateway's gap between two profile
+ * calls so that no call is refused. The rows of a slot share one due time (one call takes them all)
+ * and leave room for customers who write meanwhile. */
+const STRANGER_SLOT_S = ZALO_SEND_LIMITS.profileGapMs / 1000 + 60;
+const STRANGERS_PER_SLOT = ZALO_PROFILE_BATCH_MAX - 5;
 // A phone the API has not offered to the linked customer yet. Linked rows only: the globalId step
 // (which may merge a clean provisional customer) always comes before the phone (M18).
 const PHONE_DIRTY = sql`c.kind = 'user' AND c.customer_id IS NOT NULL AND c.phone IS NOT NULL
@@ -108,7 +110,12 @@ export async function processContactCustomers(
   let failed = 0;
   for (const candidate of candidates) {
     try {
-      if (await withTenant(tenantId, (tx) => linkContact(tx, candidate, audit))) linked += 1;
+      if (
+        await withTenant(tenantId, (tx) =>
+          linkContact(tx, tenantId, candidate, audit, options.crypto),
+        )
+      )
+        linked += 1;
     } catch (error) {
       failed += 1;
       logger.warn('channel.contact_sweep', {
@@ -145,9 +152,8 @@ export async function processContactCustomers(
     strangers,
     logger,
     'CONTACT_CREATE_FAILED',
-    createStranger,
+    (tx, row) => createStranger(tx, tenantId, row),
   );
-  if (strangers.length > strangersFailed) await armLookups(tenantId);
   // S29-01: apply each linked friend's Zalo alias (or fallback when it was removed) to the
   // customer's nickname. A dirty marker is alias_synced_at differing from updated_at.
   const aliasRows = await withTenant(
@@ -256,7 +262,7 @@ async function eachRow(
 /** A provisional customer for one named stranger, plus a pending profile lookup. The contact row
  * stays unlinked: a link would make the customer "not clean" and stop the globalId merge; the alias
  * reaches the customer through the UID. */
-async function createStranger(tx: Tx, row: AliasCandidate): Promise<void> {
+async function createStranger(tx: Tx, tenantId: string, row: AliasCandidate): Promise<void> {
   const account = await lockAccount(tx, row.accountId, 'event');
   const contact = (
     await tx.execute<{ uid: string; name: string | null; g: string | null }>(sql`SELECT
@@ -267,34 +273,38 @@ async function createStranger(tx: Tx, row: AliasCandidate): Promise<void> {
   ).rows[0];
   if (!contact) return;
   await findOrCreateCustomer(tx, account, contact.uid, contact.name, null, contact.g, 'zalo_sync');
-  // Not markProfileLookup: it starts one self-repeating job per row (thousands here).
+  // Not markProfileLookup: it is due now and starts one self-repeating job per row (thousands here).
   await tx.execute(sql`INSERT INTO zalo_profile_lookups
       (tenant_id, channel_account_id, uid, status, next_attempt_at)
     SELECT current_setting('app.tenant_id')::uuid, ${account.id}, ${contact.uid}, 'pending',
-      now() + make_interval(secs => ${STRANGER_LOOKUP_GAP_S}::int
-        * (1 + count(*)::int / ${ZALO_PROFILE_BATCH_MAX}::int))
+      to_timestamp(${STRANGER_SLOT_S}::int * (2 + floor(extract(epoch FROM now()) / ${STRANGER_SLOT_S}::int)
+        + count(*)::int / ${STRANGERS_PER_SLOT}::int))
     FROM zalo_profile_lookups WHERE channel_account_id = ${account.id}
       AND status = 'pending' AND next_attempt_at > now()
     ON CONFLICT (tenant_id, channel_account_id, uid) DO NOTHING`);
-}
-
-/** One profile sweep per tenant per bucket; the job repeats itself while lookups are pending. */
-async function armLookups(tenantId: string): Promise<void> {
+  // Same transaction as the lookup, so none waits without a job. One job per bucket: it repeats
+  // itself while lookups are pending, and the slot above is always past the end of the bucket.
   const bucket = Math.floor(Date.now() / CONTACT_SWEEP_BUCKET_MS);
-  await withTenant(tenantId, (tx) =>
-    enqueue(tx, { tenantId, type: 'channel.profile_sweep', version: 1, data: {} }, undefined, {
-      jobId: uuidv5(`profile/${tenantId.toLowerCase()}/${bucket}`, NAMESPACE),
-    }),
-  );
+  await enqueue(tx, { tenantId, type: 'channel.profile_sweep', version: 1, data: {} }, undefined, {
+    jobId: uuidv5(`profile/${tenantId.toLowerCase()}/${bucket}`, NAMESPACE),
+  });
 }
 
-async function linkContact(tx: Tx, candidate: Candidate, audit: AuditWriter): Promise<boolean> {
+async function linkContact(
+  tx: Tx,
+  tenantId: string,
+  candidate: Candidate,
+  audit: AuditWriter,
+  crypto: CryptoService,
+): Promise<boolean> {
   // Lock order as ingest: account (FOR NO KEY UPDATE serializes identity creation per account),
   // then the g lock and customers inside findOrCreateCustomer.
   const account = await lockAccount(tx, candidate.accountId, 'event');
   if (account.lifecycle !== 'active' || account.kind !== 'zalo_personal') return false;
-  const current = await tx.execute<Omit<Candidate, 'accountId'>>(sql`SELECT c.id,
-      c.external_id AS uid, c.display_name AS name, c.global_id AS g
+  const current = await tx.execute<
+    Omit<Candidate, 'accountId'> & { phone: string | null }
+  >(sql`SELECT
+      c.id, c.external_id AS uid, c.display_name AS name, c.global_id AS g, c.phone
     FROM channel_contacts c JOIN channel_accounts a
       ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
     WHERE c.id = ${candidate.id} AND ${QUALIFIES} FOR UPDATE OF c`);
@@ -321,7 +331,13 @@ async function linkContact(tx: Tx, candidate: Candidate, audit: AuditWriter): Pr
     account,
     contact.uid,
     contact.name,
-    null,
+    // As for a message (M17): a friend new to the CRM joins the customer who has their phone.
+    !owner && contact.phone
+      ? {
+          phone: contact.phone,
+          bidx: await phoneBlindIndex(crypto, tx, tenantId, contact.phone),
+        }
+      : null,
     contact.g,
     'zalo_sync',
   );

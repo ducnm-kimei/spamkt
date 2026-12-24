@@ -19,6 +19,7 @@ import {
   processContactCustomers,
   recomputeNicknamesOfAccount,
 } from '../../../src/modules/channel/inbound/contact-sweep.js';
+import { ZALO_SEND_LIMITS } from '@spamkt/shared';
 import { AuditWriter } from '../../../src/modules/audit/audit-writer.js';
 import { applyGlobalId } from '../../../src/modules/customer/customer-global-id.js';
 import { applyMerge } from '../../../src/modules/customer/customer-merge.repository.js';
@@ -695,9 +696,9 @@ describe('named strangers (owner decision 24/12/2026)', () => {
     return c;
   };
   const lookups = (tenantId: string) =>
-    rows<{ uid: string; status: string; wait: number }>(
+    rows<{ uid: string; status: string; wait: number; at: string }>(
       tenantId,
-      sql`SELECT uid, status, round(extract(epoch FROM next_attempt_at - now()))::int AS wait
+      sql`SELECT uid, status, next_attempt_at::text AS at, round(extract(epoch FROM next_attempt_at - now()))::int AS wait
         FROM zalo_profile_lookups ORDER BY next_attempt_at`,
     );
   const profileJobs = (tenantId: string) =>
@@ -732,26 +733,31 @@ describe('named strangers (owner decision 24/12/2026)', () => {
     expect(queued.map((l) => l.uid).sort()).toEqual([one.uid, two.uid].sort());
     // Later than a customer who writes now.
     for (const l of queued) expect(l).toMatchObject({ status: 'pending' });
-    expect(queued[0]!.wait).toBeGreaterThan(200);
+    expect(queued[0]!.wait).toBeGreaterThan(600);
+    // One batch: due at the very same instant, though each row has its own transaction.
+    expect(new Set(queued.map((l) => l.at)).size).toBe(1);
     expect(await profileJobs(a.tenantId)).toHaveLength(1);
     // Nothing left to do: no second customer, lookup or job.
     expect(await sweep(a.tenantId)).toMatchObject({ processed: 0 });
     expect((await state(a.tenantId)).customers).toHaveLength(2);
   });
 
-  it('spreads lookups: a full batch per interval', async () => {
+  it('spreads lookups: one call per slot, slower than the gateway allows, with room for writers', async () => {
     const a = await account();
     await withTenant(a.tenantId, (tx) =>
       tx.execute(sql`INSERT INTO zalo_profile_lookups
           (tenant_id, channel_account_id, uid, status, next_attempt_at)
         SELECT ${a.tenantId}::uuid, ${a.accountId}::uuid, 'seed-' || n, 'pending',
-          now() + interval '1 hour' FROM generate_series(1, 100) n`),
+          now() + interval '1 hour' FROM generate_series(1, 90) n`),
     );
     const c = await named(a);
     await sweep(a.tenantId);
     const mine = (await lookups(a.tenantId)).find((l) => l.uid === c.uid)!;
-    expect(mine.wait).toBeGreaterThan(700);
-    expect(mine.wait).toBeLessThanOrEqual(720);
+    // 90 people fill two slots of 45; each slot is longer than the gateway's 10-minute gap.
+    const slot = 660;
+    expect(slot * 1000).toBeGreaterThan(ZALO_SEND_LIMITS.profileGapMs);
+    expect(mine.wait).toBeGreaterThan(3 * slot - 5);
+    expect(mine.wait).toBeLessThanOrEqual(4 * slot);
   });
 
   it('merge into the same person of the other branch once the globalId is known', async () => {
@@ -854,6 +860,24 @@ describe('contact phones (migration 0141)', () => {
     await setPhone(a, c.id, second);
     expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, failed: 0 });
     expect((await phones(a.tenantId)).map((r) => r.value)).toEqual([first]);
+  });
+
+  it('a friend new to the CRM joins the customer of another branch who has their phone', async () => {
+    const a = await account();
+    const b = await account(a.tenantId);
+    const known = await friend(a);
+    const p = newPhone();
+    await setPhone(a, known.id, p);
+    await sweep(a.tenantId);
+    const owner = await contactOf(a.tenantId, known.id);
+    const fresh = await friend(b);
+    await setPhone(b, fresh.id, p);
+    expect(await sweep(a.tenantId)).toMatchObject({ linked: 1, failed: 0 });
+    expect(await contactOf(a.tenantId, fresh.id)).toBe(owner);
+    const s = await state(a.tenantId);
+    expect(s.customers).toHaveLength(1);
+    expect(s.conflicts).toEqual([]);
+    expect(await phones(a.tenantId)).toHaveLength(1);
   });
 
   it('records a conflict, never a merge, for a phone another customer holds', async () => {

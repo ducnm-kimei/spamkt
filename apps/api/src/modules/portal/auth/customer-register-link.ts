@@ -1,13 +1,19 @@
 // S11-05a; ADR 0003 M13, M17, A1, A17; CLAUDE.md invariants 1, 4, 5. Picks or creates the customer
 // profile of a verified register proof, adds the identities it proves and records conflicts, inside
 // the caller's withTenant (spa_app, RLS). Lock order (erd.md §19): sender account (FOR SHARE) ->
-// cgid -> cphone -> customers in ascending id. Never merges, never renames an existing profile, never
+// cgid -> cphone -> customers in ascending id. Merges only an untouched friend-list stranger holding
+// the proven UID into the phone owner (M18), never renames an existing profile, never
 // logs or throws the phone, UID, globalId or name.
 import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Sensitive } from '../../../platform/crypto/sensitive.js';
 import { sqlStateOf, type Tx } from '../../../platform/db/index.js';
-import { globalIdOwner, insertGlobalId, lockGlobalId } from '../../customer/customer-global-id.js';
+import {
+  absorbSyncedStranger,
+  globalIdOwner,
+  insertGlobalId,
+  lockGlobalId,
+} from '../../customer/customer-global-id.js';
 import { writeCustomerCreatedEvent } from '../../customer/customer-events.js';
 import {
   insertProfilePhone,
@@ -154,7 +160,20 @@ async function attempt(
 ): Promise<RegisterLinkResult | 'retry'> {
   const g = globalIdOf(p);
   const u = uidOf(p);
-  const owners = await readOwners(tx, p);
+  let owners = await readOwners(tx, p);
+  if (
+    p.source === 'remote' &&
+    owners.P !== null &&
+    owners.U !== null &&
+    owners.P !== owners.U &&
+    (owners.G === null || owners.G === owners.U || owners.G === owners.P) &&
+    (await absorbSyncedStranger(tx, {
+      keptId: owners.P,
+      strangerId: owners.U,
+      accountId: p.senderChannelAccountId!,
+    }))
+  )
+    owners = await readOwners(tx, p);
   const ids = [...new Set(Object.values(owners).filter(notNull))].sort();
   if (ids.length) {
     const locked = await tx.execute<{ merged: string | null }>(sql`

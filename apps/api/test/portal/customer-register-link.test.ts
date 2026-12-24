@@ -55,13 +55,14 @@ type Seed = {
   uids?: { accountId: string; uid: string }[];
   g?: { value: string; accountId: string };
   provisional?: boolean;
+  source?: string;
 };
 /** A customer with the given identities, written directly. */
 async function customer(w: World, seed: Seed = {}) {
   const id = uuidv7();
   await withTenant(w.tenantId, async (tx) => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, provisional)
-      VALUES (${id}, ${w.tenantId}, 'manual', ${seed.name ?? 'Seeded'}, ${seed.provisional ?? false})`);
+      VALUES (${id}, ${w.tenantId}, ${seed.source ?? 'manual'}, ${seed.name ?? 'Seeded'}, ${seed.provisional ?? false})`);
     if (seed.phone)
       await tx.execute(sql`INSERT INTO customer_identities
         (id, tenant_id, customer_id, kind, value, value_bidx)
@@ -173,6 +174,24 @@ describe('resolveRegisterLink', () => {
     expect(await globalIds(w)).toEqual([{ global_id: p.lookupGlobalId, customer_id: x }]);
     expect(await rows(w, sql`SELECT full_name FROM customers WHERE id = ${x}`)).toEqual([
       { full_name: 'Existing' },
+    ]);
+  });
+
+  it('joins an untouched zalo_sync stranger holding the UID to the phone owner', async () => {
+    const w = await world();
+    const phone = newPhone();
+    const x = await customer(w, { name: 'Existing', phone });
+    const p = proof(w, { phone });
+    const s = await customer(w, {
+      provisional: true,
+      source: 'zalo_sync',
+      uids: [{ accountId: w.accountId, uid: p.lookupUid! }],
+      g: { accountId: w.accountId, value: p.lookupGlobalId! },
+    });
+    expect(linked(await register(w, p))).toMatchObject({ customerId: x, via: 'phone' });
+    expect(await conflicts(w)).toEqual([]);
+    expect(await rows(w, sql`SELECT merged_into_id AS m FROM customers WHERE id = ${s}`)).toEqual([
+      { m: x },
     ]);
   });
 

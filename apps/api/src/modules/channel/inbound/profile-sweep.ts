@@ -9,13 +9,18 @@ import {
 import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { withTenant } from '../../../platform/db/index.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
-import { applyGlobalId, lockGlobalId } from '../../customer/customer-global-id.js';
+import {
+  absorbSyncedStranger,
+  applyGlobalId,
+  lockGlobalId,
+} from '../../customer/customer-global-id.js';
 import { phoneBlindIndex } from '../../customer/customer-write.service.js';
 import {
   applyZaloDisplayName,
   linkZaloPhone,
   lockProfilePhone,
   markProfileLookup,
+  phoneOwner,
 } from '../../customer/zalo-profile-link.js';
 import { saveProfileAvatarSource } from '../channel-avatar.js';
 import { requestZaloProfile, requestZaloProfiles } from './profile-client.js';
@@ -149,6 +154,17 @@ export async function processDueProfileLookups(
           } else {
             await tx.execute(sql`SAVEPOINT profile_hint`);
             try {
+              const holder = await phoneOwner(tx, phoneBidx);
+              if (
+                holder !== null &&
+                (await absorbSyncedStranger(tx, {
+                  keptId: holder,
+                  strangerId: owner.id,
+                  accountId: row.accountId,
+                  audit,
+                }))
+              )
+                owner.id = holder;
               await linkZaloPhone(tx, {
                 accountId: row.accountId,
                 phone: reply.phone,
