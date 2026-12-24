@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import { postGrant } from '../../src/modules/customer/billing/customer-balance-ledger.repository.js';
 import {
+  applyCredit,
   type BillingWriteAccess,
   billingWriteAccessOf,
   cancelOrder,
@@ -573,5 +574,67 @@ describe('reversePayment and returns (S33-03b)', () => {
     expect((await returnOrder(w, { orderId: o.orderId, lines: [lineOf(o, 1)] })).ok).toBe(true);
     expect(await reverse(w, paymentId)).toEqual({ ok: false, code: 'PAYMENT_ALREADY_REVERSED' });
     expect(await reversalsOf(w, paymentId)).toHaveLength(1);
+  });
+
+  // Q-107: either payment may go while the other one still pays the order in full, never both.
+  it('lets the second of two reversals see the first, and refuses it', async () => {
+    const w = await balanceWorld();
+    const productId = await seedProduct(w.tenantId, w.userId);
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const o = await productOrder(w, { productId });
+      const [a, b] = [await cash(w, o.orderId, 750_000), await cash(w, o.orderId, 750_000)];
+      expect((await returnOrder(w, { orderId: o.orderId, lines: [lineOf(o, 1)] })).ok).toBe(true);
+      const [first, second] = await overlap(
+        w,
+        (tx) => reverseIn(tx, w, a),
+        (tx) => reverseIn(tx, w, b),
+      );
+      expect(first).toMatchObject({ ok: true, orderId: o.orderId });
+      expect(second).toEqual(refused);
+      expect(await reversalsOf(w, b)).toEqual([]);
+    }
+  });
+
+  it('races two reversals freely with exactly one winner', async () => {
+    const w = await balanceWorld();
+    const productId = await seedProduct(w.tenantId, w.userId);
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const o = await productOrder(w, { productId });
+      const [a, b] = [await cash(w, o.orderId, 750_000), await cash(w, o.orderId, 750_000)];
+      expect((await returnOrder(w, { orderId: o.orderId, lines: [lineOf(o, 1)] })).ok).toBe(true);
+      const outcomes = await Promise.all([reverse(w, a), reverse(w, b)]);
+      expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(1);
+      expect(outcomes.find((outcome) => !outcome.ok)).toEqual(refused);
+    }
+  });
+
+  it('reverses cash collected by mistake on an order that granted balance already paid', async () => {
+    const w = await balanceWorld();
+    const o = await productOrder(w);
+    await inTenant(w, async (tx) => {
+      const grant = await postGrant(tx, {
+        kept: w.kept,
+        branchId: w.branchId,
+        amountVnd: 750_000,
+        source: 'adjustment',
+        reason: 'Fixture',
+        expiresOn: null,
+        orderItemId: null,
+        actorUserId: w.userId,
+      });
+      expect(grant).toMatchObject({ ok: true });
+    });
+    const applied = await inTenant(w, (tx) =>
+      applyCredit(tx, w.access, {
+        customerId: w.kept,
+        orderId: o.orderId,
+        branchId: w.branchId,
+        amountVnd: 750_000,
+      }),
+    );
+    expect(applied).toMatchObject({ ok: true });
+    const paymentId = await cash(w, o.orderId, 750_000);
+    expect((await returnOrder(w, { orderId: o.orderId, lines: [lineOf(o, 1)] })).ok).toBe(true);
+    expect(await reverse(w, paymentId)).toMatchObject({ ok: true, amountVnd: 750_000 });
   });
 });

@@ -24829,7 +24829,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE (not a payment, or a payment of an order that has a returned line or has package sessions converted to balance and not undone), PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent). VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
+      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE (not a payment, or the order has a returned line or package sessions converted to balance and not undone, and would no longer be fully paid), PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent). VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
       409: {
         headers: {
           [name: string]: unknown;

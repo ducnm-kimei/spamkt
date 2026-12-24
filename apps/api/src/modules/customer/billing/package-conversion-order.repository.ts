@@ -1,6 +1,6 @@
 // S33-01d (owner decision Q-106, 2026-12-24): a customer never gets more balance than they paid.
 // Two checks tie the money of an order to the package sessions turned into balance: the order must
-// be fully paid before a conversion, and must keep its money while a conversion is not undone.
+// be fully paid before a conversion, and must stay fully paid while a conversion is not undone.
 // Runs in the caller's withTenant, raw SQL with an explicit tenant_id predicate; no writes. The
 // caller checks permission and scope.
 // LOCK ORDER of a conversion: package row, its item rows, lockCustomerBilling, customer_orders.

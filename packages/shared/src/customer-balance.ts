@@ -216,6 +216,24 @@ export function reversalStrandsCredit(
   return addVnd(state.cashNetVnd, -amountVnd) < totalAllocatedCashVnd(state, orders);
 }
 
+/**
+ * True when reversing `amountVnd` of cash linked to `orderId` would leave the order short of its
+ * total. Balance applied to the order counts as paid; returned lines do not lower the total. An
+ * order that is not in the state (not active) counts as short.
+ */
+export function reversalUnderpaysOrder(
+  state: BalanceState,
+  orderId: string,
+  amountVnd: number,
+): boolean {
+  if (!Number.isSafeInteger(amountVnd) || amountVnd < 0) {
+    throw new RangeError(`reversal amount must be a non-negative integer: ${amountVnd}`);
+  }
+  const order = state.orders.find((o) => o.id === orderId);
+  if (!order) return true;
+  return addVnd(orderRemainingVnd(state, order), amountVnd) > 0;
+}
+
 /** What cancelling an order gives back: cash credit, grant spend on open grants; closed/expired is lost. */
 export function cancelRelease(state: BalanceState, orderId: string): CancelRelease {
   const target = state.orders.find((o) => o.id === orderId);

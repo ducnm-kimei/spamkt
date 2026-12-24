@@ -309,6 +309,21 @@ describe('reversePayment with converted sessions', () => {
     expect(await reverse(w, paymentId)).toMatchObject({ ok: true, amountVnd: PRICE });
   });
 
+  it('gives back a mistyped payment while the order stays fully paid (Q-107)', async () => {
+    const w = await balanceWorld();
+    const p = await pack(w);
+    const orderId = await sell(w, p);
+    const wrong = await cash(w, orderId, PRICE * 10);
+    const usageId = await convert(w, p);
+    const refused = { ok: false, code: 'PAYMENT_NOT_REVERSIBLE' };
+    expect(await reverse(w, wrong)).toEqual(refused);
+    const right = await cash(w, orderId, PRICE);
+    expect(await reverse(w, wrong)).toMatchObject({ ok: true, amountVnd: PRICE * 10 });
+    expect(await reverse(w, right)).toEqual(refused);
+    await undo(w, p, usageId);
+    expect(await reverse(w, right)).toMatchObject({ ok: true, amountVnd: PRICE });
+  });
+
   it('gives back the payment of a cancelled order after the package was sold again', async () => {
     const w = await balanceWorld();
     const { p, orderId, paymentId } = await soldAndPaid(w);
@@ -435,6 +450,43 @@ describe('a conversion racing the money of its order', () => {
     } finally {
       for (const release of open) release();
       await Promise.allSettled([gate.done, reversal]);
+    }
+  });
+
+  it('makes a reversal wait for another reversal of the order under a different billing lock', async () => {
+    const w = await balanceWorld();
+    const p = await pack(w, w.merged);
+    const orderId = await sell(w, p, PRICE, w.merged);
+    const first = await cash(w, orderId, PRICE, w.merged);
+    const second = await cash(w, orderId, PRICE, w.merged);
+    await convert(w, p);
+    // This reversal has resolved its customer before the merge and waits for that billing lock.
+    const gate = await hold(w, (tx) => lockCustomerBilling(tx, w.merged));
+    const late = inTenant(w, (tx) =>
+      reversePayment(tx, w.access, {
+        customerId: w.merged,
+        paymentId: first,
+        reason: 'Mistake',
+      }),
+    );
+    const open: (() => void)[] = [gate.release];
+    try {
+      await blockedBy(w, gate.pid);
+      await mergeIntoKept(w);
+      // The other one runs for the kept customer and holds the order row.
+      const early = await hold(w, (tx) =>
+        reversePayment(tx, w.access, { customerId: w.kept, paymentId: second, reason: 'Mistake' }),
+      );
+      open.push(early.release);
+      gate.release();
+      await blockedBy(w, early.pid);
+      early.release();
+      expect(await early.done).toMatchObject({ ok: true, orderId });
+      // One payment is left: it must see that, not the two it could have read before waiting.
+      expect(await late).toEqual({ ok: false, code: 'PAYMENT_NOT_REVERSIBLE' });
+    } finally {
+      for (const release of open) release();
+      await Promise.allSettled([gate.done, late]);
     }
   });
 });

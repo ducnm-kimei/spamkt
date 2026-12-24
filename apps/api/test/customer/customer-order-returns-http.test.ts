@@ -99,8 +99,12 @@ async function sell(opts: { customerId?: string; branchId?: string } = {}): Prom
   };
 }
 
-/** Collects money for the order and returns the payment id. */
-async function pay(o: Sold, amountVnd = TOTAL, method = 'cash'): Promise<string> {
+/** Collects money for the order (general when `orderId` is null) and returns the payment id. */
+async function pay(
+  o: Pick<Sold, 'customerId' | 'branchId'> & { orderId: string | null },
+  amountVnd = TOTAL,
+  method = 'cash',
+): Promise<string> {
   const reply = await request(w, 'owner', 'POST', `/customers/${o.customerId}/payments`, {
     branchId: o.branchId,
     amountVnd,
@@ -160,8 +164,8 @@ const cancel = (o: Sold, body: Record<string, unknown> = {}) =>
     reason: 'Khach doi y',
     ...body,
   });
-const reversePayment = (o: Sold, paymentId: string) =>
-  request(w, 'owner', 'POST', `/customers/${o.customerId}/payments/${paymentId}/reverse`, {
+const reversePayment = (o: Sold, paymentId: string, as: Key = 'owner') =>
+  request(w, as, 'POST', `/customers/${o.customerId}/payments/${paymentId}/reverse`, {
     reason: 'Ghi nham',
   });
 
@@ -790,5 +794,109 @@ describe('concurrency and what a return locks', () => {
     const paymentId = await pay(o);
     returned(await giveBack(o, [service(o)]));
     await refused(o, '409 PAYMENT_NOT_REVERSIBLE', () => reversePayment(o, paymentId));
+  });
+});
+
+describe('correcting a mistyped payment (Q-107)', () => {
+  const WRONG = TOTAL * 10;
+  const REFUND = 80_000;
+
+  /** An order collected with one zero too many, whose service was then returned. */
+  async function mistyped(opts: { customerId?: string; branchId?: string } = {}) {
+    const o = await sell(opts);
+    const wrong = await pay(o, WRONG);
+    returned(await giveBack(o, [service(o, REFUND)]));
+    return { o, wrong };
+  }
+  /** The same order after the right amount was collected too. */
+  async function corrected(opts: { customerId?: string; branchId?: string } = {}) {
+    const { o, wrong } = await mistyped(opts);
+    return { o, wrong, right: await pay(o) };
+  }
+  const reversed = async (o: Sold, paymentId: string, as: Key = 'owner') => {
+    const reply = await reversePayment(o, paymentId, as);
+    expect(reply.status, reply.text).toBe(201);
+  };
+  /** A new service order of the same customer, paid in full with balance. */
+  async function spendBalance(o: Sold, amountVnd: number): Promise<void> {
+    const reply = await request(w, 'owner', 'POST', `/customers/${o.customerId}/orders`, {
+      branchId: o.branchId,
+      items: [{ kind: 'service', serviceId, unitPriceVnd: amountVnd }],
+    });
+    expect(reply.status, reply.text).toBe(201);
+    const { id: orderId } = customerOrderSchema.parse(json(reply.text));
+    await pay({ ...o, orderId }, amountVnd, 'credit');
+  }
+
+  it('reverses the wrong payment once the right one is recorded, and keeps the right one', async () => {
+    const { o, wrong } = await mistyped();
+    await refused(o, '409 PAYMENT_NOT_REVERSIBLE', () => reversePayment(o, wrong));
+    const right = await pay(o);
+    await reversed(o, wrong);
+
+    const billing = await request(w, 'owner', 'GET', `/customers/${o.customerId}/billing`);
+    expect(billing.status, billing.text).toBe(200);
+    expect(json(billing.text)).toMatchObject({ cashCreditVnd: 0, grantCreditVnd: REFUND });
+    expect(await grantsOf(o)).toMatchObject([{ source: 'service_return', amount: REFUND }]);
+    const audits = await inTenant(sql`SELECT after->>'orderId' AS "orderId",
+        (after->>'amountVnd')::float8 AS "amountVnd" FROM audit_logs
+      WHERE action = 'customer.payment_reversed' AND after->>'reversesPaymentId' = ${wrong}`);
+    expect(audits).toEqual([{ orderId: o.orderId, amountVnd: WRONG }]);
+
+    await refused(o, '409 PAYMENT_NOT_REVERSIBLE', () => reversePayment(o, right));
+  });
+
+  it('refuses while the other payments of the order are 1 VND short', async () => {
+    const { o, wrong } = await mistyped();
+    await pay(o, TOTAL - 1);
+    await refused(o, '409 PAYMENT_NOT_REVERSIBLE', () => reversePayment(o, wrong));
+    await pay(o, 1);
+    await reversed(o, wrong);
+  });
+
+  it('does not count a general payment as money of the order', async () => {
+    const { o, wrong } = await mistyped();
+    await pay({ ...o, orderId: null });
+    await refused(o, '409 PAYMENT_NOT_REVERSIBLE', () => reversePayment(o, wrong));
+  });
+
+  it('reverses it after the customer spent only the balance of the return', async () => {
+    const { o, wrong } = await corrected();
+    await spendBalance(o, REFUND);
+    await reversed(o, wrong);
+  });
+
+  it('refuses once the customer spent some of the money collected on top', async () => {
+    const { o, wrong } = await corrected();
+    await spendBalance(o, REFUND + 100_000);
+    await refused(o, '409 PAYMENT_CREDIT_IN_USE', () => reversePayment(o, wrong));
+  });
+
+  it('needs customer.payment, the customer in scope and the branch of the payment', async () => {
+    const own = await corrected();
+    await refused(own.o, '403 PERMISSION_DENIED', () => reversePayment(own.o, own.wrong, 'ktvB'));
+    // saleB holds customer.payment, but only for assigned customers.
+    await refused(own.o, '404 NOT_FOUND', () => reversePayment(own.o, own.wrong, 'saleB'));
+    await refused(own.o, '404 NOT_FOUND', () => reversePayment(own.o, own.wrong, 'ownerT2'));
+
+    const atB = await corrected({ customerId: w.k.kB });
+    const atC = await corrected({ customerId: w.k.kB, branchId: w.C });
+    const revoke = () =>
+      inTenant(sql`DELETE FROM role_permissions WHERE permission_key = 'customer.payment'
+        AND role_id IN (SELECT role_id FROM user_branch_roles
+          WHERE user_id = ${w.actors.editB.userId}::uuid)`);
+    await inTenant(sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+      SELECT tenant_id, role_id, 'customer.payment', 'branch' FROM user_branch_roles
+      WHERE tenant_id = ${w.ta} AND user_id = ${w.actors.editB.userId}`);
+    try {
+      await refused(atC.o, '404 NOT_FOUND', () => reversePayment(atC.o, atC.wrong, 'editB'));
+      await reversed(atB.o, atB.wrong, 'editB');
+      await revoke();
+      await refused(atC.o, '403 PERMISSION_DENIED', () =>
+        reversePayment(atC.o, atC.wrong, 'editB'),
+      );
+    } finally {
+      await revoke();
+    }
   });
 });

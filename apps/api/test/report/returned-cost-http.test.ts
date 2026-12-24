@@ -226,6 +226,24 @@ describe('cost of restocked returns', () => {
     expect(await report()).toEqual(before);
   });
 
+  it('is back where it was after a mistyped payment is recorded and reversed (Q-107)', async () => {
+    const o = await sell();
+    await pay(o);
+    await returned(o);
+    const before = await report();
+    const wrong = await pay(o, TOTAL * 10);
+    expect((await report()).totalVnd).toBe(before.totalVnd + TOTAL * 10);
+    const reversed = await request(
+      w,
+      'owner',
+      'POST',
+      `/customers/${o.customerId}/payments/${wrong}/reverse`,
+      { reason: 'Ghi nham' },
+    );
+    expect(reversed.status, reversed.text).toBe(201);
+    expect(await report()).toEqual(before);
+  });
+
   it('splits over two periods when half is collected before and half after the return', async () => {
     const o = await sell();
     await pay(o, TOTAL / 2);
