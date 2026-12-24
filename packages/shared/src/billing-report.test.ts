@@ -254,6 +254,7 @@ describe('revenueReportSchema by kind', () => {
   const profit = {
     revenueWithCostVnd: 2_000,
     costVnd: 1_200,
+    returnedCostVnd: 0,
     grossProfitVnd: 800,
     revenueWithoutCostVnd: 0,
     linesWithoutCost: 0,

@@ -367,6 +367,7 @@ describe('revenue by line kind, best sellers and product profit', () => {
   const profit = (patch: Record<string, unknown> = {}) => ({
     revenueWithCostVnd: 2_000_000,
     costVnd: 900_000,
+    returnedCostVnd: 0,
     grossProfitVnd: 1_100_000,
     revenueWithoutCostVnd: 300_000,
     linesWithoutCost: 2,
@@ -455,6 +456,17 @@ describe('revenue by line kind, best sellers and product profit', () => {
     expect(screen.getByText('1.100.000đ')).toBeTruthy();
     expect(screen.getByText('2.000.000đ')).toBeTruthy();
     expect(screen.getByText('2 dòng · 300.000đ chưa tính lãi')).toBeTruthy();
+  });
+
+  it('shows the returned-goods row only when something was taken out', async () => {
+    await show({ productProfit: profit({ returnedCostVnd: 70_000 }) });
+    expect(screen.getByText('Đã trừ hàng nhập lại')).toBeTruthy();
+    expect(screen.getByText('70.000đ')).toBeTruthy();
+  });
+
+  it('hides the returned-goods row at zero', async () => {
+    await show({ productProfit: profit() });
+    expect(screen.queryByText('Đã trừ hàng nhập lại')).toBeNull();
   });
 
   it('hides the missing-cost row when no line lacks a cost', async () => {

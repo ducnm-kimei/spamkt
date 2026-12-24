@@ -106,6 +106,13 @@ function ProfitSummary({
     { key: 'cost', label: t('profitCost'), value: formatVnd(profit.costVnd) },
     { key: 'gross', label: t('profitGross'), value: formatVnd(profit.grossProfitVnd) },
   ];
+  if (profit.returnedCostVnd !== 0) {
+    items.splice(2, 0, {
+      key: 'returned',
+      label: t('profitReturned'),
+      value: formatVnd(profit.returnedCostVnd),
+    });
+  }
   if (profit.linesWithoutCost > 0) {
     items.push({
       key: 'missing',

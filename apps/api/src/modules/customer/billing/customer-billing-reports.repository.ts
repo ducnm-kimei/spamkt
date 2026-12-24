@@ -38,6 +38,71 @@ function revenueWindow(
   return { startMs, endMs };
 }
 
+/** Is the order's (sale) branch (`o.branch_id`) covered by inventory.cost_view? Constant when
+ * `all`/none. */
+function coveredSql(coverage: CostCoverage | null): SQL {
+  if (coverage === null || (!coverage.all && coverage.branchIds.length === 0)) return sql`false`;
+  if (coverage.all) return sql`true`;
+  return sql`(o.branch_id = ANY(${sql.param(coverage.branchIds.map((id) => id.toLowerCase()))}::uuid[]))`;
+}
+
+/**
+ * S33-06a: cost of the goods customers gave back and the spa restocked, to take out of the product
+ * cost. Cash basis like the cost itself: each payment (or reversal) of the order carries its share
+ * `cash / order total` of a return's lot cost, booked at the later of the return and the payment.
+ * Only when every product line of that order and product has a cost and a price.
+ */
+async function returnedCost(
+  tx: Tx,
+  access: ScopeAccess,
+  window: { startMs: number; endMs: number },
+  coverage: CostCoverage,
+): Promise<number> {
+  const { startMs, endMs } = window;
+  const at = sql`greatest(b.created_at, p.created_at)`;
+  const { rows } = await tx.execute<{ returned: string }>(sql`
+    WITH back AS (
+      SELECT d.customer_order_id AS order_id, d.created_at,
+             sum(m.quantity * l.unit_cost_vnd) AS "c"
+        FROM stock_documents d
+        JOIN stock_movements m
+          ON m.tenant_id = current_setting('app.tenant_id')::uuid AND m.document_id = d.id
+         AND m.kind = 'sale_return'
+        JOIN stock_lots l
+          ON l.tenant_id = current_setting('app.tenant_id')::uuid
+         AND l.product_id = m.product_id AND l.lot_code = m.lot_code
+       WHERE d.tenant_id = current_setting('app.tenant_id')::uuid
+         AND d.kind = 'sale_return' AND d.reason_code = 'customer_return'
+         AND NOT EXISTS (
+           SELECT 1 FROM customer_order_items n
+            WHERE n.tenant_id = current_setting('app.tenant_id')::uuid
+              AND n.order_id = d.customer_order_id AND n.kind = 'product'
+              AND n.product_id = m.product_id
+              AND (n.cost_total_vnd IS NULL OR n.unit_price_vnd <= 0))
+       GROUP BY d.id, d.customer_order_id, d.created_at, m.product_id),
+    total AS (
+      SELECT i.order_id, sum((i.unit_price_vnd * i.quantity)::bigint) AS "tw"
+        FROM customer_order_items i
+       WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
+         AND i.order_id IN (SELECT order_id FROM back)
+       GROUP BY i.order_id)
+    SELECT coalesce(round(sum(
+             b.c * CASE WHEN p.kind = 'payment' THEN p.amount_vnd ELSE -p.amount_vnd END / t.tw
+           )), 0)::text AS "returned"
+      FROM back b
+      JOIN total t ON t.order_id = b.order_id AND t.tw > 0
+      JOIN customer_payments p
+        ON p.tenant_id = current_setting('app.tenant_id')::uuid AND p.order_id = b.order_id
+       AND p.kind IN ('payment', 'reversal')
+      JOIN customer_orders o
+        ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = b.order_id
+     WHERE ${at} >= to_timestamp((${startMs}::double precision) / 1000)
+       AND ${at} < to_timestamp((${endMs}::double precision) / 1000)
+       AND ${scopePredicate({ branchId: sql`p.branch_id` }, access)}
+       AND ${coveredSql(coverage)}`);
+  return vndFromText(rows[0]!.returned);
+}
+
 /** Payments in the window (signed) and their order lines with cumulative weights; `alloc` splits
  * each payment over the lines of its order by cumulative rounding (a reversal cancels exactly). */
 function allocationCtes(
@@ -46,13 +111,7 @@ function allocationCtes(
   coverage: CostCoverage | null = null,
 ): SQL {
   const { startMs, endMs } = window;
-  // Per line: is the order's (sale) branch covered by inventory.cost_view? Constant when `all`/none.
-  const covered =
-    coverage === null || (!coverage.all && coverage.branchIds.length === 0)
-      ? sql`false`
-      : coverage.all
-        ? sql`true`
-        : sql`(o.branch_id = ANY(${sql.param(coverage.branchIds.map((id) => id.toLowerCase()))}::uuid[]))`;
+  const covered = coveredSql(coverage);
   return sql`
     pay AS (
       SELECT p.id, p.order_id,
@@ -99,6 +158,7 @@ export interface RevenueByLineKind {
   readonly profit?: {
     readonly revenueWithCostVnd: number;
     readonly costVnd: number;
+    readonly returnedCostVnd: number;
     readonly grossProfitVnd: number;
     readonly revenueWithoutCostVnd: number;
     readonly linesWithoutCost: number;
@@ -120,6 +180,7 @@ export async function revenueByLineKind(
   const emptyProfit = {
     revenueWithCostVnd: 0,
     costVnd: 0,
+    returnedCostVnd: 0,
     grossProfitVnd: 0,
     revenueWithoutCostVnd: 0,
     linesWithoutCost: 0,
@@ -156,7 +217,9 @@ export async function revenueByLineKind(
         AS "unallocated"${profitSql}`);
   const row = rows[0]!;
   const withCost = vndFromText(row.withCost ?? '0');
-  const costVnd = vndFromText(row.cost ?? '0');
+  const returnedCostVnd =
+    options.coverage === null ? 0 : await returnedCost(tx, access, window, options.coverage);
+  const costVnd = vndFromText(row.cost ?? '0') - returnedCostVnd;
   return {
     kinds: {
       service: vndFromText(row.service!),
@@ -170,6 +233,7 @@ export async function revenueByLineKind(
           profit: {
             revenueWithCostVnd: withCost,
             costVnd,
+            returnedCostVnd,
             grossProfitVnd: withCost - costVnd,
             revenueWithoutCostVnd: vndFromText(row.withoutCost ?? '0'),
             linesWithoutCost: Number(row.noCostLines ?? '0'),

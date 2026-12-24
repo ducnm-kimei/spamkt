@@ -11371,6 +11371,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "returnedCostVnd": {
+            "description": "VND; may be negative (reversals).",
+            "type": "integer"
+          },
           "revenueWithCostVnd": {
             "description": "VND; may be negative (reversals).",
             "type": "integer"
@@ -11383,6 +11387,7 @@
         "required": [
           "revenueWithCostVnd",
           "costVnd",
+          "returnedCostVnd",
           "grossProfitVnd",
           "revenueWithoutCostVnd",
           "linesWithoutCost"
