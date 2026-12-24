@@ -529,6 +529,39 @@ describe('suggestedSessionValueVnd (S33-01c)', () => {
     expect(suggestedSessionValueVnd(pkg, A)).toBe(expected);
   });
 
+  it.each<[string, number, number]>([
+    // name, reference price, expected: one line of 10 sessions sold at 1_000_000 before discount
+    ['a discount scales the line price', 500_000, 50_000],
+    ['a reference equal to the sum keeps the line price', 1_000_000, 100_000],
+    ['a reference above the sum keeps the line price', 2_000_000, 100_000],
+    ['a full discount gives 0', 0, 0],
+  ])('%s', (_name, referencePriceVnd, expected) => {
+    const pkg = { referencePriceVnd, totalSessions: 10, items: [line(10, 1_000_000)] };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(expected);
+  });
+
+  it('gives each line its share of the discounted price, rounded down', () => {
+    const items = [line(3, 1_000_000), { ...line(7, 500_000), id: B }];
+    const pkg = { referencePriceVnd: 1_000_000, totalSessions: 10, items };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(222_222); // 666_666.67 / 3
+    expect(suggestedSessionValueVnd(pkg, B)).toBe(47_619); // 333_333.33 / 7
+  });
+
+  it('keeps the line price when another line has no price', () => {
+    const items = [line(10, 1_000_000), { ...line(5, null), id: B }];
+    const pkg = { referencePriceVnd: 500_000, totalSessions: 15, items };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(100_000);
+  });
+
+  it('stays exact when price times reference exceeds the safe integer range', () => {
+    const pkg = {
+      referencePriceVnd: 2_147_483_646,
+      totalSessions: 1,
+      items: [line(1, 2_147_483_647)],
+    };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(2_147_483_646);
+  });
+
   it('is null for a line the package does not have', () => {
     const pkg = { referencePriceVnd: 1_000_000, totalSessions: 3, items: [line(3, 1_000_000)] };
     expect(suggestedSessionValueVnd(pkg, B)).toBeNull();
