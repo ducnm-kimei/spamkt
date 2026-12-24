@@ -423,5 +423,11 @@ describe('account that needs a new QR scan', () => {
     );
     await state('disconnected');
     expect((await call(`/conversations/${conv}/messages`, actors.owner!, body())).status).toBe(202);
+    // Terminal disconnects (the gateway does not come back by itself) are refused too.
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`UPDATE channel_accounts SET status_reason = 'qr_declined' WHERE id = ${down}`),
+    );
+    const declined = await call(`/conversations/${conv}/messages`, actors.owner!, body());
+    expect(codeOf(declined)).toBe('409 CHANNEL_ACCOUNT_DISCONNECTED');
   });
 });

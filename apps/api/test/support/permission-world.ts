@@ -230,9 +230,6 @@ export async function addChannelAccount(t: TenantWorld): Promise<string> {
       1,
     );
     if (!result.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
-    await tx.execute(
-      sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${result.id}`,
-    );
     return result.id;
   });
 }

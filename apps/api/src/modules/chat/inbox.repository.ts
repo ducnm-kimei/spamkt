@@ -329,6 +329,7 @@ export async function findConversationDetail(
       channelAccountDisplayName: channelAccounts.displayName,
       channelAccountRemoved: accountRemoved.mapWith(Boolean),
       channelAccountState: channelAccounts.sessionState,
+      channelAccountReason: channelAccounts.statusReason,
       // S6-06d: boolean only; opt-out is per customer lineage, tenant-wide.
       customerOptedOut: sql<boolean>`EXISTS (SELECT 1 FROM opt_outs o
         WHERE o.tenant_id = ${conversations.tenantId} AND o.status = 'opted_out'
@@ -359,7 +360,7 @@ export async function findConversationDetail(
     canSend: r.canSend,
     canViewRecalled: r.canViewRecalled,
     channelAccountRemoved: r.channelAccountRemoved,
-    channelAccountNeedsReconnect: needsReconnect(r.channelAccountState),
+    channelAccountNeedsReconnect: needsReconnect(r.channelAccountState, r.channelAccountReason),
   };
   return { ...rowOf(r), ...extra, ...flags, statusAt: r.statusAt.toISOString(), phone: r.phone };
 }

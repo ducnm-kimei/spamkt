@@ -949,3 +949,43 @@ describe('Composer: the Zalo account needs a new QR scan', () => {
     expect(sends(calls)).toHaveLength(0);
   });
 });
+
+describe('Composer: the server refuses because the account dropped meanwhile', () => {
+  const refused = () => problem(409, 'CHANNEL_ACCOUNT_DISCONNECTED');
+
+  it('a new text leaves no failed bubble and goes back into the composer', async () => {
+    mockApi(routes({ send: refused }));
+    renderScreen(<ConversationView id={ID} />);
+    const box = await field();
+    await userEvent.type(box, 'Chào chị{Enter}');
+    await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe('Chào chị'));
+    const log = await messageLog();
+    expect(log.queryByText('Chào chị')).toBeNull();
+  });
+
+  it('keeps both the refused text and what was typed meanwhile', async () => {
+    let release = (_: Response) => {};
+    mockApi(routes({ send: () => new Promise<Response>((done) => (release = done)) }));
+    renderScreen(<ConversationView id={ID} />);
+    const box = (await field()) as HTMLTextAreaElement;
+    await userEvent.type(box, 'Chào chị{Enter}');
+    await waitFor(() => expect(box.value).toBe(''));
+    await userEvent.type(box, 'Mai chị ghé nhé');
+    release(refused());
+    await waitFor(() => expect(box.value).toBe('Chào chị\nMai chị ghé nhé'));
+  });
+
+  it('[Gửi lại] after a network failure keeps the bubble, so nothing is lost', async () => {
+    let posts = 0;
+    mockApi(
+      routes({ send: () => (++posts === 1 ? problem(503, 'SERVICE_UNAVAILABLE') : refused()) }),
+    );
+    renderScreen(<ConversationView id={ID} />);
+    await userEvent.type(await field(), 'Chào chị{Enter}');
+    const log = await messageLog();
+    await userEvent.click(await log.findByRole('button', { name: 'Gửi lại' }));
+    await waitFor(() => expect(posts).toBe(2));
+    expect(log.getByText('Chào chị')).toBeTruthy();
+    expect(log.getByRole('button', { name: 'Gửi lại' })).toBeTruthy();
+  });
+});

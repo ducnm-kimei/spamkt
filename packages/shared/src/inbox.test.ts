@@ -54,7 +54,7 @@ const detail = {
   statusAt: at,
   canSend: true,
   canViewRecalled: true,
-  channelAccount: { id, displayName: 'Spa Q1', removed: false },
+  channelAccount: { id, displayName: 'Spa Q1', removed: false, needsReconnect: false },
   customer: {
     id,
     displayName: 'Lan',
@@ -235,7 +235,7 @@ describe('inbox schemas', () => {
     expect(conversationDetailSchema.safeParse({ ...detail, canSend: false }).success).toBe(true);
     const account = (channelAccount: Record<string, unknown>) =>
       conversationDetailSchema.safeParse({ ...detail, channelAccount }).success;
-    expect(account({ id, displayName: null, removed: true })).toBe(true);
+    expect(account({ id, displayName: null, removed: true, needsReconnect: false })).toBe(true);
     expect(account({ id, displayName: null })).toBe(false);
     expect(account({ id, displayName: null, removed: 1 })).toBe(false);
     expect(account({ id, displayName: null, removed: false, lifecycle: 'removed' })).toBe(false);
@@ -256,7 +256,7 @@ describe('inbox schemas', () => {
     expect([named(emoji(2000)), named(emoji(2001)), named('')]).toEqual([true, false, false]);
     const account = (displayName: string) => ({
       ...detail,
-      channelAccount: { id, displayName, removed: false },
+      channelAccount: { id, displayName, removed: false, needsReconnect: false },
     });
     expect(conversationDetailSchema.safeParse(account(emoji(200))).success).toBe(true);
     expect(conversationDetailSchema.safeParse(account(emoji(201))).success).toBe(false);

@@ -63,6 +63,7 @@ type RetryRow = Record<RetryText, string> & {
   sendStatus: string | null;
   sendError: string | null;
   sendAttempts: number;
+  statusReason: string | null;
   undelivered: boolean;
 };
 
@@ -176,6 +177,7 @@ type SendConversation = {
   accountId: string;
   lifecycle: string;
   sessionState: string;
+  statusReason: string | null;
   customerId: string | null;
   branchIds: string[];
   threadType: string;
@@ -195,7 +197,7 @@ async function findSendConversation(
 ): Promise<SendConversation | undefined> {
   const found = await tx.execute<SendConversation>(sql`SELECT
       conversations.channel_account_id::text AS "accountId", ca.lifecycle,
-      ca.session_state AS "sessionState",
+      ca.session_state AS "sessionState", ca.status_reason AS "statusReason",
       conversations.customer_id::text AS "customerId",
       ${accountBranchIdsSql(conversations.channelAccountId)} AS "branchIds",
       conversations.thread_type AS "threadType",
@@ -208,9 +210,14 @@ async function findSendConversation(
 
 /** A new staff message only: a replay of a stored one is answered before this check. System and
  * campaign messages do not pass here. */
-function assertCanSend(account: { lifecycle: string; sessionState: string }): void {
+function assertCanSend(account: {
+  lifecycle: string;
+  sessionState: string;
+  statusReason: string | null;
+}): void {
   if (account.lifecycle === 'removed') throw conflict('CHANNEL_ACCOUNT_REMOVED');
-  if (needsReconnect(account.sessionState)) throw conflict('CHANNEL_ACCOUNT_DISCONNECTED');
+  if (needsReconnect(account.sessionState, account.statusReason))
+    throw conflict('CHANNEL_ACCOUNT_DISCONNECTED');
 }
 
 type ImageFingerprint = Pick<
@@ -564,6 +571,7 @@ export async function retryFailedMessage(
       m.conversation_id::text AS "conversationId", m.channel_account_id::text AS "accountId",
       m.origin, m.send_status AS "sendStatus", m.send_error AS "sendError",
       m.send_attempts AS "sendAttempts", ca.lifecycle, ca.session_state AS "sessionState",
+      ca.status_reason AS "statusReason",
       (m.zalo_msg_id IS NULL AND m.cli_msg_id IS NULL) AS "undelivered"
     FROM messages m
     JOIN conversations

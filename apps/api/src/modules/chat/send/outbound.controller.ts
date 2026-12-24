@@ -155,7 +155,7 @@ export class OutboundController {
   @ApiProblemResponse(404, `${NOT_FOUND} Outside the chat.send scope too.`)
   @ApiProblemResponse(
     409,
-    `Not retryable (${MESSAGE_NOT_RETRYABLE}) Zalo account removed (${CHANNEL_ACCOUNT_REMOVED}) or disconnected (${CHANNEL_ACCOUNT_DISCONNECTED}).`,
+    `Not retryable (${MESSAGE_NOT_RETRYABLE}), Zalo account removed (${CHANNEL_ACCOUNT_REMOVED}) or disconnected (${CHANNEL_ACCOUNT_DISCONNECTED}).`,
   )
   async retry(@Req() req: Request, @Param('id') id: string): Promise<InboxMessage> {
     scopeAccessOf(req, 'chat.send');

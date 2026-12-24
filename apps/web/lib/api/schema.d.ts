@@ -18437,7 +18437,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BOOKING_DISABLED or CHANNEL_ACCOUNT_REMOVED. */
+      /** @description BOOKING_DISABLED, CHANNEL_ACCOUNT_REMOVED or CHANNEL_ACCOUNT_DISCONNECTED. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -31465,7 +31465,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Not retryable (MESSAGE_NOT_RETRYABLE) Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or disconnected (CHANNEL_ACCOUNT_DISCONNECTED). */
+      /** @description Not retryable (MESSAGE_NOT_RETRYABLE), Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or disconnected (CHANNEL_ACCOUNT_DISCONNECTED). */
       409: {
         headers: {
           [name: string]: unknown;

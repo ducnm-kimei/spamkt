@@ -95,7 +95,10 @@ export class BookingLinkController {
     'PERMISSION_DENIED: missing appointment.create, customer.view or chat.send.',
   )
   @ApiProblemResponse(404, 'Conversation, customer, branch or replay key outside scope.')
-  @ApiProblemResponse(409, 'BOOKING_DISABLED or CHANNEL_ACCOUNT_REMOVED.')
+  @ApiProblemResponse(
+    409,
+    'BOOKING_DISABLED, CHANNEL_ACCOUNT_REMOVED or CHANNEL_ACCOUNT_DISCONNECTED.',
+  )
   @ApiProblemResponse(
     422,
     'BOOKING_LINK_NOT_ALLOWED: requires a one-to-one conversation with a customer. ' +

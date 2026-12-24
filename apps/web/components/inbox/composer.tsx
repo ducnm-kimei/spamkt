@@ -97,6 +97,7 @@ export function Composer({
   conversationId,
   onSend,
   needsReconnect,
+  onRefused,
   accountName,
   canReconnect,
   onSaveNote,
@@ -115,6 +116,7 @@ export function Composer({
   ) => Promise<{ restoreText: boolean; restoreImage: boolean } | undefined>;
   /** The Zalo session needs a new QR scan: a reply is refused with an explanation; notes work. */
   needsReconnect: boolean;
+  onRefused: () => void;
   accountName: string | null;
   /** The viewer holds channel.connect: offer the way to the Kênh Zalo page. */
   canReconnect: boolean;
@@ -245,6 +247,8 @@ export function Composer({
     // The draft stays; the toast says why nothing was sent.
     if (needsReconnect) {
       toast({ title: t('disconnected', { name: accountName ?? '' }), kind: 'error' });
+      // The flag may be stale (not every viewer gets the status event): ask again.
+      onRefused();
       return;
     }
     if (!textValid) return;
@@ -257,7 +261,8 @@ export function Composer({
     setImage(null);
     setImageError(null);
     const refused = await posting;
-    if (refused?.restoreText) setReplyText((now) => now || body);
+    // Whatever was typed meanwhile stays, after the refused text: neither is lost.
+    if (refused?.restoreText) setReplyText((now) => (now ? `${body}\n${now}` : body));
     if (refused?.restoreImage) setImage((now) => now ?? picture);
     busyRef.current = false;
     setBusy(false);

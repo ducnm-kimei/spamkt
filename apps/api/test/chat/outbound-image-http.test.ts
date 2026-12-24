@@ -492,6 +492,21 @@ describe('POST /conversations/:id/images', () => {
     expect(code(fresh)).toBe(`409 ${CHAT_SEND_ERROR_CODES.CHANNEL_ACCOUNT_REMOVED}`);
   });
 
+  it('409 CHANNEL_ACCOUNT_DISCONNECTED for a new image once the session needs a new QR', async () => {
+    const set = (value: string) =>
+      withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE channel_accounts SET session_state = ${value} WHERE id =
+          (SELECT channel_account_id FROM conversations WHERE id = ${c.c1})`),
+      );
+    await set('taken_over');
+    try {
+      const fresh = await image(`/conversations/${c.c1}/images`, actors.owner);
+      expect(code(fresh)).toBe(`409 ${CHAT_SEND_ERROR_CODES.CHANNEL_ACCOUNT_DISCONNECTED}`);
+    } finally {
+      await set('connected');
+    }
+  });
+
   it('retries a failed photo message and returns its signed stored attachment', async () => {
     const id = uuidv7();
     const keyValue = key();

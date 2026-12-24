@@ -25961,7 +25961,7 @@
                 }
               }
             },
-            "description": "BOOKING_DISABLED or CHANNEL_ACCOUNT_REMOVED."
+            "description": "BOOKING_DISABLED, CHANNEL_ACCOUNT_REMOVED or CHANNEL_ACCOUNT_DISCONNECTED."
           },
           "415": {
             "content": {
@@ -48226,7 +48226,7 @@
                 }
               }
             },
-            "description": "Not retryable (MESSAGE_NOT_RETRYABLE) Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or disconnected (CHANNEL_ACCOUNT_DISCONNECTED)."
+            "description": "Not retryable (MESSAGE_NOT_RETRYABLE), Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or disconnected (CHANNEL_ACCOUNT_DISCONNECTED)."
           },
           "415": {
             "content": {

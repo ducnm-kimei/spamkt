@@ -94,8 +94,13 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const tSend = useTranslations('inbox.send');
   // The detail carries the session flag: read it again when an account's state changes (a
   // reconnect of the socket already reloads the detail: lib/inbox/realtime.ts).
-  useRealtimeEvent(REALTIME_EVENTS.channelStatusChanged, () => {
+  // Only this conversation's account: each detail read may be audited (customer.phone_viewed).
+  const accountId = detail.data?.channelAccountId;
+  const reloadDetail = useCallback(() => {
     void client.invalidateQueries({ queryKey: INBOX_KEYS.conversation(id), exact: true });
+  }, [client, id]);
+  useRealtimeEvent(REALTIME_EVENTS.channelStatusChanged, (event) => {
+    if (event.channelAccountId === accountId) reloadDetail();
   });
   const [queueNotice, setQueueNotice] = useState<'lost' | null>(null);
   useEffect(() => setQueueNotice(null), [id]);
@@ -145,10 +150,10 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   }, [needOlderNotes, fetchingOlderNotes, olderNotesFailed, fetchOlderNotes]);
   const focusRaw = params.get('note');
   const focusNoteId = focusRaw && UUID.test(focusRaw) ? focusRaw.toLowerCase() : undefined;
-  const refuseSend = useCallback(
-    () => toast({ title: tSend('disconnected'), kind: 'error' }),
-    [toast, tSend],
-  );
+  const refuseSend = useCallback(() => {
+    toast({ title: tSend('disconnected'), kind: 'error' });
+    reloadDetail();
+  }, [toast, tSend, reloadDetail]);
   const sendView = useMemo<SendView>(() => {
     // No [Gửi lại] without chat.send here, nor once the Zalo account is gone.
     const recalled = { conversationId: id, canViewRecalled: detail.data?.canViewRecalled ?? false };
@@ -360,6 +365,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
           fromQueue={params.get('tab') === 'unassigned'}
           onSend={sendAndWatchQueue}
           needsReconnect={needsReconnect}
+          onRefused={reloadDetail}
           accountName={conversation.channelAccount.displayName}
           canReconnect={!!me.data && can(me.data, 'channel.connect')}
           conversationId={id}

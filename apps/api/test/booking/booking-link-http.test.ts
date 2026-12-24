@@ -259,6 +259,24 @@ it('rolls back the link, revocations, message and job if audit fails', async () 
   }
   expect(await state()).toEqual(before);
 });
+it('409 CHANNEL_ACCOUNT_DISCONNECTED without writes when the session needs a new QR', async () => {
+  const set = (value: string) =>
+    withTenant(f.tenant, (tx) =>
+      tx.execute(sql`UPDATE channel_accounts SET session_state=${value} WHERE id=
+        (SELECT channel_account_id FROM conversations WHERE id=${conversation})`),
+    );
+  await set('taken_over');
+  try {
+    const before = await state();
+    const r = await call('owner', conversation);
+    expect(r.status, r.text).toBe(409);
+    expect(r.text).toContain('CHANNEL_ACCOUNT_DISCONNECTED');
+    expect(await state()).toEqual(before);
+  } finally {
+    await set('connected');
+  }
+});
+
 it('rejects unknown body fields without writes', async () => {
   const before = await state();
   const r = await f.call('owner', 'POST', `/conversations/${conversation}/booking-link`, {

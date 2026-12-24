@@ -109,22 +109,31 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
 
   /** Shared failure handling of one POST of one key: nothing was stored on `disconnected`. */
   const failed = useCallback(
-    (key: string, temp: InboxMessage, error: unknown): SendOutcome => {
+    (key: string, temp: InboxMessage, error: unknown, again: boolean): SendOutcome => {
       const status = error instanceof ApiError ? error.status : null;
       if (retryable(error)) {
         mark(key, { state: 'failed_local', message: temp });
         return false;
       }
-      temps.current.delete(key);
-      files.current.delete(key);
-      // No failed bubble: the message was never queued. The detail now says why.
+      // Never queued. A first try leaves no failed bubble (the composer takes the draft back);
+      // a [Gửi lại] keeps its bubble, the only place that still holds the content.
       if (isDisconnected(error)) {
-        mark(key, null);
-        revokePreview(key);
+        if (again) mark(key, { state: 'failed_local', message: temp });
+        else {
+          temps.current.delete(key);
+          files.current.delete(key);
+          revokePreview(key);
+          mark(key, null);
+        }
         toast({ title: t('disconnected'), kind: 'error' });
-        void client.invalidateQueries({ queryKey: INBOX_KEYS.conversation(conversationId) });
+        void client.invalidateQueries({
+          queryKey: INBOX_KEYS.conversation(conversationId),
+          exact: true,
+        });
         return 'disconnected';
       }
+      temps.current.delete(key);
+      files.current.delete(key);
       if (
         status === 409 &&
         (error as ApiError).code === CHAT_SEND_ERROR_CODES.CHANNEL_ACCOUNT_REMOVED
@@ -146,7 +155,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
 
   /** One POST of one key; true once the API took the message (202). */
   const post = useCallback(
-    async (key: string): Promise<SendOutcome> => {
+    async (key: string, again = false): Promise<SendOutcome> => {
       const temp = temps.current.get(key);
       if (!temp || inFlight.current.has(key)) return false;
       inFlight.current.add(key);
@@ -163,7 +172,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
         mark(key, null);
         return true;
       } catch (error) {
-        return failed(key, temp, error);
+        return failed(key, temp, error, again);
       } finally {
         inFlight.current.delete(key);
         // Only the previews and the order of the list change.
@@ -175,7 +184,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
 
   /** One image POST of one key (same idempotency key on a network retry). */
   const postImage = useCallback(
-    async (key: string): Promise<SendOutcome> => {
+    async (key: string, again = false): Promise<SendOutcome> => {
       const temp = temps.current.get(key);
       const file = files.current.get(key);
       if (!temp || !file || inFlight.current.has(key)) return false;
@@ -197,7 +206,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
         mark(key, null);
         return true;
       } catch (error) {
-        return failed(key, temp, error);
+        return failed(key, temp, error, again);
       } finally {
         inFlight.current.delete(key);
         void client.invalidateQueries({ queryKey: LIST_KEY });
@@ -273,7 +282,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
 
   /** [Gửi lại] after a network failure: the same key, so the server keeps one message. */
   const retryLocal = useCallback(
-    (key: string) => void (files.current.has(key) ? postImage(key) : post(key)),
+    (key: string) => void (files.current.has(key) ? postImage(key, true) : post(key, true)),
     [post, postImage],
   );
 
