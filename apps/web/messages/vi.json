@@ -1253,6 +1253,24 @@
       "performerNote": "Bộ lọc “Người làm” không áp dụng cho số dư cấp.",
       "note": "Không tính vào doanh thu. Phần đã tiêu tính theo cơ sở của đơn, đã trừ đơn hủy; các số khác tính theo cơ sở phát hành, nên từng cơ sở có thể không tự cân."
     },
+    "returns": {
+      "title": "Đổi trả/quy đổi",
+      "range": "Từ {from} đến {to}",
+      "empty": "Chưa có đổi trả hay quy đổi trong kỳ.",
+      "returnsTitle": "Đổi trả",
+      "restocked": "Nhập lại kho",
+      "discarded": "Hủy hàng",
+      "service": "Dịch vụ đã trả",
+      "returnValue": "Giá trị đổi",
+      "conversionsTitle": "Quy đổi buổi",
+      "sessions": "Buổi đã quy đổi",
+      "conversionValue": "Giá trị quy đổi",
+      "reversedSessions": "Buổi đã hoàn",
+      "reversedValue": "Giá trị hoàn",
+      "branch": "Cơ sở",
+      "note": "Số dư đổi ra không phải doanh thu và không hoàn tiền mặt.",
+      "performerNote": "Khối này không lọc theo người thực hiện."
+    },
     "filters": {
       "label": "Bộ lọc báo cáo",
       "from": "Từ ngày",
