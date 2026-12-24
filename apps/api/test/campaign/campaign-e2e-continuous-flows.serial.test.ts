@@ -5,6 +5,7 @@ import { campaignTickSlot, CUSTOMER_IMPORT_HEADERS, customerDetailSchema } from 
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import '../support/low-campaign-quota.js';
 import {
   appointmentCompletedSubscription,
   customerCreatedSubscription,

@@ -8,6 +8,7 @@
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import '../support/low-campaign-quota.js';
 import {
   createCampaignDispatchHandlers,
   FEED_FULL_RETRY_MS,
