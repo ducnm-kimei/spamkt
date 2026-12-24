@@ -14,19 +14,19 @@ import {
 import type { ImportStorage } from '../../../platform/storage/import-storage.js';
 import { XlsxError } from '../../../platform/xlsx/errors.js';
 import { readXlsx, type XlsxRow } from '../../../platform/xlsx/read.js';
-import { AuditWriter } from '../../audit/audit-writer.js';
 import { phoneBlindIndex } from '../customer-write.service.js';
 import { insertPhoneIdentity, isPhoneTaken } from '../customer-write.repository.js';
 import { scopeIn } from '../customer.service.js';
+import { failRunningImport, finish } from './import-finish.js';
 import { buildNameMap, planImport, type ImportRowResult } from './import-rows.js';
 import * as repo from './import.repository.js';
+import { runMatchImport } from './match-import.job.js';
 
 type RunnerJob = Parameters<JobRunner['run']>[1];
 type ImportStorageReader = Pick<ImportStorage, 'getObject'>;
 type ImportRowError = { row: number; code: shared.CustomerImportRowError };
 const BATCH_SIZE = 100;
 const ERROR_LIMIT = 500;
-const audit = new AuditWriter();
 
 async function inRowSavepoint<T>(tx: Tx, fn: (savepoint: Tx) => Promise<T>): Promise<T> {
   await tx.execute(sql.raw('SAVEPOINT customer_import_row'));
@@ -42,27 +42,6 @@ async function inRowSavepoint<T>(tx: Tx, fn: (savepoint: Tx) => Promise<T>): Pro
   return result;
 }
 
-async function finish(
-  tx: Tx,
-  id: string,
-  row: repo.RunningImport,
-  status: 'completed' | 'failed',
-  failureCode?: string,
-): Promise<void> {
-  await repo.finishImport(tx, id, status, failureCode);
-  await audit.record(tx, {
-    action: 'customer.imported',
-    actor: { kind: 'user', id: row.confirmedBy },
-    objectId: id,
-    after: {
-      status,
-      created: row.created,
-      duplicate: row.duplicate,
-      invalid: row.invalid,
-    },
-  });
-}
-
 function addError(
   errors: ImportRowError[],
   row: number,
@@ -76,18 +55,6 @@ function duplicateCode(result: Extract<ImportRowResult, { ok: false }>): boolean
   return result.code === 'phone_duplicate_file';
 }
 
-async function failRunningImport(
-  job: RunnerJob,
-  id: string,
-  code: 'file_unreadable' | 'permission_revoked' | 'job_failed',
-): Promise<void> {
-  await job.inTenant(async (tx) => {
-    const row = await repo.lockForRun(tx, id);
-    if (row === undefined || row.status !== 'running') return;
-    await finish(tx, id, row, 'failed', code);
-  });
-}
-
 async function runImport(
   id: string,
   job: RunnerJob,
@@ -96,6 +63,7 @@ async function runImport(
 ): Promise<void> {
   const initial = await job.inTenant((tx) => repo.lockForRun(tx, id));
   if (initial === undefined || initial.status !== 'running') return;
+  if (initial.kind === 'match') return runMatchImport(id, initial.fileKey, job, storage, crypto);
 
   const bytes = await storage.getObject(job.tenantId, initial.fileKey);
   if (bytes === undefined) return failRunningImport(job, id, 'file_unreadable');

@@ -82,6 +82,8 @@ erDiagram
   customers ||--o{ customer_merges : "lịch sử gộp"
   customers ||--o{ customer_phone_claims : "nhận SĐT trùng"
   users ||--o{ customer_imports : "nhập"
+  customer_imports ||--o{ customer_import_rows : "kết quả ghép"
+  customers ||--o{ customer_import_rows : "được ghép"
   users ||--o{ customer_exports : "xuất"
   customers ||--o{ consents : "đồng ý (append-only)"
   branches ||--o{ consents : "cơ sở ghi nhận"
@@ -290,6 +292,7 @@ Migration `0075_s7_campaign_enrollments` (S7-03a) bổ sung cấu hình campaign
 | `campaign_recipients` | tenant | SELECT, INSERT; UPDATE chỉ `conversation_id`, `status`, `reason_code`, `message_id`, `message_sent_at`, `queued_at`, `decided_at`, `replied_at`, `updated_at`; không DELETE | không | không | `campaign_id`, `channel_account_id`, `customer_id`, `enrollment_id`, `step_no`, `due_at` bất biến; quyết định 42, 43, 46, 50 |
 | `campaign_enrollments` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `stop_reason`, `current_step`, `ended_at`, `version`, `updated_at`; không DELETE | không | không | quyết định 50; phạm vi qua campaign cha (16) |
 | `customer_imports` | tenant | SELECT, INSERT; UPDATE chỉ cột `=` (9); không DELETE | không | không | quyết định 53; chỉ người tạo xem, xác nhận/tải theo `permissions.md` §7.8 |
+| `customer_import_rows` | tenant | SELECT, INSERT; UPDATE chỉ `outcome`, `matched_by`, `reason`, `customer_id`, `hint_customer_id`, `filled_fields`, `kept_fields`, `warning`, `applied_at`, `updated_at`; không DELETE | không | không | migration 0143; chỉ người tạo lần nhập xem |
 | `customer_exports` | tenant | SELECT, INSERT; UPDATE chỉ cột `=` (9); không DELETE | không | không | quyết định 53; kiểm lại quyền người tạo khi tải |
 | `booking_links` (bổ sung) | tenant | thêm `campaign_id` vào GRANT INSERT; **không** UPDATE cột này | không | không | quyết định 47; mục 16 |
 
@@ -890,6 +893,12 @@ Tối đa 30 mỗi tenant (service). Giá trị nằm ở `customers.custom_fiel
 Unique index **`customer_imports_one_running (tenant_id) WHERE status = 'running'`**; index `(tenant_id, created_at)`, `(tenant_id, created_by, created_at)`.
 
 CHECK có tên (mọi tên bắt đầu bằng `customer_imports_`): `customer_imports_branch_ids` (`cardinality(branch_ids) <= 200 AND array_position(branch_ids, NULL) IS NULL`); `customer_imports_confirmed_by_creator` (`confirmed_by IS NULL OR confirmed_by = created_by`); `customer_imports_confirmed_state` (`(status IN ('running','completed','failed')) = (confirmed_by IS NOT NULL)`); `customer_imports_failure_code_state` (`(status = 'failed') = (failure_code IS NOT NULL)`); `customer_imports_file_deleted_state` (`file_deleted_at IS NULL OR status IN ('completed','failed','expired')`); `customer_imports_expired_deleted` (`status <> 'expired' OR file_deleted_at IS NOT NULL`); `customer_imports_file_expiry` (`file_expires_at > created_at AND file_expires_at <= created_at + interval '168 hours'`). Giữ CHECK `completed_at` như trên.
+
+### `customer_import_rows` (migration 0143, [thiết kế](customer-import-match-spec.md))
+
+`customer_imports` thêm `kind` text not null default `'create'` (CHECK `IN ('create','match')`, không UPDATE). Với `match`, `preview_valid` là số dòng ghép được và `preview_invalid` là số dòng chưa ghép lúc xem trước; các cột đếm khi chạy giữ 0, số thật đếm từ bảng này.
+
+Mỗi dòng file của một lần ghép là một dòng: `tenant_id`, `import_id` (FK → `customer_imports`), `row_number` (2–1048576), PK `(tenant_id, import_id, row_number)`; `outcome` (`matched`/`unmatched`); `matched_by` (`phone_name`, `code_name`, `unique_name`) và `customer_id` chỉ khi đã ghép; `reason` chỉ khi chưa ghép; `hint_customer_id` là khách gợi ý; `filled_fields`, `kept_fields` là mảng **tên trường**; `warning` (`phone_invalid`, `field_invalid`, `phone_taken`); `applied_at` ghi cùng transaction với hồ sơ; `created_at`, `updated_at`. `customer_id`, `hint_customer_id` có FK `(tenant_id, …)` → `customers`. Không lưu tên, SĐT, mã, địa chỉ: đọc lại từ file, file xóa sau 7 ngày. Index `(tenant_id, import_id, outcome, row_number)` và index một phần theo hai cột khách.
 
 ### `customer_exports` (S7-02b)
 

@@ -348,6 +348,12 @@ describe('OpenAPI generation', () => {
       '/customers/imports/{id}',
       '/customers/imports/{id}/confirm',
       '/customers/lookup', // S18-07a
+      '/customers/match-imports',
+      '/customers/match-imports/template',
+      '/customers/match-imports/{id}',
+      '/customers/match-imports/{id}/confirm',
+      '/customers/match-imports/{id}/rows',
+      '/customers/match-imports/{id}/rows/download',
       '/customers/{id}', // S3-10b
       '/customers/{id}/appointments', // S4-07c
       '/customers/{id}/billing', // S20-01a
@@ -986,6 +992,10 @@ describe('pagination schemas', () => {
         'CustomerImportRowErrorDto',
         'CustomerImportStatusDto',
         'CustomerImportStatusErrorDto',
+        'CustomerMatchCustomerDto',
+        'CustomerMatchImportDto',
+        'CustomerMatchRowDto',
+        'CustomerMatchRowsDto',
         ...Object.keys(CLINICAL_MODELS), // S3-12d
         ...Object.keys(CUSTOMER_DEFINITION_MODELS),
         ...Object.keys(BOOKING_SERVICE_MODELS), // S4-05c

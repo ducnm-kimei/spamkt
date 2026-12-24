@@ -6,16 +6,14 @@
 // left alone, and the object delete tolerates a missing object.
 import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import type { ImportStorage } from '../../platform/storage/import-storage.js';
-import { AuditWriter } from '../audit/audit-writer.js';
 import { purgePackageImport } from '../booking/service-packages/package-import.service.js';
 import { purgeProductImport } from '../inventory/import/product-import-purge.js';
+import { recordImported } from './import/import-finish.js';
 import { lockForPurge, markFileDeleted } from './import/import.repository.js';
 
 type RunnerJob = Parameters<JobRunner['run']>[1];
 /** What the purge needs of the import storage. */
 export type FilePurgeStorage = Pick<ImportStorage, 'deleteObject'>;
-
-const audit = new AuditWriter();
 
 export async function purgeImport(
   id: string,
@@ -35,17 +33,7 @@ export async function purgeImport(
     if (locked === undefined || locked.fileDeleted) return;
     await markFileDeleted(tx, id, locked.status);
     if (locked.status === 'running' && locked.confirmedBy !== null)
-      await audit.record(tx, {
-        action: 'customer.imported',
-        actor: { kind: 'user', id: locked.confirmedBy },
-        objectId: id,
-        after: {
-          status: 'failed',
-          created: locked.created,
-          duplicate: locked.duplicate,
-          invalid: locked.invalid,
-        },
-      });
+      await recordImported(tx, id, { ...locked, confirmedBy: locked.confirmedBy }, 'failed');
   });
 }
 

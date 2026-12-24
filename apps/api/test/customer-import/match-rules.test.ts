@@ -1,0 +1,223 @@
+// customer-import-match-spec.md §3-§4: the pure rules of the match import. Invented names and phones.
+import { CUSTOMER_MATCH_HEADERS } from '@spamkt/shared';
+import { describe, expect, it } from 'vitest';
+import {
+  type MatchProfile,
+  matchRows,
+  type MatchRow,
+  parseMatchRow,
+} from '../../src/modules/customer/import/match-rules.js';
+import type { XlsxRow } from '../../src/platform/xlsx/read.js';
+
+const row = (n: number, code: string | null, name: string, phone: string | null = null) =>
+  ({
+    row: n,
+    code,
+    name,
+    phone,
+    address: null,
+    birthDate: null,
+    gender: null,
+    warning: null,
+    invalid: false,
+  }) satisfies MatchRow;
+const profile = (
+  id: string,
+  aliases: string[],
+  more: Partial<MatchProfile> = {},
+): MatchProfile => ({
+  id,
+  fullName: null,
+  displayName: null,
+  customerCode: null,
+  hasPhone: false,
+  aliases,
+  ...more,
+});
+/** `phone_name:a`, `not_found`, or `name_only:a` when a customer is suggested. */
+const decide = (
+  rows: MatchRow[],
+  profiles: MatchProfile[],
+  owners: [string, string][] = [],
+): string[] =>
+  matchRows(rows, profiles, new Map(owners)).map((r) =>
+    r.outcome === 'matched'
+      ? `${r.matchedBy}:${r.customerId}`
+      : `${r.reason}${r.hintCustomerId ? `:${r.hintCustomerId}` : ''}`,
+  );
+const P1 = '+84835550001';
+const P2 = '+84835550002';
+
+describe('matchRows: code and phone', () => {
+  it.each([
+    ['KH0592', 'KH0592 Thu Trà'],
+    ['kh 0592', 'Trà KH592'],
+    ['KH592', 'tra kh-0592 vip'],
+  ])('matches code %s with alias "%s" when the given name agrees', (code, alias) => {
+    expect(decide([row(2, code, 'Nguyễn Thu Trà')], [profile('a', [alias])])).toEqual([
+      'code_name:a',
+    ]);
+  });
+
+  it('keeps the prefix: KH0592 is not LB0592', () => {
+    expect(decide([row(2, 'KH0592', 'Nguyễn Thu Trà')], [profile('a', ['LB0592 Trà'])])).toEqual([
+      'not_found',
+    ]);
+  });
+
+  it('matches a stored customer_code, also one of another shape', () => {
+    const a = profile('a', [], { customerCode: 'VIP-A/7', fullName: 'Lê Hoa' });
+    expect(decide([row(2, 'vip-a/7', 'Lê Hoa')], [a])).toEqual(['code_name:a']);
+  });
+
+  it.each(['Trà 0835550001', 'Trà 835 550 001', 'Trà 0835.550.001', 'Trà +84835550001'])(
+    'matches the phone in alias "%s"',
+    (alias) => {
+      expect(decide([row(2, null, 'Nguyễn Thu Trà', P1)], [profile('a', [alias])])).toEqual([
+        'phone_name:a',
+      ]);
+    },
+  );
+
+  it('matches a stored phone, the name coming from the profile without an alias', () => {
+    const a = profile('a', [], { fullName: 'Thu Trà', hasPhone: true });
+    expect(decide([row(2, null, 'Nguyễn Thu Trà', P1)], [a], [[P1, 'a']])).toEqual([
+      'phone_name:a',
+    ]);
+  });
+
+  it('prefers the phone when code and phone agree', () => {
+    expect(
+      decide([row(2, 'KH0592', 'Trà', P1)], [profile('a', ['KH0592 Trà 0835550001'])]),
+    ).toEqual(['phone_name:a']);
+  });
+
+  it('reports every uncertain case instead of matching', () => {
+    const two = [profile('a', ['KH0592 Trà']), profile('b', ['Trà 0835550001'])];
+    expect(decide([row(2, 'KH0592', 'Trà', P1)], two)).toEqual(['code_phone_conflict']);
+    const code2 = [profile('a', ['KH0592 Trà']), profile('b', ['KH592 Trà'])];
+    expect(decide([row(2, 'KH0592', 'Trà')], code2)).toEqual(['code_many']);
+    const phone2 = [profile('a', ['Trà 0835550001']), profile('b', ['Trà 835550001'])];
+    expect(decide([row(2, null, 'Trà', P1)], phone2)).toEqual(['phone_many']);
+    const other = [profile('a', ['KH0592 Hoa'])];
+    expect(decide([row(2, 'KH0592', 'Nguyễn Thu Trà')], other)).toEqual(['name_mismatch:a']);
+    expect(decide([row(2, null, 'Trà', P1)], [profile('a', ['Hoa 0835550001'])])).toEqual([
+      'name_mismatch:a',
+    ]);
+  });
+
+  it('refuses every row of a code or phone repeated in the file', () => {
+    const a = [profile('a', ['KH0592 Trà'])];
+    expect(decide([row(2, 'KH0592', 'Trà'), row(3, 'kh592', 'Trà')], a)).toEqual([
+      'duplicate_in_file',
+      'duplicate_in_file',
+    ]);
+    expect(decide([row(2, 'KH0001', 'Trà', P1), row(3, 'KH0002', 'Hoa', P1)], a)).toEqual([
+      'duplicate_in_file',
+      'duplicate_in_file',
+    ]);
+  });
+
+  it('refuses both rows that claim one customer', () => {
+    const a = [profile('a', ['KH0592 Trà 0835550002'])];
+    expect(decide([row(2, 'KH0592', 'Trà'), row(3, null, 'Trà', P2)], a)).toEqual([
+      'customer_claimed_twice:a',
+      'customer_claimed_twice:a',
+    ]);
+  });
+});
+
+describe('matchRows: unique name (owner rule 24/12/2026)', () => {
+  const nga = row(2, 'KH0555', 'Nguyễn Thị Nga', P1);
+
+  it.each([
+    ['alias', profile('a', ['Nguyễn Thị Nga'])],
+    ['Zalo name', profile('a', [], { displayName: 'nguyễn thị nga' })],
+    ['full name', profile('a', ['chị Nga'], { fullName: 'Nguyễn Thị Nga' })],
+  ])('matches the only customer of that name without a code (%s)', (_label, a) => {
+    expect(decide([nga], [a, profile('b', ['KH0001 Hoa'])])).toEqual(['unique_name:a']);
+  });
+
+  it('counts every customer of that name, diacritics ignored, with or without a code', () => {
+    const a = profile('a', ['Nguyễn Thị Nga']);
+    expect(decide([nga], [a, profile('b', ['Nguyen Thi Nga'])])).toEqual(['name_many']);
+    expect(decide([nga], [a, profile('b', ['KH1234 Nguyễn Thị Nga'])])).toEqual(['name_many']);
+  });
+
+  it.each([
+    profile('a', ['KH1234 Nguyễn Thị Nga']),
+    profile('a', ['LB0101 Nguyễn Thị Nga']),
+    profile('a', ['K12 Nguyễn Thị Nga']),
+    profile('a', ['Nguyễn Thị Nga'], { customerCode: 'KH1234' }),
+    profile('a', ['Nguyễn Thị Nga 0835550002']),
+    profile('a', ['Nguyễn Thị Nga'], { hasPhone: true }),
+  ])('never matches a customer that has a code or another phone (%#)', (a) => {
+    expect(decide([nga], [a])[0]).toMatch(/^(name_conflict:a|not_found)$/u);
+  });
+
+  it('needs the same diacritics, two words, and a name used once in the file', () => {
+    expect(decide([nga], [profile('a', ['Nguyễn Thị Ngà'])])).toEqual(['name_only:a']);
+    expect(decide([row(2, 'KH1', 'Nga')], [profile('a', ['Nga'])])).toEqual(['not_found']);
+    expect(
+      decide([nga, row(3, 'KH0556', 'Nguyễn Thị Nga')], [profile('a', ['Nguyễn Thị Nga'])]),
+    ).toEqual(['name_duplicate_in_file', 'name_duplicate_in_file']);
+  });
+
+  it('never takes a customer that another row matched by phone', () => {
+    const a = profile('a', ['Thu Trà 0835550002'], { fullName: 'Lê Thu Trà' });
+    const rows = [row(2, null, 'Thu Trà', P2), row(3, 'KH0001', 'Lê Thu Trà')];
+    expect(decide(rows, [a])).toEqual(['phone_name:a', 'name_only:a']);
+  });
+});
+
+describe('parseMatchRow', () => {
+  const sheet = (...cells: string[]): XlsxRow => ({
+    rowNumber: 2,
+    cells: CUSTOMER_MATCH_HEADERS.map((_, i) => ({
+      text: cells[i] ?? '',
+      kind: cells[i] ? 'text' : 'empty',
+    })),
+  });
+  const parse = (...cells: string[]) => parseMatchRow(sheet(...cells), '2026-12-24');
+
+  it.each(['0835592000', '835592000', '835,592,000', '84835592000', '+84 835 592 000'])(
+    'reads phone %s',
+    (text) => {
+      expect(parse('KH0592', 'Trà', text)).toMatchObject({ phone: '+84835592000', warning: null });
+    },
+  );
+
+  it('reads the other columns', () => {
+    expect(parse(' KH0592 ', ' Thu Trà ', '', '12 Bưởi', '01/02/1990', 'nữ')).toMatchObject({
+      code: 'KH0592',
+      name: 'Thu Trà',
+      phone: null,
+      address: '12 Bưởi',
+      birthDate: '1990-02-01',
+      gender: 'female',
+      invalid: false,
+    });
+  });
+
+  it('keeps a row with a bad phone or field but warns, and drops only that value', () => {
+    expect(parse('KH0592', 'Trà', '12345')).toMatchObject({
+      phone: null,
+      warning: 'phone_invalid',
+      invalid: false,
+    });
+    expect(parse('KH0592', 'Trà', '', '', '31/02/1990')).toMatchObject({
+      birthDate: null,
+      warning: 'field_invalid',
+      invalid: false,
+    });
+  });
+
+  it.each([
+    ['KH0592', '', '0835592000'],
+    ['', 'Trà', ''],
+    ['', 'Trà', '12345'],
+    ['0835592000', 'Trà', ''],
+  ])('refuses code "%s", name "%s", phone "%s"', (...cells) => {
+    expect(parse(...cells).invalid).toBe(true);
+  });
+});

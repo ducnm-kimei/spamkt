@@ -4943,6 +4943,11 @@
         "tag_unknown": "Nhãn không tồn tại",
         "branch_required": "Thiếu cơ sở chính",
         "branch_invalid": "Cơ sở không hợp lệ hoặc ngoài quyền của bạn"
+      },
+      "mode": {
+        "label": "Cách nhập",
+        "create": "Thêm khách mới",
+        "match": "Ghép với khách có sẵn"
       }
     },
     "export": {
@@ -5655,6 +5660,77 @@
         "forbidden": "Bạn không có quyền sửa hồ sơ này.",
         "generic": "Chưa lưu được. Hãy thử lại.",
         "code": "Mã khách hàng không được chứa số điện thoại."
+      }
+    },
+    "matchImport": {
+      "intro": "Ghép file của spa với khách đã có từ Zalo theo mã, SĐT và tên. Chỉ điền ô còn trống, không ghi đè và không tạo khách mới.",
+      "template": "Tải file mẫu ghép khách",
+      "fileLabel": "Chọn file .xlsx",
+      "reading": "Đang đọc file và ghép khách…",
+      "last": "Xem lần ghép gần nhất",
+      "matched": "Ghép được",
+      "unmatched": "Chưa ghép được",
+      "previewNote": "Đây là bản xem trước, chưa khách nào bị sửa. Hãy xem cả hai danh sách rồi mới bấm xác nhận.",
+      "confirm": "Điền thông tin cho {count} khách",
+      "back": "Chọn file khác",
+      "progress": "Đã xử lý {done}/{total} dòng",
+      "background": "Việc ghép vẫn chạy nền, bạn có thể đóng hộp thoại.",
+      "result": "Đã cập nhật {applied} khách, {unmatched} dòng chưa ghép được.",
+      "failed": "Lần ghép này dừng giữa chừng, đã cập nhật {applied} khách. Tải lại file để ghép tiếp.",
+      "expiredRun": "File xem trước đã hết hạn. Hãy chọn file lại.",
+      "fileGone": "File đã bị xóa sau 7 ngày nên không còn tên trong file và không tải được danh sách.",
+      "lists": "Kết quả ghép",
+      "download": "Tải danh sách .xlsx",
+      "more": "Xem thêm",
+      "empty": "Không có dòng nào.",
+      "filter": "Lọc",
+      "all": "Tất cả ({count})",
+      "filterItem": "{label} ({count})",
+      "openCustomer": "Mở khách",
+      "unknownCustomer": "Khách trên hệ thống",
+      "hint": "Có thể là: ",
+      "columns": {
+        "row": "Dòng",
+        "file": "Trong file",
+        "customer": "Khách trên hệ thống",
+        "by": "Ghép theo",
+        "changes": "Thông tin",
+        "reason": "Lý do"
+      },
+      "filled": "Đã điền: {fields}",
+      "kept": "Giữ nguyên: {fields}",
+      "by": {
+        "phone_name": "SĐT và tên",
+        "code_name": "Mã và tên",
+        "unique_name": "Tên duy nhất"
+      },
+      "field": {
+        "customer_code": "mã KH",
+        "full_name": "họ tên",
+        "phone": "SĐT",
+        "address": "địa chỉ",
+        "birth_date": "ngày sinh",
+        "gender": "giới tính"
+      },
+      "warning": {
+        "phone_invalid": "SĐT trong file không hợp lệ",
+        "field_invalid": "Địa chỉ, ngày sinh hoặc giới tính trong file không hợp lệ",
+        "phone_taken": "SĐT đang thuộc khách khác"
+      },
+      "reason": {
+        "not_found": "Không tìm thấy khách có mã, SĐT hoặc tên này",
+        "name_many": "Nhiều khách trên hệ thống cùng tên này",
+        "name_conflict": "Trùng tên nhưng khách đã có mã khác hoặc SĐT khác",
+        "name_duplicate_in_file": "Tên bị lặp trong file",
+        "duplicate_in_file": "Mã hoặc SĐT bị lặp trong file",
+        "name_mismatch": "Mã hoặc SĐT khớp nhưng tên khác",
+        "code_many": "Nhiều khách trên hệ thống cùng mã này",
+        "phone_many": "Nhiều khách trên hệ thống cùng SĐT này",
+        "code_phone_conflict": "Mã và SĐT thuộc hai khách khác nhau",
+        "customer_claimed_twice": "Hai dòng trong file cùng khớp một khách",
+        "name_only": "Tên gần giống, cần kiểm tra",
+        "row_invalid": "Thiếu tên, hoặc thiếu cả mã và SĐT hợp lệ",
+        "changed": "Khách đã thay đổi sau khi xem trước"
       }
     }
   },
