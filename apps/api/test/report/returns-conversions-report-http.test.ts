@@ -127,8 +127,15 @@ const discard = (o: Order, quantity = 1, valueVnd = 50_000) => ({
   handling: 'discard',
 });
 
-/** A paid package of four sessions at branch B. */
-async function soldPackage() {
+interface SoldAt {
+  /** The branch of the order. */
+  readonly saleBranchId?: string;
+  /** The package's own branch; null = any branch. */
+  readonly packageBranchId?: string | null;
+}
+
+/** A paid package of four sessions, at branch B unless told otherwise. */
+async function soldPackage({ saleBranchId = w.B, packageBranchId = saleBranchId }: SoldAt = {}) {
   const customerId = await newCustomer();
   await inTenant(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
       customer_id, thread_type, thread_id, status, status_at, last_message_at)
@@ -138,21 +145,21 @@ async function soldPackage() {
   const reply = await request(w, 'owner', 'POST', `/customers/${customerId}/package-sales`, {
     package: {
       title: 'Goi cham soc',
-      branchId: w.B,
+      branchId: packageBranchId,
       items: [{ serviceId, sessionsIncluded: 4, priceVnd: PACKAGE_PRICE }],
     },
-    sale: { branchId: w.B, discountVnd: 0 },
+    sale: { branchId: saleBranchId, discountVnd: 0 },
     payment: { amountVnd: PACKAGE_PRICE, method: 'cash' },
   });
   expect(reply.status, reply.text).toBe(201);
   const { package: pkg } = customerPackageSaleSchema.parse(json(reply.text));
-  return { base: `/customers/${customerId}/packages/${pkg.id}`, pkg };
+  return { base: `/customers/${customerId}/packages/${pkg.id}`, pkg, saleBranchId };
 }
 
-async function convert(sessions: number, valuePerSessionVnd: number) {
-  const sold = await soldPackage();
+async function convert(sessions: number, valuePerSessionVnd: number, at: SoldAt = {}) {
+  const sold = await soldPackage(at);
   const reply = await request(w, 'owner', 'POST', `${sold.base}/convert`, {
-    branchId: w.B,
+    branchId: sold.saleBranchId,
     itemId: sold.pkg.items[0]!.id,
     sessions,
     valuePerSessionVnd,
@@ -172,6 +179,22 @@ async function reverse(sold: Awaited<ReturnType<typeof soldPackage>>) {
     reason: 'Hoan quy doi',
   });
   expect(reply.status, reply.text).toBe(201);
+}
+/** Moves the package itself to another branch; the order that sold it stays where it was. */
+async function movePackage(sold: Awaited<ReturnType<typeof soldPackage>>, branchId: string) {
+  const [row] = await inTenant<{ version: number }>(
+    sql`SELECT version FROM customer_packages WHERE id = ${sold.pkg.id}::uuid`,
+  );
+  const reply = await request(w, 'owner', 'PATCH', sold.base, {
+    branchId,
+    version: row!.version,
+  });
+  expect(reply.status, reply.text).toBe(200);
+  const [moved] = await inTenant<{ branchId: string }>(
+    sql`SELECT branch_id::text AS "branchId" FROM customer_packages
+      WHERE id = ${sold.pkg.id}::uuid`,
+  );
+  expect(moved!.branchId).toBe(branchId);
 }
 
 beforeAll(async () => {
@@ -246,6 +269,40 @@ describe('returns and conversions report HTTP', () => {
     const before = await report();
     await convert(1, 0);
     expect(added(await report(), before)).toEqual(amounts({ convertedSessions: 1 }));
+  });
+
+  it('counts a worthless conversion of a branchless package at the selling branch', async () => {
+    const before = await report();
+    const sold = await convert(1, 0, { packageBranchId: null });
+    expect(sold.pkg.branchId).toBeNull();
+    await reverse(sold);
+    const after = await report();
+    const expected = amounts({ convertedSessions: 1, reversedSessions: 1 });
+    expect(added(after, before)).toEqual(expected);
+    expect(added(branchRow(after, w.B), branchRow(before, w.B))).toEqual(expected);
+  });
+
+  it('keeps a worthless conversion at the selling branch after the package moves', async () => {
+    const before = await report();
+    const sold = await convert(1, 0);
+    await movePackage(sold, w.C);
+    await reverse(sold);
+    const after = await report();
+    expect(added(branchRow(after, w.B), branchRow(before, w.B))).toEqual(
+      amounts({ convertedSessions: 1, reversedSessions: 1 }),
+    );
+    expect(branchRow(after, w.C)).toEqual(branchRow(before, w.C));
+  });
+
+  it('hides a worthless conversion sold at another branch from a branch manager', async () => {
+    const before = await report();
+    const manager = await report('mgrB');
+    // The package now sits at the manager's branch, but branch C sold it.
+    await movePackage(await convert(1, 0, { saleBranchId: w.C }), w.B);
+    expect(await report('mgrB')).toEqual(manager);
+    expect(added(branchRow(await report(), w.C), branchRow(before, w.C))).toEqual(
+      amounts({ convertedSessions: 1 }),
+    );
   });
 
   it('refuses to cancel a returned order and leaves the report as it was', async () => {

@@ -21,7 +21,9 @@ export interface ReturnsConversionsBranchRow {
 /**
  * Per branch over `access.scope` (report.view), for events created in [startMs, endMs). A return
  * belongs to its own branch; a conversion and its reversal to the branch of the conversion's grant,
- * or of the package when it granted nothing. A package without a branch then has none: not counted.
+ * or, when it granted nothing, of the latest order that sold the package by the time of the
+ * conversion, whatever its status now. Never the package's own branch: it may be empty and can be
+ * changed later, which would drop the row or move a past period to another branch.
  */
 export async function returnsConversionsByBranch(
   tx: Tx,
@@ -32,7 +34,18 @@ export async function returnsConversionsByBranch(
   const start = sql`to_timestamp((${input.startMs}::double precision) / 1000)`;
   const end = sql`to_timestamp((${input.endMs}::double precision) / 1000)`;
   const inPeriod = (at: SQL) => sql`${at} >= ${start} AND ${at} < ${end}`;
-  const usageBranch = sql`coalesce(g.branch_id, k.branch_id)`;
+  const usageBranch = sql`coalesce(g.branch_id, seller.branch_id)`;
+  // `usage` is the original conversion, for its reversal too: both land on the same branch.
+  const sellerOf = (usage: SQL) => sql`LEFT JOIN LATERAL (
+          SELECT co.branch_id
+            FROM customer_order_items ci
+            JOIN customer_orders co
+              ON co.tenant_id = current_setting('app.tenant_id')::uuid AND co.id = ci.order_id
+           WHERE ci.tenant_id = current_setting('app.tenant_id')::uuid
+             AND ci.customer_package_id = ${usage}.package_id
+             AND co.created_at <= ${usage}.created_at
+           ORDER BY co.created_at DESC, co.id DESC
+           LIMIT 1) seller ON true`;
   const { rows } = await tx.execute<Record<keyof ReturnsConversionsBranchRow, string>>(sql`
     WITH entries AS (
       SELECT r.branch_id,
@@ -52,10 +65,9 @@ export async function returnsConversionsByBranch(
       SELECT ${usageBranch}, 0, 0, 0, 0,
              u.sessions, coalesce(g.amount_vnd, 0), 0, 0
         FROM customer_package_usages u
-        JOIN customer_packages k
-          ON k.tenant_id = current_setting('app.tenant_id')::uuid AND k.id = u.package_id
         LEFT JOIN customer_payments g
           ON g.tenant_id = current_setting('app.tenant_id')::uuid AND g.id = u.grant_id
+        ${sellerOf(sql`u`)}
        WHERE u.tenant_id = current_setting('app.tenant_id')::uuid
          AND u.kind = 'conversion'
          AND ${inPeriod(sql`u.created_at`)}
@@ -66,10 +78,9 @@ export async function returnsConversionsByBranch(
         FROM customer_package_usages u
         JOIN customer_package_usages o
           ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = u.reverses_usage_id
-        JOIN customer_packages k
-          ON k.tenant_id = current_setting('app.tenant_id')::uuid AND k.id = u.package_id
         LEFT JOIN customer_payments g
           ON g.tenant_id = current_setting('app.tenant_id')::uuid AND g.id = o.grant_id
+        ${sellerOf(sql`o`)}
        WHERE u.tenant_id = current_setting('app.tenant_id')::uuid
          AND u.kind = 'conversion_reversal'
          AND ${inPeriod(sql`u.created_at`)}

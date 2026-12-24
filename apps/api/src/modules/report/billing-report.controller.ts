@@ -273,7 +273,7 @@ export class BillingReportController {
   @ApiOperation({
     operationId: 'getReturnsConversionsReport',
     summary: 'Goods returned and package sessions converted to balance, by Vietnam day.',
-    description: `Days in ${REVENUE_REPORT_TIME_ZONE}; default the last ${REVENUE_REPORT_DEFAULT_DAYS} days to today, at most ${REVENUE_REPORT_MAX_DAYS}. Each return, conversion and reversal counts in the period it was made. A return is counted at its branch; a conversion and its reversal at the branch of the granted balance, or of the package when it granted none. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.`,
+    description: `Days in ${REVENUE_REPORT_TIME_ZONE}; default the last ${REVENUE_REPORT_DEFAULT_DAYS} days to today, at most ${REVENUE_REPORT_MAX_DAYS}. Each return, conversion and reversal counts in the period it was made. A return is counted at its branch; a conversion and its reversal at the branch of the granted balance, or of the order that sold the package when it granted none. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.`,
   })
   @ApiQuery({ name: 'from', required: false, schema: { type: 'string', format: 'date' } })
   @ApiQuery({ name: 'to', required: false, schema: { type: 'string', format: 'date' } })

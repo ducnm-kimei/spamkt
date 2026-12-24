@@ -4780,7 +4780,7 @@ export interface paths {
     };
     /**
      * Goods returned and package sessions converted to balance, by Vietnam day.
-     * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Each return, conversion and reversal counts in the period it was made. A return is counted at its branch; a conversion and its reversal at the branch of the granted balance, or of the package when it granted none. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.
+     * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Each return, conversion and reversal counts in the period it was made. A return is counted at its branch; a conversion and its reversal at the branch of the granted balance, or of the order that sold the package when it granted none. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.
      */
     get: operations['getReturnsConversionsReport'];
     put?: never;
