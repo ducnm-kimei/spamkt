@@ -354,7 +354,13 @@ describe('Supervisor profile()', () => {
     const [request] = a.of('profile_request');
     expect(request).toMatchObject({ ...A, type: 'profile_request', uid: 'PRIVATE-UID' });
     expect(b.of('profile_request')).toEqual([]);
-    const reply = { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL' };
+    const reply = {
+      status: 'found',
+      phone: '+84912345678',
+      globalId: 'PRIVATE-GLOBAL',
+      avatarUrl: null,
+      displayName: null,
+    };
     a.emit('message', { type: 'profile_result', ...A, requestId: request!.requestId, reply });
     await expect(pending).resolves.toEqual(reply);
     await s.advance(ZALO_PROFILE_WAIT_MS);
@@ -429,6 +435,7 @@ describe('Supervisor contacts()', () => {
             displayName: 'Private Name',
             globalId: 'PRIVATE-GLOBAL',
             isFriend: true,
+            avatarUrl: null,
           },
         ],
         groups: [],
@@ -1897,5 +1904,106 @@ describe('Supervisor status stream', () => {
     t.childOf(A.channelAccountId)[1]!.exit(null);
     await t.advance(IPC_SETTLE_MS);
     expect(t.of()).toEqual(['disconnected:child_exited']);
+  });
+});
+
+describe('Supervisor sendVerification() (S11-04b)', () => {
+  let s: Setup;
+  beforeEach(() => {
+    s = setup();
+  });
+  const verification = (requestId = REQ_1) => ({
+    ...A,
+    requestId,
+    uid: '555000111',
+    code: '123456',
+  });
+  const reply = (requestId = REQ_1, over: Record<string, unknown> = {}) => ({
+    type: 'send_result',
+    ...A,
+    requestId,
+    result: {
+      status: 'sent',
+      ...A,
+      externalMessageId: requestId,
+      externalEventId: '777',
+      cliMsgId: null,
+      sentAt: START,
+      ...over,
+    },
+  });
+
+  it('posts verify_send to the account child and returns the child result', async () => {
+    const { a, b } = await started(s);
+    const pending = s.supervisor.sendVerification(verification());
+    await flush();
+    expect(a.of('verify_send')).toEqual([
+      { type: 'verify_send', ...A, requestId: REQ_1, uid: '555000111', code: '123456' },
+    ]);
+    expect(b.of('verify_send')).toEqual([]);
+    expect(a.of('send')).toEqual([]);
+    a.emit('message', reply());
+    await expect(pending).resolves.toMatchObject({
+      status: 'sent',
+      externalMessageId: REQ_1,
+      externalEventId: '777',
+    });
+  });
+
+  it('reports `unknown` (never resent) on timeout and when the child ends', async () => {
+    const { a } = await started(s);
+    const timedOut = s.supervisor.sendVerification(verification());
+    await s.advance(SEND_RESULT_MS);
+    await expect(timedOut).resolves.toMatchObject({
+      status: 'failed',
+      error: 'unknown',
+      retryable: false,
+      externalMessageId: REQ_1,
+    });
+    const ended = s.supervisor.sendVerification(verification(REQ_2));
+    await flush();
+    a.exit(CHILD_EXIT.restart);
+    await expect(ended).resolves.toMatchObject({ error: 'unknown', externalMessageId: REQ_2 });
+    expect(a.of('verify_send')).toHaveLength(2); // each posted once
+  });
+
+  it('refuses unsent as not_connected (retryable) while the account has no running child', async () => {
+    await expect(s.supervisor.sendVerification(verification())).resolves.toMatchObject({
+      status: 'failed',
+      error: 'not_connected',
+      retryable: true,
+      externalMessageId: REQ_1,
+    });
+    const { a } = await started(s);
+    const unknownAccount = {
+      ...verification(),
+      channelAccountId: '0199c000-0000-7000-8000-0000000000ff',
+    };
+    await expect(s.supervisor.sendVerification(unknownAccount)).resolves.toMatchObject({
+      error: 'not_connected',
+    });
+    expect(a.of('verify_send')).toEqual([]);
+  });
+
+  it('never posts the same requestId twice', async () => {
+    const { a } = await started(s);
+    const first = s.supervisor.sendVerification(verification());
+    const second = s.supervisor.sendVerification(verification());
+    await flush();
+    expect(a.of('verify_send')).toHaveLength(1);
+    await expect(second).resolves.toMatchObject({ error: 'unknown', retryable: false });
+    a.emit('message', reply());
+    await expect(first).resolves.toMatchObject({ status: 'sent' });
+    expect(a.of('verify_send')).toHaveLength(1);
+  });
+
+  it('keeps the code out of the logs', async () => {
+    const { a } = await started(s);
+    const pending = s.supervisor.sendVerification(verification());
+    await flush();
+    a.emit('message', reply());
+    await pending;
+    expect(s.lines.join('')).not.toContain('123456');
+    expect(s.lines.join('')).not.toContain('555000111');
   });
 });

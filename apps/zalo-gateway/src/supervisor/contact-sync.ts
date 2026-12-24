@@ -9,10 +9,16 @@ export const CONTACT_SYNC_PERIOD_MS = 86_400_000; // 24 h
 export const GROUP_HISTORY_PER_RUN = 10; // S15-15d: groups whose history one successful sync pulls
 export const GROUP_HISTORY_GAP_MS = 2_000;
 const MAX_RETRY_BYPASSES = 3;
+export const CONTACT_BUSY_RETRY_MS = 10 * 60_000; // a phone sync holds the account's one job slot
 
 export type ContactQueries = Pick<
   TenantQueries,
-  'lastContactSync' | 'upsertContacts' | 'markContactsGone' | 'groupsToPull' | 'markHistoryPulled'
+  | 'lastContactSync'
+  | 'upsertContacts'
+  | 'syncAvatars'
+  | 'markContactsGone'
+  | 'groupsToPull'
+  | 'markHistoryPulled'
 >;
 export interface ContactSyncDeps {
   db: { withTenant<T>(tenantId: string, fn: (q: ContactQueries) => Promise<T>): Promise<T> };
@@ -36,6 +42,7 @@ export class ContactSync {
   readonly #periodic = new Map<string, unknown>(); // by account id: the 24 h timer
   readonly #lastRun = new Map<string, number>(); // by account id: syncAt of the last full write
   readonly #retry = new Map<string, { bypasses: number; lastAttemptAt: number }>();
+  readonly #busy = new Map<string, unknown>(); // by account id: the retry after `busy`
   #closed = false;
 
   constructor(deps: ContactSyncDeps) {
@@ -63,6 +70,8 @@ export class ContactSync {
     const key = scope.channelAccountId.toLowerCase();
     this.#timers.clearTimeout(this.#periodic.get(key));
     this.#periodic.delete(key);
+    this.#timers.clearTimeout(this.#busy.get(key));
+    this.#busy.delete(key);
     this.#retry.delete(key);
     this.#lastRun.delete(key);
   }
@@ -71,6 +80,8 @@ export class ContactSync {
     this.#closed = true;
     for (const timer of this.#periodic.values()) this.#timers.clearTimeout(timer);
     this.#periodic.clear();
+    for (const timer of this.#busy.values()) this.#timers.clearTimeout(timer);
+    this.#busy.clear();
     await Promise.allSettled([...this.#inflight.values()]);
   }
 
@@ -97,6 +108,17 @@ export class ContactSync {
     return run;
   }
 
+  #retryBusy(scope: IpcScope, key: string): void {
+    if (this.#closed || this.#busy.has(key) || !this.#periodic.has(key)) return;
+    this.#busy.set(
+      key,
+      this.#timers.setTimeout(() => {
+        this.#busy.delete(key);
+        if (!this.#closed && this.#periodic.has(key)) void this.#trigger(scope, key);
+      }, CONTACT_BUSY_RETRY_MS),
+    );
+  }
+
   async #run(scope: IpcScope, key: string): Promise<void> {
     let code = 'READ_FAILED';
     try {
@@ -119,19 +141,40 @@ export class ContactSync {
       const id = scope.channelAccountId;
       code = 'REQUEST_FAILED';
       const result = await this.#d.request(scope);
-      if (!result.ok) return this.#failed(scope, result.code);
+      if (!result.ok) {
+        if (result.code === 'busy') this.#retryBusy({ ...scope }, key);
+        return this.#failed(scope, result.code);
+      }
       const { users, groups, usersComplete, groupsComplete, dropped } = result.snapshot;
       const rows = [...users, ...groups];
       let gone = 0;
+      let avatars = 0;
+      let avatarsFailed = 0;
       code = 'WRITE_FAILED';
       for (let i = 0; i < rows.length; i += MAX_CONTACT_UPSERT) {
         const chunk = rows.slice(i, i + MAX_CONTACT_UPSERT);
-        await this.#d.db.withTenant(scope.tenantId, (q) => q.upsertContacts(id, syncAt, chunk));
+        // S26-01: avatars are best effort. A null result (savepoint rolled back) is only counted: it
+        // neither fails the sync nor changes its retry or lastRun behaviour.
+        const written = await this.#d.db.withTenant(scope.tenantId, async (q) => {
+          await q.upsertContacts(id, syncAt, chunk);
+          return q.syncAvatars(
+            id,
+            // An alias-only row carries no avatar; never clear one a profile lookup saved.
+            chunk
+              .filter((r) => !(r.kind === 'user' && !r.isFriend && r.avatarUrl === null))
+              .map((r) => ({ kind: r.kind, externalId: r.externalId, avatarUrl: r.avatarUrl })),
+          );
+        });
+        avatars += written ?? 0;
+        avatarsFailed += written === null ? 1 : 0;
       }
       if (usersComplete || groupsComplete) {
         gone = await this.#d.db.withTenant(scope.tenantId, async (q) => {
           let marked = 0;
-          if (usersComplete) marked += await q.markContactsGone(id, 'user', syncAt);
+          if (usersComplete) {
+            const friendsOnly = result.snapshot.aliasesIncomplete === true;
+            marked += await q.markContactsGone(id, 'user', syncAt, friendsOnly);
+          }
           if (groupsComplete) marked += await q.markContactsGone(id, 'group', syncAt);
           return marked;
         });
@@ -144,9 +187,14 @@ export class ContactSync {
         users: users.length,
         groups: groups.length,
         dropped,
+        aliases: users.filter((u) => u.aliasName != null).length,
+        withNumber: users.filter((u) => u.phone !== undefined).length,
+        aliasesIncomplete: result.snapshot.aliasesIncomplete === true,
         usersComplete,
         groupsComplete,
         gone,
+        avatars,
+        avatarsFailed,
       });
       code = 'HISTORY_FAILED';
       await this.#pullHistories(scope, key);

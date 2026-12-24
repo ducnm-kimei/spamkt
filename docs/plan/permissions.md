@@ -34,7 +34,11 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `customer.import` (nhập khách từ Excel; Q-66) | all | — (mặc định tắt) | — | — | — |
 | `customer.export` | all | — (mặc định tắt) | — | — | — |
 | `customer.portal_invite` (cấp mã/QR app khách tại quầy, A4) | all | all | — | assigned | — |
+| `customer.portal_code_view` (xem lại 6 chữ số của mã app khách còn hiệu lực, S24-03a; chỉ role hệ thống) | all | all | — | — | — |
 | `customer.package` (gói liệu trình, A4) | all | all | — | assigned | — |
+| `customer.order` (tạo/hủy đơn dịch vụ, gói của khách; T5) | all | all | — | assigned | — |
+| `customer.payment` (ghi thu/đảo thu tại quầy; T5) | all | all | — | assigned | — |
+| `customer.refund` (hủy voucher / đóng số dư cấp; S32-07) | all | all | — | — | — |
 | `conversation.delete` | all | — | — | — | — |
 | `appointment.approve` | all | branch | — | — | — |
 | `appointment.create` | all | branch | — | assigned (nháp) | — |
@@ -49,6 +53,7 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `inventory.view` (bật theo gói kho) | all | branch | all | — | — |
 | `inventory.consume` (bật theo gói kho) | all | branch | — | — | assigned (vật tư buổi làm) |
 | `inventory.manage` (bật theo gói kho) | all | branch | — | — | — |
+| `inventory.cost_view` (bật theo gói kho) | all | branch | — | — | — |
 | `tenant.settings`, `subscription.manage` | all | — | — | — | — |
 | `audit.view` (xem nhật ký thao tác) | all | — (mặc định tắt, bật được với `branch`) | — | — | — |
 
@@ -66,9 +71,9 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
-   | `all` | `tenant.settings`, `subscription.manage` |
-   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
-   | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `appointment.create`, `inventory.consume` |
+   | `all` | `tenant.settings`, `subscription.manage`, `customer.portal_code_view` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `customer.refund`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `inventory.cost_view`, `audit.view` |
+   | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `customer.order`, `customer.payment`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
    | `own` | `shift.register` |
@@ -84,6 +89,12 @@ Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 
 Ngày 07/12/2026 (S10-02a, A4): thêm `portal.settings` (Chủ sở hữu `all`, Quản lý `branch`), `customer.portal_invite` và `customer.package` (Chủ sở hữu `all`, Quản lý `branch`, Sale `assigned`); tenant đã có nhận grant qua migration 0085; custom role không tự nhận; S15-06 đã đổi Quản lý sang `all` (A12, migration 0095).
 
 Ngày 11/12/2026 (S15-06a, ADR 0003 M6 / A12 / M19): Quản lý giữ 7 quyền `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package` ở `all` (xem và phục vụ mọi khách của tenant; dữ liệu da/sức khỏe vẫn cần đồng ý và audit mỗi lần xem; SĐT đầy đủ vẫn audit). `customer.import`, `customer.export` vẫn tắt; `portal.settings`, `channel.connect` giữ `branch`. Tenant đã có nhận qua migration 0095 (dòng `branch` nâng lên `all`, dòng thiếu được thêm); custom role, kể cả bản nhân bản Quản lý, không đổi.
+
+Ngày 16/12/2026 (S19-01, T5): thêm `customer.order` và `customer.payment` (Chủ sở hữu `all`, Quản lý `all`, Sale `assigned`, Bác sỹ/KTV tắt; phạm vi `assigned`/`branch`/`all`); tenant đã có nhận grant qua migration 0106; custom role, kể cả bản nhân bản, không đổi.
+
+Ngày 23/12/2026 (S32-07, V12): thêm `customer.refund` (hủy voucher / đóng số dư cấp; Chủ sở hữu `all`, Quản lý `all`, role khác tắt; quyền nhạy cảm, không system-only; phạm vi `branch`/`all`); tenant đã có nhận grant qua migration 0135; custom role, kể cả bản nhân bản, không đổi. S33-01 dùng lại quyền này.
+
+Ngày 19/12/2026 (S25-01a, Q-89/Q-92): thêm `inventory.cost_view` (Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; quyền nhạy cảm, không system-only; phạm vi `branch`/`all`); tenant đã có nhận grant qua migration 0114; custom role, kể cả bản nhân bản, không đổi.
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 
@@ -156,7 +167,7 @@ Nguồn: brief §8, §9; `BKG-booking.md`; `erd.md` mục 14; quyết định Q-
 
 Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi; thiếu quyền chức năng → 403 (§5). Lịch của khách đã gộp xử lý theo `customers.merged_into_id` như mục 2h.
 
-**2. Tạo lịch (`appointment.create`).** Ở phạm vi S, người tạo phải thấy khách qua `customer.view` và `appointment.create` phải phủ **cơ sở của lịch** (S15-06, ADR 0003 M7): `all`, hoặc `branch` chứa cơ sở của lịch, tới mọi khách người tạo thấy qua `customer.view` (kể cả khách chưa có lịch sử tại cơ sở đó); `assigned` chỉ tới khách được gán cho người tạo; không phủ cơ sở của lịch → 404. Không xét thành viên cơ sở (M6) của khách khi tạo lịch. Trước S15-06 (cook chọn 14/11/2026) `branch` xét theo cơ sở chính của khách; lý do giữ nguyên: không rộng hơn `customer.view`, giống quy tắc `chat.send` (§3 quy tắc 7). Tạo thẳng `confirmed` khi người tạo có `appointment.approve` phủ cơ sở (Q-39 (b)): bắt buộc người làm có kỹ năng, tài nguyên khi dịch vụ cần, kiểm khả dụng; lịch sử ghi hai bước (`pending` rồi `confirmed`). Người khác tạo `pending`; gửi `confirmed` mà thiếu `appointment.approve` → 403.
+**2. Tạo lịch (`appointment.create`).** Ở phạm vi S, người tạo phải thấy khách qua `customer.view` và `appointment.create` phải phủ **cơ sở của lịch** (S15-06, ADR 0003 M7): `all`, hoặc `branch` chứa cơ sở của lịch, tới mọi khách người tạo thấy qua `customer.view` (kể cả khách chưa có lịch sử tại cơ sở đó); `assigned` chỉ tới khách được gán cho người tạo; không phủ cơ sở của lịch → 404. Không xét thành viên cơ sở (M6) của khách khi tạo lịch. Trước S15-06 (cook chọn 14/11/2026) `branch` xét theo cơ sở chính của khách; lý do giữ nguyên: không rộng hơn `customer.view`, giống quy tắc `chat.send` (§3 quy tắc 7). Tạo thẳng `confirmed` khi người tạo có `appointment.approve` phủ cơ sở (Q-39 (b)): bắt buộc người làm có kỹ năng, tài nguyên khi dịch vụ cần, kiểm khả dụng; lịch sử ghi hai bước (`pending` rồi `confirmed`). Người khác tạo `pending`; gửi `confirmed` mà thiếu `appointment.approve` → 403. Lịch tại quầy (`walk_in`, S30-01) cần thêm `appointment.approve` phủ cơ sở (thiếu → 403), và `customer.package` khi chọn dòng gói để trừ (thiếu → 403; dòng gói ngoài phạm vi hoặc của khách khác → 404). API (S30-02): `POST /customers/:id/walk-in` (`appointment.create`, header `Idempotency-Key` bắt buộc), body `branchId`, `serviceId`, `finish` (`start` | `complete`), tùy chọn `performerUserId`, `resourceId`, `customerPackageItemId`, `internalNote`, `overrideOverlap` + `overrideReasonCode` (đi cùng nhau); khách lấy từ đường dẫn, body có `customerId` → 422; giờ bắt đầu do server lấy. Trùng lịch theo `overlapPolicy` (Q-105 (a), mặc định, chưa xác nhận bởi chủ dự án). `GET /appointments/availability?includeNow=true` (S30-03a) trả thêm `now` (ai rảnh, id phòng rảnh ở phút hiện tại), cùng quyền và phạm vi như cũ; tên phòng vẫn cần `booking.settings`.
 
 **3. Quyền cấu hình (Q-40 (1a)).** Quyền mới `booking.settings`, phạm vi `branch` hoặc `all` (Chủ sở hữu `all`, Quản lý `branch`); không phải `ownerOnly`; chống leo thang theo §6. Danh mục dịch vụ toàn spa, mẫu tin tự động, cờ `booking.publicEnabled` cần phạm vi `all`; phòng/giường, giờ mở cửa, ngày đóng, kỹ năng nhân viên, bật dịch vụ của cơ sở cần phủ đúng cơ sở. Bảng §2/§3 và `SYSTEM_ROLE_TEMPLATES` đã thêm `booking.settings` ở S4-05a (migration 0058).
 
@@ -168,12 +179,15 @@ Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi; thiếu quyền 
 | Đề xuất giờ khác → Đã xác nhận (nhân viên) | `appointment.approve` phủ cơ sở |
 | Đề xuất giờ khác → Đã xác nhận (khách bấm link) | token link `proposal` hợp lệ; server kiểm lại khả dụng |
 | Sửa/dời lịch `confirmed` (US-BKG-17) | `appointment.approve` phủ cơ sở, khóa `version` |
-| Đã xác nhận → Đã check-in; Đã xác nhận → Vắng mặt; Đã xác nhận → Đã hủy; Đã check-in → Đã hủy; Đang làm → Đã hủy | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch |
+| Đã xác nhận → Đã check-in | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch **hoặc** người làm được gán (có `appointment.view` và `performer_user_id = tôi`) |
+| Đã xác nhận → Vắng mặt; Đã xác nhận → Đã hủy; Đã check-in → Đã hủy; Đang làm → Đã hủy | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch |
 | Đã check-in → Đang làm; Đang làm → Hoàn thành | người làm được gán **hoặc** `appointment.approve` phủ cơ sở |
 | Đề xuất giờ khác → Đã hủy, nhân viên (US-BKG-10) | `appointment.approve` phủ cơ sở |
 | Đề xuất giờ khác → Đã hủy, hệ thống (quá giờ hẹn đề xuất) | actor `system`, lý do `proposal_expired` |
 
-Hủy cần lý do; `no_show` chỉ sau giờ bắt đầu (US-BKG-14). Bảng `transitions` của demo rộng hơn brief (có thêm cạnh hủy/từ chối); theo brief (Q-37 (a)).
+Hủy cần lý do; `no_show` chỉ sau giờ bắt đầu (US-BKG-14). Hủy có tùy chọn `notifyCustomer: false` (nút "Xóa lịch hẹn", cùng quyền hủy): vẫn ghi trạng thái `cancelled`, lịch sử và audit nhưng không tạo thông báo/push cho khách. Bảng `transitions` của demo rộng hơn brief (có thêm cạnh hủy/từ chối); theo brief (Q-37 (a)).
+
+**Bổ sung của chủ dự án (19/12/2026):** người làm được gán được tự check-in lịch của mình (không cần `appointment.create`/`appointment.approve`), nối tiếp luồng đang làm → hoàn thành đã cho phép từ Q-40 (2a).
 
 **5. Gửi link đặt lịch (US-BKG-05).** Theo story: cần `appointment.create` phủ khách **và** `chat.send` trong phạm vi hội thoại; hội thoại phải 1–1 có khách (nhóm Zalo → 422 `BOOKING_LINK_NOT_ALLOWED`); trang công khai tắt → 409 `BOOKING_DISABLED`. Tạo link và gửi tin là hai bước: tạo link cần cả hai quyền trên, tin đi qua `POST /api/conversations/:id/messages` thường. Thu hồi link (`booking_link.revoked`): người tạo hoặc người có `appointment.approve` phủ cơ sở của link (cook chọn, vì story không nói; phương án loại: chỉ Chủ sở hữu, quá hẹp cho Quản lý cơ sở).
 
@@ -203,11 +217,13 @@ Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → ch�
 | `booking_link.created` | tạo link (id link, khách, cơ sở) |
 | `booking_link.revoked` | thu hồi link |
 | `appointment.created` | tạo lịch (nguồn `staff` hoặc `booking_link`) |
+| `appointment.walk_in_created` | tạo lịch tại quầy (`finish`, id dòng gói đã chọn nếu có) |
 | `appointment.updated` | sửa/dời lịch (mã trường đổi) |
 | `appointment.overlap_override` | nhân viên đặt trùng lịch (mã lý do, id lịch bị chồng) |
 | `appointment.acknowledged` | người làm bấm "Đã nhận" lịch (chỉ id) |
 | `appointment.status_changed` | mọi chuyển trạng thái |
-| `branch.booking_defaults_applied` | tạo cơ sở mới chép khung đặt lịch mặc định (S16-11b; chỉ id cơ sở) |
+| `branch.booking_defaults_applied` | tạo cơ sở mới chép cả bộ mặc định (khung đặt lịch, dịch vụ mẫu, mẫu ca, lịch tuần, kho mặc định `Kho chính`; S16-11b, S27-03; chỉ id cơ sở) |
+| `billing.voucher_catalog_changed` | tạo/sửa/lưu trữ/khôi phục voucher (S32-04; id voucher, hành động và mã trường đổi, không tên, mệnh giá, giá bán) |
 
 **Outbox** (payload chỉ id): `appointment.pending`, `appointment.proposed`, `appointment.confirmed`, `appointment.rejected`, `appointment.checked_in`, `appointment.in_progress`, `appointment.completed` (thêm id khách, dịch vụ, cơ sở), `appointment.cancelled`, `appointment.no_show`, `appointment.updated` (phát khi sửa/dời/đổi người/phòng/ghi chú có trường đổi).
 
@@ -220,6 +236,7 @@ Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → ch�
 | Mã | HTTP | Câu hiển thị |
 | --- | --- | --- |
 | `SLOT_TAKEN` | 409 | "Giờ này vừa có người đặt, chọn giờ khác." |
+| `OUTSIDE_OPENING_HOURS` | 409 | "Cơ sở không mở cửa đủ thời gian cho dịch vụ này." |
 | `HOLD_EXPIRED` | 409 (story US-BKG-07) | "Đã hết thời gian giữ chỗ. Quay lại để chọn giờ." |
 | `BOOKING_ALREADY_OPEN` | 409 | "Spa đã nhận yêu cầu của bạn." |
 | `INVALID_TRANSITION` | 409 | "Không thể chuyển lịch hẹn sang trạng thái này." |
@@ -492,7 +509,7 @@ Campaign hết hạn dùng `campaign.stopped` với `reason = 'completed'` (acto
 
 ### 7.10 Kho (S8)
 
-Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` mục 17, quyết định 54–66. Quyền `inventory.manage` (phạm vi `branch`, `all`; Chủ sở hữu `all`, Quản lý `branch`, role khác tắt) theo Q-71 (a), **mặc định, chưa xác nhận bởi chủ dự án**, được S8-02 thêm vào §2/§3.7; PR này **không sửa** §2/§3. Q-73, Q-75, Q-76, Q-77 cũng theo đề xuất (a), **mặc định, chưa xác nhận bởi chủ dự án**.
+Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` mục 17, quyết định 54–66. Quyền `inventory.manage` (phạm vi `branch`, `all`; Chủ sở hữu `all`, Quản lý `branch`, role khác tắt) theo Q-71 (a), **mặc định, chưa xác nhận bởi chủ dự án**, được S8-02 thêm vào §2/§3.7; PR này **không sửa** §2/§3. Q-73, Q-75, Q-76, Q-77 cũng theo đề xuất (a), **mặc định, chưa xác nhận bởi chủ dự án**. Quyền `inventory.cost_view` (Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; bật theo gói kho) bảo vệ giá vốn lô (Q-89, Q-92; S25-01a thêm vào §2/§3.7, tenant đã có nhận qua migration 0114).
 
 **1. Thứ tự kiểm.** Thiếu quyền chức năng → 403; gói không có `inventory` → 403 `INVENTORY_DISABLED`; bản ghi ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi (§5). "Phủ kho" theo `erd.md` quyết định 60: `all`, hoặc `branch` có `warehouses.branch_id` trong cơ sở được gán của quyền đó. **Kho tổng** (`branch_id` null) chỉ phạm vi `all` thấy và ghi. Danh mục chung (sản phẩm, nhà cung cấp, định mức, cài đặt) đọc được ở mọi phạm vi, ghi cần `all`. KTV không có `inventory.view`, chỉ `inventory.consume`. Danh sách ≤ 50 dòng/trang, phân trang cursor.
 
@@ -500,8 +517,9 @@ Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` m�
 
 | Route | Quyền | Phạm vi / ghi chú |
 | --- | --- | --- |
-| `GET /products`, `/products/:id`, `/suppliers`, `/suppliers/:id`, `/services/:serviceId/norms`, `/settings` | view/manage | Mọi phạm vi (danh mục toàn spa) |
-| `POST /products`, `PATCH /products/:id`, `POST /products/:id/archive`, `/restore` | `inventory.manage` | `all`; Quản lý `branch` → 403. Không archive nếu đơn `draft`, `approved`, `partially_received` còn tham chiếu sản phẩm; xử lý bằng hủy đơn nháp/đã duyệt hoặc đóng thiếu đơn đã duyệt/nhận một phần; lỗi `PURCHASE_ORDER_OPEN`. Lỗi khác: `PRODUCT_CODE_TAKEN`, `UNIT_NAME_DUPLICATE`, `BASE_UNIT_LOCKED` |
+| `GET /products`, `/products/:id`, `/suppliers`, `/suppliers/:id`, `/services/:serviceId/norms`, `/settings` | view/manage | Mọi phạm vi (danh mục toàn spa); `salePriceVnd` chỉ trả khi gọi bằng `inventory.manage` |
+| `POST /products`, `PATCH /products/:id`, `POST /products/:id/archive`, `/restore` | `inventory.manage` | `all`; Quản lý `branch` → 403. Không archive nếu đơn `draft`, `approved`, `partially_received` còn tham chiếu sản phẩm; xử lý bằng hủy đơn nháp/đã duyệt hoặc đóng thiếu đơn đã duyệt/nhận một phần; lỗi `PURCHASE_ORDER_OPEN`. `salePriceVnd` đọc/ghi theo `inventory.manage` (`all` khi ghi); sản phẩm `consumable` có giá bán → 422 `SALE_PRICE_CONSUMABLE`. Lỗi khác: `PRODUCT_CODE_TAKEN`, `UNIT_NAME_DUPLICATE`, `BASE_UNIT_LOCKED` |
+| `POST/GET …/inventory/product-imports…` (template, preview, status, confirm) | `inventory.manage` | `all`; Quản lý `branch` → 403. Xem trạng thái và xác nhận chỉ người tải lên (người khác → 404). Giá vốn cần `inventory.cost_view` phủ cơ sở của kho, thiếu thì dòng lỗi `cost_forbidden`. Gói không có kho → 403 `INVENTORY_DISABLED`. Tồn đầu kỳ chỉ đi qua phiếu nhập (bất biến 9), không ghi trực tiếp số tồn |
 | `POST /suppliers`, `PATCH /suppliers/:id`, `POST /suppliers/:id/archive`, `/restore` | `inventory.manage` | `all` |
 | `PUT /services/:serviceId/norms` | `inventory.manage` | `all`; lỗi `NORM_INVALID`, `PRODUCT_ARCHIVED`, `VERSION_CONFLICT` |
 | `PUT /settings` | `inventory.manage` | `all` (quyết định 65); lỗi `EXPIRY_DAYS_INVALID`, `VERSION_CONFLICT` |
@@ -510,8 +528,8 @@ Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` m�
 | `POST /warehouses/:id/default` | `inventory.manage` | Phủ cơ sở của kho; ngoài phạm vi 404; kho tổng → 400; kho đã lưu trữ → 422 `WAREHOUSE_ARCHIVED` |
 | `GET /min-levels?warehouseId=` | view/manage | Phủ kho |
 | `PUT /min-levels` | `inventory.manage` | Phủ kho |
-| `GET /balances`, `/movements`, `/documents`, `/documents/:id` | view/manage | Phủ kho; phiếu chuyển thấy khi phủ một trong hai kho |
-| `POST /documents` kind `receipt`, `stocktake`, `disposal`, `transfer` (header `Idempotency-Key`) | `inventory.manage` | Phủ kho; chuyển kho phải phủ **cả hai** kho, thiếu một → 404. Lỗi `QUANTITY_INVALID`, `INSUFFICIENT_STOCK`, `LOT_EXPIRY_MISMATCH`, `TRANSFER_SAME_WAREHOUSE`, `WAREHOUSE_ARCHIVED`, `PRODUCT_ARCHIVED`, `IDEMPOTENCY_KEY_REUSED` |
+| `GET /balances`, `/movements`, `/documents`, `/documents/:id` | view/manage | Phủ kho; phiếu chuyển thấy khi phủ một trong hai kho. Thiếu `inventory.cost_view` hoặc kho ngoài phạm vi cơ sở của `cost_view` → bỏ hẳn khóa giá vốn `unitCostVnd` (cost value) khỏi từng dòng; `supplierLotCode` là mã lô nhà sản xuất, không phải giá vốn, vẫn hiển thị |
+| `POST /documents` kind `receipt`, `stocktake`, `disposal`, `transfer` (header `Idempotency-Key`) | `inventory.manage` | Phủ kho; chuyển kho phải phủ **cả hai** kho, thiếu một → 404. Chỉ gửi `unitCostVnd` (cost value) mới cần `inventory.cost_view` đúng phạm vi cơ sở của kho (thiếu hoặc kho ngoài phạm vi → 403); `supplierLotCode` là mã lô nhà sản xuất, không phải giá vốn, nên luôn trả cho người đọc tồn; response thiếu quyền hoặc dòng ngoài phạm vi `cost_view` bỏ hẳn khóa `unitCostVnd`. Lỗi `QUANTITY_INVALID`, `INSUFFICIENT_STOCK`, `LOT_EXPIRY_MISMATCH`, `LOT_COST_MISMATCH`, `LOT_CODE_RESERVED`, `LOT_CODE_TOO_LONG`, `TRANSFER_SAME_WAREHOUSE`, `WAREHOUSE_ARCHIVED`, `PRODUCT_ARCHIVED`, `IDEMPOTENCY_KEY_REUSED` |
 | `POST /documents` kind `consumption` | `inventory.consume` | `branch` hoặc `all` phủ kho; `appointmentId` không bắt buộc |
 | `POST /documents/:id/reversal` | `inventory.manage` | Phủ mọi kho của phiếu. Lỗi `REVERSAL_NOT_ALLOWED`, `ALREADY_REVERSED`, `INSUFFICIENT_STOCK` |
 | `GET /appointments/availability` | `inventory.consume` | Mọi phạm vi; nạp lại quyền trong transaction tenant, kiểm quyền trước gói `inventory`, chỉ trả `{enabled:true}`. Không nhận lịch/cơ sở, không trả dữ liệu tài nguyên; `Cache-Control: no-store`. Thiếu quyền → 403 `PERMISSION_DENIED`; gói tắt → 403 `INVENTORY_DISABLED` |
@@ -520,12 +538,14 @@ Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` m�
 | `GET /appointments/:appointmentId/deduction` | `inventory.consume` theo dòng trên, hoặc view/manage `branch`/`all` phủ cơ sở lịch | Xác thực ở controller, service kiểm any-of với quyền mới nạp trong transaction tenant, rồi kiểm gói. Tách phạm vi consume khỏi phủ cơ sở của view/manage: `assigned` chỉ người thực hiện; quyền đọc ở cơ sở khác không mở rộng quyền này. Consume-only (kể cả `branch`/`all`) cần lịch `checked_in`, `in_progress`, `completed`, khác → 409 `APPOINTMENT_NOT_IN_SERVICE`; view/manage phủ cơ sở được đọc mọi trạng thái lịch. ID sai/không tồn tại/tenant khác/ngoài phạm vi → 404; thiếu chức năng → 403; gói tắt → 403 `INVENTORY_DISABLED`. Chỉ trả `{appointmentId,status}`, `Cache-Control: no-store` |
 | `GET /purchase-orders`, `/purchase-orders/:id` | view/manage | Phủ kho nhận |
 | `POST /purchase-orders`, `PATCH /purchase-orders/:id`, `POST /purchase-orders/:id/approve`, `/cancel`, `/close` | `inventory.manage` | Phủ kho nhận (kho tổng `all`). Tự duyệt bị cấm theo cấu hình → 403 `SECOND_APPROVER_REQUIRED`; lỗi `PURCHASE_ORDER_NOT_EDITABLE`, `INVALID_TRANSITION`, `VERSION_CONFLICT` |
-| `POST /purchase-orders/:id/receipts` (`Idempotency-Key`, `request_hash`; ≥ 1 dòng) | `inventory.manage` | Phủ kho nhận (kho tổng `all`). Cùng key/hash trả receipt cũ, không cộng lại; khác hash → 409 `IDEMPOTENCY_KEY_REUSED`; vượt số đặt → 422 `RECEIVE_EXCEEDS_ORDERED` |
+| `POST /purchase-orders/:id/receipts` (`Idempotency-Key`, `request_hash`; ≥ 1 dòng) | `inventory.manage` | Phủ kho nhận (kho tổng `all`). Cùng key/hash trả receipt cũ, không cộng lại; khác hash → 409 `IDEMPOTENCY_KEY_REUSED`; vượt số đặt → 422 `RECEIVE_EXCEEDS_ORDERED`. Chỉ gửi `unitCostVnd` (cost value) mới cần `inventory.cost_view` đúng phạm vi cơ sở của kho nhận (thiếu hoặc kho ngoài phạm vi → 403); `supplierLotCode` là mã lô nhà sản xuất, không phải giá vốn, nên luôn trả cho người đọc tồn; response thiếu quyền hoặc dòng ngoài phạm vi `cost_view` bỏ hẳn khóa `unitCostVnd`; lỗi `LOT_COST_MISMATCH` (409), `LOT_CODE_RESERVED`, `LOT_CODE_TOO_LONG` (422) |
 | `GET /purchase-orders/:id/receipt-lot?productId=&lotCode=` | `inventory.manage` | Phủ kho nhận (kho tổng `all`); sản phẩm phải thuộc đơn, sai/ngoài phạm vi/tenant khác → 404. Mã lô chính xác, phân biệt hoa thường, dài 1–40; query sai → 400. Chỉ đơn `approved`/`partially_received`; trạng thái khác → 409. Gói tắt → 403 `INVENTORY_DISABLED` trước kiểm query; kho/sản phẩm lưu trữ → 422. Chỉ trả `{exists,expiryDate}`, `Cache-Control: no-store`; không ghi tồn, phiếu, audit hay outbox |
 | `GET /alerts`, `GET /pending-issues` | view/manage | Phủ kho; phiếu cần xử lý có `warehouse_id` null chỉ `all` thấy |
 | `POST /pending-issues/:id/retry`, `/dismiss` | `inventory.manage` | Phủ kho (null → `all`). Retry phiếu không có kho dùng kho mặc định hiện tại của cơ sở; thiếu kho → 409 `DEFAULT_WAREHOUSE_REQUIRED`. Lỗi `PENDING_ISSUE_RESOLVED`, `INSUFFICIENT_STOCK` |
 
 Trạng thái deduction được chiếu chỉ đọc theo thứ tự: cài đặt `auto_deduct_enabled` hiện tại tắt hoặc chưa có → `off`; còn `stock_pending_issues` chưa có resolution (kể cả kho null) → `pending`; có phiếu nguồn `auto_deduct`/`auto_retry` **và có movement** → `deducted`; còn lại → `none`. Phiếu thủ công, phiếu tự động rỗng, claim rỗng không tính là đã trừ; issue đã retry/dismiss không còn pending. Không trả thông tin khách, sản phẩm, kho, số lượng, giá vốn; GET không ghi claim, cài đặt, ledger, tồn, lịch/version, audit hay outbox.
+
+**Giá vốn lô (`inventory.cost_view`, Q-89/Q-92).** Khóa giá vốn `unitCostVnd` (cost value) bị **bỏ hẳn** (không trả `null`) khỏi từng dòng/response của `GET /balances`, `GET /movements`, `GET /documents/:id` và `POST /documents`, `POST /purchase-orders/:id/receipts` khi người gọi thiếu `inventory.cost_view` hoặc kho của dòng nằm ngoài phạm vi cơ sở của `cost_view` (kho tổng cần `all`); gửi `unitCostVnd` để ghi cũng cần quyền này đúng phạm vi cơ sở của kho (thiếu hoặc ngoài phạm vi → 403). `supplierLotCode` là mã lô nhà sản xuất, không phải giá vốn, nên vẫn hiển thị/trả cho mọi người đọc tồn. Một lô có một giá vốn bất biến; nhập lại cùng lô khác giá vốn → 409 `LOT_COST_MISMATCH` (CHECK `stock_lots_cost_match`, §7.11). Mã lô nhà sản xuất không được bắt đầu bằng `NB-` (422 `LOT_CODE_RESERVED`) và dài tối đa 40 ký tự (422 `LOT_CODE_TOO_LONG`). Giá bán sản phẩm (`salePriceVnd`) theo `inventory.manage`, không cần `inventory.cost_view`.
 
 **3. Tổng quan và push.** `GET /api/dashboard` "Lưu ý hôm nay" thêm `inventory.lowStock`, `inventory.expiring` khi người gọi có view/manage, đếm theo phạm vi; không có quyền → **không có khóa** (không trả 0). Push và thông báo `inventory_alert` chỉ tới user có `inventory.manage` phủ kho có cảnh báo, kiểm lại lúc gửi và lúc mở (mất quyền → 404); nội dung chỉ số đếm (`erd.md` quyết định 64).
 
@@ -537,7 +557,9 @@ Trạng thái deduction được chiếu chỉ đọc theo thứ tự: cài đ�
 
 | Mã | Khi nào | Trường |
 | --- | --- | --- |
-| `inventory.product_changed` | Tạo, sửa, lưu trữ, khôi phục sản phẩm | `action` (`create`, `update`, `archive`, `restore`), `fields` (mã cột) |
+| `inventory.product_changed` | Tạo, sửa, lưu trữ, khôi phục sản phẩm | `action` (`create`, `update`, `archive`, `restore`), `fields` (mã cột; gồm `sale_price_vnd` khi đổi giá) |
+| `inventory.product_price_changed` | Đổi giá bán sản phẩm | `fromVnd`, `toVnd` (nullable) |
+| `inventory.product_catalog_imported` | Xác nhận import sản phẩm + tồn đầu kỳ | `status`, `created`, `updated`, `invalid`, `documents`, `stockLines` (chỉ đếm) |
 | `inventory.supplier_changed` | Như trên với nhà cung cấp | `action`, `fields` (không giá trị) |
 | `inventory.warehouse_changed` | Như trên với kho, hoặc đổi kho mặc định | `action` (`create`, `update`, `archive`, `restore`, `set_default`), `branchId` |
 | `inventory.norms_replaced` | Thay bộ định mức dịch vụ | `serviceId`, `lineCount` |
@@ -569,6 +591,7 @@ Refresh lỗi thì giữ snapshot hợp lệ cuối để tiếp tục thử ten
 | `UNIT_NAME_DUPLICATE` | 422 | “Tên đơn vị bị trùng.” |
 | `BASE_UNIT_LOCKED` | 409 | “Sản phẩm đã có sổ kho, không đổi được đơn vị gốc.” |
 | `PRODUCT_ARCHIVED` | 422 | “Sản phẩm đã lưu trữ.” |
+| `SALE_PRICE_CONSUMABLE` | 422 | “Sản phẩm tiêu hao không có giá bán.” |
 | `SUPPLIER_ARCHIVED` | 422 | “Nhà cung cấp đã lưu trữ.” |
 | `NORM_INVALID` | 422 | “Định mức không hợp lệ.” |
 | `BRANCH_ARCHIVED` | 422 | “Cơ sở đã ngừng hoạt động.” |
@@ -578,6 +601,9 @@ Refresh lỗi thì giữ snapshot hợp lệ cuối để tiếp tục thử ten
 | `QUANTITY_INVALID` | 422 | “Số lượng không hợp lệ.” |
 | `INSUFFICIENT_STOCK` | 409 | “Không đủ tồn kho.” (kèm `lines: [lineNo]`) |
 | `LOT_EXPIRY_MISMATCH` | 409 | “Hạn dùng khác hạn đã ghi của lô này.” |
+| `LOT_COST_MISMATCH` | 409 | “Giá vốn khác giá vốn đã ghi của lô này.” |
+| `LOT_CODE_RESERVED` | 422 | “Mã lô không được bắt đầu bằng NB-.” |
+| `LOT_CODE_TOO_LONG` | 422 | “Mã lô tối đa 40 ký tự.” |
 | `TRANSFER_SAME_WAREHOUSE` | 422 | “Kho nhận phải khác kho xuất.” |
 | `REVERSAL_NOT_ALLOWED` | 409 | “Phiếu này không đảo được.” |
 | `ALREADY_REVERSED` | 409 | “Phiếu đã được đảo.” |
@@ -605,6 +631,7 @@ Nguồn: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 cậ
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `portal.settings` | `branch`, `all` | `all` | `branch` | — | — | — | toàn tenant cần `all`; công bố/liên hệ cơ sở cần phủ cơ sở; sender thêm kiểm Owner |
 | `customer.portal_invite` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | cấp mã/QR tại quầy, thu hồi phiên; phủ khách như `customer.view`; không link đăng nhập |
+| `customer.portal_code_view` | `all` | `all` | `all` | — | — | — | xem lại 6 chữ số mã quầy còn hiệu lực (S24-03a); `systemOnly` + `sensitive`: chỉ Chủ sở hữu và Quản lý (trigger `role_permissions_protect_owner`, migration 0113; Quản lý chỉ `all`), custom role không giữ được; cột `code_enc` bị xóa khi mã dùng/hủy/hết hạn |
 | `customer.package` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | tạo/sửa/hủy/chỉnh tay gói; xem gói theo `customer.view` |
 
 Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (có sẵn). Khi triển khai grant được chốt: tenant cũ qua migration (mẫu `0078_s8_inventory_manage_grant.sql`), tenant mới qua `provision_tenant`; custom role không tự đổi; chống leo thang/xóa cache như §6. Không nới quyền platform/gateway. Catalog gói dịch vụ (S13-08, G3) **không thêm quyền mới**: quản trị/import dùng `booking.settings` (`all`, như danh mục dịch vụ Q-40 (1a)); công bố dùng `portal.settings`; bán/chỉnh gói khách giữ `customer.package`.
@@ -618,10 +645,14 @@ Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (c�
 | `PUT /api/portal-settings` chứa `sender_channel_account_id` | `portal.settings` | `all` **và Owner**; FK cùng tenant, chỉ account `zalo_personal` sẵn có, active/connected; không tạo account mới |
 | `PUT /api/portal-settings/branches/:id` | `portal.settings` | phủ cơ sở; ngoài → 404 |
 | `POST /api/customers/:id/portal/code`, `POST /api/customers/:id/portal/revoke`, `GET /api/customers/:id/portal` | `customer.portal_invite` (GET: `customer.view`) | phủ khách; code/QR một lần 15 phút, bound tenant/SĐT/purpose/hồ sơ/issuer; không bỏ qua quy tắc liên kết |
+| `POST /api/customers/:id/portal/code/:codeId/reveal` (S24-03a2) | `customer.portal_code_view` | phủ khách như `customer.view`; trả 6 chữ số mã quầy còn hiệu lực (`no-store`), ghi audit `portal.code_revealed` cùng transaction, không chứa mã; mã đã dùng/thay/hết hạn → 409 `PORTAL_CODE_UNAVAILABLE`; `POST .../code` chỉ trả `masked: "XXXXXX"` + `codeId` |
+| `POST /api/conversations/:id/portal-code` (S24-03a3) | `customer.portal_invite` + `chat.send` | hội thoại trong phạm vi `chat.send`, khách của hội thoại trong phạm vi `customer.portal_invite`; chỉ hội thoại 1-1 có khách trên tài khoản `zalo_personal` đang kết nối; server cấp mã 5 phút, niêm `{mã, uid}` và gửi qua hàng đợi xác minh của tài khoản đó; trả `masked` + `delivery`, không trả mã; thiếu quyền → 403, ngoài phạm vi → 404; audit `portal.code_issued`, `portal.code_delivered` |
 | `GET /api/customers/:id/packages` | `customer.view` | phủ khách |
-| `POST /api/customers/:id/packages` (body: `title`, `items` 1–5 × `{serviceId, sessionsIncluded}`, chọn từ catalog hoặc nhập tay), `PATCH …/packages/:pid`, `POST …/packages/:pid/cancel`, `POST …/packages/:pid/usages` (chọn dòng `itemId`), `POST …/packages/:pid/usages/:uid/reverse` | `customer.package` | phủ khách; gói gắn cơ sở cần phủ cơ sở đó; đã có lượt → mọi đổi dòng 409 `PACKAGE_IN_USE` |
-| `GET/POST /api/service-packages`, `PATCH …/service-packages/:id` (sửa định nghĩa, thay bộ dòng khi gói `active`), `GET …/service-packages/imports/template`, `POST …/service-packages/imports`, `GET …/service-packages/imports/:id`, `POST …/service-packages/imports/:id/confirm` | `booking.settings` | `all` (danh mục toàn spa, Q-40 (1a)); không có route xóa gói, lưu trữ = `archived` |
-| `PUT /api/portal-settings/packages/:id`; ảnh gói qua `POST /api/portal-settings/asset-uploads` kind `package` | `portal.settings` | công bố gói lên app khách, đúng khuôn công bố dịch vụ |
+| `POST /api/customers/:id/packages` (body: `title`, `items` 1–10 × `{serviceId, sessionsIncluded}` nhập tay (V8, S31-01; không nhận `priceVnd`), hoặc `catalogPackageId` (S25-07; khi đó `items` tối đa 5 dòng): server chép gói catalog `active` làm snapshot trong cùng transaction, `title`/`referencePriceVnd`/số buổi gửi kèm thì thắng, bộ dịch vụ phải trùng gói mẫu (lệch → 400); gói mẫu lưu trữ/không có/khác tenant → 404 cùng body, có dịch vụ đã lưu trữ → 422 `PACKAGE_SERVICE_UNAVAILABLE`), `GET /api/customer-package-templates` (S25-07; `customer.package` + gói có app khách; gói catalog `active` có đủ dịch vụ `active`, tối đa 300, chỉ tên/giá tham khảo/dòng, `no-store`), `PATCH …/packages/:pid` (`items` 1–10 dòng, không nhận `priceVnd`; gói đã bán theo giá dòng thì đổi dòng hoặc `referencePriceVnd` → 409 `PACKAGE_PRICED`), `POST …/packages/:pid/cancel`, `POST …/packages/:pid/usages` (chọn dòng `itemId`), `POST …/packages/:pid/usages/:uid/reverse` | `customer.package` | phủ khách; gói gắn cơ sở cần phủ cơ sở đó; đã có lượt → mọi đổi dòng 409 `PACKAGE_IN_USE` |
+| `GET/POST /api/service-packages`, `PATCH …/service-packages/:id` (sửa định nghĩa, thay bộ dòng khi gói `active`), `GET …/service-packages/imports/template`, `POST …/service-packages/imports`, `GET …/service-packages/imports/:id`, `POST …/service-packages/imports/:id/confirm`, ảnh gói `POST …/service-packages/image-uploads`, `POST …/service-packages/:id/image`, `POST …/service-packages/:id/image/remove` (S13-08b) | `booking.settings` | `all` (danh mục toàn spa, Q-40 (1a)); không có route xóa gói, lưu trữ = `archived` |
+| `GET/POST /api/vouchers`, `PATCH …/vouchers/:id` (S32-04: danh mục voucher trả trước: tên, mệnh giá, giá bán, hạn dùng theo ngày tùy chọn; sửa, lưu trữ/khôi phục bằng `status`; tên duy nhất không phân biệt hoa thường giữa voucher `active`, tối đa 100 `active`, giá bán cao hơn mệnh giá chỉ kèm cảnh báo `SALE_PRICE_ABOVE_FACE_VALUE`) | `booking.settings` | `all` (danh mục toàn spa); không có route xóa voucher, lưu trữ = `archived`; bản lưu trữ chỉ khôi phục được (409 `VOUCHER_ARCHIVED`) |
+| `GET /api/voucher-options` (S32-06: danh sách voucher để bán: `id`, tên (che SĐT), mệnh giá, giá bán, hạn dùng theo ngày; `no-store`) | `customer.order` | mọi phạm vi (danh mục toàn spa); chỉ voucher `active`, không trả `version`/trạng thái |
+| `PUT /api/portal-settings/packages/:id` (ảnh gói thuộc danh mục: dòng `booking.settings` ở trên, không qua `asset-uploads`) | `portal.settings` | `all`; công bố gói lên app khách, đúng khuôn công bố dịch vụ |
 | `PUT /api/customers/:id/clinical/sessions/:appointmentId/metrics`, `PUT /api/customers/:id/clinical/visibility` | `customer.clinical.note` | phủ khách; cần đồng ý `clinical_data` |
 
 **3. Route của khách** (`/api/portal`). Tenant chỉ theo Host đã kiểm, không theo `tenantId`/`spaId` client. Không quyền nhân viên `module.action`; app cần gói + bật + tenant không tạm ngưng, khác → 404 `PORTAL_UNAVAILABLE` thống nhất. Mọi ghi vẫn qua SameOriginGuard; account guard không nhận staff JWT, cookie khách không xác thực route staff. Cookie `spa_portal` HttpOnly/Secure/SameSite=Lax/Path `/api/portal`, tách cookie/phiên nhân viên.
@@ -636,8 +667,13 @@ Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (c�
 | `POST auth/reset` | ticket `reset`, account/SĐT đích từ server; tiêu ticket, đổi hash/timestamp trigger, thu hồi mọi phiên cũ cùng transaction; không hồi sinh khi bật app/quyền |
 | `POST auth/logout` | account guard + session hợp lệ; thu hồi đúng phiên vĩnh viễn |
 | `GET me` | account guard, 401 `PORTAL_SESSION_INVALID` nếu phiên hết hạn/thu hồi/cutoff; trả thông tin tối thiểu của hồ sơ đã liên kết, SĐT che |
-| `GET me/home`, `me/packages`, `me/packages/:id`, `me/appointments` | account guard + customer ownership đã liên kết ở server; lọc mọi truy vấn theo customer đó, khác khách/tenant → 404 |
+| `GET me/packages`, `me/packages/:id`, `me/appointments`, `me/appointments/:id` | account guard + customer ownership đã liên kết ở server; lọc mọi truy vấn theo customer đó, khác khách/tenant → 404 |
+| `POST auth/change-password` | account guard (phiên khách); chứng minh bằng mật khẩu hiện tại, sai → 400 `PORTAL_CURRENT_PASSWORD_INVALID` (không 401) và tính vào khóa đăng nhập; đúng thì đặt mật khẩu mới, thu hồi các phiên khác (giữ phiên hiện tại), audit `portal.password_changed`; giới hạn 20 lần/10 phút/IP |
+| `GET public/home` | công khai; `features.phase2` = gói có `customer_app` và `customer_app_phase2` |
+| `GET me/packages/:id/sessions` | như `me/packages/:id`: phiên khách + ownership theo customer (kể cả hồ sơ đã gộp); chỉ buổi đã dùng (không lý do, người thao tác, giá, ghi chú); khác khách/tenant hoặc id lạ → 404 |
 | `GET me/packages/:id/clinical`, `POST me/consents` | guard + linked customer; clinical cần cả `clinical_data` và `portal_clinical_view` granted; thiếu → 403 `CONSENT_REQUIRED`; consent app chỉ tác động `portal_clinical_view` của chính khách |
+| `GET me/consents` | guard + linked customer; trả trạng thái `portal_clinical_view` mới nhất, `clinical_data` đã cấp chưa, nhãn văn bản hiện hành; không audit |
+| `POST me/consents` (S13-04a) | như trên; idempotent: lặp lại trạng thái hiện tại trả 200, không ghi dòng `consents` và không audit; thay đổi thật = 1 dòng `consents` (`customer_app`, `recorded_by` NULL) + 1 audit actor `customer`, cùng transaction; `textVersion` lệch nhãn hiện hành → 409 `CONSENT_TEXT_CHANGED`; tenant chưa có nhãn hợp lệ → 409 `CONSENT_TEXT_NOT_CONFIGURED` (rút lại vẫn được) |
 | `POST me/holds`, `me/appointments`, `me/appointments/:id/accept-proposal` | guard + ownership customer hợp lệ ở server trước hold 15 phút; kiểm lại công bố/khả dụng, idempotency; nguồn `customer_app`; không tự hủy |
 | `POST me/push-subscriptions`, `DELETE me/push-subscriptions` | account guard, bind account + session server-side, không nhận customerId để chọn audience |
 
@@ -647,7 +683,7 @@ Proof lưu HMAC keyed (code) / digest secret ngẫu nhiên mạnh (ticket); mã/
 
 **4. Push và giao nhận.** Sender đã chọn chỉ gửi mã; tin tự động về lịch đi qua Zalo khách chat gần nhất trong danh sách của cơ sở có lịch, chưa chat thì Zalo mặc định của cơ sở (A15); UID gắn account, cache tenant/account/SĐT, lookup ≤ 30/giờ/account; mọi gửi queue per-account dưới chat tay. Không sẵn sàng/hết quota → phản hồi trung tính/mã quầy, trạng thái giao nhận thực tế và nhãn "Chưa báo khách"; queued không đồng nghĩa đã báo. Push khách chỉ lịch hẹn, bind account/session riêng nhân viên; kiểm lại phiên và linked customer sở hữu lịch lúc gửi/mở, riêng tư màn khóa; không campaign/quảng cáo/tin chat. Không route conversation/message/channel app; chỉ gọi/mở Zalo cơ sở đã công bố.
 
-**5. Lỗi/audit và clinical.** Giữ `PORTAL_DISABLED` (403 staff), `PORTAL_UNAVAILABLE` (404), `PORTAL_SESSION_INVALID` (401), `CONSENT_REQUIRED` (403), `PACKAGE_IN_USE`, `PACKAGE_EXHAUSTED`, `TOO_MANY_PENDING`, `SLOT_TAKEN` (409); lỗi auth/proof thống nhất, tên mã chi tiết chốt khi triển khai, không tiết lộ CRM. Audit cùng transaction qua outbox, append-only: `portal.settings_changed`, `portal.code_issued` (actor user tại quầy), `portal.login|logout|sessions_revoked`, đăng ký/reset và tiêu/vô hiệu proof chỉ id/trạng thái; `customer.package_created|updated|cancelled|adjusted`, `customer.package_auto_used`, `booking.package_catalog_changed` (mã trường, gói/dòng theo id), `booking.package_catalog_imported` (đếm theo kết quả), `customer.clinical_viewed`, `customer.consent_granted|withdrawn`, `customer.clinical_metrics_saved|visibility_changed`, `appointment.requested` actor customer. Actor auth trước khi có phiên dùng account id với loại đối tượng rõ; clinical actor customer id đã liên kết. Không SĐT/hash/mã/QR/token/nội dung nhạy cảm. Clinical internal không trả; mặc định hiển thị theo cài đặt của Chủ sở hữu (A3); mỗi lần xem audit, ảnh ký 300 giây, no-store/SW không cache. Liên kết không thay thế hai consent.
+**5. Lỗi/audit và clinical.** Giữ `PORTAL_DISABLED` (403 staff), `PORTAL_UNAVAILABLE` (404), `PORTAL_SESSION_INVALID` (401), `CONSENT_REQUIRED` (403), `PACKAGE_IN_USE`, `PACKAGE_EXHAUSTED`, `TOO_MANY_PENDING`, `SLOT_TAKEN`, `HOLD_EXPIRED`, `PROPOSAL_EXPIRED`, `VERSION_CONFLICT` (409); lỗi auth/proof thống nhất, tên mã chi tiết chốt khi triển khai, không tiết lộ CRM. Audit cùng transaction qua outbox, append-only: `portal.settings_changed` (target tenant|branch|service|package), `portal.code_issued` (actor user tại quầy), `portal.login|logout|sessions_revoked`, đăng ký/reset và tiêu/vô hiệu proof chỉ id/trạng thái; `customer.package_created|updated|cancelled|adjusted` (`created` thêm `catalogPackageId` chỉ là id khi tạo từ gói catalog, S25-07), `customer.package_auto_used`, `booking.package_catalog_changed` (mã trường, gói/dòng theo id), `booking.package_catalog_imported` (đếm theo kết quả), `billing.voucher_catalog_changed` (mã trường, voucher theo id), `customer.clinical_viewed`, `customer.consent_granted|withdrawn`, `customer.clinical_metrics_saved|visibility_changed`, `appointment.requested` actor customer. Actor auth trước khi có phiên dùng account id với loại đối tượng rõ; clinical actor customer id đã liên kết. Không SĐT/hash/mã/QR/token/nội dung nhạy cảm. Clinical internal không trả; mặc định hiển thị theo cài đặt của Chủ sở hữu (A3); mỗi lần xem audit, ảnh ký 300 giây, no-store/SW không cache. Liên kết không thay thế hai consent.
 
 **6. Ca nghiệm thu tài liệu (yêu cầu tương lai, không phải test đã chạy).** Đúng quyền/scope → OK; thiếu quyền staff → 403; khác cơ sở/khách → 404; khác tenant bị ẩn; session/proof thu hồi hoặc đã dùng bị từ chối; SĐT đã có hồ sơ thì tự liên kết; SĐT không hợp lệ bị từ chối; thiếu đồng ý thì không clinical. Chưa có executable portal tests; S11–S13 phải kiểm các ca này cùng audience push, dual consent/audit và secret lifecycle.
 
@@ -728,7 +764,7 @@ Brief không sửa.
 
 ### 7.14 Đơn dịch vụ và thu chi của khách (thiết kế S19, [T1–T5](decisions/2026-12-16-customer-orders-payments.md), đồng bộ 16/12/2026)
 
-Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự án chốt 16/12/2026); `erd.md` §20 (quyết định 91–94). **Chưa có trong §2/danh mục/template** — S19-01 thêm quyền + migration grant (khuôn `0085`/`0093`) và cập nhật §2, §3.7 trong cùng PR (test so bảng); route chưa triển khai.
+Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự án chốt 16/12/2026); `erd.md` §20 (quyết định 91–94). S19-01 đã thêm hai quyền vào §2, §3.7, danh mục và template, grant cho tenant cũ qua migration 0106; route đơn (tạo/hủy/danh sách) có từ S19-03; route thu/đảo có từ S19-04; hai route báo cáo doanh thu và công nợ có từ S19-05; route danh sách thu và `GET …/billing` (chỉ tổng công nợ: đã đặt, đã thu, còn nợ, khách dư) có từ S20-01a.
 
 **1. Quyền mới (S19-01, R3).**
 
@@ -736,6 +772,7 @@ Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `customer.order` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | tạo/hủy đơn dịch vụ/gói của khách |
 | `customer.payment` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | ghi thu/đảo thu tại quầy |
+| `customer.refund` | `branch`, `all` | `all` | `all` | — | — | — | hủy voucher / đóng số dư cấp (S32-07), quy đổi buổi (S33-01), trả hàng và dịch vụ lẻ (S33-03); quyền nhạy cảm |
 
 Xem đơn/thu/nợ trong hồ sơ theo `customer.view`; báo cáo doanh thu/công nợ theo `report.view` phủ cơ sở. Đơn/thu không theo cờ portal (đường CRM thường, không cần gói có `customer_app`).
 
@@ -743,12 +780,20 @@ Xem đơn/thu/nợ trong hồ sơ theo `customer.view`; báo cáo doanh thu/côn
 
 | Route (nhân viên) | Quyền | Phạm vi / ghi chú |
 | --- | --- | --- |
-| `GET /api/customers/:id/orders`, `GET /api/customers/:id/payments`, `GET /api/customers/:id/billing` (đơn + thu + công nợ tính từ sổ) | `customer.view` | phủ khách |
-| `POST /api/customers/:id/orders` (body: `branchId`, `items` 1–20 × `{kind, serviceId?, customerPackageId?, unitPriceVnd}`), `POST …/orders/:oid/cancel` | `customer.order` | phủ khách; đơn bất biến sau tạo, hủy cần lý do (409 `ORDER_NOT_EDITABLE`); dòng `package` phải thuộc đúng khách (422 `ORDER_CUSTOMER_MISMATCH`) |
-| `POST /api/customers/:id/payments` (body: `orderId?` null = trả chung, `amountVnd` > 0, `method`, `branchId`), `POST …/payments/:pid/reverse` | `customer.payment` | phủ khách; đảo đúng một lần có lý do (409 `PAYMENT_ALREADY_REVERSED`); thu gắn đơn kiểm cùng khách qua FK tổng hợp |
-| `GET /api/reports/revenue`, `GET /api/reports/customer-debt` | `report.view` | phủ cơ sở như báo cáo lịch hẹn; tổng hợp không tên khách (danh sách khách nợ ở CRM theo `customer.view`) |
+| `GET /api/customers/:id/orders`, `GET /api/customers/:id/orders/:oid/returns` (S33-05), `GET /api/customers/:id/payments`, `GET /api/customers/:id/billing` (đơn + lịch sử đổi trả + thu + công nợ tính từ sổ) | `customer.view` | phủ khách; `…/returns`: đơn phải thuộc khách (404), lý do che SĐT |
+| `POST /api/customers/:id/orders` (body: `branchId`, `items` 1–20 × `{kind, serviceId?, customerPackageId?, productId?, quantity?, unitPriceVnd}`), `POST …/orders/:oid/cancel` | `customer.order` | phủ khách; đơn bất biến sau tạo, hủy cần lý do (409 `ORDER_NOT_EDITABLE`); đơn có dòng đã trả hàng hoặc buổi đã quy đổi chưa hoàn tác: 409 `ORDER_NOT_EDITABLE` (Q-106); dòng `package` phải thuộc đúng khách (422 `ORDER_CUSTOMER_MISMATCH`); dịch vụ/cơ sở không khả dụng: 422 `ORDER_SERVICE_UNAVAILABLE`/`BRANCH_UNAVAILABLE`; dòng `product` cần thêm `inventory.view`/`inventory.manage` phủ `branchId` đơn (thiếu 403; không phủ 404) và gói có kho (403 `INVENTORY_DISABLED`); sản phẩm không `retail`/đã lưu trữ/không có/tenant khác: 422 `ORDER_PRODUCT_UNAVAILABLE` |
+| `POST /api/customers/:id/orders/:oid/returns` (header `Idempotency-Key` bắt buộc; body: `reason`, `lines` 1–40 × `{orderItemId, quantity, valueVnd, handling?}`; `valueVnd` là tổng của dòng; S33-03) | `customer.refund`; dòng `restock` cần thêm `inventory.view`/`inventory.manage` | phủ khách và cơ sở của đơn; dòng `restock`: thiếu quyền kho 403, quyền kho không phủ cơ sở của đơn 404 (`discard` và dịch vụ không cần quyền kho; không kiểm gói có kho, như hủy đơn); đơn đã hủy 409 `ORDER_NOT_EDITABLE`, chưa trả đủ 409 `ORDER_RETURN_UNPAID`, quá số đã mua 409 `RETURN_QUANTITY_EXCEEDED`, khóa dùng cho yêu cầu khác 409 `IDEMPOTENCY_KEY_REUSED`; dòng sai: 422 `RETURN_ITEM_NOT_FOUND`/`RETURN_ITEM_NOT_RETURNABLE`/`RETURN_HANDLING_INVALID`; phát lại cùng khóa → 200, không ghi gì |
+| `POST /api/customers/:id/packages/:pid/convert` (body: `branchId`, `itemId`, `sessions` 1–100, `valuePerSessionVnd` ≥ 0, `reason`, `version`; S33-01) | `customer.refund` | phủ khách, cơ sở của gói và cơ sở của khoản cấp (`branchId`), ngoài phạm vi 404; gói cước có `customer_app` (403 `PORTAL_DISABLED`); chỉ đổi gói thuộc đơn `active` đã trả đủ, kể cả khi giá 0 (409 `PACKAGE_ORDER_UNPAID`, Q-106); 409 `VERSION_CONFLICT`/`PACKAGE_NOT_ACTIVE`/`PACKAGE_NOT_CONVERTIBLE` (gói theo thời gian)/`PACKAGE_SESSIONS_INSUFFICIENT` (trừ cả buổi giữ cho lịch hẹn đang mở đã chọn dòng này và buổi còn nợ lịch đã hoàn thành); cơ sở lưu trữ 422 `BRANCH_UNAVAILABLE`; giá 0 không tạo khoản cấp; số dư cấp không hoàn tiền mặt |
+| `POST /api/customers/:id/packages/:pid/conversions/:uid/reverse` (body: `reason`; S33-01) | `customer.refund` | phủ khách, cơ sở của gói và cơ sở của khoản cấp, ngoài phạm vi 404; gói cước có `customer_app`; hoàn tác đúng một lần, trả lại đủ số buổi và đóng khoản cấp `voided`; đã tiêu 409 `PACKAGE_CONVERSION_BALANCE_USED`; 409 `PACKAGE_NOT_ACTIVE`/`PACKAGE_USAGE_NOT_REVERSIBLE`/`PACKAGE_USAGE_ALREADY_REVERSED`; hoàn tác xong mới hủy đơn hay đảo khoản thu được (Q-106) |
+| `POST /api/customers/:id/payments` (body: `orderId?` null = trả chung, `amountVnd` > 0, `method`, `branchId`), `POST …/payments/:pid/reverse` | `customer.payment` | phủ khách; đảo đúng một lần có lý do (409 `PAYMENT_ALREADY_REVERSED`); đảo khoản thu của đơn có dòng đã trả hàng hoặc buổi đã quy đổi chưa hoàn tác: 409 `PAYMENT_NOT_REVERSIBLE` (Q-106); thu gắn đơn kiểm cùng khách qua FK tổng hợp |
+| `POST /api/customers/:id/balance-adjustments` (body: `branchId`, `amountVnd` > 0, `reason`), `POST …/balance-adjustments/:gid/void` (body: `reason`; S33-04) | `customer.refund` | phủ khách và cơ sở ghi (`branchId`), hủy thì phủ cơ sở của khoản cấp; ngoài phạm vi 404; cơ sở lưu trữ 422 `BRANCH_UNAVAILABLE`; khoản cộng không có hạn, không phải tiền thu; hủy đúng một lần và chỉ khi chưa tiêu: 409 `GRANT_IN_USE`/`GRANT_ALREADY_CLOSED`, khoản cấp nguồn khác 409 `GRANT_NOT_ADJUSTMENT`; không trả lại lý do |
+| `POST /api/customers/:id/package-sales` (body: `package` (cùng schema tạo gói, cho phép `catalogPackageId`, S25-07), `sale: {branchId, unitPriceVnd | discountVnd}` (đúng một trong hai), `payment?: {amountVnd, method}`; S20-03. Từ S31-01: có `catalogPackageId` thì gửi `unitPriceVnd`, dòng không có `priceVnd`; gói riêng (không `catalogPackageId`) tối đa 10 dòng, mọi dòng có `priceVnd`, gửi `discountVnd` ≤ tổng giá dòng, không gửi `referencePriceVnd`; giá đơn và giá tham khảo của gói = tổng giá dòng − `discountVnd`; sai các điều trên → 400) | `customer.package` + `customer.order` (+ `customer.payment` khi có `payment`), tất cả trong phạm vi `customer.view` | một transaction tạo gói + đơn (+ khoản thu); ba audit riêng (gói, đơn, thu); thiếu quyền nào → 403 và không tạo gì; gói/cơ sở không khả dụng: 422 `BRANCH_UNAVAILABLE`/`ORDER_PACKAGE_UNAVAILABLE`/`ORDER_PACKAGE_ALREADY_SOLD`. Giao diện chỉ hiện khối "Tạo đơn"/"Thu tiền ngay" khi có quyền tương ứng; server kiểm lại |
+| `GET /api/reports/revenue`, `GET /api/reports/customer-debt` | `report.view` (công nợ thêm `customer.view`) | phủ cơ sở; công nợ = khách `customer.view` ∩ cơ sở `report.view` (chỉ `own` → rỗng); trường tổng không tên khách; danh sách nợ có tên (che số), không SĐT; `GET /api/reports/customer-debt` nhận `asOf` tùy chọn (nợ tại cuối ngày đó); lọc cơ sở theo thành viên hiện tại |
+| `GET /api/reports/customer-balance` (S32-08b: số dư cấp đầu kỳ, phát hành, đã tiêu, hết hạn, đã hủy, còn lại) | `report.view` | phủ cơ sở (lọc `branchIds` chỉ thu hẹp); chỉ `own` → 200 toàn 0; đã tiêu quy theo cơ sở của đơn, còn lại theo cơ sở cấp; chỉ tổng theo cơ sở, không tên khách |
 
-**3. Audit.** Outbox cùng transaction, append-only: `customer.order_created|cancelled` (id, số dòng, tổng tính từ sổ), `customer.payment_recorded|payment_reversed` (id, `amountVnd`, `method`, `orderId` nullable; không SĐT/tên). Công nợ/doanh thu **không có cột ghi tay** (T3, T4): nợ = đơn `active` − net thu; doanh thu kỳ = thu − đảo.
+**3. Audit.** Outbox cùng transaction, append-only: `customer.order_created|cancelled` (id, số dòng, tổng tính từ sổ), `customer.payment_recorded|payment_reversed` (id, `amountVnd`, `method`, `orderId` nullable; không SĐT/tên). Trả hàng (S33-03): `customer.order_returned` (đối tượng là đơn; `customerId`, `branchId`, `totalValueVnd`, `stockDocumentId` khi có nhập kho lại, `lines` gồm `orderItemId`, `quantity`, `valueVnd`, `handling`, `grantId`; không lý do, tên hay giá vốn), kèm một `customer.balance_granted` cho mỗi khoản cấp và `inventory.document_posted` (`kind = sale_return`) khi có phiếu kho. Quy đổi buổi (S33-01): `customer.package_converted` (đối tượng là gói; `customerId`, `branchId`, `itemId`, `usageId`, `sessions`, `valuePerSessionVnd`, `amountVnd`, `grantId` nullable) và `customer.package_conversion_reversed` (`customerId`, `itemId`, `usageId`, `reversesUsageId`, `sessions`, `grantId` nullable); không lý do, tên gói hay SĐT; kèm `customer.balance_granted`/`balance_grant_closed` khi có khoản cấp. Công nợ/doanh thu **không có cột ghi tay** (T3, T4): nợ = đơn `active` − net thu; doanh thu kỳ = thu − đảo.
+
+**4. Số dư cấp ([V1–V4, V12](decisions/2026-12-23-balance-voucher-walkin.md), S32-01).** Migration 0130 thêm hai kind `grant`, `grant_close` vào sổ thu; hai route điều chỉnh số dư có lý do và hủy khoản điều chỉnh có từ S33-04 (mục 2). `GET …/billing` trả `voucherName` cho khoản cấp từ voucher (S32-06: tên chụp ở dòng đơn lúc bán, che SĐT; khoản cấp nguồn khác là `null`). Khoản cấp hết hạn do job đóng, audit actor `system` (writer ở S32-07). Quyền `customer.refund` thuộc V12, đã có từ S32-07 (0135).
 
 ## 8. Bốn ca test bắt buộc
 

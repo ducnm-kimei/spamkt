@@ -28,7 +28,6 @@ if [ "$TARGET" = "--check" ]; then
   exit 0
 fi
 MERGE_MODE=${2:-auto}
-[[ "$TARGET" =~ ^S[0-9]+(-[0-9]+)?$ ]] || { echo "cook2-runner: target must look like S2 or S2-03" >&2; exit 2; }
 case "$MERGE_MODE" in auto|owner) ;; *) echo "cook2-runner: merge mode must be auto or owner" >&2; exit 2 ;; esac
 COOK_MODEL=${COOK2_MODEL:-sonnet}
 case "$COOK_MODEL" in *fable*) echo "cook2-runner: fable is not allowed (max opus)" >&2; exit 2 ;; esac
@@ -42,6 +41,7 @@ BUFFER=${COOK_RESET_BUFFER:-120}            # extra seconds after the reset time
 
 # shellcheck source=scripts/cook2-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/cook2-lib.sh"
+cook2_is_target "$TARGET" || { echo "cook2-runner: target must look like S2 or S2-03 (a letter may follow: S2-03a)" >&2; exit 2; }
 # One Claude account per repo, the same for the runner, every lane and every session.
 cook_account_apply || exit 1
 cook_account_logged_in || { echo "cook2-runner: Claude account ${CLAUDE_CONFIG_DIR:-default} is not logged in; scripts/cook2-account.sh switch <account>" >&2; exit 1; }
@@ -122,10 +122,7 @@ done
 # deleting it mid-run would point make at another stack.
 if [ ! -f "$WT/.env" ]; then
   if [ -f "$MAIN/.env" ]; then cp "$MAIN/.env" "$WT/.env"; else cp "$WT/.env.example" "$WT/.env"; fi
-  num=$(printf '%s' "$TARGET" | sed -E 's/^S([0-9]+)(-([0-9]+))?$/\1 \3/')
-  read -r sp tk <<< "$num"
-  off=$(( (10#$sp * 100 + 10#${tk:-0}) % 2000 * 10 ))   # S2 → 2000, S2-03 → 2030
-  base=$((40000 + off))
+  base=$(cook2_port_base "$TARGET") || { echo "cook2-runner: cannot derive ports from $TARGET" >&2; exit 2; }   # S2 → 42000, S2-03 → 42030, S2-03a → 42330
   sed -i.bak -E '/^(COMPOSE_PROJECT_NAME|POSTGRES_HOST_PORT|REDIS_HOST_PORT|S3_HOST_PORT|HTTP_HOST_PORT|ZALO_HOST_PORT)=/d' "$WT/.env"
   rm -f "$WT/.env.bak"
   {
@@ -310,11 +307,18 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
   # runner counted as an abnormal end until the third one stopped the leader: only for a marker that opens its line
   # (⏺ or ** bold allowed; no backtick, no list marker - or *) and a note without backticks, so a line explaining the rule is not taken.
   # Same for a note in parentheses ("COOK_RESULT: stopped (luồng đang chạy: S15-13)", the leader's habit, S15 11/12/2026: read as
-  # an abnormal end, it opened a fresh leader session instead of parking).
+  # an abnormal end, it opened a fresh leader session instead of parking). A `stopped` note in parentheses may also carry backticks
+  # ("COOK_RESULT: stopped (đang chạy: S21-01 — lane `cook2-S21-01`)", S21 17/12/2026: read as an abnormal end, the runner waited
+  # 5 minutes and opened a fresh leader session that lost the whole sprint context): a wrongly taken `stopped` only parks the
+  # leader, while `done` keeps rejecting backticks so a line that merely explains the rule cannot end a sprint.
+  # The same holds after a dash (S32, 23/12/2026: "COOK_RESULT: stopped — lane `S32-04` ..." counted as an abnormal end three times in a
+  # row, 4 leader sessions per wake-up, each re-reading the whole prompt).
   grep -v '^[[:space:]]*$' "$1" | tail -n 15 \
     | sed -nE -e 's/^[^[:alnum:]]*COOK_RESULT: (done|stopped)[`*_.[:space:]]*$/\1/p' \
         -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? (—|–|-) [^`]*$/\3/p' \
-        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? \([^`()]*\)[.[:space:]]*$/\3/p' | tail -1
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? \([^`()]*\)[.[:space:]]*$/\3/p' \
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: stopped(\*\*|__)? \([^()]*\)[.[:space:]]*$/stopped/p' \
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: stopped(\*\*|__)? (—|–|-) .*$/stopped/p' | tail -1
 }
 
 oc_budget_rotates() { # $1 cook_result, $2 state step, $3 claim status -> 0: a spent OpenCode session is rotated in place
@@ -342,6 +346,10 @@ start_session() { # no args
     fi
   else
     prompt="$FLOW $TARGET $MERGE_MODE$LANE_ARG"
+  fi
+  # One task = one PR (make wf, 24/12/2026): the marker tells the session to follow ref/task-pr.md instead of one PR per phase.
+  if [ -f ".cook2/$TARGET/task-pr" ] && [ "${WFC_FLOW:-}" != 1 ]; then
+    prompt="$prompt Target này chạy chế độ MỘT TASK = MỘT PR (.cook2/$TARGET/task-pr): đọc .claude/skills/workflow-stable/ref/task-pr.md và làm theo đó thay cho 'mỗi phase một PR' (nhánh cook2/<task>, mỗi phase một commit, một PR, review một lần)."
   fi
   # The previous session handed off with a summary (OpenCode call budget, or any handoff that wrote one): read it first.
   if [ -n "$NOTES_HINT" ] && [ -s ".cook2/$TARGET/handoff-notes.md" ]; then
@@ -511,9 +519,12 @@ wt_sessions() {
 import json, os, sys
 try: data = json.load(sys.stdin)
 except Exception: data = []
-here = os.getcwd()
+here = os.path.realpath(os.getcwd())
 for s in data:
     c = s.get("cwd") or ""
+    if not c:
+        continue
+    c = os.path.realpath(c)
     if (c == here or c.startswith(here + "/")) and s.get("kind") == "background" and s.get("id"):
         # "-" for an empty field: IFS=tab read merges empty columns and would shift status into pid
         print("\t".join([sys.argv[1], s["id"], s.get("state") or "-", s.get("status") or "-", str(s.get("pid") or "-")]))' "$d"
@@ -743,8 +754,12 @@ unpark() { parked=""; }
 other_busy() {
   claude agents --json 2>/dev/null | python3 -c '
 import json, os, sys
+here = os.path.realpath(os.getcwd())
 for s in json.load(sys.stdin):
-    if s.get("cwd") == os.getcwd() and s.get("status") == "busy" and s.get("sessionId") != sys.argv[1]:
+    c = s.get("cwd") or ""
+    if not c:
+        continue
+    if os.path.realpath(c) == here and s.get("status") == "busy" and s.get("sessionId") != sys.argv[1]:
         sys.exit(0)
 sys.exit(1)' "$SESSION"
 }
@@ -781,6 +796,8 @@ if [ -n "$IMPL_WRITE" ]; then
     if [ -n "${COOK2_OC_MODEL:-}" ]; then printf '%s\n%s\n' "$COOK2_OC_MODEL" "${COOK2_OC_PROVIDER:-}" > "$OC_MODEL_FILE"; else rm -f "$OC_MODEL_FILE"; fi
   else rm -f "$IMPL_FILE" "$OC_MODEL_FILE"; fi
 fi
+# One task = one PR for the workflow-stable flow (make wf sets COOK2_TASK_PR=1; =0 clears it); sticky per target, lanes inherit it.
+case "${COOK2_TASK_PR:-}" in 1) : > ".cook2/$TARGET/task-pr" ;; 0) rm -f ".cook2/$TARGET/task-pr" ;; esac
 if [ -n "$ORCH_WRITE" ]; then
   if [ "$ORCH" = opencode ]; then
     if [ -n "${COOK2_OC_ORCH_MODEL:-}${COOK2_OC_ORCH_PROVIDER:-}" ]; then
@@ -995,6 +1012,19 @@ trap 'NO_LANE_CLOSE=1; touch "$DIR/no-close" 2>/dev/null; exit 143' TERM INT
 # Check before any legacy reap/cleanup/start. A restarted owner adopts durable
 # supervised jobs rather than opening a competing task coordinator.
 JEV_OWNED=""
+# `make wfcoc-jev T=<t>` configured this target in the main checkout: carry it into the control worktree first (wfcoc only,
+# not a candidate-branch trial), so it wins over the checkout default below.
+if [ -z "${TRIAL_GRANT:-}" ] && { [ "${WFC_FLOW:-}" = 1 ] || [ "$(cat "$WT/.cook2/$TARGET/flow" 2>/dev/null)" = wfcoc ]; } \
+    && wfcoc_carry_jev_config "$MAIN" "$WT" "$TARGET"; then
+  log "Jev theo cấu hình riêng của $TARGET (make wfcoc-jev) ở $MAIN/.cook2/$TARGET/jev/config.json"
+fi
+# A lane of a sprint configured with `make wfcoc-jev T=S25` inherits the sprint's config before its first session, so Jev
+# is active from the start (model/code_model scopes and target Jev-active rules §J in the first plan prompt).
+if [ -z "${TRIAL_GRANT:-}" ] && [ -n "${COOK2_LANE_OF:-}" ] \
+    && { [ "${WFC_FLOW:-}" = 1 ] || [ "$(cat "$WT/.cook2/$TARGET/flow" 2>/dev/null)" = wfcoc ]; } \
+    && wfcoc_inherit_parent_jev_config "$MAIN" "$WT" "$TARGET" "$COOK2_LANE_OF"; then
+  log "Jev theo cấu hình sprint $COOK2_LANE_OF cho lane $TARGET ở $MAIN/.cook2/$COOK2_LANE_OF/jev/config.json"
+fi
 # `make wfcoc-jev-default`: Jev on for every new target of this checkout. A target with its own config (configured, or handed
 # back to the legacy leader: mode off) and a candidate-branch trial keep theirs.
 if [ -f "$MAIN/.cook2/jev-default/config.json" ] && [ ! -e "$WT/.cook2/$TARGET/jev/config.json" ] && [ -z "${TRIAL_GRANT:-}" ] \
@@ -1185,7 +1215,7 @@ while :; do
   if [ -e "$DIR/hold" ] && ! kill -0 "$(cat "$DIR/hold" 2>/dev/null)" 2>/dev/null; then rm -f "$DIR/hold"; log "bỏ hold: cổng sprint giữ leader đã không còn chạy"; fi
   if [ -n "$parked" ] && cook2_is_sprint "$TARGET" && [ ! -e "$DIR/hold" ] && [ $(( $(date +%s) - TICK_CHECK )) -ge 180 ]; then
     TICK_CHECK=$(date +%s)
-    timeout 600 "$SRC/scripts/workflow-stable/leader-tick.sh" "$TARGET" --record >/dev/null 2>&1; _trc=$?
+    cook2_timeout 600 "$SRC/scripts/workflow-stable/leader-tick.sh" "$TARGET" --record >/dev/null 2>&1; _trc=$?
     _tdig=$(cksum < "$MAIN/.cook2/boards/$TARGET.events.md" 2>/dev/null)
     [ "$_tdig" != "$TICK_LASTDIG" ] && { TICK_LASTDIG=$_tdig; TICK_REWAKES=0; }
     if [ "$_trc" -eq 10 ] && [ "$TICK_REWAKES" -ge 2 ]; then

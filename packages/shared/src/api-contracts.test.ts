@@ -62,6 +62,23 @@ describe('problemSchema', () => {
     ).toBe(false);
   });
 
+  it('keeps details.shortages of an ORDER_INSUFFICIENT_STOCK and rejects empty details', () => {
+    const shortage = {
+      productId: '0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b',
+      requested: 3,
+      available: '1.000',
+      otherWarehouses: [],
+    };
+    const withShortages = {
+      ...business,
+      status: 422,
+      code: 'ORDER_INSUFFICIENT_STOCK',
+      details: { shortages: [shortage] },
+    };
+    expect(problemSchema.parse(withShortages)).toEqual(withShortages);
+    expect(problemSchema.safeParse({ ...business, details: {} }).success).toBe(false);
+  });
+
   it('uses the RFC 9457 media type', () => {
     expect(PROBLEM_CONTENT_TYPE).toBe('application/problem+json');
   });

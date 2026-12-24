@@ -1,11 +1,13 @@
 // Contact discovery uses synthetic SDK answers only; no network or real Zalo.
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ALIAS_PAGE_SIZE,
   CONTACT_CALL_GAP_MS,
   FRIEND_MAX_PAGES,
   FRIEND_PAGE_SIZE,
   GROUP_MAX,
   collectContacts,
+  parseAliases,
   parseFriends,
   parseGroupIds,
   parseGroupInfo,
@@ -29,13 +31,14 @@ const groupInfo = (ids: string[]) => ({
   ),
 });
 
-function setup(pages: unknown[] = []) {
+function setup(pages: unknown[] = [], aliasPages?: unknown[]) {
   const calls: string[] = [];
   const source = {
     friendsPage: vi.fn<Source['friendsPage']>(async (page, count) => {
       calls.push(`friends:${page}:${count}`);
       return pages[page - 1] ?? [];
     }),
+    aliasesPage: undefined as ((page: number, count: number) => Promise<unknown>) | undefined,
     groupIds: vi.fn<Source['groupIds']>(async () => {
       calls.push('groups');
       return groupList([]);
@@ -45,14 +48,25 @@ function setup(pages: unknown[] = []) {
       return groupInfo(ids);
     }),
   };
+  if (aliasPages !== undefined) {
+    source.aliasesPage = vi.fn(async (page: number, count: number) => {
+      calls.push(`aliases:${page}:${count}`);
+      return aliasPages[page - 1] ?? { items: [] };
+    });
+  }
   const sleep = vi.fn(async (ms: number) => {
     calls.push(`sleep:${ms}`);
   });
-  return { source, sleep, calls, collect: () => collectContacts(source, { sleep }) };
+  return {
+    source,
+    sleep,
+    calls,
+    collect: () => collectContacts(source, { sleep, pageSize: 200, maxPages: 50 }),
+  };
 }
 
 describe('parseFriends', () => {
-  it('copies only approved fields and drops the phone from serialized output', () => {
+  it('copies only approved fields and the phone as E.164', () => {
     const parsed = parseFriends([
       {
         userId: 'u-1',
@@ -64,17 +78,28 @@ describe('parseFriends', () => {
     ]);
     expect(parsed).toEqual({
       users: [
-        { kind: 'user', externalId: 'u-1', displayName: 'User', globalId: 'G_1', isFriend: true },
+        {
+          kind: 'user',
+          externalId: 'u-1',
+          displayName: 'User',
+          globalId: 'G_1',
+          isFriend: true,
+          phone: '+84912345678',
+          avatarUrl: null,
+        },
       ],
       dropped: 0,
       invalidEntries: 0,
       count: 1,
     });
     expect(parsed.users[0]).not.toHaveProperty('phoneNumber');
-    expect(JSON.stringify(parsed)).not.toContain('84912345678');
   });
 
-  it('never reads phoneNumber, even when it is an enumerable throwing getter', () => {
+  it.each([undefined, null, '', '123', 84912345678, 'abc'])('omits an unusable phone %j', (v) => {
+    expect(parseFriends([{ userId: 'u-1', phoneNumber: v }]).users[0]).not.toHaveProperty('phone');
+  });
+
+  it('loses only the phone to a throwing phoneNumber getter', () => {
     const phone = vi.fn(() => {
       throw new Error('84912345678');
     });
@@ -82,8 +107,11 @@ describe('parseFriends', () => {
       get: phone,
       enumerable: true,
     });
-    expect(parseFriends([entry]).users).toHaveLength(1);
-    expect(phone).not.toHaveBeenCalled();
+    const parsed = parseFriends([entry]);
+    expect(parsed).toMatchObject({ dropped: 0, invalidEntries: 0 });
+    expect(parsed.users).toHaveLength(1);
+    expect(parsed.users[0]).not.toHaveProperty('phone');
+    expect(JSON.stringify(parsed)).not.toContain('84912345678');
   });
 
   it.each([
@@ -94,7 +122,14 @@ describe('parseFriends', () => {
     { label: 'string', entry: { userId: 'u-1', isFr: '1' }, expected: false },
   ])('derives friendship from isFr: $label', ({ entry, expected }) => {
     expect(parseFriends([entry]).users).toEqual([
-      { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: expected },
+      {
+        kind: 'user',
+        externalId: 'u-1',
+        displayName: null,
+        globalId: null,
+        isFriend: expected,
+        avatarUrl: null,
+      },
     ]);
   });
 
@@ -120,7 +155,14 @@ describe('parseFriends', () => {
       ]),
     ).toEqual({
       users: [
-        { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: false },
+        {
+          kind: 'user',
+          externalId: 'u-1',
+          displayName: null,
+          globalId: null,
+          isFriend: false,
+          avatarUrl: null,
+        },
       ],
       dropped: 2,
       invalidEntries: 2,
@@ -158,7 +200,14 @@ describe('parseFriends', () => {
     const parsed = parseFriends([{ userId: 'u-1', [field]: 'Bad\u0000name', isFr: 1 }]);
     expect(parsed).toEqual({
       users: [
-        { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: true },
+        {
+          kind: 'user',
+          externalId: 'u-1',
+          displayName: null,
+          globalId: null,
+          isFriend: true,
+          avatarUrl: null,
+        },
       ],
       dropped: 1,
       invalidEntries: 0,
@@ -187,6 +236,111 @@ describe('parseFriends', () => {
   });
 });
 
+const AVATAR = 'https://s120-ava-talk.zadn.vn/a/b/c.jpg?x=1';
+const BAD_AVATARS = [
+  'http://s120-ava-talk.zadn.vn/a.jpg',
+  'https://evilzdn.vn/a.jpg',
+  'https://s120-ava-talk.zadn.vn:8443/a.jpg',
+  42,
+  {},
+  null,
+  '',
+];
+
+describe('avatar URLs (S26-01)', () => {
+  it('keeps a valid friend avatar (fragment dropped) and nulls an absent or invalid one', () => {
+    const parsed = parseFriends([
+      { userId: 'u-1', avatar: `${AVATAR}#frag` },
+      { userId: 'u-2' },
+      ...BAD_AVATARS.map((avatar, i) => ({ userId: `b-${i}`, avatar })),
+    ]);
+    expect(parsed.users[0]?.avatarUrl).toBe(AVATAR);
+    expect(parsed.users.slice(1).map((u) => u.avatarUrl)).toEqual(
+      Array.from({ length: 1 + BAD_AVATARS.length }, () => null),
+    );
+    // Reading the avatar never changes the counters.
+    expect(parsed).toMatchObject({ dropped: 0, invalidEntries: 0, count: 2 + BAD_AVATARS.length });
+  });
+
+  it('keeps the friend, with a null avatar, when the avatar getter throws', () => {
+    const entry = {
+      userId: 'u-1',
+      displayName: 'Lan',
+      isFr: 1,
+      get avatar(): unknown {
+        throw new Error(AVATAR);
+      },
+    };
+    const parsed = parseFriends([entry]);
+    expect(parsed.users).toEqual([
+      {
+        kind: 'user',
+        externalId: 'u-1',
+        displayName: 'Lan',
+        globalId: null,
+        isFriend: true,
+        avatarUrl: null,
+      },
+    ]);
+    expect(parsed).toMatchObject({ dropped: 0, invalidEntries: 0 });
+    expect(JSON.stringify(parsed)).not.toContain('zadn.vn');
+  });
+
+  const groupOf = (fields: Record<string, unknown>) =>
+    parseGroupInfo({ gridInfoMap: { g1: { groupId: 'g1', name: 'G', ...fields } } });
+
+  it('prefers a valid group avt, falls back to fullAvt, and gives null when neither is valid', () => {
+    expect(groupOf({ avt: AVATAR, fullAvt: 'https://other.zadn.vn/x.jpg' })?.[0]?.avatarUrl).toBe(
+      AVATAR,
+    );
+    expect(groupOf({ avt: 'http://x.zadn.vn/a.jpg', fullAvt: AVATAR })?.[0]?.avatarUrl).toBe(
+      AVATAR,
+    );
+    expect(groupOf({ fullAvt: AVATAR })?.[0]?.avatarUrl).toBe(AVATAR);
+    expect(groupOf({ avt: 'http://x.zadn.vn/a.jpg', fullAvt: 12 })?.[0]?.avatarUrl).toBeNull();
+    expect(groupOf({})?.[0]?.avatarUrl).toBeNull();
+  });
+
+  it('tries fullAvt when the avt getter throws and keeps the group', () => {
+    // No spread: it would evaluate the getter before parseGroupInfo sees the entry.
+    const entry = {
+      groupId: 'g1',
+      name: 'G',
+      get avt(): unknown {
+        throw new Error(AVATAR);
+      },
+      fullAvt: AVATAR,
+    };
+    const result = parseGroupInfo({ gridInfoMap: { g1: entry } });
+    expect(result).toHaveLength(1);
+    expect(result?.[0]?.avatarUrl).toBe(AVATAR);
+  });
+
+  it('carries the avatars through collectContacts', async () => {
+    const s = setup([
+      [
+        { userId: 'u-1', isFr: 1, avatar: AVATAR },
+        { userId: 'u-2', isFr: 1 },
+      ],
+    ]);
+    s.source.groupIds.mockResolvedValue(groupList(['g1']));
+    s.source.groupInfo.mockResolvedValue({
+      gridInfoMap: {
+        g1: {
+          groupId: 'g1',
+          name: 'G',
+          totalMember: 3,
+          avt: 'http://x.zadn.vn/a',
+          fullAvt: AVATAR,
+        },
+      },
+    });
+    const result = await s.collect();
+    expect(result.users.map((u) => u.avatarUrl)).toEqual([AVATAR, null]);
+    expect(result.groups.map((g) => g.avatarUrl)).toEqual([AVATAR]);
+  });
+});
+
 describe('group parsing', () => {
   it('filters invalid group ids and caps the valid list', () => {
     const ids = groupIds(GROUP_MAX + 1);
@@ -212,21 +366,37 @@ describe('group parsing', () => {
   ])('normalizes member count %j', (totalMember, expected) => {
     expect(
       parseGroupInfo({ gridInfoMap: { g1: { groupId: 'g1', name: ' Group ', totalMember } } }),
-    ).toEqual([{ kind: 'group', externalId: 'g1', displayName: 'Group', memberCount: expected }]);
+    ).toEqual([
+      {
+        kind: 'group',
+        externalId: 'g1',
+        displayName: 'Group',
+        memberCount: expected,
+        avatarUrl: null,
+      },
+    ]);
   });
 
   it('uses the code point limit for group names', () => {
     expect(
       parseGroupInfo({ gridInfoMap: { g1: { groupId: 'g1', name: '😀'.repeat(200) } } }),
     ).toEqual([
-      { kind: 'group', externalId: 'g1', displayName: '😀'.repeat(200), memberCount: null },
+      {
+        kind: 'group',
+        externalId: 'g1',
+        displayName: '😀'.repeat(200),
+        memberCount: null,
+        avatarUrl: null,
+      },
     ]);
   });
 
   it('keeps a group with an invalid NUL-bearing name as unnamed', () => {
     expect(
       parseGroupInfo({ gridInfoMap: { g1: { groupId: 'g1', name: 'Bad\u0000name' } } }),
-    ).toEqual([{ kind: 'group', externalId: 'g1', displayName: null, memberCount: null }]);
+    ).toEqual([
+      { kind: 'group', externalId: 'g1', displayName: null, memberCount: null, avatarUrl: null },
+    ]);
   });
 
   it.each([null, {}, { gridInfoMap: [] }, { gridInfoMap: { g1: null } }])(
@@ -246,7 +416,7 @@ describe('collectContacts', () => {
   it('asks for page 1 on the first call', async () => {
     const s = setup([friends(1)]);
     const result = await s.collect();
-    expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, FRIEND_PAGE_SIZE);
+    expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, 200);
     expect(result.users).toHaveLength(1);
     expect(result.usersComplete).toBe(true);
   });
@@ -269,6 +439,19 @@ describe('collectContacts', () => {
     ]);
   });
 
+  it('asks once with the SDK default size and never trusts an answer of exactly 400', async () => {
+    for (const [count, complete] of [
+      [1_200, true],
+      [400, false],
+    ] as const) {
+      const s = setup([friends(count)]);
+      const result = await collectContacts(s.source, { sleep: s.sleep });
+      expect(s.source.friendsPage.mock.calls).toEqual([[1, 20_000]]);
+      expect(result.users).toHaveLength(count);
+      expect(result.usersComplete).toBe(complete);
+    }
+  });
+
   it('requests an empty second page after exactly 200 friends', async () => {
     const s = setup([friends(200), []]);
     const result = await s.collect();
@@ -284,8 +467,8 @@ describe('collectContacts', () => {
     const s = setup();
     s.source.friendsPage.mockImplementation(async (page) => friends(200, (page - 1) * 200));
     const result = await s.collect();
-    expect(FRIEND_MAX_PAGES).toBe(50);
-    expect(FRIEND_PAGE_SIZE).toBe(200);
+    expect(FRIEND_MAX_PAGES).toBe(1);
+    expect(FRIEND_PAGE_SIZE).toBe(20_000);
     expect(s.source.friendsPage).toHaveBeenCalledTimes(50);
     expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, 200);
     expect(s.source.friendsPage).toHaveBeenLastCalledWith(50, 200);
@@ -314,7 +497,7 @@ describe('collectContacts', () => {
     expect(s.source.groupIds).toHaveBeenCalledOnce();
   });
 
-  it('uses raw page lengths and accumulates bad ids without copying phones', async () => {
+  it('uses raw page lengths and accumulates bad ids', async () => {
     const first = friends(199);
     const s = setup([
       [...first, { userId: 'bad/id' }],
@@ -325,7 +508,6 @@ describe('collectContacts', () => {
     expect(result.usersComplete).toBe(false);
     expect(result.dropped).toBe(2);
     expect(s.source.friendsPage).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify(result)).not.toContain('84912345678');
   });
 
   it.each([
@@ -493,6 +675,7 @@ describe('collectContacts', () => {
       externalId: 'g-0',
       displayName: 'Group g-0',
       memberCount: 2,
+      avatarUrl: null,
     });
     expect(s.calls).toEqual([
       'friends:1:200',
@@ -547,7 +730,7 @@ describe('collectContacts', () => {
     const result = await s.collect();
     expect(result.groups).toHaveLength(GROUP_MAX);
     expect(result.groupsComplete).toBe(false);
-    expect(s.source.groupInfo).toHaveBeenCalledTimes(40);
+    expect(s.source.groupInfo).toHaveBeenCalledTimes(GROUP_MAX / 50);
   });
 
   it('returns incomplete groups for malformed getAllGroups', async () => {
@@ -590,5 +773,125 @@ describe('collectContacts', () => {
       dropped: 0,
     });
     expect(s.sleep).toHaveBeenCalledExactlyOnceWith(1000);
+  });
+});
+
+describe('parseAliases (S29-01)', () => {
+  it('keeps only a bounded userId and trimmed alias, dropping unusable entries', () => {
+    const parsed = parseAliases({
+      items: [
+        { userId: 'u-1', alias: '  Chị Hà  ', phoneNumber: '84912345678' },
+        { userId: 'u-2', alias: '   ' },
+        { userId: 'bad/id', alias: 'X' },
+        { userId: 'u-3', alias: null },
+        { userId: 'u-4', alias: '😀'.repeat(200) },
+        { userId: 'u-5', alias: '😀'.repeat(201) },
+        { userId: 'u-1', alias: 'Duplicate' },
+        null,
+      ],
+    });
+    expect(parsed?.aliases).toEqual(
+      new Map([
+        ['u-1', 'Chị Hà'],
+        ['u-4', '😀'.repeat(200)],
+      ]),
+    );
+    expect(parsed?.count).toBe(8);
+    expect(parsed?.invalid).toBe(3);
+    expect(JSON.stringify([...(parsed?.aliases ?? [])])).not.toContain('84912345678');
+  });
+
+  it('abandons the page when the answer shape is not an items array', () => {
+    for (const raw of [null, {}, { items: null }, { items: 'x' }, []])
+      expect(parseAliases(raw)).toBeNull();
+  });
+
+  it('drops a hostile getter without exposing its text', () => {
+    const parsed = parseAliases({
+      items: [
+        {
+          userId: 'u-1',
+          get alias(): string {
+            throw new Error('84912345678');
+          },
+        },
+        { userId: 'u-2', alias: 'OK' },
+      ],
+    });
+    expect(parsed?.aliases).toEqual(new Map([['u-2', 'OK']]));
+    expect(parsed?.invalid).toBe(1);
+    expect(JSON.stringify([...(parsed?.aliases ?? [])])).not.toContain('84912345678');
+  });
+});
+
+describe('collectContacts aliases (S29-01)', () => {
+  it('attaches an alias for every friend when the alias list completes, null when absent', async () => {
+    const s = setup(
+      [friends(2)],
+      [{ items: [{ userId: 'u-0', alias: 'Tên gợi nhớ' }], updateTime: '' }],
+    );
+    const result = await s.collect();
+    expect(ALIAS_PAGE_SIZE).toBe(100);
+    expect(s.source.aliasesPage).toHaveBeenCalledWith(1, ALIAS_PAGE_SIZE);
+    expect(result.users.map((u) => [u.externalId, u.aliasName])).toEqual([
+      ['u-0', 'Tên gợi nhớ'],
+      ['u-1', null],
+    ]);
+    expect(result.usersComplete).toBe(true);
+    expect(s.calls).toEqual([
+      'friends:1:200',
+      `sleep:${CONTACT_CALL_GAP_MS}`,
+      'aliases:1:100',
+      `sleep:${CONTACT_CALL_GAP_MS}`,
+      'groups',
+    ]);
+  });
+
+  it('keeps the alias of someone who is not a friend as a non-friend contact', async () => {
+    const s = setup([friends(1)], [{ items: [{ userId: 'stranger', alias: 'Dino' }] }]);
+    const result = await s.collect();
+    expect(result.users.find((u) => u.externalId === 'stranger')).toEqual({
+      kind: 'user',
+      externalId: 'stranger',
+      displayName: null,
+      aliasName: 'Dino',
+      globalId: null,
+      isFriend: false,
+      avatarUrl: null,
+    });
+    expect(result.usersComplete).toBe(true);
+  });
+
+  it('keeps a non-friend alias when the friend list is empty, without marking anyone gone', async () => {
+    const s = setup([[]], [{ items: [{ userId: 'stranger', alias: 'Dino' }] }]);
+    const result = await s.collect();
+    expect(result.users).toMatchObject([{ externalId: 'stranger', aliasName: 'Dino' }]);
+    expect(result.usersComplete).toBe(false);
+  });
+
+  it('keeps a partial alias page without clearing absent aliases when the list fails', async () => {
+    const s = setup([friends(2)]);
+    const fullPage = Array.from({ length: 100 }, (_, i) =>
+      i === 0 ? { userId: 'u-1', alias: 'Một phần' } : { userId: `other-${i}`, alias: `A${i}` },
+    );
+    s.source.aliasesPage = vi
+      .fn()
+      .mockResolvedValueOnce({ items: fullPage })
+      .mockRejectedValueOnce(new ZcaPortError('contacts_failed'));
+    const result = await s.collect();
+    expect(result.users.find((u) => u.externalId === 'u-1')?.aliasName).toBe('Một phần');
+    expect(result.users.find((u) => u.externalId === 'u-0')).not.toHaveProperty('aliasName');
+    expect(result).toMatchObject({ usersComplete: true, aliasesIncomplete: true });
+  });
+
+  it('never clears aliases when the alias answer is malformed or invalid', async () => {
+    const s = setup([friends(1)], [{ items: [{ userId: 'bad/id', alias: 'X' }] }]);
+    const result = await s.collect();
+    expect(result.users[0]).not.toHaveProperty('aliasName');
+    const s2 = setup([friends(1)]);
+    s2.source.aliasesPage = vi.fn().mockResolvedValueOnce({ items: 'bad' });
+    const second = await s2.collect();
+    expect(second.users[0]).not.toHaveProperty('aliasName');
+    expect(second).toMatchObject({ usersComplete: true, aliasesIncomplete: true });
   });
 });

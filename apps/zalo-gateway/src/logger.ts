@@ -9,6 +9,7 @@ import {
   type ServiceLogger,
 } from '@spamkt/logger';
 import { SESSION_STATES, type SessionState } from '@spamkt/shared';
+import { SYNC_CAUSES, SYNC_STAGES } from './channel/sync-diag.js';
 
 export const GATEWAY_LOG = {
   configInvalid: 'gateway.config_invalid',
@@ -30,6 +31,11 @@ export const GATEWAY_LOG = {
   sendCommand: 'send.command', // a core send command: its stable code, account, attempt
   contactsSynced: 'contacts.synced', // S15-15c: counts and completeness only
   contactsSyncFailed: 'contacts.sync_failed', // S15-15c: its stable code only
+  messagesSynced: 'messages.synced', // phone sync (syncMessages): counts only
+  messagesSyncFailed: 'messages.sync_failed', // its stable code only
+  messagesSyncProgress: 'messages.sync_progress', // conversations done and stored counts
+  messagesSyncResumed: 'messages.sync_resumed', // a dropped sync going on: attempt and counts
+  messagesSyncDiag: 'messages.sync_diag', // stage, counters, sizes and fixed codes only
   contactsHistoryPulled: 'contacts.history_pulled', // S15-15d: group/message/failure counts only
 } as const;
 export type GatewayLogMessage = (typeof GATEWAY_LOG)[keyof typeof GATEWAY_LOG];
@@ -42,15 +48,31 @@ export type GatewayLogFields = Pick<
   channelAccountId?: string;
   state?: SessionState;
   closeCode?: number;
+  sdkCode?: number; // the SDK's numeric error code, never its text
   attempt?: number;
   users?: number;
+  aliases?: number;
+  withNumber?: number; // contacts whose friend-list entry has a usable number (a count)
+  aliasesIncomplete?: boolean;
   groups?: number;
   dropped?: number;
   gone?: number;
+  avatars?: number;
+  avatarsFailed?: number;
   usersComplete?: boolean;
   groupsComplete?: boolean;
   messages?: number;
   failed?: number;
+  conversations?: number;
+  ingested?: number;
+  skipped?: number;
+  errors?: number;
+  stage?: string;
+  cause?: string;
+  deviceStatus?: number;
+  cmd?: number;
+  outBytes?: number;
+  inBytes?: number;
 };
 type ScopeFields = Pick<GatewayLogFields, 'tenantId' | 'channelAccountId'>;
 export type GatewayLogger = ServiceLogger<GatewayLogMessage, GatewayLogFields, ScopeFields>;
@@ -63,17 +85,46 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     tenantId: 'uuid',
     channelAccountId: 'uuid',
     state: { oneOf: SESSION_STATES },
-    code: { oneOf: ['not_connected', 'busy', 'contacts_failed'], fallback: 'code' },
+    code: {
+      oneOf: [
+        'not_connected',
+        'busy',
+        'contacts_failed',
+        'sync_messages_failed',
+        'sync_unsupported',
+        'sync_incompatible',
+        'sync_refused',
+        'sync_sdk_failed',
+        'sync_ingest_failed',
+      ],
+      fallback: 'code',
+    },
     closeCode: { int: [1000, 4999] },
+    sdkCode: { int: [-1_000_000, 1_000_000] },
     attempt: { int: [0, 10_000] },
-    users: { int: [0, 10_000] },
-    groups: { int: [0, 2_000] },
+    users: { int: [0, 30_000] },
+    aliases: { int: [0, 30_000] },
+    withNumber: { int: [0, 30_000] },
+    aliasesIncomplete: { oneOf: [true, false] },
+    groups: { int: [0, 5_000] },
     dropped: 'count',
     gone: 'count',
+    avatars: 'count',
+    avatarsFailed: 'count',
     usersComplete: { oneOf: [true, false] },
     groupsComplete: { oneOf: [true, false] },
     messages: 'count',
     failed: 'count',
+    conversations: 'count',
+    ingested: 'count',
+    skipped: 'count',
+    errors: 'count',
+    stage: { oneOf: SYNC_STAGES },
+    cause: { oneOf: SYNC_CAUSES },
+    deviceStatus: { int: [0, 1_000] },
+    cmd: { int: [0, 65_535] },
+    outBytes: 'count',
+    inBytes: 'count',
     durationMs: 'durationMs',
     count: 'count',
     variables: 'variables',

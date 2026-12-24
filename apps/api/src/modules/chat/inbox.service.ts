@@ -53,6 +53,7 @@ import {
   listConversations,
 } from './inbox.repository.js';
 import { fileNameOf, linkOf, nameOf, textOf } from './content-mask.js';
+import { signAvatars } from '../channel/avatar-view.js';
 import { attachmentView } from './media/attachment-view.js';
 import {
   type AttachmentRow,
@@ -88,10 +89,13 @@ function cursorOf(cursor: string | undefined): InboxCursor | undefined {
 // No storage configured: the same view without links (no key given, so it is never called).
 const NO_STORAGE = { createReadUrl: () => Promise.reject(new Error('NO_MEDIA_STORAGE')) };
 
-function itemOf(row: ConversationRow): ConversationListItem {
-  const { phoneFull, ...item } = row;
+// S26-02c: the stored key never leaves the service; only its signed URL (or null) does.
+function itemOf(row: ConversationRow, avatarUrl: string | null): ConversationListItem {
+  const { phoneFull, avatarKey, ...item } = row;
+  void avatarKey;
   return {
     ...item,
+    avatarUrl,
     name: nameOf(row.name, phoneFull),
     lastMessagePreview: nameOf(row.lastMessagePreview, phoneFull),
   };
@@ -130,7 +134,15 @@ export class InboxService {
       const recalled = verified(scopeOf(loaded.effective, 'chat.recalled.view'));
       // S3-17a; brainstorm §3.1: the list's tagId filter only (customer.view scope).
       const customerView = verified(scopeOf(loaded.effective, 'customer.view'));
-      return fn(tx, access, phone, send, queueReachOf(loaded.effective), recalled, customerView);
+      return fn(
+        tx,
+        { ...access, customerView },
+        phone,
+        send,
+        queueReachOf(loaded.effective),
+        recalled,
+        customerView,
+      );
     });
   }
 
@@ -142,7 +154,7 @@ export class InboxService {
     const parsed = conversationListQuerySchema.safeParse(rawQuery);
     if (!parsed.success) throw badRequest();
     const { cursor, limit, channelAccountId, status, queue, sla } = parsed.data;
-    const { unread, assigneeUserId, tagId } = parsed.data;
+    const { unread, assigneeUserId, tagId, q } = parsed.data;
     const after = cursorOf(cursor);
     const filters = {
       ...(channelAccountId === undefined ? {} : { channelAccountId }),
@@ -152,6 +164,7 @@ export class InboxService {
       // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: inside the same scoped WHERE.
       ...(unread === undefined ? {} : { unread: true as const }),
       ...(assigneeUserId === undefined ? {} : { assigneeUserId }),
+      ...(q === undefined ? {} : { q }),
     };
     const page = await this.inTenant(
       actor,
@@ -174,8 +187,14 @@ export class InboxService {
         });
       },
     );
+    // Signed after the transaction (no I/O inside withTenant); any failure yields null.
+    const urls = await signAvatars(
+      this.storage,
+      actor.tenantId,
+      page.rows.map((r) => r.avatarKey),
+    );
     return conversationListSchema.parse({
-      items: page.rows.map(itemOf),
+      items: page.rows.map((r, i) => itemOf(r, urls[i] ?? null)),
       nextCursor: page.nextCursor,
     });
   }
@@ -191,7 +210,7 @@ export class InboxService {
   }
 
   async detail(actor: InboxActor, id: string, context?: AuditContext): Promise<ConversationDetail> {
-    return this.inTenant(
+    const parts = await this.inTenant(
       actor,
       undefined,
       async (tx, access, phoneScope, send, queueReach, recalled) => {
@@ -236,8 +255,8 @@ export class InboxService {
             optedOut: customerOptedOut,
           };
         }
-        return conversationDetailSchema.parse({
-          ...itemOf(listRow),
+        return {
+          listRow,
           statusAt,
           canSend,
           canViewRecalled,
@@ -247,9 +266,12 @@ export class InboxService {
             removed: channelAccountRemoved,
           },
           customer,
-        });
+        };
       },
     );
+    const { listRow, ...rest } = parts;
+    const [avatarUrl] = await signAvatars(this.storage, actor.tenantId, [listRow.avatarKey]);
+    return conversationDetailSchema.parse({ ...itemOf(listRow, avatarUrl ?? null), ...rest });
   }
 
   async messages(

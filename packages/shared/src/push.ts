@@ -39,6 +39,12 @@ export const pushDeviceListSchema = z.strictObject({
   items: z.array(pushDeviceSchema).max(PUSH_DEVICE_MAX),
   vapidPublicKey: z.string().length(87).nullable(),
 });
+// S12-03b: the customer portal's push state: the VAPID public key and whether THIS session has a device.
+export const customerPushStatusSchema = z.strictObject({
+  vapidPublicKey: z.string().length(87).nullable(),
+  subscribed: z.boolean(),
+});
+export type CustomerPushStatus = z.infer<typeof customerPushStatusSchema>;
 export type PushDevice = z.infer<typeof pushDeviceSchema>;
 export type PushDeviceList = z.infer<typeof pushDeviceListSchema>;
 export type PushSubscribeRequest = z.infer<typeof pushSubscribeRequestSchema>;
@@ -90,6 +96,17 @@ export const APPOINTMENT_PUSH_KINDS = [
   'appointment_assigned',
   'appointment_proposal_failed',
 ] as const;
+// S12-03a: customer-facing appointment push kinds (portal Web Push). Closed list, ids and kind
+// only in jobs and payloads; never part of a staff, setting or campaign list.
+export const CUSTOMER_PUSH_KINDS = [
+  'appointment_confirmed',
+  'appointment_rescheduled',
+  'appointment_proposed',
+  'appointment_rejected',
+  'appointment_cancelled',
+  'appointment_reminder',
+] as const;
+export type CustomerPushKind = (typeof CUSTOMER_PUSH_KINDS)[number];
 // S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10: no identity fields.
 export const pushOpenedRequestSchema = z.strictObject({ kind: z.enum(PUSH_SETTING_KINDS) });
 export type PushOpenedRequest = z.infer<typeof pushOpenedRequestSchema>;

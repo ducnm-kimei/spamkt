@@ -5,15 +5,20 @@ import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { badRequest, isUuid, rowsOf } from './inventory-access.js';
 
-type Row = Omit<Product, 'units'>;
+type Row = Omit<Product, 'units' | 'imageUrl' | 'hasImage'> & { imageKey: string | null };
+/** A product row with its units; the image key stays inside the API (DTOs carry a signed URL). */
+export type ProductRow = Row & { units: Product['units'] };
 type Unit = { name: string; factor: string };
-export type Editable = Pick<Product, 'name' | 'category' | 'baseUnit'>;
+export type Editable = Pick<Product, 'name' | 'category' | 'baseUnit'> & {
+  salePriceVnd: number | null;
+};
 const COLUMNS = sql`p.id::text AS id, p.code, p.name, p.category, p.kind,
-  p.base_unit AS "baseUnit", p.status, p.version,
+  p.base_unit AS "baseUnit", p.sale_price_vnd::int AS "salePriceVnd", p.status, p.version,
+  p.image_key AS "imageKey",
   to_char(p.archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "archivedAt",
   to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
   to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt"`;
-async function withUnits(tx: Tx, rows: Row[]): Promise<Product[]> {
+async function withUnits(tx: Tx, rows: Row[]): Promise<ProductRow[]> {
   if (!rows.length) return [];
   const units = await rowsOf<Product['units'][number] & { productId: string }>(
     tx,
@@ -84,8 +89,8 @@ export async function insertProduct(
   f: Editable & Pick<Product, 'code' | 'kind'> & { units: Unit[] },
 ) {
   const id = uuidv7();
-  await tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, category, kind, base_unit, created_by)
-    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${f.code}, ${f.name}, ${f.category}, ${f.kind}, ${f.baseUnit}, ${userId}::uuid)`);
+  await tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, category, kind, base_unit, sale_price_vnd, created_by)
+    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${f.code}, ${f.name}, ${f.category}, ${f.kind}, ${f.baseUnit}, ${f.salePriceVnd}, ${userId}::uuid)`);
   await replaceUnits(tx, id, f.units);
   return (await findProduct(tx, id))!;
 }
@@ -98,12 +103,29 @@ export async function updateProduct(
   const changes =
     'status' in f
       ? sql`status = ${f.status}, archived_at = CASE WHEN ${f.status} = 'archived' THEN now() ELSE NULL END`
-      : sql`name = ${f.name}, category = ${f.category}, base_unit = ${f.baseUnit}`;
+      : sql`name = ${f.name}, category = ${f.category}, base_unit = ${f.baseUnit}, sale_price_vnd = ${f.salePriceVnd}`;
   return (
     (
       await rowsOf<{ id: string }>(
         tx,
         sql`UPDATE products SET ${changes}, version = version + 1, updated_at = now()
+    WHERE id = ${id}::uuid AND version = ${version} RETURNING id`,
+      )
+    ).length > 0
+  );
+}
+/** Sets or clears the image key under the caller's row lock; false when the version moved. */
+export async function setImageKey(
+  tx: Tx,
+  id: string,
+  version: number,
+  key: string | null,
+): Promise<boolean> {
+  return (
+    (
+      await rowsOf<{ id: string }>(
+        tx,
+        sql`UPDATE products SET image_key = ${key}, version = version + 1, updated_at = now()
     WHERE id = ${id}::uuid AND version = ${version} RETURNING id`,
       )
     ).length > 0

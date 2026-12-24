@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, userBranchRoles } from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { postDocument } from '../../src/modules/inventory/stock-ledger.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { insertSubscription } from '../support/bare-tenant-fixture.js';
@@ -228,14 +229,14 @@ describe('stock document HTTP posting', () => {
           lotCode: 'L1',
           expiryDate: '2028-01-01',
         },
-        { productId: plainProduct, enteredUnit: 'ea', enteredQuantity: '5' },
+        { productId: plainProduct, enteredUnit: 'ea', enteredQuantity: '5', lotCode: 'PLAIN' },
       ]),
     );
     const reply = await call(
       'owner',
       body('stocktake', [
         { productId: lotProduct, countedQuantity: '7', lotCode: 'L1' },
-        { productId: plainProduct, countedQuantity: '5' },
+        { productId: plainProduct, countedQuantity: '5', lotCode: 'PLAIN' },
       ]),
       uuidv7(),
     );
@@ -443,14 +444,30 @@ describe('stock document HTTP posting', () => {
   it('rolls back a transfer that overdraws its source warehouse', async () => {
     const transferProduct = await addProduct();
     await posted(
-      body('receipt', [{ productId: transferProduct, enteredUnit: 'ea', enteredQuantity: '2' }]),
+      body('receipt', [
+        {
+          productId: transferProduct,
+          enteredUnit: 'ea',
+          enteredQuantity: '2',
+          lotCode: 'OVERDRAW',
+        },
+      ]),
     );
     const before = await snapshot();
     const reply = await call(
       'owner',
-      body('transfer', [{ productId: transferProduct, enteredUnit: 'ea', enteredQuantity: '3' }], {
-        destWarehouseId: warehouseB,
-      }),
+      body(
+        'transfer',
+        [
+          {
+            productId: transferProduct,
+            enteredUnit: 'ea',
+            enteredQuantity: '3',
+            lotCode: 'OVERDRAW',
+          },
+        ],
+        { destWarehouseId: warehouseB },
+      ),
       uuidv7(),
     );
     expect(codeOf(reply)).toBe('409 INSUFFICIENT_STOCK');
@@ -492,13 +509,29 @@ describe('stock document HTTP posting', () => {
     expect(codeOf(await reverseCall('owner', managerDoc.id))).toBe('409 REVERSAL_NOT_ALLOWED');
     const transferProduct = await addProduct();
     await posted(
-      body('receipt', [{ productId: transferProduct, enteredUnit: 'ea', enteredQuantity: '3' }]),
+      body('receipt', [
+        {
+          productId: transferProduct,
+          enteredUnit: 'ea',
+          enteredQuantity: '3',
+          lotCode: 'TRANSFER',
+        },
+      ]),
     );
     const transferReply = await call(
       'owner',
-      body('transfer', [{ productId: transferProduct, enteredUnit: 'ea', enteredQuantity: '1' }], {
-        destWarehouseId: warehouseB,
-      }),
+      body(
+        'transfer',
+        [
+          {
+            productId: transferProduct,
+            enteredUnit: 'ea',
+            enteredQuantity: '1',
+            lotCode: 'TRANSFER',
+          },
+        ],
+        { destWarehouseId: warehouseB },
+      ),
       uuidv7(),
     );
     expect(transferReply.status).toBe(201);
@@ -636,15 +669,22 @@ describe('stock document HTTP posting', () => {
     const stocked = await addProduct();
     const empty = await addProduct();
     await posted(
-      body('receipt', [{ productId: stocked, enteredUnit: 'ea', enteredQuantity: '5' }]),
+      body('receipt', [
+        { productId: stocked, enteredUnit: 'ea', enteredQuantity: '5', lotCode: 'ROLLBACK' },
+      ]),
       'owner',
     );
     const before = await snapshot();
     const reply = await call(
       'owner',
       body('disposal', [
-        { productId: stocked, enteredUnit: 'ea', enteredQuantity: '1' },
-        { productId: empty, enteredUnit: 'ea', enteredQuantity: '1' },
+        {
+          productId: stocked,
+          enteredUnit: 'ea',
+          enteredQuantity: '1',
+          lotCode: 'ROLLBACK',
+        },
+        { productId: empty, enteredUnit: 'ea', enteredQuantity: '1', lotCode: 'ROLLBACK' },
       ]),
       uuidv7(),
     );
@@ -652,7 +692,9 @@ describe('stock document HTTP posting', () => {
     expect(json(reply.text).lineNo).toBe(2);
     const firstLineFailure = await call(
       'owner',
-      body('disposal', [{ productId: empty, enteredUnit: 'ea', enteredQuantity: '1' }]),
+      body('disposal', [
+        { productId: empty, enteredUnit: 'ea', enteredQuantity: '1', lotCode: 'ROLLBACK' },
+      ]),
       uuidv7(),
     );
     expect(codeOf(firstLineFailure)).toBe('409 INSUFFICIENT_STOCK');
@@ -728,7 +770,7 @@ describe('stock document HTTP posting', () => {
     expect(balance.rows).toEqual([{ quantity: '1.000' }]);
   });
 
-  it('reuses an existing lot expiry on receipts and rejects a conflicting expiry', async () => {
+  it('merges receipts with the same lot expiry and splits a conflicting expiry', async () => {
     const lotProduct = await addProduct();
     await posted(
       body('receipt', [
@@ -744,7 +786,13 @@ describe('stock document HTTP posting', () => {
     const secondReceipt = await call(
       'owner',
       body('receipt', [
-        { productId: lotProduct, enteredUnit: 'ea', enteredQuantity: '3', lotCode: 'L-Y' },
+        {
+          productId: lotProduct,
+          enteredUnit: 'ea',
+          enteredQuantity: '3',
+          lotCode: 'L-Y',
+          expiryDate: '2027-01-31',
+        },
       ]),
       uuidv7(),
     );
@@ -761,37 +809,40 @@ describe('stock document HTTP posting', () => {
       WHERE warehouse_id=${warehouseA}::uuid AND product_id=${lotProduct}::uuid AND lot_code='L-Y'`),
     );
     expect(balance.rows).toEqual([{ quantity: '5.000' }]);
-    expect(
-      codeOf(
-        await call(
-          'owner',
-          body('receipt', [
-            {
-              productId: lotProduct,
-              enteredUnit: 'ea',
-              enteredQuantity: '1',
-              lotCode: 'L-Y',
-              expiryDate: '2027-02-01',
-            },
-          ]),
-          uuidv7(),
-        ),
-      ),
-    ).toBe('409 LOT_EXPIRY_MISMATCH');
+    const shifted = await call(
+      'owner',
+      body('receipt', [
+        {
+          productId: lotProduct,
+          enteredUnit: 'ea',
+          enteredQuantity: '1',
+          lotCode: 'L-Y',
+          expiryDate: '2027-02-01',
+        },
+      ]),
+      uuidv7(),
+    );
+    expect(shifted.status, shifted.text).toBe(201);
+    expect(stockDocumentSchema.parse(json(shifted.text)).lines[0]).toMatchObject({
+      lotCode: 'L-Y#2',
+      expiryDate: '2027-02-01',
+    });
   });
 
   it('allows disposal of archived products and brings their stock to zero', async () => {
     const archived = await addProduct();
-    await posted(
+    const receipt = await posted(
       body('receipt', [{ productId: archived, enteredUnit: 'ea', enteredQuantity: '4' }]),
     );
+    const lotCode = receipt.lines[0]!.lotCode;
+    expect(lotCode).toMatch(/^NB-/);
     await withTenant(ta, (tx) =>
       tx.execute(sql`UPDATE products SET status='archived', archived_at=now()
         WHERE id=${archived}::uuid`),
     );
     const disposal = await call(
       'owner',
-      body('disposal', [{ productId: archived, enteredUnit: 'ea', enteredQuantity: '4' }]),
+      body('disposal', [{ productId: archived, enteredUnit: 'ea', enteredQuantity: '4', lotCode }]),
       uuidv7(),
     );
     expect(disposal.status, disposal.text).toBe(201);
@@ -849,7 +900,9 @@ describe('stock document HTTP posting', () => {
   it('allows reversing an archived product receipt to reduce its stock to zero', async () => {
     const productId = await addProduct();
     const receipt = await posted(
-      body('receipt', [{ productId, enteredUnit: 'ea', enteredQuantity: '4' }]),
+      body('receipt', [
+        { productId, enteredUnit: 'ea', enteredQuantity: '4', lotCode: 'ARCHIVED-COPY' },
+      ]),
     );
     await withTenant(ta, (tx) =>
       tx.execute(sql`UPDATE products SET status='archived', archived_at=now()
@@ -866,7 +919,8 @@ describe('stock document HTTP posting', () => {
     const balance = await withTenant(ta, (tx) =>
       tx.execute<{ quantity: string }>(sql`
         SELECT quantity::text AS quantity FROM stock_balances
-        WHERE warehouse_id=${warehouseA}::uuid AND product_id=${productId}::uuid AND lot_code=''`),
+        WHERE warehouse_id=${warehouseA}::uuid AND product_id=${productId}::uuid
+          AND lot_code='ARCHIVED-COPY'`),
     );
     expect(balance.rows).toEqual([{ quantity: '0.000' }]);
   });
@@ -876,9 +930,12 @@ describe('stock document HTTP posting', () => {
     async (lotCode) => {
       const productId = await addProduct();
       const lot = lotCode === '' ? {} : { lotCode };
-      await posted(
-        body('receipt', [{ productId, enteredUnit: 'ea', enteredQuantity: '10.250', ...lot }]),
-      );
+      if (lotCode === '')
+        await posted(body('stocktake', [{ productId, countedQuantity: '10.250' }]));
+      else
+        await posted(
+          body('receipt', [{ productId, enteredUnit: 'ea', enteredQuantity: '10.250', ...lot }]),
+        );
       await withTenant(ta, (tx) =>
         tx.execute(sql`UPDATE products SET status='archived', archived_at=now()
           WHERE id=${productId}::uuid`),
@@ -930,9 +987,18 @@ describe('stock document HTTP posting', () => {
     );
     const stockProduct = await addProduct();
     await posted(
-      body('receipt', [{ productId: stockProduct, enteredUnit: 'ea', enteredQuantity: '5' }], {
-        warehouseId: stockWarehouse,
-      }),
+      body(
+        'receipt',
+        [
+          {
+            productId: stockProduct,
+            enteredUnit: 'ea',
+            enteredQuantity: '5',
+            lotCode: 'ARCHIVE-CHECK',
+          },
+        ],
+        { warehouseId: stockWarehouse },
+      ),
     );
 
     expect(codeOf(await archiveWarehouse('owner', stockWarehouse))).toBe('409 WAREHOUSE_NOT_EMPTY');
@@ -948,9 +1014,18 @@ describe('stock document HTTP posting', () => {
     expect(active.rows).toEqual([{ status: 'active' }]);
 
     await posted(
-      body('disposal', [{ productId: stockProduct, enteredUnit: 'ea', enteredQuantity: '5' }], {
-        warehouseId: stockWarehouse,
-      }),
+      body(
+        'disposal',
+        [
+          {
+            productId: stockProduct,
+            enteredUnit: 'ea',
+            enteredQuantity: '5',
+            lotCode: 'ARCHIVE-CHECK',
+          },
+        ],
+        { warehouseId: stockWarehouse },
+      ),
     );
     const archived = await archiveWarehouse('owner', stockWarehouse);
     expect(archived.status, archived.text).toBe(200);
@@ -999,6 +1074,82 @@ describe('stock document HTTP posting', () => {
     ).toBe('422 QUANTITY_INVALID');
   });
 
+  it('posts a sale_return into the sold lot, refuses its manual reversal and an archived product', async () => {
+    const soldProduct = await addProduct();
+    await posted(
+      body('receipt', [
+        { productId: soldProduct, enteredUnit: 'ea', enteredQuantity: '5', lotCode: 'RET' },
+      ]),
+    );
+    const customerId = uuidv7();
+    const orderId = uuidv7();
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+        VALUES (${customerId}::uuid, current_setting('app.tenant_id')::uuid, 'manual')`);
+      await tx.execute(sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
+        VALUES (${orderId}::uuid, current_setting('app.tenant_id')::uuid, ${customerId}::uuid,
+          ${branchA}::uuid, ${actors.owner.userId}::uuid)`);
+    });
+    const postLinked = (kind: 'sale_issue' | 'sale_return', enteredQuantity: string) =>
+      withTenant(ta, (tx) =>
+        postDocument(tx, {
+          kind,
+          source: 'manual',
+          warehouseId: warehouseA,
+          destWarehouseId: null,
+          customerOrderId: orderId,
+          actorUserId: actors.owner.userId,
+          idempotencyKey: null,
+          requestHash: null,
+          reasonCode: kind === 'sale_return' ? 'customer_return' : null,
+          note: null,
+          lines: [
+            {
+              lineNo: 1,
+              kind,
+              warehouseId: warehouseA,
+              productId: soldProduct,
+              enteredUnit: 'ea',
+              enteredQuantity,
+              lotCode: 'RET',
+              expiryDate: null,
+            },
+          ],
+        }),
+      );
+    await postLinked('sale_issue', '3');
+    const returnId = await postLinked('sale_return', '2');
+    const state = () =>
+      withTenant(ta, async (tx) => {
+        const rows = await tx.execute<{ balance: string; code: string; quantity: string }>(sql`
+          SELECT b.quantity::text AS balance, d.code, m.quantity::text AS quantity
+          FROM stock_documents d
+          JOIN stock_movements m ON m.document_id = d.id
+          JOIN stock_balances b ON b.warehouse_id = m.warehouse_id
+            AND b.product_id = m.product_id AND b.lot_code = m.lot_code
+          WHERE d.id = ${returnId}::uuid`);
+        return rows.rows;
+      });
+    const before = await state();
+    expect(before).toEqual([
+      {
+        balance: '4.000',
+        code: expect.stringMatching(/^TH-\d{6}-[A-Z2-7]{4}$/),
+        quantity: '2.000',
+      },
+    ]);
+    expect(codeOf(await reverseCall('owner', returnId))).toBe('409 REVERSAL_NOT_ALLOWED');
+
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`UPDATE products SET status = 'archived', archived_at = now()
+        WHERE id = ${soldProduct}::uuid`),
+    );
+    await expect(postLinked('sale_return', '1')).rejects.toMatchObject({
+      code: 'PRODUCT_ARCHIVED',
+    });
+    expect(await state()).toEqual(before);
+  });
+
   it('rejects duplicate product-lot lines, unsupported kinds and extra quantity fields', async () => {
     const duplicate = await call(
       'owner',
@@ -1009,7 +1160,7 @@ describe('stock document HTTP posting', () => {
       uuidv7(),
     );
     expect(codeOf(duplicate)).toBe('400 BAD_REQUEST');
-    for (const kind of ['sale_issue', 'consumption', 'reversal'])
+    for (const kind of ['sale_issue', 'sale_return', 'consumption', 'reversal'])
       expect(codeOf(await call('owner', body(kind), uuidv7()))).toBe('400 BAD_REQUEST');
     expect(codeOf(await call('owner', { ...body(), quantity: '3' }, uuidv7()))).toBe(
       '400 BAD_REQUEST',

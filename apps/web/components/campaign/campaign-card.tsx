@@ -95,6 +95,8 @@ export function TriggerLine({ trigger }: Readonly<{ trigger: unknown }>) {
     );
   if (view.type === 'reactivation')
     parts.push(t('wizard.summary.inactive', { days: view.inactiveDays }));
+  if (view.daysBefore !== undefined)
+    parts.push(t('wizard.summary.beforeExpiry', { days: view.daysBefore }));
   return <p className="text-sm text-ink-muted">{parts.join(' · ')}</p>;
 }
 

@@ -61,7 +61,7 @@ export function useCreateCustomer() {
   const session = useAuthSession();
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (body: { fullName: string; phone?: string }) =>
+    mutationFn: (body: { fullName: string; phone?: string; customerCode?: string }) =>
       unwrap(session.api().POST('/customers', { body })),
     onSuccess: () => client.invalidateQueries({ queryKey: ['customers', 'list'] }),
   });

@@ -1,7 +1,7 @@
 // Ingress regressions (S0-10g6c core, S0-10g6d notifications, stall guard, auxiliary events). One
 // test (or more) per finding class of the closed PR #119 (.cook/S0-10g6r/findings.md) and per
 // acceptance check of .cook/S0-10g6r/plan.json. Synthetic fixtures only; no Redis, no Zalo.
-import { zaloEventsStreamKey, type InboundMessage } from '@spamkt/shared';
+import { renderPortalCodeMessage, zaloEventsStreamKey, type InboundMessage } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEAD_LETTER_STREAM,
@@ -1786,5 +1786,86 @@ describe('async message enrichment', () => {
       ids.map((id) => `event:${id}`).sort(),
     );
     expect(t.fatal).toEqual([]);
+  });
+});
+
+describe('portal verification code redaction (S11-04a)', () => {
+  const TPL = renderPortalCodeMessage('123456');
+  const everything = (t: ReturnType<typeof setup>) => JSON.stringify(t.redis.entries);
+  const rawPayload = (t: ReturnType<typeof setup>, index = 0) =>
+    JSON.parse(t.redis.entries[index]!.fields.payload!) as { payload: RawZcaMessage };
+
+  it('masks a self echo in the raw entry and in the event text', async () => {
+    const t = setup();
+    await t.ingress.message(raw('7001', { self: true, text: TPL }));
+    expect(everything(t)).not.toContain('123456');
+    expect(rawPayload(t).payload.data.content).toBe(TPL.replace('123456', '******'));
+    const event = JSON.parse(t.redis.entries[1]!.fields.payload!) as InboundMessage;
+    expect(JSON.stringify(event)).toContain('******');
+  });
+
+  it.each([
+    ['echo before the result', true],
+    ['echo after the result', false],
+  ])('keeps the staff origin and no code with the %s', async (_name, echoFirst) => {
+    const t = setup();
+    await t.ingress.sendStarted(pending());
+    if (echoFirst) {
+      const echo = t.ingress.message(raw('7001', { self: true, text: TPL }));
+      await settle();
+      await t.ingress.sendCompleted(pending(), { externalEventId: '7001', cliMsgId: null });
+      await echo;
+    } else {
+      await t.ingress.sendCompleted(pending(), { externalEventId: '7001', cliMsgId: null });
+      await t.ingress.message(raw('7001', { self: true, text: TPL }));
+    }
+    await settle();
+    const events = t.redis.entries
+      .filter((e) => e.fields.kind === 'event')
+      .map((e) => JSON.parse(e.fields.payload!) as InboundMessage);
+    expect(events.map((e) => e.origin)).toEqual(['staff']);
+    expect(everything(t)).not.toContain('123456');
+  });
+
+  it('masks history items one by one', async () => {
+    const t = setup();
+    await t.ingress.history([raw('7002', { text: TPL }), raw('7003')], 0);
+    const raws = t.redis.entries.filter((e) => e.fields.kind === 'raw');
+    expect(raws[0]!.fields.payload).not.toContain('123456');
+    expect(raws[0]!.fields.payload).toContain('******');
+    expect(raws[1]!.fields.payload).toContain('Xin chào spa');
+  });
+
+  it('masks a quote, NFD text, a trailing newline, auxiliary events and undo payloads', async () => {
+    const t = setup();
+    const quoted = raw('7004');
+    (quoted.data as Record<string, unknown>).quote = { msg: TPL };
+    await t.ingress.message(quoted);
+    await t.ingress.message(raw('7005', { text: TPL.normalize('NFD') }));
+    await t.ingress.message(raw('7006', { text: `${TPL}\n` }));
+    await t.ingress.auxiliary('old_reactions', { t: TPL }, true);
+    await t.ingress.undo(undo('9001', '7001', true));
+    const withCode = undo('9002', '7001', true);
+    (withCode.data as Record<string, unknown>).content = { globalMsgId: '7001', note: TPL };
+    await t.ingress.undo(withCode);
+    expect(everything(t)).not.toContain('123456');
+    expect(t.redis.entries.filter((e) => e.fields.kind === 'raw')).toHaveLength(6);
+  });
+
+  it('dead-letters an uncloneable input with the code already masked', async () => {
+    const t = setup();
+    await t.ingress.message({ content: TPL, fn: () => 1 });
+    const dead = t.redis.entries.filter((e) => e.key === DEAD_LETTER_STREAM);
+    expect(dead.length).toBeGreaterThan(0);
+    expect(JSON.stringify(dead)).not.toContain('123456');
+    expect(t.redis.entries.every((e) => e.key === DEAD_LETTER_STREAM)).toBe(true);
+  });
+
+  it('stores text without the anchor and long message ids unchanged', async () => {
+    const t = setup();
+    await t.ingress.message(raw('7123456789012345678', { text: 'Mã của tôi là 123456' }));
+    const stored = rawPayload(t).payload.data as { content: string; msgId: string };
+    expect(stored.content).toBe('Mã của tôi là 123456');
+    expect(stored.msgId).toBe('7123456789012345678');
   });
 });

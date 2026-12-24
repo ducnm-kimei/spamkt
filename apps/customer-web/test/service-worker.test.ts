@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { CUSTOMER_PUSH_KINDS } from '@spamkt/shared';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const origin = 'https://demo.spa.localhost';
@@ -6,7 +7,12 @@ const shell = [{ url: '/khach/offline.html', revision: 'r1' }];
 const listeners = new Map<string, (event: never) => void>();
 const scope = {
   location: { origin },
-  clients: { claim: vi.fn().mockResolvedValue(undefined) },
+  registration: { showNotification: vi.fn().mockResolvedValue(undefined) },
+  clients: {
+    claim: vi.fn().mockResolvedValue(undefined),
+    matchAll: vi.fn().mockResolvedValue([]),
+    openWindow: vi.fn().mockResolvedValue(undefined),
+  },
   skipWaiting: vi.fn().mockResolvedValue(undefined),
   addEventListener: (type: string, listener: (event: never) => void) =>
     listeners.set(type, listener),
@@ -59,15 +65,27 @@ function dispatch(req: Request) {
 }
 it.each([
   ['/khach/lich-hen', 'navigate', 'GET', true, 'navigate'],
+  ['/khach/lieu-trinh/0199f000-0000-7000-8000-00000000d101', 'navigate', 'GET', true, 'navigate'],
   ['/khach/_next/static/a.js', 'no-cors', 'GET', true, 'static'],
   ['/khach/_next/static/a.js', 'no-cors', 'GET', false, undefined],
   ['/khach/x', 'navigate', 'POST', true, undefined],
   ['/api/portal/me', 'navigate', 'GET', true, undefined],
+  ['/api/portal/public/home', 'cors', 'GET', true, undefined],
   ['/', 'navigate', 'GET', true, undefined],
   ['/dat-lich/t', 'navigate', 'GET', true, undefined],
   ['https://other.example/khach/', 'navigate', 'GET', true, undefined],
   ['/khach/a.png?X-Amz-Signature=1', 'navigate', 'GET', true, undefined],
   ['/khach/?signature=x', 'navigate', 'GET', true, undefined],
+  ['/api/portal/me/consents', 'cors', 'GET', true, undefined],
+  [
+    '/api/portal/me/packages/0199f000-0000-7000-8000-00000000d101/clinical',
+    'cors',
+    'GET',
+    true,
+    undefined,
+  ],
+  ['https://storage.example/p.jpg?X-Amz-Signature=abc', 'no-cors', 'GET', true, undefined],
+  ['/khach/dong-y', 'navigate', 'GET', true, 'navigate'],
 ] as const)('routes %s (%s, %s, static=%s)', (path, mode, method, cacheStatic, expected) => {
   expect(
     worker.routeFor(
@@ -82,7 +100,7 @@ it('installs only the shell without forced activation or private browser storage
   expect(caches.open).toHaveBeenCalledWith('khach-shell-b1');
   expect(cache.addAll).toHaveBeenCalledWith(shell.map(({ url }) => url));
   const source = readFileSync(new URL('../sw/worker.ts', import.meta.url), 'utf8');
-  expect(source).not.toMatch(/localStorage|['"]push['"]|workbox/);
+  expect(source).not.toMatch(/localStorage|workbox/);
   expect(scope.skipWaiting).not.toHaveBeenCalled();
   expect(worker.cacheNamesFor('b1')).toEqual({
     shell: 'khach-shell-b1',
@@ -177,4 +195,161 @@ it('keeps install passive and API/signed URLs network-only alongside the update 
   expect(
     dispatch(request('/khach/a.png?X-Amz-Signature=1', 'no-cors')).respondWith,
   ).not.toHaveBeenCalled();
+});
+
+it('never caches consents or clinical views', () => {
+  expect(dispatch(request('/api/portal/me/consents', 'cors')).respondWith).not.toHaveBeenCalled();
+  const source = readFileSync(new URL('../sw/worker.ts', import.meta.url), 'utf8');
+  expect(source).not.toMatch(/clinical|consents/);
+});
+
+// S12-03: customer appointment push and notification click.
+const apptId = '0198b0f0-0000-7000-8000-000000000002';
+async function push(data: { json(): unknown } | null | undefined) {
+  const waits: Promise<unknown>[] = [];
+  listeners.get('push')?.({
+    data,
+    waitUntil: (promise: Promise<unknown>) => waits.push(promise),
+  } as never);
+  await Promise.all(waits);
+}
+const jsonOf = (value: unknown) => ({ json: () => value });
+const shown = () => scope.registration.showNotification.mock.calls[0] as [string, unknown];
+const valid = {
+  v: 1,
+  kind: 'appointment_confirmed',
+  id: apptId,
+  title: 'Lịch hẹn',
+  body: 'Đã xác nhận',
+};
+it('shows a valid push with a per-appointment tag, renotify and click data', async () => {
+  await push(jsonOf(valid));
+  expect(scope.registration.showNotification).toHaveBeenCalledOnce();
+  expect(shown()).toEqual([
+    'Lịch hẹn',
+    {
+      body: 'Đã xác nhận',
+      tag: `appointment:${apptId}`,
+      renotify: true,
+      icon: '/api/brand/icon/icon-192',
+      lang: 'vi',
+      data: { kind: 'appointment_confirmed', id: apptId },
+    },
+  ]);
+});
+it.each([
+  ['broken JSON', { json: () => JSON.parse('{') }],
+  ['no data', null],
+  ['an undefined data', undefined],
+  ['a different version', jsonOf({ ...valid, v: 2 })],
+  ['an unknown kind', jsonOf({ ...valid, kind: 'mention' })],
+  ['a bad id', jsonOf({ ...valid, id: 'x' })],
+  ['a non-object payload', jsonOf('text')],
+])('shows only the generic notice for %s', async (_name, data) => {
+  await push(data);
+  const [title, options] = shown();
+  expect(title).toBe('Spa');
+  expect(options).toEqual({
+    body: 'Bạn có thông báo mới',
+    icon: '/api/brand/icon/icon-192',
+    lang: 'vi',
+  });
+  expect(options).not.toHaveProperty('badge');
+  expect(options).not.toHaveProperty('data');
+  expect(options).not.toHaveProperty('tag');
+});
+it('ignores an icon or badge sent in the payload', async () => {
+  await push(
+    jsonOf({ ...valid, icon: 'https://evil.example/x.png', badge: 'https://evil.example/b.png' }),
+  );
+  const [, options] = shown();
+  expect(options).toHaveProperty('icon', '/api/brand/icon/icon-192');
+  expect(options).not.toHaveProperty('badge');
+});
+it('cleans control characters and cuts long text by code point', async () => {
+  await push(
+    jsonOf({ ...valid, title: `${'😀'.repeat(100)}`, body: 'a\u0000b\u202ec\n\td', extra: 'x' }),
+  );
+  const [title, options] = shown() as [string, { body: string }];
+  expect(Array.from(title)).toHaveLength(80);
+  expect(options.body).toBe('a b c d');
+});
+it('falls back to generic text when title or body are empty or not strings', async () => {
+  await push(jsonOf({ ...valid, title: ' \u0000 ', body: 7 }));
+  const [title, options] = shown() as [string, { body: string }];
+  expect(title).toBe('Spa');
+  expect(options.body).toBe('Bạn có thông báo mới');
+});
+it('keeps its kind list equal to the shared one', () => {
+  expect([...worker.CUSTOMER_PUSH_KINDS]).toEqual([...CUSTOMER_PUSH_KINDS]);
+});
+
+type ClientStub = {
+  url: string;
+  focus: ReturnType<typeof vi.fn>;
+  navigate: ReturnType<typeof vi.fn>;
+};
+const client = (path: string, navigate = vi.fn().mockResolvedValue(undefined)): ClientStub => ({
+  url: new URL(path, origin).href,
+  focus: vi.fn().mockResolvedValue(undefined),
+  navigate,
+});
+async function click(data: unknown, windows: ClientStub[] = []) {
+  scope.clients.matchAll.mockResolvedValue(windows);
+  const notification = { data, close: vi.fn() };
+  const waits: Promise<unknown>[] = [];
+  listeners.get('notificationclick')?.({
+    notification,
+    waitUntil: (promise: Promise<unknown>) => waits.push(promise),
+  } as never);
+  await Promise.all(waits);
+  return notification;
+}
+const target = `${origin}/khach/lich-hen`;
+it('opens the appointments tab for valid or invalid data (no per-appointment route)', () => {
+  const data = { kind: 'appointment_reminder', id: apptId.toUpperCase() };
+  expect(worker.clickTarget(data, origin)).toBe(target);
+  expect(target).not.toContain(apptId);
+  for (const bad of [
+    { kind: 'appointment_reminder', id: '../x' },
+    { kind: 'mention', id: apptId },
+    undefined,
+    null,
+    'x',
+  ])
+    expect(worker.clickTarget(bad, origin)).toBe(target);
+});
+it('opens a new window at the appointments list when no customer window is open', async () => {
+  const notification = await click({ kind: 'appointment_confirmed', id: apptId });
+  expect(notification.close).toHaveBeenCalledOnce();
+  expect(scope.clients.matchAll).toHaveBeenCalledWith({
+    type: 'window',
+    includeUncontrolled: false,
+  });
+  expect(scope.clients.openWindow).toHaveBeenCalledWith(target);
+});
+it('opens the list when the notification has no valid data', async () => {
+  await click(undefined);
+  expect(scope.clients.openWindow).toHaveBeenCalledWith(`${origin}/khach/lich-hen`);
+});
+it.each(['/khach', '/khach/tai-khoan'])('focuses and navigates the %s window', async (path) => {
+  const open = client(path);
+  await click({ kind: 'appointment_confirmed', id: apptId }, [client('/hop-chat'), open]);
+  expect(open.focus).toHaveBeenCalledOnce();
+  expect(open.navigate).toHaveBeenCalledWith(target);
+  expect(scope.clients.openWindow).not.toHaveBeenCalled();
+});
+it('ignores windows outside the customer scope', async () => {
+  const staff = client('/hop-chat');
+  const lookalike = client('/khach-hang');
+  await click({ kind: 'appointment_confirmed', id: apptId }, [staff, lookalike]);
+  expect(staff.focus).not.toHaveBeenCalled();
+  expect(lookalike.focus).not.toHaveBeenCalled();
+  expect(scope.clients.openWindow).toHaveBeenCalledWith(target);
+});
+it('opens a new window when navigating the existing one fails', async () => {
+  const open = client('/khach/lich-hen', vi.fn().mockRejectedValue(new TypeError('blocked')));
+  await click({ kind: 'appointment_confirmed', id: apptId }, [open]);
+  expect(open.focus).toHaveBeenCalledOnce();
+  expect(scope.clients.openWindow).toHaveBeenCalledWith(target);
 });

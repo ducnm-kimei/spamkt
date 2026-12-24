@@ -48,6 +48,7 @@ import {
   type CustomerPermission,
   customerCreatable,
   customerEditable,
+  customerReach,
   customerSeenBy,
   customerVisible,
   holdsCustomerPermission,
@@ -55,8 +56,10 @@ import {
   phoneFullVisible,
 } from '../support/customer-access.js';
 import {
+  CUSTOMER_APPOINTMENT_WRITE_ROUTES,
   CUSTOMER_PERMISSION_OF,
   CUSTOMER_IMPORT_ROUTES,
+  CUSTOMER_PORTAL_ROUTES,
   CUSTOMER_READ_ROUTE_SPECS,
   type CustomerRouteSpec,
   CUSTOMER_SETTINGS_ROUTES,
@@ -109,6 +112,8 @@ const specOf = (row: Row) => CUSTOMER_READ_ROUTE_SPECS[row.route]!;
 let world: CustomerWorld;
 /** The photo written for each consented fixture customer (customer id -> photo id). */
 const photos = new Map<string, string>();
+/** One package per fixture customer (customer id -> package id; merged keys follow the kept one). */
+const packages = new Map<string, string>();
 /** Fixture phones (E.164 and national forms), in memory only: never logged nor in the ledger. */
 const phoneForms: string[] = [];
 /** Tag and field definitions written per tenant (the definition lists). */
@@ -143,14 +148,24 @@ async function tokenOf(tenant: TenantWorld, userId: string): Promise<string> {
   return token;
 }
 
-/** `row` with `:photoId` filled (callRoute fills :id and :sessionId only). */
-const withPhoto = (row: Row, photoId: string | undefined): Row =>
-  photoId === undefined
-    ? row
-    : { ...row, r: { ...row.r, path: row.r.path.replace(':photoId', photoId) } };
+/** `row` with `:photoId` and `:pid` filled (callRoute fills :id and :sessionId only). */
+const withReadParams = (
+  row: Row,
+  photoId: string | undefined,
+  packageId: string | undefined,
+): Row => {
+  let path = row.r.path;
+  if (photoId !== undefined) path = path.replace(':photoId', photoId);
+  if (packageId !== undefined) path = path.replace(':pid', packageId);
+  return path === row.r.path ? row : { ...row, r: { ...row.r, path } };
+};
 const photoParamOf = (spec: CustomerRouteSpec, cust: CustomerFixture | undefined) =>
   spec.photoParam
     ? ((cust === undefined ? undefined : photos.get(cust.id)) ?? uuidv7())
+    : undefined;
+const packageParamOf = (spec: CustomerRouteSpec, cust: CustomerFixture | undefined) =>
+  spec.packageParam
+    ? ((cust === undefined ? undefined : packages.get(cust.id)) ?? uuidv7())
     : undefined;
 
 /** The functional permission is missing at every scope (§5 -> 403, before any lookup). Skin/health
@@ -214,7 +229,11 @@ async function ensureBaseline(row: Row, spec: CustomerRouteSpec, w: CustomerWorl
   if (baseline404.has(row.route)) return;
   const owner = w.cw.actors.find((x) => x.key === 'owner')!;
   const token = await tokenOf(w.cw.a, owner.userId);
-  const filled = withPhoto(row, photoParamOf(spec, undefined));
+  const filled = withReadParams(
+    row,
+    photoParamOf(spec, undefined),
+    packageParamOf(spec, undefined),
+  );
   const out = await callRoute(server, filled, w.cw.a.host, token, { id: uuidv7() }, spec.body?.());
   if (out.status !== 404) throw new Error(`BASELINE_NOT_404 ${row.route} ${out.status}`);
   baseline404.set(row.route, bodyOf404(out.text));
@@ -306,7 +325,11 @@ async function customerCases(
     if (deniedFor(m, spec, actor)) {
       const cell = { route: row.route, who: actor.key, cust: '-' };
       const before = audited === undefined ? undefined : await auditSnapshot(w, audited, undefined);
-      const filled = withPhoto(row, photoParamOf(spec, undefined));
+      const filled = withReadParams(
+        row,
+        photoParamOf(spec, undefined),
+        packageParamOf(spec, undefined),
+      );
       const out = await callRoute(
         server,
         filled,
@@ -328,7 +351,7 @@ async function customerCases(
       const want = customerExpected(m, w, row, spec, actor, cust);
       const cell = { route: row.route, who: actor.key, cust: cust.key };
       const before = audited === undefined ? undefined : await auditSnapshot(w, audited, cust);
-      const filled = withPhoto(row, photoParamOf(spec, cust));
+      const filled = withReadParams(row, photoParamOf(spec, cust), packageParamOf(spec, cust));
       const out = await callRoute(
         server,
         filled,
@@ -437,6 +460,14 @@ async function decorate(w: CustomerWorld): Promise<void> {
         photos.set(cust.id, photoId);
       }
     });
+    for (const cust of w.customers.filter((c) => c.tenant === key && !c.merged)) {
+      packages.set(cust.id, await addPackage(w, cust));
+    }
+    for (const cust of w.customers.filter((c) => c.tenant === key && c.merged)) {
+      const kept = w.customers.find((c) => c.key === cust.mergedInto);
+      const keptPackage = kept === undefined ? undefined : packages.get(kept.id);
+      if (keptPackage !== undefined) packages.set(cust.id, keptPackage);
+    }
   }
 }
 
@@ -449,11 +480,23 @@ async function decorate(w: CustomerWorld): Promise<void> {
 // audit rows; invariants 1, 2, 3, 7, 8).
 
 type WriteCheck =
-  'create' | 'edit' | 'optOut' | 'merge' | 'clinicalWrite' | 'clinicalNote' | 'consentRecord';
+  | 'create'
+  | 'edit'
+  | 'optOut'
+  | 'merge'
+  | 'clinicalWrite'
+  | 'clinicalNote'
+  | 'consentRecord'
+  | 'order'
+  | 'package'
+  | 'payment'
+  | 'refund';
 
-/** The permission the documents name for each write (permissions.md §2, §7.1 item 2h; US-CUS-03,
- * 05, 06, 08, 10): profile, phones, tags, merge and creation with customer.edit; skin/health
- * writes and consent records with customer.clinical.note. */
+/** The permission the documents name for each write (permissions.md §2, §7.1 item 2h, §7.14;
+ * US-CUS-03, 05, 06, 08, 10; S19-03b): profile, phones, tags, merge and creation with customer.edit;
+ * skin/health writes and consent records with customer.clinical.note; orders with customer.order;
+ * packages with customer.package (S13-01b); payments with customer.payment (S19-04b); order returns
+ * and balance adjustments with customer.refund (S33-03c, S33-04a). */
 const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   create: 'customer.edit',
   edit: 'customer.edit',
@@ -462,6 +505,10 @@ const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   clinicalWrite: 'customer.clinical.note',
   clinicalNote: 'customer.clinical.note',
   consentRecord: 'customer.clinical.note',
+  order: 'customer.order',
+  package: 'customer.package',
+  payment: 'customer.payment',
+  refund: 'customer.refund',
 };
 
 /** What one call needs, built for the copy right before it. */
@@ -476,7 +523,8 @@ interface Prepared {
 interface CustomerWriteSpec {
   readonly check: WriteCheck;
   /** The second path parameter the matrix fills. */
-  readonly param?: ':identityId' | ':tagId' | ':photoId';
+  readonly param?:
+    ':identityId' | ':tagId' | ':photoId' | ':oid' | ':pid' | ':gid' | ':appointmentId';
   readonly prepare?: (w: CustomerWorld, target: CustomerFixture) => Promise<Prepared>;
   /** Status of the permitted call when it is not the handler's success status (with `note`). */
   readonly ok?: number;
@@ -541,8 +589,127 @@ async function addPhoto(w: CustomerWorld, c: CustomerFixture): Promise<string> {
   return id;
 }
 
+let sessionDay = 0;
+/** S13-03b: a completed appointment of `c` (unmerged) at its branch, performed by the tenant owner (SQL as spa_app).
+ * The FK appointments_performer_fk needs the branch_performers row; each call takes its own day slot. */
+async function addSession(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const owner = w.cw.senders[c.tenant];
+  const serviceId = await addService(w, c);
+  const id = uuidv7();
+  const day = `${(sessionDay += 1)} days`;
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+      VALUES (${tenantId}, ${c.branchId}, ${serviceId})`,
+  );
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+      VALUES (${tenantId}, ${c.branchId}, ${owner}) ON CONFLICT DO NOTHING`,
+  );
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+        performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
+      VALUES (${id}, ${tenantId}, ${c.id}, ${c.branchId}, ${serviceId}, ${owner},
+        now() + ${day}::interval, now() + ${day}::interval + interval '30 minutes',
+        now() + ${day}::interval + interval '30 minutes', 'completed', 'staff', ${owner})`,
+  );
+  return id;
+}
+
 /** The tag definition decorate wrote for the tenant of `c`. */
 const tagOf = (c: CustomerFixture) => defs[c.tenant][0]!;
+
+/** S19-03b: an active service of the tenant of `c` for an order line (SQL as spa_app, RLS). */
+async function addService(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const id = uuidv7();
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+      VALUES (${id}, ${tenantId}, ${`Order ${id}`}, 30, 0)`,
+  );
+  return id;
+}
+
+/** S19-03b: the order's branch is `c`'s own, or the kept fixture's when `c` is merged. */
+function orderBranchOf(w: CustomerWorld, c: CustomerFixture): string {
+  if (!c.merged) return c.branchId;
+  const kept = w.customers.find((x) => x.key === c.mergedInto);
+  if (kept === undefined) throw new Error('FIXTURE_MERGE_TARGET_MISSING');
+  return kept.branchId;
+}
+
+/** S19-03b: one active order with a single service line on `c` (SQL as spa_app). */
+async function addOrder(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const orderId = uuidv7();
+  const serviceId = await addService(w, c);
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
+      VALUES (${orderId}, ${tenantId}, ${c.id}, ${orderBranchOf(w, c)},
+        ${w.cw.senders[c.tenant]})`,
+  );
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_order_items
+        (id, tenant_id, order_id, kind, service_id, unit_price_vnd)
+      VALUES (${uuidv7()}, ${tenantId}, ${orderId}, 'service', ${serviceId}, 100000)`,
+  );
+  return orderId;
+}
+
+/** S13-01b: one active package with a single service line on `c` (SQL as spa_app). */
+async function addPackage(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const packageId = uuidv7();
+  const serviceId = await addService(w, c);
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_packages (id, tenant_id, customer_id, title, branch_id, created_by)
+      VALUES (${packageId}, ${tenantId}, ${c.id}, 'Ma tran', ${orderBranchOf(w, c)},
+        ${w.cw.senders[c.tenant]})`,
+  );
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_package_items
+        (id, tenant_id, package_id, service_id, sessions_included)
+      VALUES (${uuidv7()}, ${tenantId}, ${packageId}, ${serviceId}, 5)`,
+  );
+  return packageId;
+}
+
+/** S19-04b: one payment on `c` (SQL as spa_app). */
+async function addPayment(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const paymentId = uuidv7();
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_payments
+        (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, actor_user_id)
+      VALUES (${paymentId}, ${tenantId}, ${c.id}, ${orderBranchOf(w, c)}, 1000, 'cash',
+        'payment', ${w.cw.senders[c.tenant]})`,
+  );
+  return paymentId;
+}
+
+/** S33-04a: one unspent adjustment grant on `c` (SQL as spa_app). */
+async function addAdjustment(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const grantId = uuidv7();
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_payments
+        (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, grant_source, reason,
+          actor_user_id)
+      VALUES (${grantId}, ${tenantId}, ${c.id}, ${orderBranchOf(w, c)}, 1000, 'grant', 'grant',
+        'adjustment', 'Ma tran', ${w.cw.senders[c.tenant]})`,
+  );
+  return grantId;
+}
 
 /** A JPEG in the Compose MinIO (bucket spamkt-test) through the real slot route, as the owner of
  * the copy's tenant (a slot is the customer's, not the user's); the confirm under test then reads
@@ -616,6 +783,175 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
   'POST /customers/:id/opt-in': {
     check: 'optOut',
     prepare: async () => ({ body: { reasonCode: 'entered_by_mistake' } }),
+  },
+  // S19-03b: customer.order within customer.view (permissions.md §7.14); a merged copy follows
+  // merged_into_id one hop and uses the kept fixture's branch.
+  'POST /customers/:id/orders': {
+    check: 'order',
+    prepare: async (w, c) => ({
+      body: {
+        branchId: orderBranchOf(w, c),
+        items: [{ kind: 'service', serviceId: await addService(w, c), unitPriceVnd: 100000 }],
+      },
+    }),
+  },
+  'POST /customers/:id/orders/:oid/cancel': {
+    check: 'order',
+    param: ':oid',
+    prepare: async (w, c) => ({ param: await addOrder(w, c), body: { reason: 'Ma tran' } }),
+  },
+  // S33-03c: customer.refund within customer.view (permissions.md §7.14). The service line keeps the
+  // inventory permissions out of the matrix; the driver sends the Idempotency-Key (ROUTE_SPECS).
+  'POST /customers/:id/orders/:oid/returns': {
+    check: 'refund',
+    param: ':oid',
+    prepare: async (w, c) => {
+      const orderId = await addOrder(w, c);
+      const [item] = await inTenantOf<{ id: string }>(
+        tenantIdOf(w, c),
+        sql`SELECT id::text AS id FROM customer_order_items WHERE order_id = ${orderId}::uuid`,
+      );
+      return {
+        param: orderId,
+        body: {
+          reason: 'Ma tran',
+          lines: [{ orderItemId: item!.id, quantity: 1, valueVnd: 1_000 }],
+        },
+      };
+    },
+    ok: 409,
+    okCode: 'ORDER_RETURN_UNPAID',
+    note: 'the order of the copy is unpaid (409 after the permission and scope gates); the 201s: test/customer/customer-order-returns-http.test.ts',
+  },
+  // S13-01b: customer.package within customer.view (permissions.md §7.12); a merged copy follows
+  // merged_into_id one hop and uses the kept fixture's branch.
+  'POST /customers/:id/packages': {
+    check: 'package',
+    prepare: async (w, c) => ({
+      body: {
+        title: 'Ma tran',
+        branchId: orderBranchOf(w, c),
+        items: [{ serviceId: await addService(w, c), sessionsIncluded: 3 }],
+      },
+    }),
+  },
+  'POST /customers/:id/package-sales': {
+    check: 'package',
+    prepare: async (w, c) => {
+      const branchId = orderBranchOf(w, c);
+      return {
+        body: {
+          package: {
+            title: 'Ma tran',
+            branchId,
+            items: [{ serviceId: await addService(w, c), sessionsIncluded: 3, priceVnd: 1 }],
+          },
+          sale: { branchId, discountVnd: 0 },
+        },
+      };
+    },
+  },
+  'PATCH /customers/:id/packages/:pid': {
+    check: 'package',
+    param: ':pid',
+    prepare: async (w, c) => ({
+      param: await addPackage(w, c),
+      body: { version: 1, title: 'Ma tran moi' },
+    }),
+  },
+  'POST /customers/:id/packages/:pid/cancel': {
+    check: 'package',
+    param: ':pid',
+    prepare: async (w, c) => ({
+      param: await addPackage(w, c),
+      body: { version: 1, reason: 'Ma tran' },
+    }),
+  },
+  // S13-01c: manual use takes a session of the package's line; reversal's :uid stays literal (no
+  // usage, 404 after the gates), so only the gates and the unchanged-on-refusal rule are checked.
+  'POST /customers/:id/packages/:pid/usages': {
+    check: 'package',
+    param: ':pid',
+    prepare: async (w, c) => {
+      const packageId = await addPackage(w, c);
+      const [item] = await inTenantOf<{ id: string }>(
+        tenantIdOf(w, c),
+        sql`SELECT id FROM customer_package_items WHERE package_id = ${packageId}`,
+      );
+      return { param: packageId, body: { itemId: item!.id, reason: 'Ma tran' } };
+    },
+  },
+  'POST /customers/:id/packages/:pid/usages/:uid/reverse': {
+    check: 'package',
+    param: ':pid',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :uid is no usage (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
+    prepare: async (w, c) => ({ param: await addPackage(w, c), body: { reason: 'Ma tran' } }),
+  },
+  // S33-01b: customer.refund within customer.view (permissions.md §7.14); the package of the copy
+  // is on no order, so nobody has paid for it.
+  'POST /customers/:id/packages/:pid/convert': {
+    check: 'refund',
+    param: ':pid',
+    ok: 409,
+    okCode: 'PACKAGE_ORDER_UNPAID',
+    note: 'the package of the copy is on no order (409 after the permission and scope gates); the 201s: test/customer/customer-package-conversion-http.test.ts',
+    prepare: async (w, c) => {
+      const packageId = await addPackage(w, c);
+      const [item] = await inTenantOf<{ id: string }>(
+        tenantIdOf(w, c),
+        sql`SELECT id FROM customer_package_items WHERE package_id = ${packageId}`,
+      );
+      return {
+        param: packageId,
+        body: {
+          branchId: orderBranchOf(w, c),
+          itemId: item!.id,
+          sessions: 1,
+          valuePerSessionVnd: 1_000,
+          reason: 'Ma tran',
+          version: 1,
+        },
+      };
+    },
+  },
+  'POST /customers/:id/packages/:pid/conversions/:uid/reverse': {
+    check: 'refund',
+    param: ':pid',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :uid is no usage (404 after the permission and scope gates). Cases: test/customer/customer-package-conversion-http.test.ts.',
+    prepare: async (w, c) => ({ param: await addPackage(w, c), body: { reason: 'Ma tran' } }),
+  },
+  // S19-04b: customer.payment within customer.view (permissions.md §7.14); a merged copy follows
+  // merged_into_id one hop and uses the kept fixture's branch.
+  'POST /customers/:id/payments': {
+    check: 'payment',
+    prepare: async (w, c) => ({
+      body: { branchId: orderBranchOf(w, c), amountVnd: 1000, method: 'cash' },
+    }),
+  },
+  'POST /customers/:id/payments/:pid/reverse': {
+    check: 'payment',
+    param: ':pid',
+    prepare: async (w, c) => ({ param: await addPayment(w, c), body: { reason: 'Ma tran' } }),
+  },
+  // S33-04a: customer.refund within customer.view (permissions.md §7.14); a merged copy follows
+  // merged_into_id one hop and uses the kept fixture's branch.
+  'POST /customers/:id/balance-adjustments': {
+    check: 'refund',
+    prepare: async (w, c) => ({
+      body: { branchId: orderBranchOf(w, c), amountVnd: 1000, reason: 'Ma tran' },
+    }),
+  },
+  'POST /customers/:id/balance-adjustments/:gid/void': {
+    check: 'refund',
+    param: ':gid',
+    prepare: async (w, c) => ({
+      param: await addAdjustment(w, c),
+      body: { reason: 'Ma tran' },
+    }),
   },
   'POST /customers/:id/phones': {
     check: 'edit',
@@ -698,6 +1034,27 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
     param: ':photoId',
     prepare: async (w, c) => ({ param: c.consent ? await addPhoto(w, c) : uuidv7() }),
   },
+  // S13-03b: same gate as PATCH clinical/profile (writable + consent). A consented, unmerged copy gets a real
+  // completed appointment (200); any other copy a random id: the 404 (merged/scope) and the 409 CONSENT_REQUIRED come first.
+  'PUT /customers/:id/clinical/sessions/:appointmentId/metrics': {
+    check: 'clinicalWrite',
+    param: ':appointmentId',
+    prepare: async (w, c) => ({
+      param: c.consent && !c.merged ? await addSession(w, c) : uuidv7(),
+      body: { version: 0, skinScore: 80, pigmentLevel: 'low' },
+    }),
+  },
+  // A real photo of a consented, unmerged copy (the 0051 trigger refuses a photo otherwise); others a random id.
+  'PUT /customers/:id/clinical/visibility': {
+    check: 'clinicalWrite',
+    prepare: async (w, c) => ({
+      body: {
+        itemKind: 'photo',
+        itemId: c.consent && !c.merged ? await addPhoto(w, c) : uuidv7(),
+        visibility: 'customer',
+      },
+    }),
+  },
 };
 
 const writeRows = tenantRows.filter((r) => r.route in CUSTOMER_WRITE_ROUTE_SPECS);
@@ -714,11 +1071,17 @@ const writeOk = (row: Row, spec: CustomerWriteSpec): Expected => ({
 const fromClinical = (o: ReturnType<typeof clinicalAccess>, ok: Expected): Expected =>
   o === 'ok' ? ok : o === 'consent_required' ? CONSENT : o === 'not_found' ? NOT_FOUND : DENIED;
 
-/** The write is refused at the permission gate (§5 -> 403, before any lookup). Skin/health also
- * needs customer.view (§7.1 item 2h, clinicalAccess step 1). */
+/** The write is refused at the permission gate (§5 -> 403, before any lookup). Skin/health,
+ * orders, packages and payments also need customer.view (§7.1 item 2h, clinicalAccess step 1; §7.14). */
 function writeDenied(m: DocMatrix, spec: CustomerWriteSpec, actor: ChatActorRef): boolean {
   const permission = WRITE_PERMISSION_OF[spec.check];
-  if (permission === 'customer.clinical.note')
+  if (
+    permission === 'customer.clinical.note' ||
+    permission === 'customer.order' ||
+    permission === 'customer.package' ||
+    permission === 'customer.payment' ||
+    permission === 'customer.refund'
+  )
     return (
       !holdsCustomerPermission(m, actor, 'customer.view') ||
       !holdsCustomerPermission(m, actor, permission)
@@ -763,6 +1126,23 @@ function writeExpected(
       return fromClinical(clinicalRecordAccess(m, 'a', actor, seen, cust.primary, true), ok);
     case 'consentRecord':
       return fromClinical(clinicalRecordAccess(m, 'a', actor, seen, cust.primary, false), ok);
+    case 'order':
+    case 'package':
+    case 'payment':
+    case 'refund': {
+      // S19-03b/S13-01b/S19-04b: a merged id follows merged_into_id one hop to the kept profile
+      // (§7.14, service).
+      let profile = seen;
+      if (cust.merged) {
+        const kept = world.customers.find((c) => c.key === cust.mergedInto);
+        if (kept === undefined) throw new Error('FIXTURE_MERGE_TARGET_MISSING');
+        profile = customerSeenBy(kept, actor.key);
+      }
+      return customerVisible(m, 'a', actor, profile) &&
+        customerReach(m, 'a', actor, profile, WRITE_PERMISSION_OF[spec.check])
+        ? ok
+        : NOT_FOUND;
+    }
     case 'create':
       throw new Error('POST /customers has no target customer (createCases)');
   }
@@ -792,10 +1172,18 @@ async function stateOf(w: CustomerWorld, custs: readonly CustomerFixture[]): Pro
           WHERE customer_id IN (${list})),
         'notes', (SELECT count(*) FROM customer_clinical_notes WHERE customer_id IN (${list})),
         'photos', (SELECT count(*) FROM customer_clinical_photos WHERE customer_id IN (${list})),
+        'metrics', (SELECT count(*) FROM customer_clinical_session_metrics WHERE customer_id IN (${list})),
+        'visibility', (SELECT count(*) FROM customer_clinical_visibility WHERE customer_id IN (${list})),
         'merges', (SELECT count(*) FROM customer_merges
           WHERE kept_customer_id IN (${list}) OR merged_customer_id IN (${list})),
         'claims', (SELECT count(*) FROM customer_phone_claims WHERE customer_id IN (${list})),
-        'optOuts', (SELECT count(*) FROM opt_out_events WHERE customer_id IN (${list}))
+        'optOuts', (SELECT count(*) FROM opt_out_events WHERE customer_id IN (${list})),
+        'orders', (SELECT json_agg(json_build_object('id', id, 's', status, 'v', version)
+          ORDER BY id) FROM customer_orders WHERE customer_id IN (${list})),
+        'packages', (SELECT json_agg(json_build_object('id', id, 's', status, 'v', version,
+          't', title, 'n', (SELECT count(*) FROM customer_package_items WHERE package_id = p.id))
+          ORDER BY id) FROM customer_packages p WHERE customer_id IN (${list})),
+        'payments', (SELECT count(*) FROM customer_payments WHERE customer_id IN (${list}))
       )::text AS s`,
     );
     out.push(`${key}:${rowsFound[0]!.s}`);
@@ -839,7 +1227,15 @@ const groupOf = (route: string) =>
         ? 'phone'
         : route.includes('/tags')
           ? 'tag'
-          : 'profile';
+          : route.includes('/balance-adjustments')
+            ? 'adjustment'
+            : route.includes('/payments')
+              ? 'payment'
+              : route.includes('/packages')
+                ? 'package'
+                : route.includes('/orders')
+                  ? 'order'
+                  : 'profile';
 
 /** Every actor x every fixed customer on a write route, each call on a fresh copy; a refused call
  * (any non-2xx: 403, 404, 409) leaves the copy (and the merge's second side) unchanged. A user
@@ -1060,6 +1456,37 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
     ).toBe(false);
   });
 
+  it('the portal staff routes outside the matrix are mounted and declare their permissions (S11-06a)', () => {
+    const portal = tenantRows.filter((r) => CUSTOMER_PORTAL_ROUTES.has(r.route));
+    expect(portal.map((r) => r.route).sort()).toEqual([...CUSTOMER_PORTAL_ROUTES].sort());
+    const permissionOf: Record<string, string> = {
+      'GET /customers/:id/portal': 'customer.view',
+      'POST /customers/:id/portal/code': 'customer.portal_invite',
+      'POST /customers/:id/portal/code/:codeId/reveal': 'customer.portal_code_view',
+      'POST /customers/:id/portal/revoke': 'customer.portal_invite',
+      'POST /conversations/:id/portal-code': 'customer.portal_invite',
+    };
+    for (const r of portal) {
+      expect(r.permission).toBe(permissionOf[r.route]);
+      expect(r.access).toBe('permission');
+    }
+    expect(
+      isCustomerRoute({ route: 'GET /customers/:id/portal', permission: 'customer.view' }),
+    ).toBe(false);
+  });
+
+  it('the appointment write outside the matrix is mounted and declares appointment.create (S30-02a)', () => {
+    const writes = tenantRows.filter((r) => CUSTOMER_APPOINTMENT_WRITE_ROUTES.has(r.route));
+    expect(writes.map((r) => r.route).sort()).toEqual(
+      [...CUSTOMER_APPOINTMENT_WRITE_ROUTES].sort(),
+    );
+    for (const r of writes) {
+      expect(r.permission).toBe('appointment.create');
+      expect(r.access).toBe('permission');
+      expect(isCustomerRoute(r)).toBe(false);
+    }
+  });
+
   it('a mounted customer route without an entry, or an entry without a route, is reported (negative proof)', () => {
     const fake = [
       { verb: 'POST', route: 'POST /customers/:id/archive', permission: 'customer.edit' },
@@ -1252,7 +1679,18 @@ describe('customer and skin/health writes (S3-20d)', () => {
   });
 
   it('a refused call was checked unchanged in every write group (profile, phone, tag, merge, skin/health, create)', () => {
-    for (const group of ['profile', 'phone', 'tag', 'merge', 'clinical', 'create'])
+    for (const group of [
+      'profile',
+      'phone',
+      'tag',
+      'merge',
+      'clinical',
+      'create',
+      'order',
+      'package',
+      'payment',
+      'adjustment',
+    ])
       expect(refusedChecked.get(group) ?? 0, group).toBeGreaterThan(0);
   });
 });

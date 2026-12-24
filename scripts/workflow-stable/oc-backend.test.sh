@@ -4,8 +4,12 @@
 set -uo pipefail
 # a runner (full OpenCode) exports these to the task gate that runs this test: the fixtures must not inherit them
 unset COOK2_IMPLEMENTER COOK2_ORCH COOK2_OC_MODEL COOK2_FULL_OC COOK2_OC_REVIEW_MODEL COOK2_OC_PROVIDER COOK2_OC_ENV COOK2_OC_BIN
+# a coordinator pin (make wfcoc ORCH_MODEL=… ORCH_PROVIDER=…) is exported to the task gate too (S32-01 gate, 23/12/2026): not inherited
+unset COOK2_OC_ORCH_MODEL COOK2_OC_ORCH_PROVIDER
 HERE=$(cd "$(dirname "$0")" && pwd); SRC=$(cd "$HERE/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# the real provider holds (~/.cache/workflow-stable/oc-hold) must not steer the fixtures either
+mkdir -p "$T/hold0"; export COOK2_OC_HOLD_DIR="$T/hold0"
 fails=0; check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 cd "$T" || exit 1; mkdir -p .cook2/S9 runner
 cat > fake-opencode <<'F'
@@ -96,6 +100,9 @@ oc_close "$s4"; kill "$stray" 2>/dev/null
 FAKE_VERSION=2.5.1 FAKE_SLEEP=60 oc_start "long-v2"; s5=$SHORT; sleep 1.1
 cp "$DIR/oc/$s5.pid" "$P/"
 check "cook2_oc_live finds an OpenCode 2.x session by its title and worktree" '[ "$(cook2_oc_live "$T" S9)" = "$(cat "$DIR/oc/$s5.pid")" ]'
+ln -s "$T" "$T/link"
+check "cook2_oc_live resolves a symlinked worktree path to the same live 2.x session" '[ "$(cook2_oc_live "$T/link" S9)" = "$(cat "$DIR/oc/$s5.pid")" ]'
+rm -f "$T/link"
 cook2_oc_stop "$T" S9 >/dev/null; sleep 1
 rm -f "$P/$s5.pid"
 check "cook2_oc_stop ends the OpenCode 2.x session's group" '[ "$(oc_field "$s5" status)" = idle ]'
@@ -115,6 +122,24 @@ check "oc_sweep deletes each session once" '[ "$(wc -l < "$T/deleted")" = "$n" ]
 : > "$T/deleted"; echo '{"type":"text","sessionID":"ses_kept","part":{"text":"x"}}' > "$DIR/oc/oc-101.jsonl"
 COOK2_OC_KEEP_SESSIONS=1 oc_sweep
 check "COOK2_OC_KEEP_SESSIONS=1 keeps every session" '[ ! -s "$T/deleted" ]'
+# portable timeout: hosts without GNU timeout (macOS)
+nobin="$T/nobin"; bad="$T/nobin2"; mkdir -p "$nobin" "$bad"
+for c in bash env perl sleep true false; do ln -sf "$(type -P $c)" "$nobin/$c"; done
+for c in bash env true; do ln -sf "$(type -P $c)" "$bad/$c"; done
+declare -F cook2_timeout >/dev/null || . "$SRC/scripts/cook2-lib.sh"
+check "cook2_timeout without GNU timeout runs true: rc 0" 'PATH=$nobin cook2_timeout 5 true'
+check "cook2_timeout without GNU timeout keeps the rc of false: 1" 'PATH=$nobin cook2_timeout 5 false; [ $? = 1 ]'
+t0=$SECONDS; PATH=$nobin cook2_timeout 1 sleep 20; trc=$?
+check "cook2_timeout without GNU timeout stops sleep 20 after 1 second" '[ "$trc" != 0 ] && [ $((SECONDS - t0)) -lt 6 ]'
+check "cook2_timeout without GNU timeout: unknown command gives rc 127" 'PATH=$nobin cook2_timeout 5 no-such-cmd; [ $? = 127 ]'
+check "cook2_timeout without GNU timeout and perl still runs the command" 'PATH=$bad cook2_timeout 5 true'
+: > "$T/deleted"; PATH=$nobin oc_session_delete ses_nobin
+check "oc_session_delete calls opencode without GNU timeout" 'grep -qx "session delete ses_nobin" "$T/deleted"'
+: > "$T/deleted"; PATH=$nobin oc_session_delete notses
+check "oc_session_delete ignores an id that is not ses_*" '[ ! -s "$T/deleted" ]'
+: > "$T/deleted"
+PATH=$nobin "$BASH" -c 'SRC="$1"; source "$1/scripts/workflow-stable/oc-backend.sh"; TARGET=S9; COOK2_OC_BIN="$2"; oc_session_delete ses_solo' x "$SRC" "$T/fake-opencode"
+check "oc-backend.sh sourced alone still deletes through cook2_timeout" 'grep -qx "session delete ses_solo" "$T/deleted"'
 oc_close "$sbusy"; rm -f .cook2/S9/state.json
 
 # fallback expiry
@@ -197,7 +222,20 @@ echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; ORCH=claude; orch_refresh
 check "after the hold the leader goes back to OpenCode and the marker is dropped" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ]'
 rm -f "$LEADER_CLAUDE_QUOTA_FILE"
 echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; ORCH=opencode; orch_refresh
-check "provider already held (a phase hit the quota first): the leader opens on Claude without trying OpenCode" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
+check "provider already held (a phase hit the quota first): the leader stays on OpenCode with the quota_alt route (GPT Luna), not Claude" \
+  '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ] && [ "$(oc_orch_route)" = "openai gpt-6-luna" ]'
+echo "$(( $(date +%s) + 3600 ))" > "$T/hold/openai"; ORCH=opencode; orch_refresh
+check "quota_alt provider also held: the leader opens on Claude without trying OpenCode" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ] && ! orch_quota_alt_route'
+rm -f "$T/hold/openai"; WFC_FLOW=""; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"
+check "outside the wfcoc flow there is no quota_alt route (ocfull/wfoc unchanged)" '! orch_quota_alt_route'
+WFC_FLOW=1; rm -f "$T/hold/opencode-go"
+check "primary not held: no quota_alt route" '! orch_quota_alt_route'
+WFC_FLOW=1; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"
+check "fast reviewer: OpenCode Go held -> quota_alt (GPT Luna)" '[ "$(fast_quota_alt_route opencode-go)" = "openai gpt-6-luna" ]'
+echo "$(( $(date +%s) + 3600 ))" > "$T/hold/openai"
+check "fast reviewer: quota_alt also held -> model unchanged" '! fast_quota_alt_route opencode-go'
+rm -f "$T/hold/openai" "$T/hold/opencode-go"
+check "fast reviewer: OpenCode Go not held -> model unchanged" '! fast_quota_alt_route opencode-go'
 rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; ORCH=opencode; WFC_FLOW=""; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh
 check "outside the wfcoc flow the leader is not moved (ocfull stays OpenCode-only)" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ]'
 rm -f "$T/hold/opencode-go"; ORCH=opencode IMPL=opencode
@@ -211,7 +249,10 @@ check "resuming the sprint leader after the hold goes back to OpenCode (fresh se
   '[ "$lrc" = 1 ] && [ "$ORCH" = opencode ] && [ -z "$SHORT" ] && grep -q "^claude stop abc123" "$T/claude.log" && grep -q "^claude rm abc123" "$T/claude.log"'
 # an expired leader marker does not override a provider hold that is still running (extended by a later run)
 ORCH=claude; echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh
-check "expired leader marker but the provider is still held: stay on Claude, no wasted OpenCode start" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
+check "expired leader marker, provider still held, quota_alt free: back on OpenCode with the GPT Luna route" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ] && [ "$(oc_orch_route)" = "openai gpt-6-luna" ]'
+ORCH=claude; echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/openai"; orch_refresh
+check "expired leader marker, provider still held, quota_alt also held: stay on Claude, no wasted OpenCode start" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
+rm -f "$T/hold/openai"
 rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; SHORT=""; WFC_FLOW=""
 # quota is per provider: a sub-agent of the same provider on another model hits the same empty quota
 export COOK2_OC_BIN="$T/fake-quota"

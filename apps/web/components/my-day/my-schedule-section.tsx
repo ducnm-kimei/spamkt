@@ -11,15 +11,19 @@ import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { can, type Me } from '@/lib/auth/use-me';
-import { buildScheduleRows, scheduleWindow, useMySchedule } from '@/lib/my-day/schedule';
+import { dayLongLabel } from '@/components/shifts/day-picker';
+import {
+  buildScheduleRows,
+  groupEmptyRuns,
+  formatRunRange,
+  scheduleWindow,
+  useMySchedule,
+  windowWeeks,
+  type ScheduleRow,
+} from '@/lib/my-day/schedule';
+import { ScheduleWeekStrip } from './schedule-week-strip';
 import { requestBranches } from '@/lib/shift/requests';
 
-const dayLabel = new Intl.DateTimeFormat('vi-VN', {
-  timeZone: 'Asia/Ho_Chi_Minh',
-  weekday: 'long',
-  day: '2-digit',
-  month: '2-digit',
-});
 const dateOnly = new Intl.DateTimeFormat('vi-VN', {
   timeZone: 'Asia/Ho_Chi_Minh',
   day: '2-digit',
@@ -34,11 +38,20 @@ const clock = new Intl.DateTimeFormat('vi-VN', {
 
 const STATUS_TONE = { pending: 'warning', approved: 'success', rejected: 'danger' } as const;
 
-export function MyScheduleSection({ me }: Readonly<{ me: Me }>) {
+export function MyScheduleSection({
+  me,
+  todayAppointments = 0,
+}: Readonly<{ me: Me; todayAppointments?: number }>) {
   const t = useTranslations('myDay');
   const client = useQueryClient();
   const [today] = useState(() => utcMsToLocal(Date.now()).date);
+  const [selected, setSelected] = useState(today);
   const range = useMemo(() => scheduleWindow(today), [today]);
+  const weeks = useMemo(() => windowWeeks(range.from), [range.from]);
+  const appointmentDates = useMemo(
+    () => new Map<string, number>(todayAppointments > 0 ? [[today, todayAppointments]] : []),
+    [today, todayAppointments],
+  );
   const query = useMySchedule(range);
   const [dialog, setDialog] = useState(false);
   const data = query.data;
@@ -47,6 +60,20 @@ export function MyScheduleSection({ me }: Readonly<{ me: Me }>) {
       data ? buildScheduleRows({ from: range.from, days: data.days, timeOff: data.timeOff }) : [],
     [data, range.from],
   );
+  const rowMap = useMemo(() => {
+    const map = new Map<string, ScheduleRow>();
+    for (const row of rows) map.set(row.date, row);
+    return map;
+  }, [rows]);
+  const runs = useMemo(
+    () => groupEmptyRuns(rows, new Set(appointmentDates.keys())),
+    [rows, appointmentDates],
+  );
+  const allEmpty =
+    rows.length > 0 &&
+    rows.every((row) => row.ranges.length === 0 && row.leave === null) &&
+    appointmentDates.size === 0;
+  const selectedRow = rowMap.get(selected);
   const allBranches = requestBranches(me);
   const worked = new Set((data?.days ?? []).map((day) => day.branchId));
   const candidates = allBranches.filter((item) => worked.has(item.id));
@@ -55,6 +82,25 @@ export function MyScheduleSection({ me }: Readonly<{ me: Me }>) {
   const needsPicker = !branch && allBranches.length > 1;
   const canRegister = can(me, 'shift.register');
   const canSeeAll = canRegister || can(me, 'shift.manage');
+
+  const actions =
+    canRegister && (branch || needsPicker) ? (
+      <div className="flex flex-wrap items-center gap-3">
+        {canRegister && branch ? (
+          <Button className="min-h-11" onClick={() => setDialog(true)}>
+            {t('requestLeave')}
+          </Button>
+        ) : null}
+        {canRegister && needsPicker ? (
+          <Link
+            className="inline-flex min-h-11 items-center rounded-md border border-line px-4 text-sm font-medium"
+            href="/lich-lam-viec/nghi"
+          >
+            {t('requestLeave')}
+          </Link>
+        ) : null}
+      </div>
+    ) : null;
 
   let body;
   if (query.isError) {
@@ -72,36 +118,75 @@ export function MyScheduleSection({ me }: Readonly<{ me: Me }>) {
     body = (
       <div role="status" className="flex flex-col gap-2">
         <span className="sr-only">{t('loadingSchedule')}</span>
-        <Skeleton className="h-11" />
-        <Skeleton className="h-11" />
-        <Skeleton className="h-11" />
+        <div className="grid grid-cols-7 gap-0.5">
+          {Array.from({ length: 7 }, (_, i) => (
+            <Skeleton key={i} className="h-14" />
+          ))}
+        </div>
+        <Skeleton className="h-24" />
       </div>
     );
   } else {
     body = (
       <>
-        <ul className="flex flex-col divide-y divide-line">
-          {rows.map((row) => (
-            <li key={row.date} className="flex min-h-11 items-center justify-between gap-3 py-2">
-              <span className="text-sm font-medium">
-                {dayLabel.format(new Date(`${row.date}T12:00:00+07:00`))}
-              </span>
-              <span className="flex flex-wrap items-center justify-end gap-2 text-sm">
-                {row.ranges.length > 0 ? (
-                  row.ranges.join(' · ')
-                ) : (
-                  <span className="text-muted-foreground">{t('noShiftDay')}</span>
-                )}
-                {row.leave ? (
-                  <Badge tone={row.leave === 'approved' ? 'success' : 'warning'}>
-                    {row.leave === 'approved' ? t('leaveApproved') : t('leavePending')}
-                  </Badge>
-                ) : null}
-              </span>
-            </li>
-          ))}
-        </ul>
-        <h3 className="text-base font-semibold">{t('requestsTitle')}</h3>
+        <ScheduleWeekStrip
+          weeks={weeks}
+          rows={rowMap}
+          selected={selected}
+          today={today}
+          appointmentDates={appointmentDates}
+          onSelect={setSelected}
+        />
+        <div
+          role="region"
+          aria-labelledby="my-schedule-detail"
+          className="flex flex-col gap-2 rounded-control border border-line p-3"
+        >
+          <h3 id="my-schedule-detail" aria-live="polite" className="text-base font-semibold">
+            {t('detailTitle', { day: dayLongLabel(selected) })}
+          </h3>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            {selectedRow?.leave === 'approved' && selectedRow.ranges.length === 0 ? (
+              <span>{t('onLeaveDay')}</span>
+            ) : null}
+            {selectedRow && selectedRow.ranges.length > 0 ? (
+              <ul className="flex flex-col gap-1">
+                {selectedRow.ranges.map((range) => (
+                  <li key={range}>{range}</li>
+                ))}
+              </ul>
+            ) : selectedRow?.leave === 'approved' ? null : (
+              <span className="text-muted-foreground">{t('noShiftSelected')}</span>
+            )}
+            {selectedRow?.leave === 'approved' ? (
+              <Badge tone="success">{t('leaveApproved')}</Badge>
+            ) : null}
+            {selectedRow?.leave === 'pending' ? (
+              <Badge tone="warning">{t('leavePending')}</Badge>
+            ) : null}
+          </div>
+          {selected === today && todayAppointments > 0 ? (
+            <p className="text-sm">{t('appointmentsToday', { count: todayAppointments })}</p>
+          ) : null}
+          {actions}
+        </div>
+        {allEmpty ? (
+          <p className="text-sm text-muted-foreground">{t('allEmpty')}</p>
+        ) : runs.length > 0 ? (
+          <ul className="flex flex-col gap-1 text-sm text-muted-foreground">
+            {runs.map((run) => (
+              <li key={run.from}>{t('emptyRun', { range: formatRunRange(run.from, run.to) })}</li>
+            ))}
+          </ul>
+        ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-semibold">{t('requestsTitle')}</h3>
+          {canSeeAll ? (
+            <Link className="min-h-11 content-center text-sm underline" href="/lich-lam-viec/nghi">
+              {t('allRequests')}
+            </Link>
+          ) : null}
+        </div>
         {data.timeOff.length === 0 ? (
           <p className="text-sm">{t('noRequests')}</p>
         ) : (
@@ -137,26 +222,12 @@ export function MyScheduleSection({ me }: Readonly<{ me: Me }>) {
       </h2>
       <p className="text-sm text-muted-foreground">{t('scheduleHint')}</p>
       {body}
-      <div className="flex flex-wrap items-center gap-3">
-        {canRegister && branch ? (
-          <Button className="min-h-11" onClick={() => setDialog(true)}>
-            {t('requestLeave')}
-          </Button>
-        ) : null}
-        {canRegister && needsPicker ? (
-          <Link
-            className="inline-flex min-h-11 items-center rounded-md border border-line px-4 text-sm font-medium"
-            href="/lich-lam-viec/nghi"
-          >
-            {t('requestLeave')}
-          </Link>
-        ) : null}
-        {canSeeAll ? (
-          <Link className="min-h-11 content-center text-sm underline" href="/lich-lam-viec/nghi">
-            {t('allRequests')}
-          </Link>
-        ) : null}
-      </div>
+      {data ? null : actions}
+      {data || !canSeeAll ? null : (
+        <Link className="min-h-11 content-center text-sm underline" href="/lich-lam-viec/nghi">
+          {t('allRequests')}
+        </Link>
+      )}
       {dialog && branch ? (
         <TimeOffDialog
           userId={me.user.id}

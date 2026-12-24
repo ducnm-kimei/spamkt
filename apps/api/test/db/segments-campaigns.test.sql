@@ -96,13 +96,13 @@ BEGIN
  BEGIN
   -- Include the referencing tables (0068, 0069, and booking_links of 0070 with its own referencing
   -- chain), plus S7 enrollments and the 0097 Zalo set, so the FK check reaches the TRUNCATE guard.
-    TRUNCATE campaigns, campaign_channel_accounts, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
+    TRUNCATE campaigns, campaign_channel_accounts, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics;
   RAISE EXCEPTION 'expected no_truncate guard on campaigns';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
  BEGIN
   -- Include the referencing table so the FK check reaches the TRUNCATE guard.
-    TRUNCATE segments, campaigns, campaign_channel_accounts, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
+    TRUNCATE segments, campaigns, campaign_channel_accounts, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics;
   RAISE EXCEPTION 'expected no_truncate guard on segments';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;

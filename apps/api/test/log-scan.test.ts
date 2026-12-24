@@ -260,6 +260,8 @@ const NON_CONTENT: Record<string, string> = {
   createdAt: 'an instant',
   recordedAt: 'an instant',
   takenOn: 'a date',
+  visibility: 'a customer-visibility label (customer or internal)',
+  appointmentId: 'an id',
   notesNextCursor: 'an opaque page cursor',
   consent: 'the consent record (status, version label, method): metadata, not skin/health data',
   status: 'a consent status label',

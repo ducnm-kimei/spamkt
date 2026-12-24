@@ -66,6 +66,39 @@ export const shiftPutSchema = z.strictObject({
       'template ids must be unique',
     ),
 });
+const uniqueTemplateIds = z
+  .array(z.uuid())
+  .max(6)
+  .refine(
+    (templateIds) =>
+      new Set(templateIds.map((templateId) => templateId.toLowerCase())).size ===
+      templateIds.length,
+    'template ids must be unique',
+  );
+export const shiftBulkPutSchema = z
+  .strictObject({
+    userIds: z.array(z.uuid()).min(1).max(200).optional(),
+    dates: z.array(shiftDateSchema).min(1).max(7),
+    templateIds: uniqueTemplateIds,
+  })
+  .refine(
+    ({ userIds }) =>
+      userIds === undefined ||
+      new Set(userIds.map((id) => id.toLowerCase())).size === userIds.length,
+    'user ids must be unique',
+  )
+  .refine(({ dates }) => new Set(dates).size === dates.length, 'dates must be unique')
+  .transform((body) => ({
+    ...body,
+    ...(body.userIds === undefined ? {} : { userIds: body.userIds.map((id) => id.toLowerCase()) }),
+  }));
+export type ShiftBulkPut = z.infer<typeof shiftBulkPutSchema>;
+export type ShiftBulkResult = {
+  appliedCells: number;
+  created: number;
+  removed: number;
+  affectedAppointmentIds: string[];
+};
 export const shiftCopyWeekSchema = z.strictObject({
   sourceWeekStart: shiftDateSchema,
   repeatWeeks: z.int().min(1).max(12),

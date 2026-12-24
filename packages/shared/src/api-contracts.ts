@@ -1,5 +1,7 @@
 // HTTP contracts shared by apps/api (response shape, later Swagger DTOs) and apps/web (parsing).
 import { z } from 'zod';
+import { brandColorInputSchema, brandHexSchema } from './brand-color.ts';
+import { orderShortageDetailsSchema } from './customer-billing.ts';
 import { consentTextVersionSchema } from './customer-clinical.ts';
 import { errorCodeSchema } from './errors.ts';
 import { loginOtpModeSchema } from './otp.ts';
@@ -26,8 +28,15 @@ export const problemSchema = z.object({
   requestId: z.string(),
   detail: z.string().max(PROBLEM_DETAIL_MAX).optional(),
   lineNo: z.int().min(1).max(200).optional(),
-  // Business extras the server may attach (e.g. the dates of a SHIFT_OVERLAP); nothing else passes.
-  details: z.object({ dates: z.array(z.string()).max(84) }).optional(),
+  // Business extras the server may attach (the dates of a SHIFT_OVERLAP, the shortages of an
+  // ORDER_INSUFFICIENT_STOCK); nothing else passes.
+  details: z
+    .object({
+      dates: z.array(z.string()).max(84).optional(),
+      shortages: orderShortageDetailsSchema.shape.shortages.optional(),
+    })
+    .refine((d) => d.dates !== undefined || d.shortages !== undefined)
+    .optional(),
 });
 export type Problem = z.infer<typeof problemSchema>;
 
@@ -68,20 +77,14 @@ export type Page<Item> = z.infer<ReturnType<typeof pageSchema<z.ZodType<Item>>>>
 // `settings` lists the known keys only (unknown or future keys are never echoed); an invalid stored
 // loginOtp is the effective mode (fail closed). `defaultHostname` is derived (slug + root domain), null
 // when no root domain is configured.
-// Brand colors: a finite palette of theme token names (the web maps each to a shade that is >= 4.5:1
-// against white text, WCAG AA), so any choice stays legible. Free-form colors are not accepted.
-export const BRAND_COLORS = [
-  'teal',
-  'emerald',
-  'blue',
-  'violet',
-  'pink',
-  'red',
-  'amber',
-  'slate',
+// Brand colour (S21-05a): responses carry lowercase hex; requests take hex or a legacy name and the
+// server darkens it to 4.5:1 against white text (warning BRAND_COLOR_DARKENED).
+export const TENANT_PROFILE_WARNINGS = [
+  'BRAND_COLOR_DARKENED',
+  'LOGO_TOO_SMALL',
+  'LOGO_NOT_SQUARE',
+  'LOGO_LOW_CONTRAST',
 ] as const;
-export const brandColorSchema = z.enum(BRAND_COLORS);
-export type BrandColor = z.infer<typeof brandColorSchema>;
 
 export const tenantProfileResponseSchema = z.strictObject({
   id: z.uuid(),
@@ -90,7 +93,7 @@ export const tenantProfileResponseSchema = z.strictObject({
   defaultHostname: z.string().min(1).nullable(),
   settings: z.strictObject({
     loginOtp: loginOtpModeSchema,
-    brandColor: brandColorSchema.nullable(),
+    brandColor: brandHexSchema.nullable(),
     pushPrivacy: z.boolean(),
     slaMinutes: slaMinutesSchema.nullable(),
     /** S3-12b: label of the consent text the spa uses; null until the owner sets it. */
@@ -98,6 +101,8 @@ export const tenantProfileResponseSchema = z.strictObject({
   }),
   /** Short-lived signed URL of the private logo (5 minutes), null when none; never the object key. */
   logoUrl: z.url().nullable(),
+  /** Soft notices about the last change, e.g. the brand colour was darkened; [] on plain reads. */
+  warnings: z.array(z.enum(TENANT_PROFILE_WARNINGS)),
 });
 export type TenantProfileResponse = z.infer<typeof tenantProfileResponseSchema>;
 
@@ -120,7 +125,7 @@ const tenantNameSchema = z
 export const tenantSettingsUpdateRequestSchema = z
   .strictObject({
     name: tenantNameSchema.optional(),
-    brandColor: brandColorSchema.optional(),
+    brandColor: brandColorInputSchema.optional(),
     loginOtp: loginOtpModeSchema.optional(),
     pushPrivacy: z.boolean().optional(),
     slaMinutes: slaMinutesSchema.nullable().optional(),

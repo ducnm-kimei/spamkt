@@ -138,6 +138,16 @@ const BLOCKERS: Record<string, (tx: Tx, w: World, id: string) => Promise<unknown
        code_digest,digest_key_version,expires_at,resend_after)
       VALUES (${uuidv7()},${w.tenantId},decode(repeat('01',33),'hex'),decode(repeat('ce',32),'hex'),
        1,'register','counter',${w.userId},${id},decode(repeat('02',32),'hex'),1,now()+interval '10 minutes',now())`),
+  order: (tx, w, id) =>
+    tx.execute(sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
+      VALUES (${uuidv7()}, ${w.tenantId}, ${id}, ${w.branchId}, ${w.userId})`),
+  payment: (tx, w, id) =>
+    tx.execute(sql`INSERT INTO customer_payments (id, tenant_id, customer_id, branch_id, amount_vnd,
+      method, kind, actor_user_id) VALUES (${uuidv7()}, ${w.tenantId}, ${id}, ${w.branchId}, 1000,
+      'cash', 'payment', ${w.userId})`),
+  package: (tx, w, id) =>
+    tx.execute(sql`INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
+      VALUES (${uuidv7()}, ${w.tenantId}, ${id}, 'Synthetic package', ${w.userId})`),
   not_provisional: (tx, _w, id) =>
     tx.execute(sql`UPDATE customers SET provisional = false WHERE id = ${id}`),
 };

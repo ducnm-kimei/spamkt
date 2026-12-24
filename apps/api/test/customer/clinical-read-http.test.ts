@@ -34,10 +34,11 @@ import {
 let w: ProfileWorld;
 let crypto: CryptoService;
 const MARK = 'CLIN-';
-const ids: { profileB: string; notesB: string[]; photosB: string[] } = {
+const ids: { profileB: string; notesB: string[]; photosB: string[]; metricsB: string } = {
   profileB: '',
   notesB: [],
   photosB: [],
+  metricsB: '',
 };
 
 const clinical = (key: Key, id: string) => request(w, key, 'GET', `/customers/${id}/clinical`);
@@ -136,6 +137,35 @@ async function seedPhoto(customerId: string, takenOn: string | null) {
       ${w.actors.doctor.userId}::uuid)`);
   return id;
 }
+/** One appointment of `customerId` with session metrics sealed under the row's binding (S13-03b). */
+async function seedMetrics(
+  customerId: string,
+  metrics: { skinScore: number; pigmentLevel: string },
+) {
+  const [service, appointment, id] = [uuidv7(), uuidv7(), uuidv7()];
+  await inTenant(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+    VALUES (${service}::uuid, ${w.ta}::uuid, 'Treatment', 30, 0)`);
+  await inTenant(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+    VALUES (${w.ta}::uuid, ${w.B}::uuid, ${service}::uuid)`);
+  await inTenant(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+      performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
+    VALUES (${appointment}::uuid, ${w.ta}::uuid, ${customerId}::uuid, ${w.B}::uuid,
+      ${service}::uuid, ${w.actors.doctor.userId}::uuid, now() + interval '1 day',
+      now() + interval '1 day 30 minutes', now() + interval '1 day 30 minutes', 'completed',
+      'staff', ${w.actors.owner.userId}::uuid)`);
+  await withTenant(w.ta, async (tx) => {
+    const enc = await seal(
+      tx,
+      `customer_clinical_session_metrics.metrics_enc:${id}`,
+      JSON.stringify(metrics),
+    );
+    await tx.execute(sql`INSERT INTO customer_clinical_session_metrics (id, tenant_id, customer_id,
+        appointment_id, metrics_enc, key_version, recorded_by, updated_by)
+      VALUES (${id}::uuid, ${w.ta}::uuid, ${customerId}::uuid, ${appointment}::uuid, ${enc},
+        ${readKeyVersion(enc)}, ${w.actors.doctor.userId}::uuid, ${w.actors.doctor.userId}::uuid)`);
+  });
+  return id;
+}
 const newestFirst = (list: readonly string[]) => [...list].reverse();
 
 beforeAll(async () => {
@@ -145,6 +175,7 @@ beforeAll(async () => {
   ids.profileB = await seedProfile(w.k.kB, 'B');
   ids.notesB = await seedNotes(w.k.kB, '', 25);
   ids.photosB = [await seedPhoto(w.k.kB, '2026-11-01'), await seedPhoto(w.k.kB, null)];
+  ids.metricsB = await seedMetrics(w.k.kB, { skinScore: 64, pigmentLevel: 'medium' });
 }, 120_000);
 afterAll(async () => {
   await w?.server.app.close();
@@ -189,6 +220,8 @@ describe('GET /customers/:id/clinical access', () => {
         sizeBytes: 2048,
         takenOn: '2026-11-01',
         uploadedBy: { id: w.actors.doctor.userId, name: 'Staff doctor' },
+        appointmentId: null,
+        visibility: 'internal', // a legacy photo has no visibility row
         createdAt: expect.any(String),
       });
       expect(got.photos[0]!.takenOn).toBeNull();
@@ -279,6 +312,29 @@ describe('consent', () => {
   });
 });
 
+describe('session metrics', () => {
+  it('are opened in the read and named, with no plaintext, in the audit', async () => {
+    const got = await view(await clinical('doctor', w.k.kB));
+    expect(got.metrics).toEqual([
+      {
+        id: ids.metricsB,
+        customerId: w.k.kB,
+        appointmentId: expect.any(String),
+        version: 1,
+        skinScore: 64,
+        pigmentLevel: 'medium',
+        updatedBy: { id: w.actors.doctor.userId, name: 'Staff doctor' },
+        updatedAt: expect.any(String),
+      },
+    ]);
+    const rows = await viewAudits(w.k.kB);
+    expect(JSON.stringify(rows.at(-1)?.after)).toContain(ids.metricsB);
+    expect(JSON.stringify(rows)).not.toMatch(/skinScore|pigmentLevel|medium/);
+    // A caller outside the clinical scope reads no metrics (404), see the access describe.
+    expect(codeOf(await clinical('ktvB', w.k.kC))).toBe('404 NOT_FOUND');
+  });
+});
+
 describe('audit of every read', () => {
   it('two reads: exactly two customer.clinical_viewed rows, ids only, never content', async () => {
     const before = await viewAudits(w.k.kB);
@@ -292,10 +348,15 @@ describe('audit of every read', () => {
     ] as const) {
       expect(row).toMatchObject({ actorId: w.actors.doctor.userId, objectType: 'customer' });
       expect(row.after).toEqual({
-        sections: ['profile', 'notes', 'photos'],
-        itemIds: [...got.notes.map((n) => n.id), ...got.photos.map((p) => p.id)],
+        sections: ['profile', 'notes', 'photos', 'metrics'],
+        itemIds: [
+          ...got.notes.map((n) => n.id),
+          ...got.photos.map((p) => p.id),
+          ...got.metrics.map((m) => m.id),
+        ],
       });
-      expect((row.after as { itemIds: string[] }).itemIds).toHaveLength(22);
+      expect(got.metrics.map((m) => m.id)).toEqual([ids.metricsB]);
+      expect((row.after as { itemIds: string[] }).itemIds).toHaveLength(23);
     }
     const dump = await inTenant<{ text: string | null }>(sql`SELECT string_agg(a::text, ' ')
       AS "text" FROM audit_logs a`);
@@ -431,6 +492,7 @@ describe('response hygiene', () => {
     for (const photo of got.photos)
       expect(Object.keys(photo).sort()).toEqual(
         [
+          'appointmentId',
           'createdAt',
           'customerId',
           'id',
@@ -439,6 +501,7 @@ describe('response hygiene', () => {
           'sizeBytes',
           'takenOn',
           'uploadedBy',
+          'visibility',
         ].sort(),
       );
     expect(reply.text).not.toContain('tenants/');

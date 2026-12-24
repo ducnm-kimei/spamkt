@@ -93,4 +93,42 @@ export class PortalSettingsController {
       this.svc.putService(actorOf(req), serviceId, req.body as unknown, auditContextOf(req)),
     );
   }
+
+  @Put('packages/:packageId')
+  @RequirePermission('portal.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'putPortalPackage' })
+  @ApiParam({ name: 'packageId', schema: { type: 'string', format: 'uuid' } })
+  @ApiBody({ schema: schema(shared.portalPackageBodySchema) })
+  @ApiOkResponse({ schema: schema(shared.portalSettingsViewSchema) })
+  @ApiProblemResponse(400, 'BAD_REQUEST.')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'PERMISSION_DENIED or PORTAL_DISABLED; all scope required.')
+  @ApiProblemResponse(404, 'NOT_FOUND: missing or archived package in this tenant.')
+  @ApiProblemResponse(409, 'VERSION_CONFLICT.')
+  putPackage(@Req() req: Request, @Param('packageId') packageId: string) {
+    scopeAccessOf(req, 'portal.settings');
+    return guarded(
+      this.svc.putPackage(actorOf(req), packageId, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Put('products/:productId')
+  @RequirePermission('portal.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'putPortalProduct' })
+  @ApiParam({ name: 'productId', schema: { type: 'string', format: 'uuid' } })
+  @ApiBody({ schema: schema(shared.portalProductBodySchema) })
+  @ApiOkResponse({ schema: schema(shared.portalSettingsViewSchema) })
+  @ApiProblemResponse(400, 'BAD_REQUEST.')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'PERMISSION_DENIED or PORTAL_DISABLED; all scope required.')
+  @ApiProblemResponse(404, 'NOT_FOUND: missing or archived retail product in this tenant.')
+  @ApiProblemResponse(409, 'VERSION_CONFLICT.')
+  putProduct(@Req() req: Request, @Param('productId') productId: string) {
+    scopeAccessOf(req, 'portal.settings');
+    return guarded(
+      this.svc.putProduct(actorOf(req), productId, req.body as unknown, auditContextOf(req)),
+    );
+  }
 }

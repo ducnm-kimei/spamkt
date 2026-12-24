@@ -4,13 +4,3 @@ export const brandColors = {
   light: { brand: '#a53c75', surface: '#fdf9fb' },
   dark: { brand: '#e181b0' },
 } as const;
-
-export const brandShadeByColour = {
-  teal: { light: '#087970', dark: '#10bdaf' },
-  emerald: { light: '#0c7d48', dark: '#43c07a' },
-  blue: { light: '#1f68bc', dark: '#62a7fd' },
-  violet: { light: '#7152b5', dark: '#ac8ff8' },
-  red: { light: '#af3c3a', dark: '#f47b74' },
-  amber: { light: '#915c08', dark: '#df911a' },
-  slate: { light: '#626975', dark: '#9da5b1' },
-} as const;

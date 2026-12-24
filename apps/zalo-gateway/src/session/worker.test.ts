@@ -1,7 +1,12 @@
 // The session child worker over a fake zca-js SDK, an in-memory Redis stream (writer + gateway group)
 // and one fake clock: no network, no real Zalo (invariant 10).
 import { EventEmitter } from 'node:events';
-import { zaloEventsStreamKey, type SendCommand, ZALO_PROFILE_WAIT_MS } from '@spamkt/shared';
+import {
+  renderPortalCodeMessage,
+  zaloEventsStreamKey,
+  type SendCommand,
+  ZALO_PROFILE_WAIT_MS,
+} from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import type { RawStreamClient, RawStreamEntry } from '../channel/raw-consumer.js';
@@ -211,9 +216,9 @@ function setup(o: Options = {}) {
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
-    getGroupChatHistory: vi.fn<ZcaApi['getGroupChatHistory']>(async () => ({
+    getCloudMessage: vi.fn<ZcaApi['getCloudMessage']>(async () => ({
       groupMsgs: [],
-      more: 0,
+      hasMore: 0,
     })),
     getStickersDetail:
       o.stickers ?? vi.fn<NonNullable<ZcaApi['getStickersDetail']>>(async () => []),
@@ -575,16 +580,71 @@ describe('session worker sends and quota', () => {
   });
 });
 
+describe('session worker portal verification codes (S11-04b)', () => {
+  const verify = (requestId = REQ_1) =>
+    ({ type: 'verify_send', ...SCOPE, requestId, uid: CUSTOMER, code: '123456' }) as const;
+
+  it('sends the fixed template once the reservation is recorded; the result is keyed by requestId', async () => {
+    const s = setup();
+    await s.connect();
+    s.worker.handle(verify());
+    await until(() => s.of('quota_request').length === 1);
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+    s.ack();
+    await until(() => s.results().length === 1);
+    expect(s.api.sendMessage).toHaveBeenCalledOnce();
+    expect(s.api.sendMessage).toHaveBeenCalledWith(renderPortalCodeMessage('123456'), CUSTOMER, 0);
+    expect(s.results()[0]).toEqual([
+      REQ_1,
+      expect.objectContaining({
+        status: 'sent',
+        tenantId: SCOPE.tenantId,
+        channelAccountId: SCOPE.channelAccountId,
+        externalMessageId: REQ_1,
+      }),
+    ]);
+  });
+
+  it('answers not_connected (retryable, unsent) before the session runs', async () => {
+    const s = setup();
+    s.worker.handle(verify());
+    await flush();
+    expect(s.results()).toEqual([
+      [
+        REQ_1,
+        expect.objectContaining({
+          status: 'failed',
+          error: 'not_connected',
+          retryable: true,
+          externalMessageId: REQ_1,
+        }),
+      ],
+    ]);
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
 describe('session worker profiles', () => {
   it.each([
     [
       'found',
       {
         changed_profiles: {
-          x: { userId: CUSTOMER, phoneNumber: '84912345678', globalId: 'PRIVATE-GLOBAL' },
+          x: {
+            userId: CUSTOMER,
+            phoneNumber: '84912345678',
+            globalId: 'PRIVATE-GLOBAL',
+            displayName: 'Chị Hoa',
+          },
         },
       },
-      { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL' },
+      {
+        status: 'found',
+        phone: '+84912345678',
+        globalId: 'PRIVATE-GLOBAL',
+        avatarUrl: null,
+        displayName: 'Chị Hoa',
+      },
     ],
     ['missing', { changed_profiles: {} }, { status: 'missing' }],
   ])('answers %s through the profile quota lane', async (_kind, response, reply) => {
@@ -603,7 +663,7 @@ describe('session worker profiles', () => {
     expect(s.api.getUserInfo).toHaveBeenCalledExactlyOnceWith(CUSTOMER);
     expect(s.api.sendMessage).not.toHaveBeenCalled();
     expect(s.store.input()).toEqual([]); // profiles are never persisted in event streams
-    for (const secret of [CUSTOMER, '+84', 'PRIVATE-GLOBAL'])
+    for (const secret of [CUSTOMER, '+84', 'PRIVATE-GLOBAL', 'Chị Hoa'])
       expect(s.codes.join('')).not.toContain(secret);
   });
 
@@ -692,7 +752,13 @@ describe('session worker profiles', () => {
       expect(s.api.getUserInfo).not.toHaveBeenCalled();
       await s.advance(1 + quotaMs + 3_000);
       await expect(sent).resolves.toMatchObject({ status: 'sent' });
-      await expect(reply).resolves.toEqual({ status: 'found', phone: null, globalId: 'G1' });
+      await expect(reply).resolves.toEqual({
+        status: 'found',
+        phone: null,
+        globalId: 'G1',
+        avatarUrl: null,
+        displayName: null,
+      });
       expect(s.api.getUserInfo).toHaveBeenCalledExactlyOnceWith(CUSTOMER);
       expect(reserve.mock.calls.filter(([, kind]) => kind === 'profile')).toHaveLength(1);
       expect(lines.join('')).not.toContain('IPC_UNCORRELATED');
@@ -831,7 +897,7 @@ describe('session worker contacts (S15-15c)', () => {
     expect(s.api.getAllFriends).not.toHaveBeenCalled();
   });
 
-  it('answers a connected session with a snapshot that carries no phone, outside the send queue', async () => {
+  it('answers a connected session with a snapshot, outside the send queue', async () => {
     const s = setup();
     await s.connect();
     s.api.getAllFriends.mockResolvedValue([
@@ -841,6 +907,7 @@ describe('session worker contacts (S15-15c)', () => {
         zaloName: 'lan',
         globalId: 'PRIVATE-GLOBAL',
         phoneNumber: '84912345678',
+        avatar: 'https://s120-ava-talk.zadn.vn/a/b.jpg?x=1',
         isFr: 1,
       },
       { userId: 'bad id', phoneNumber: '84912345679' },
@@ -852,6 +919,7 @@ describe('session worker contacts (S15-15c)', () => {
           groupId: '4000000000000000004',
           name: 'Nhóm khách VIP',
           totalMember: 5,
+          fullAvt: 'https://s120-ava-talk.zadn.vn/g/c.jpg',
         },
       },
     });
@@ -868,6 +936,8 @@ describe('session worker contacts (S15-15c)', () => {
             displayName: 'Chị Lan',
             globalId: 'PRIVATE-GLOBAL',
             isFriend: true,
+            phone: '+84912345678',
+            avatarUrl: 'https://s120-ava-talk.zadn.vn/a/b.jpg?x=1',
           },
         ],
         groups: [
@@ -876,6 +946,7 @@ describe('session worker contacts (S15-15c)', () => {
             externalId: '4000000000000000004',
             displayName: 'Nhóm khách VIP',
             memberCount: 5,
+            avatarUrl: 'https://s120-ava-talk.zadn.vn/g/c.jpg',
           },
         ],
         usersComplete: false,
@@ -883,7 +954,7 @@ describe('session worker contacts (S15-15c)', () => {
         dropped: 1,
       },
     });
-    expect(JSON.stringify(s.posted)).not.toContain('849123456');
+    expect(JSON.stringify(s.posted)).not.toContain('84912345679'); // the dropped row's
     expect(s.of('quota_request')).toEqual([]); // no send/lookup quota spent
     expect(s.api.sendMessage).not.toHaveBeenCalled();
     expect(s.store.input()).toEqual([]); // contacts are never written to event streams
@@ -954,7 +1025,15 @@ describe('session worker contacts (S15-15c)', () => {
       ok: true,
       snapshot: {
         users: [
-          { kind: 'user', externalId: CUSTOMER, displayName: null, globalId: null, isFriend: true },
+          {
+            kind: 'user',
+            externalId: CUSTOMER,
+            displayName: null,
+            globalId: null,
+            isFriend: true,
+            phone: '+84912345678',
+            avatarUrl: null,
+          },
         ],
         groups: [],
         usersComplete: true,
@@ -972,7 +1051,7 @@ describe('session worker contacts (S15-15c)', () => {
 
 describe('session worker group history (S15-15d)', () => {
   const GROUP_ID = '4000000000000000004';
-  // A zca-js GroupMessage as getGroupChatHistory returns it (type 1, threadId = the group).
+  // A zca-js GroupMessage as getCloudMessage returns it (type 1, threadId = the group).
   const groupMessage = (msgId: string) => ({
     type: 1,
     threadId: GROUP_ID,
@@ -1006,20 +1085,20 @@ describe('session worker group history (S15-15d)', () => {
       requestId: REQ_1,
       result: { ok: false, code: 'not_connected' },
     });
-    expect(s.api.getGroupChatHistory).not.toHaveBeenCalled();
+    expect(s.api.getCloudMessage).not.toHaveBeenCalled();
   });
 
   it('pulls 200 once, writes both messages raw with the group thread type, then replies the count', async () => {
     const s = setup();
     await s.connect();
-    s.api.getGroupChatHistory.mockResolvedValue({
+    s.api.getCloudMessage.mockResolvedValue({
       groupMsgs: [groupMessage('8001'), groupMessage('8002')],
-      more: 1,
+      hasMore: 1,
     });
     s.worker.handle(pull());
     await until(() => s.of('group_history_result').length === 1);
-    expect(s.api.getGroupChatHistory).toHaveBeenCalledTimes(1);
-    expect(s.api.getGroupChatHistory).toHaveBeenCalledWith(GROUP_ID, 200);
+    expect(s.api.getCloudMessage).toHaveBeenCalledTimes(1);
+    expect(s.api.getCloudMessage).toHaveBeenCalledWith(GROUP_ID, undefined, { isOld: false });
     expect(s.of('group_history_result')[0]?.result).toEqual({ ok: true, count: 2 });
     const raws = historyRaws(s);
     expect(raws).toHaveLength(2);
@@ -1038,7 +1117,7 @@ describe('session worker group history (S15-15d)', () => {
   it('replies group_history_failed when the ingress stays down past the retry deadline: nothing acknowledged as pulled', async () => {
     const s = setup();
     await s.connect();
-    s.api.getGroupChatHistory.mockResolvedValue({ groupMsgs: [groupMessage('8101')], more: 0 });
+    s.api.getCloudMessage.mockResolvedValue({ groupMsgs: [groupMessage('8101')], hasMore: 0 });
     // Every XADD rejects. The writer retries on the worker's fake clock (100, 200, 400, 800, then
     // 1000 ms apart) and gives up with a sticky `unavailable` at about 9.5 s (deadline 10 s).
     vi.spyOn(s.store.stream, 'xadd').mockRejectedValue(new Error('redis down'));
@@ -1052,13 +1131,13 @@ describe('session worker group history (S15-15d)', () => {
     });
     expect(historyRaws(s)).toEqual([]);
     expect(s.store.input()).toEqual([]);
-    expect(s.api.getGroupChatHistory).toHaveBeenCalledTimes(1); // no re-pull
+    expect(s.api.getCloudMessage).toHaveBeenCalledTimes(1); // no re-pull
   });
 
   it('rides out one rejected XADD: the writer retries and the pull still succeeds', async () => {
     const s = setup();
     await s.connect();
-    s.api.getGroupChatHistory.mockResolvedValue({ groupMsgs: [groupMessage('8101')], more: 0 });
+    s.api.getCloudMessage.mockResolvedValue({ groupMsgs: [groupMessage('8101')], hasMore: 0 });
     vi.spyOn(s.store.stream, 'xadd').mockRejectedValueOnce(new Error('redis down'));
     s.worker.handle(pull());
     for (let i = 0; i < 5 && s.of('group_history_result').length === 0; i++) await s.advance(1_000);
@@ -1066,17 +1145,17 @@ describe('session worker group history (S15-15d)', () => {
     expect(s.of('group_history_result')[0]?.result).toEqual({ ok: true, count: 1 });
     expect(historyRaws(s)).toHaveLength(1);
     expect(s.store.input()).toHaveLength(1);
-    expect(s.api.getGroupChatHistory).toHaveBeenCalledTimes(1);
+    expect(s.api.getCloudMessage).toHaveBeenCalledTimes(1);
   });
 
   it.each([
-    ['groupMsgs missing', { more: 0 }],
-    ['groupMsgs not an array', { groupMsgs: { a: 1 }, more: 0 }],
+    ['groupMsgs missing', { hasMore: 0 }],
+    ['groupMsgs not an array', { groupMsgs: { a: 1 }, hasMore: 0 }],
     ['a null answer', null],
   ])('replies group_history_failed for %s, nothing written', async (_label, answer) => {
     const s = setup();
     await s.connect();
-    s.api.getGroupChatHistory.mockResolvedValue(answer);
+    s.api.getCloudMessage.mockResolvedValue(answer);
     s.worker.handle(pull());
     await until(() => s.of('group_history_result').length === 1);
     expect(s.of('group_history_result')[0]?.result).toEqual({
@@ -1096,7 +1175,7 @@ describe('session worker group history (S15-15d)', () => {
     s.worker.handle(pull(REQ_2));
     await until(() => s.of('group_history_result').length === 1);
     expect(s.of('group_history_result')[0]?.result).toEqual({ ok: false, code: 'busy' });
-    expect(s.api.getGroupChatHistory).not.toHaveBeenCalled();
+    expect(s.api.getCloudMessage).not.toHaveBeenCalled();
     friends.resolve([]);
     for (let i = 0; i < 5 && s.of('contacts_result').length === 0; i++) await s.advance(1_000);
     await until(() => s.of('contacts_result').length === 1);

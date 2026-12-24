@@ -3,12 +3,14 @@
 import { dashboardCardAnyOf, type DashboardCardKey, type DashboardResponse } from '@spamkt/shared';
 import type { Appointment } from '@/lib/appointments/model';
 import { can, type Me } from '@/lib/auth/use-me';
+import { reportCoversBranch } from '@/lib/reports/model';
 
 // Display order. Cards without `href` have no target screen yet (S5-13/14): plain cards, no link.
 export const DASHBOARD_CARD_VIEWS = [
   { key: 'unansweredChats', href: () => '/hop-chat' },
   { key: 'appointmentsToday', href: (today) => `/lich-hen?tab=ngay&date=${today}` },
   { key: 'appointmentsPending', href: () => '/lich-hen?tab=cho-duyet' },
+  { key: 'revenueToday' },
   { key: 'affectedAppointments' },
   { key: 'unacknowledged' },
   { key: 'timeOffPending' },
@@ -32,9 +34,15 @@ export interface VisibleCard {
   overdue?: number;
   slaMinutes?: number | null;
   capped?: boolean;
+  /** `count` is integer VND, not a number of items. */
+  money?: boolean;
 }
 
-export function visibleCards(response: DashboardResponse, today: string): VisibleCard[] {
+export function visibleCards(
+  response: DashboardResponse,
+  today: string,
+  me?: Pick<Me, 'permissions'>,
+): VisibleCard[] {
   const { cards } = response;
   return DASHBOARD_CARD_VIEWS.flatMap<VisibleCard>((view) => {
     const { key } = view;
@@ -61,14 +69,32 @@ export function visibleCards(response: DashboardResponse, today: string): Visibl
       const card = cards.campaignBookings;
       return card ? [{ key, count: card.bookings, completed: card.completed, ...link }] : [];
     }
+    if (key === 'revenueToday') {
+      const value = cards.revenueToday;
+      // Rechecked against the current `me` so a revoked grant hides the cached amount.
+      if (
+        value === undefined ||
+        !Number.isSafeInteger(value) ||
+        !me ||
+        !can(me, 'customer.payment')
+      ) {
+        return [];
+      }
+      const href = reportCoversBranch(me)
+        ? { href: `/bao-cao?from=${today}&to=${today}#doanh-thu` }
+        : {};
+      return [{ key, count: value, money: true, ...href }];
+    }
     const count = cards[key];
     return count === undefined ? [] : [{ key, count, ...link }];
   });
 }
 
 export const isEmptyDay = (cards: readonly VisibleCard[]): boolean => {
-  // The campaign bookings card is a week total, not a to-do for today.
-  const todo = cards.filter((card) => card.key !== 'campaignBookings');
+  // Week totals (campaign bookings) and money (revenue) are not to-dos for today.
+  const todo = cards.filter(
+    (card) => card.key !== 'campaignBookings' && card.key !== 'revenueToday',
+  );
   return todo.length > 0 && todo.every((card) => card.count === 0);
 };
 

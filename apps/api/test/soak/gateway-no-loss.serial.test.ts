@@ -314,6 +314,49 @@ it(
     };
     const pending = async () =>
       ((await h.redis.xpending(streamKey, ZALO_CORE_GROUP)) as [number])[0];
+    const coreGroup = async () => {
+      const groups = (await h.redis.xinfo('GROUPS', streamKey)) as unknown[][];
+      return groups
+        .map(
+          (g) =>
+            new Map(
+              Array.from({ length: g.length / 2 }, (_, i): [unknown, unknown] => [
+                g[2 * i],
+                g[2 * i + 1],
+              ]),
+            ),
+        )
+        .find((g) => g.get('name') === ZALO_CORE_GROUP);
+    };
+    const newestId = async () => (await h.redis.xrevrange(streamKey, '+', '-', 'COUNT', 1))[0]?.[0];
+    // 1 while the core group has not read the newest entry (the child's last status may still be unread).
+    const undelivered = async () =>
+      (await coreGroup())?.get('last-delivered-id') === (await newestId()) ? 0 : 1;
+    const pendingDetail = async (): Promise<string> => {
+      try {
+        const pendingRows = (await h.redis.xpending(
+          streamKey,
+          ZALO_CORE_GROUP,
+          '-',
+          '+',
+          10,
+        )) as unknown as [string, string, number, number][];
+        const entries = await Promise.all(
+          pendingRows.map(async ([id, consumer, idle, deliveries]) => {
+            const hit = (await h.redis.xrange(streamKey, id, id))[0];
+            const fields = fieldsOf(hit?.[1] ?? []);
+            const kind = fields.get('kind') ?? '-';
+            const type = fields.get('event_type') ?? '-';
+            return `${id} ${consumer} idle=${idle} deliveries=${deliveries} kind=${kind} type=${type}`;
+          }),
+        );
+        const group = await coreGroup();
+        const newest = await newestId();
+        return `group last-delivered-id=${String(group?.get('last-delivered-id'))} newest=${String(newest)} entries=[${entries.join('; ')}]`;
+      } catch (err) {
+        return `detail unavailable: ${err instanceof Error ? err.name : 'error'}`;
+      }
+    };
 
     try {
       current = forkChild();
@@ -367,7 +410,9 @@ it(
       await vi.waitFor(
         async () => {
           expect(await rows(), 'rows').toEqual({ n: N, ids: N });
-          expect(await pending(), 'pending').toBe(0);
+          expect(await undelivered(), 'undelivered').toBe(0);
+          const p = await pending();
+          expect(p, p === 0 ? 'pending' : `pending (${await pendingDetail()})`).toBe(0);
         },
         { timeout: STAGE_MS, interval: 200 },
       );
@@ -410,7 +455,14 @@ it(
         exits.filter((e) => /:(64|78):/.test(e)),
         'terminal exits',
       ).toEqual([]);
-      expect(summary).toMatchObject({ messages: N, rows: N, pending: 0, dead: 0, outages: 1 });
+      const pendingNote = summary.pending === 0 ? '' : await pendingDetail();
+      expect(summary, pendingNote).toMatchObject({
+        messages: N,
+        rows: N,
+        pending: 0,
+        dead: 0,
+        outages: 1,
+      });
       expect(summary.kills).toBeGreaterThanOrEqual(1);
       expect(summary.forks).toBeGreaterThanOrEqual(3);
       expect(summary.streamEvents).toBeGreaterThanOrEqual(N);

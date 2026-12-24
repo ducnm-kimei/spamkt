@@ -33,6 +33,7 @@ const ownerKeys = [
   'overview',
   'inbox',
   'customers',
+  'retail',
   'appointments',
   'myDay',
   'schedule',
@@ -53,6 +54,7 @@ describe('navigation', () => {
         'overview',
         'inbox',
         'customers',
+        'retail',
         'appointments',
         'myDay',
         'schedule',
@@ -69,6 +71,7 @@ describe('navigation', () => {
         'overview',
         'inbox',
         'customers',
+        'retail',
         'appointments',
         'myDay',
         'schedule',
@@ -148,6 +151,25 @@ describe('navigation', () => {
     const keys = NAV_ITEMS.map((item) => item.key);
     expect(keys.indexOf('customers')).toBe(keys.indexOf('inbox') + 1);
     expect(NAV_ITEMS.find((item) => item.key === 'customers')?.href).toBe('/khach-hang');
+  });
+
+  it('shows the retail entry only with customer.order, right after customers', () => {
+    const keys = NAV_ITEMS.map((item) => item.key);
+    expect(keys.indexOf('retail')).toBe(keys.indexOf('customers') + 1);
+    expect(NAV_ITEMS.find((item) => item.key === 'retail')?.href).toBe('/ban-le');
+    const shown = (permissions: Me['permissions']) =>
+      visibleNavItems({ permissions }).map((item) => item.key);
+    expect(shown({ 'customer.order': { ...NONE, assigned: true } })).toContain('retail');
+    expect(shown({ 'customer.view': { ...NONE, all: true } })).not.toContain('retail');
+    expect(shown({ 'customer.order': NONE })).not.toContain('retail');
+    expect(shown({})).not.toContain('retail');
+    expect(shown({ 'customer.order': { ...NONE, all: true } })).not.toContain('customers');
+  });
+
+  it('marks retail current on /ban-le and customers not', () => {
+    const find = (key: string) => NAV_ITEMS.find((item) => item.key === key)!;
+    expect(isNavCurrent(find('retail'), '/ban-le')).toBe(true);
+    expect(isNavCurrent(find('customers'), '/ban-le')).toBe(false);
   });
 
   it('shows appointments only with appointment.view', () => {
@@ -251,6 +273,7 @@ describe('settings tabs', () => {
         'channel',
         'booking',
         'shifts',
+        'voucher',
         'quickReplies',
         'customerData',
         'campaign',
@@ -266,6 +289,7 @@ describe('settings tabs', () => {
         'channel',
         'booking',
         'shifts',
+        'voucher',
         'quickReplies',
         'customerApp',
         'notifications',

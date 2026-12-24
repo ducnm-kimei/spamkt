@@ -108,11 +108,14 @@ export async function updateTenantProfile(
     .where(eq(tenants.id, tenantId));
 }
 
-/** Sets (key + verified type) or clears the logo; the other settings keys are untouched. */
+/**
+ * Sets (key, verified type, icon-set version) or clears the logo and its icon version together; the
+ * other settings keys are untouched.
+ */
 export async function setTenantLogo(
   tx: Tx,
   tenantId: string,
-  logo: { key: string; contentType: string } | null,
+  logo: { key: string; contentType: string; iconVersion: string } | null,
 ): Promise<void> {
   const base = sql`coalesce(${tenants.settings}, '{}'::jsonb)`;
   await tx
@@ -120,8 +123,22 @@ export async function setTenantLogo(
     .set({
       settings:
         logo === null
-          ? sql`${base} - 'logoKey' - 'logoContentType'`
-          : sql`jsonb_set(jsonb_set(${base}, '{logoKey}', to_jsonb(${logo.key}::text)), '{logoContentType}', to_jsonb(${logo.contentType}::text))`,
+          ? sql`${base} - 'logoKey' - 'logoContentType' - 'logoIconVersion'`
+          : sql`jsonb_set(jsonb_set(jsonb_set(${base}, '{logoKey}', to_jsonb(${logo.key}::text)), '{logoContentType}', to_jsonb(${logo.contentType}::text)), '{logoIconVersion}', to_jsonb(${logo.iconVersion}::text))`,
+    })
+    .where(eq(tenants.id, tenantId));
+}
+
+/** Only the icon-set version of the stored logo (a colour refresh); the other keys are untouched. */
+export async function setTenantLogoIcons(
+  tx: Tx,
+  tenantId: string,
+  iconVersion: string,
+): Promise<void> {
+  await tx
+    .update(tenants)
+    .set({
+      settings: sql`jsonb_set(coalesce(${tenants.settings}, '{}'::jsonb), '{logoIconVersion}', to_jsonb(${iconVersion}::text))`,
     })
     .where(eq(tenants.id, tenantId));
 }

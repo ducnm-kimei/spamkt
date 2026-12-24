@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // S1-20b: the permission matrix of a custom role.
+import { PERMISSION_CATALOGUE, PERMISSIONS } from '@spamkt/shared';
 import { QueryClient } from '@tanstack/react-query';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -93,12 +94,23 @@ describe('role editor', { timeout: 30_000 }, () => {
     await radio('Xem kho: Cơ sở');
     await radio('Xuất kho: Được chỉ định');
     await radio('Quản lý kho: Cơ sở');
+    await radio('Tạo / hủy đơn dịch vụ: Cơ sở');
+    await radio('Ghi thu / đảo thu: Cơ sở');
     expect((await radio('Quản lý kho: Toàn chuỗi')).disabled).toBe(false);
     expect(screen.queryByText(/Phase 2/)).toBeNull();
     expect(screen.queryByRole('radio', { name: /Kết nối Zalo/ })).toBeNull();
-    expect(
-      screen.getByText('Chỉ vai trò hệ thống — không cấp được cho vai trò tùy chỉnh'),
-    ).toBeTruthy();
+    expect(screen.queryByRole('radio', { name: /Xem mã app khách/ })).toBeNull();
+    const badge = 'Chỉ vai trò hệ thống — không cấp được cho vai trò tùy chỉnh';
+    const systemOnly = PERMISSIONS.filter((name) => PERMISSION_CATALOGUE[name].systemOnly);
+    for (const permission of systemOnly) {
+      // The code is also shown by the granted-permissions view: pick the matrix row header.
+      const cell = screen.getAllByText(permission).find((el) => el.closest('th[scope="row"]'));
+      expect(cell, permission).toBeDefined();
+      const row = (cell as HTMLElement).closest('tr');
+      expect(row, permission).not.toBeNull();
+      expect(within(row as HTMLElement).getAllByText(badge)).toHaveLength(1);
+    }
+    expect(screen.getAllByText(badge)).toHaveLength(systemOnly.length);
   });
 
   it('does not let a manager choose an inventory.manage scope they do not hold', async () => {

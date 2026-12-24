@@ -48,6 +48,11 @@ class DashboardCardsDto {
   @ApiPropertyOptional({ type: CampaignBookingsCardDto })
   campaignBookings?: CampaignBookingsCardDto;
   @ApiPropertyOptional({ type: InventoryCardDto }) inventory?: InventoryCardDto;
+  @ApiPropertyOptional({
+    type: 'integer',
+    description: 'VND collected today; may be negative (reversals).',
+  })
+  revenueToday?: number;
 }
 
 export class DashboardDto {

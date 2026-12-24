@@ -8,6 +8,7 @@ import {
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
   type CustomerFieldDef,
+  customerCodeHasPhone,
 } from '@spamkt/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
@@ -25,7 +26,7 @@ import { CUSTOMER_KEYS } from '@/lib/inbox/customer';
 
 type Profile = components['schemas']['CustomerDetailDto'];
 type Problem =
-  'name' | 'fieldInvalid' | 'conflict' | 'merged' | 'invalid' | 'forbidden' | 'generic';
+  'name' | 'code' | 'fieldInvalid' | 'conflict' | 'merged' | 'invalid' | 'forbidden' | 'generic';
 const NAME_MAX = 200;
 const ADDRESS_MAX = 500;
 
@@ -87,6 +88,7 @@ function EditForm({
   const update = useUpdateCustomer(profile.id, profile.id);
   const ids = {
     name: useId(),
+    customerCode: useId(),
     birth: useId(),
     gender: useId(),
     address: useId(),
@@ -95,6 +97,7 @@ function EditForm({
     nameError: useId(),
   };
   const [fullName, setFullName] = useState(profile.fullName ?? '');
+  const [customerCode, setCustomerCode] = useState(profile.customerCode ?? '');
   const [birthDate, setBirthDate] = useState(profile.birthDate?.slice(0, 10) ?? '');
   const [gender, setGender] = useState(profile.gender);
   const [address, setAddress] = useState(profile.address ?? '');
@@ -111,6 +114,7 @@ function EditForm({
     if (update.isPending) return;
     // Only erasing an existing name is refused; a customer without one may stay unnamed.
     if (fullName.trim() === '' && profile.fullName !== null) return setProblem('name');
+    if (customerCodeHasPhone(customerCode)) return setProblem('code');
     const customFields: ProfileDraft['customFields'] = {};
     for (const def of fields) {
       const typed = customFieldValue(def, raw[def.key] ?? '');
@@ -119,6 +123,7 @@ function EditForm({
     }
     const body = profilePatch(profile, {
       fullName,
+      customerCode,
       birthDate,
       gender,
       address,
@@ -194,6 +199,17 @@ function EditForm({
             </p>
           ) : null}
         </>,
+      )}
+      {field(
+        ids.customerCode,
+        t('overview.customerCode'),
+        <Input
+          id={ids.customerCode}
+          value={customerCode}
+          maxLength={50}
+          autoComplete="off"
+          onChange={(event) => setCustomerCode(event.target.value)}
+        />,
       )}
       {field(
         ids.birth,

@@ -39,6 +39,7 @@ const item = {
   threadType: 'user',
   customerId: id,
   name: 'Lan',
+  avatarUrl: null,
   status: 'new',
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
   awaitingReplySince: null,
@@ -126,6 +127,11 @@ describe('inbox schemas', () => {
 
   it('defaults the limit and refuses unknown keys or queue values', () => {
     expect(conversationListQuerySchema.parse({})).toEqual({ limit: 30 });
+    expect(conversationListQuerySchema.parse({ q: '  Lan ' }).q).toBe('Lan');
+    expect(conversationListQuerySchema.safeParse({ q: '   ' }).success).toBe(false);
+    expect(conversationListQuerySchema.safeParse({ q: 'x'.repeat(101) }).success).toBe(false);
+    expect(conversationListQuerySchema.safeParse({ q: '😀'.repeat(100) }).success).toBe(true);
+    expect(conversationListQuerySchema.safeParse({ q: '😀'.repeat(101) }).success).toBe(false);
     expect(conversationListQuerySchema.parse({ limit: '50' }).limit).toBe(50);
     expect(conversationListQuerySchema.safeParse({ branchIds: id }).success).toBe(false);
     for (const queue of ['unassigned', 'exclude']) {
@@ -520,5 +526,32 @@ describe('notification schemas (S3-07c)', () => {
     expect(markNotificationsReadResultSchema.safeParse({ unreadCount: 0, x: 1 }).success).toBe(
       false,
     );
+  });
+});
+
+describe('avatarUrl on conversations (S26-02c)', () => {
+  const signed = 'https://s.test/a?X-Amz-Expires=300';
+  it.each([null, signed])('list item and detail accept avatarUrl %j', (avatarUrl) => {
+    expect(conversationListItemSchema.parse({ ...item, avatarUrl }).avatarUrl).toBe(avatarUrl);
+    expect(conversationDetailSchema.parse({ ...detail, avatarUrl }).avatarUrl).toBe(avatarUrl);
+  });
+  it.each([
+    ['missing', undefined],
+    ['javascript scheme', 'javascript:x'],
+    ['ftp scheme', 'ftp://x'],
+    ['not a URL', 'avatar.webp'],
+  ])('rejects avatarUrl %s', (_, value) => {
+    const rest: Record<string, unknown> = { ...item };
+    delete rest.avatarUrl;
+    const detailRest: Record<string, unknown> = { ...detail };
+    delete detailRest.avatarUrl;
+    const listBody = value === undefined ? rest : { ...item, avatarUrl: value };
+    const detailBody = value === undefined ? detailRest : { ...detail, avatarUrl: value };
+    expect(conversationListItemSchema.safeParse(listBody).success).toBe(false);
+    expect(conversationDetailSchema.safeParse(detailBody).success).toBe(false);
+  });
+  it.each(['sourceUrl', 'storageKey'])('rejects an extra %s key', (key) => {
+    expect(conversationListItemSchema.safeParse({ ...item, [key]: 'x' }).success).toBe(false);
+    expect(conversationDetailSchema.safeParse({ ...detail, [key]: 'x' }).success).toBe(false);
   });
 });

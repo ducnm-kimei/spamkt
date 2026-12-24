@@ -150,6 +150,8 @@ const product = (n: number, extra: Partial<Product> = {}): Product => ({
   id: pid(n),
   code: `VT${String(n).padStart(3, '0')}`,
   name: `Vật tư ${n}`,
+  imageUrl: null,
+  hasImage: false,
   category: null,
   kind: 'consumable',
   baseUnit: 'ml',

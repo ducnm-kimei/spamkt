@@ -14,11 +14,15 @@ import {
   zaloSendClaimKey,
   zaloSendCommandKey,
   zaloSendReplyKey,
+  zaloVerifyBinding,
+  zaloVerifyClaimKey,
+  zaloVerifyCommandKey,
+  zaloVerifyReplyKey,
 } from '@spamkt/shared';
 import { eventually } from '@spamkt/shared/testing/eventually';
 import { connectRedis } from '../stream.js';
 import { createGatewayLogger } from '../logger.js';
-import { SendCommandServer } from './send-server.js';
+import { SendCommandServer, type VerifyDelivery } from './send-server.js';
 import { MAX_SEND_ATTEMPT, SEND_RESULT_MS } from './supervisor.js';
 
 const {
@@ -357,4 +361,261 @@ it('backs off BRPOP failures and logs only when it starts failing and when it re
   } finally {
     await server.close();
   }
+});
+
+describe('SendCommandServer: portal verification codes (S11-04b)', () => {
+  const CODE = '123456';
+  const UID = '555000111';
+  // The fake DEK: the "sealed" bytes are the JSON payload itself, so a test can craft any plaintext.
+  const sealedOf = (payload: unknown) => Buffer.from(JSON.stringify(payload)).toString('base64');
+
+  function verifyAccount() {
+    const a = account();
+    keys.add(zaloVerifyCommandKey(a.channelAccountId));
+    const request = (over: Record<string, unknown> = {}) => {
+      const requestId = randomUUID();
+      keys.add(zaloVerifyClaimKey(a.channelAccountId, requestId));
+      keys.add(zaloVerifyReplyKey(a.channelAccountId, requestId));
+      return {
+        version: 1,
+        requestId,
+        tenantId: a.tenantId,
+        channelAccountId: a.channelAccountId,
+        notAfter: Date.now() + 60_000,
+        sealed: sealedOf({ code: CODE, uid: UID }),
+        ...over,
+      };
+    };
+    return { ...a, request };
+  }
+  const pushVerify = (channelAccountId: string, value: unknown) =>
+    redis.lpush(zaloVerifyCommandKey(channelAccountId), JSON.stringify(value));
+
+  async function setupVerify(accounts: ReturnType<typeof verifyAccount>[], withVerify = true) {
+    const lines: string[] = [];
+    const order: string[] = [];
+    const listing = new Map<string, Listed>(
+      accounts.map((a) => [a.channelAccountId, { tenantId: a.tenantId, desiredState: 'running' }]),
+    );
+    const verify = {
+      open: vi.fn(async (_tenantId: string, _binding: string, sealed: Buffer) =>
+        Buffer.from(sealed),
+      ),
+      send: vi.fn(async (v: Parameters<VerifyDelivery['send']>[0]): Promise<SendResult> => {
+        order.push('verify');
+        return {
+          status: 'sent',
+          tenantId: v.tenantId,
+          channelAccountId: v.channelAccountId,
+          externalMessageId: v.requestId,
+          externalEventId: '1001',
+          cliMsgId: null,
+          sentAt: new Date().toISOString(),
+        };
+      }),
+    } satisfies VerifyDelivery;
+    const supervisor = {
+      send: vi.fn(async (c: SendCommand) => {
+        order.push('send');
+        return sent(c);
+      }),
+      listed: vi.fn((id: string) => listing.get(id)),
+    };
+    const log = createGatewayLogger('trace', { write: (line: string) => void lines.push(line) });
+    const server = new SendCommandServer(redis, supervisor, log, {
+      blockSeconds: 1,
+      drainMs: 300,
+      ...(withVerify ? { verify } : {}),
+    });
+    servers.push(server);
+    server.setAccounts(accounts.map((a) => a.channelAccountId));
+    await server.start();
+    const logged = () =>
+      lines
+        .map((l) => JSON.parse(l) as Record<string, unknown>)
+        .filter((l) => l.msg === 'send.command');
+    return { server, supervisor, verify, listing, lines, logged, order };
+  }
+
+  it('claims, opens the seal, sends once and stores a reply keyed by the code id', async () => {
+    const a = verifyAccount();
+    const s = await setupVerify([a]);
+    const request = a.request();
+    await pushVerify(a.channelAccountId, request);
+    await eventually(() => expect(s.logged()).toHaveLength(1));
+    expect(s.verify.open).toHaveBeenCalledExactlyOnceWith(
+      a.tenantId,
+      zaloVerifyBinding(request.requestId),
+      expect.any(Buffer),
+    );
+    expect(s.verify.send).toHaveBeenCalledExactlyOnceWith({
+      tenantId: a.tenantId,
+      channelAccountId: a.channelAccountId,
+      requestId: request.requestId,
+      uid: UID,
+      code: CODE,
+    });
+    expect(s.supervisor.send).not.toHaveBeenCalled();
+    const claim = zaloVerifyClaimKey(a.channelAccountId, request.requestId);
+    expect(await redis.get(claim)).toBe('gateway');
+    expect(await redis.ttl(claim)).toBeGreaterThan(0);
+    const reply = zaloVerifyReplyKey(a.channelAccountId, request.requestId);
+    expect(await redis.type(reply)).toBe('string');
+    const stored = await redis.get(reply);
+    expect(sendResultSchema.parse(JSON.parse(stored!))).toMatchObject({
+      status: 'sent',
+      externalMessageId: request.requestId,
+    });
+    expect(await redis.ttl(reply)).toBeGreaterThan(0);
+    // No stored value or reply holds the code or the uid; the logs carry ids and a code only.
+    for (const value of [await redis.get(claim), stored]) {
+      expect(value).not.toContain(CODE);
+      expect(value).not.toContain(UID);
+    }
+    expect(s.logged()[0]).toMatchObject({
+      code: 'VERIFY_COMMAND_ACCEPTED',
+      tenantId: a.tenantId,
+      channelAccountId: a.channelAccountId,
+    });
+    const text = s.lines.join('');
+    expect(text).not.toContain(CODE);
+    expect(text).not.toContain(UID);
+    expect(text).not.toContain(request.sealed);
+  });
+
+  it('answers invalid_command without sending when the seal does not open', async () => {
+    const a = verifyAccount();
+    const s = await setupVerify([a]);
+    s.verify.open.mockRejectedValueOnce(new Error(`SEALED_OPEN_FAILED ${CODE}`));
+    const request = a.request();
+    await pushVerify(a.channelAccountId, request);
+    await eventually(() => expect(s.logged()).toHaveLength(2));
+    expect(s.logged().map((l) => l.code)).toEqual([
+      'VERIFY_SEAL_INVALID',
+      'VERIFY_COMMAND_ACCEPTED',
+    ]);
+    expect(s.verify.send).not.toHaveBeenCalled();
+    const stored = await redis.get(zaloVerifyReplyKey(a.channelAccountId, request.requestId));
+    expect(sendResultSchema.parse(JSON.parse(stored!))).toMatchObject({
+      status: 'failed',
+      error: 'invalid_command',
+      retryable: false,
+      tenantId: a.tenantId,
+      channelAccountId: a.channelAccountId,
+      externalMessageId: request.requestId,
+    });
+    expect(s.lines.join('')).not.toContain(CODE);
+  });
+
+  it.each([
+    { name: 'a short code', payload: { code: '12345', uid: UID } },
+    { name: 'a missing uid', payload: { code: CODE } },
+    { name: 'an extra key', payload: { code: CODE, uid: UID, text: 'x' } },
+    { name: 'a payload that is not an object', payload: 'nope' },
+  ])('answers invalid_command without sending for $name', async ({ payload }) => {
+    const a = verifyAccount();
+    const s = await setupVerify([a]);
+    const request = a.request({ sealed: sealedOf(payload) });
+    await pushVerify(a.channelAccountId, request);
+    await eventually(() => expect(s.logged()).toHaveLength(2));
+    expect(s.logged()[0]).toMatchObject({ code: 'VERIFY_SEAL_INVALID' });
+    expect(s.verify.send).not.toHaveBeenCalled();
+    const stored = await redis.get(zaloVerifyReplyKey(a.channelAccountId, request.requestId));
+    expect(JSON.parse(stored!)).toMatchObject({ status: 'failed', error: 'invalid_command' });
+  });
+
+  it.each([
+    { name: 'past its notAfter', code: 'VERIFY_COMMAND_EXPIRED' },
+    { name: 'for another tenant than the listed one', code: 'VERIFY_COMMAND_FOREIGN' },
+    { name: 'under the key of another account', code: 'VERIFY_COMMAND_FOREIGN' },
+    { name: 'for an account whose desired state is stopped', code: 'VERIFY_COMMAND_FOREIGN' },
+    { name: 'whose claim the core already holds', code: 'VERIFY_COMMAND_FENCED' },
+    { name: 'that is not JSON', code: 'VERIFY_COMMAND_INVALID' },
+    { name: 'with an unknown field', code: 'VERIFY_COMMAND_INVALID' },
+  ])('never opens or sends a command $name', async ({ name, code }) => {
+    const a = verifyAccount();
+    const s = await setupVerify([a]);
+    let request: Record<string, unknown> | string = a.request();
+    if (name.startsWith('past')) request = a.request({ notAfter: Date.now() - 1 });
+    if (name.startsWith('for another tenant')) request = a.request({ tenantId: randomUUID() });
+    if (name.startsWith('under the key')) request = a.request({ channelAccountId: randomUUID() });
+    if (name.startsWith('for an account'))
+      s.listing.set(a.channelAccountId, { tenantId: a.tenantId, desiredState: 'stopped' });
+    if (name.startsWith('whose claim'))
+      await redis.set(
+        zaloVerifyClaimKey(a.channelAccountId, request.requestId as string),
+        ZALO_SEND_CLAIM_CORE,
+      );
+    if (name.startsWith('that is not')) request = '{not json';
+    if (name.startsWith('with an unknown')) request = { ...a.request(), extra: true };
+    await redis.lpush(
+      zaloVerifyCommandKey(a.channelAccountId),
+      typeof request === 'string' ? request : JSON.stringify(request),
+    );
+    await eventually(() => expect(s.logged()).toHaveLength(1));
+    expect(s.logged()[0]).toMatchObject({ code });
+    expect(s.verify.open).not.toHaveBeenCalled();
+    expect(s.verify.send).not.toHaveBeenCalled();
+    if (typeof request !== 'string')
+      expect(
+        await redis.get(zaloVerifyReplyKey(a.channelAccountId, request.requestId as string)),
+      ).toBeNull();
+    expect(s.lines.join('')).not.toContain(CODE);
+  });
+
+  it('sends the same envelope once, however often it is pushed', async () => {
+    const a = verifyAccount();
+    const s = await setupVerify([a]);
+    const request = a.request();
+    await pushVerify(a.channelAccountId, request);
+    await pushVerify(a.channelAccountId, request);
+    await eventually(() => expect(s.logged()).toHaveLength(2));
+    expect(
+      s
+        .logged()
+        .map((l) => l.code)
+        .sort(),
+    ).toEqual(['VERIFY_COMMAND_ACCEPTED', 'VERIFY_COMMAND_FENCED']);
+    expect(s.verify.send).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the verification list untouched without a verify option', async () => {
+    const a = verifyAccount();
+    const s = await setupVerify([a], false);
+    await pushVerify(a.channelAccountId, a.request());
+    await pause(1_500);
+    expect(await redis.llen(zaloVerifyCommandKey(a.channelAccountId))).toBe(1);
+    expect(s.logged()).toEqual([]);
+    expect(s.supervisor.send).not.toHaveBeenCalled();
+  });
+
+  it('blocks on every verification list before any staff send list (BRPOP serves the first)', async () => {
+    const a = verifyAccount();
+    const b = verifyAccount();
+    const s = await setupVerify([a, b]);
+    const spy = vi.spyOn(s.server.client, 'brpop');
+    const expected = [
+      zaloVerifyCommandKey(a.channelAccountId),
+      zaloVerifyCommandKey(b.channelAccountId),
+      zaloSendCommandKey(a.channelAccountId),
+      zaloSendCommandKey(b.channelAccountId),
+      1,
+    ];
+    await eventually(() =>
+      expect((spy.mock.calls as unknown[][]).map((c) => JSON.stringify(c))).toContain(
+        JSON.stringify(expected),
+      ),
+    );
+  });
+
+  it('without a verify option blocks on the staff send lists only', async () => {
+    const a = verifyAccount();
+    const s = await setupVerify([a], false);
+    const spy = vi.spyOn(s.server.client, 'brpop');
+    await eventually(() =>
+      expect((spy.mock.calls as unknown[][]).map((c) => JSON.stringify(c))).toContain(
+        JSON.stringify([zaloSendCommandKey(a.channelAccountId), 1]),
+      ),
+    );
+  });
 });

@@ -180,16 +180,53 @@ describe('media download', () => {
     expect(safeContentType(header)).toBe(expected);
   });
 
-  it('refuses redirects instead of following them', async () => {
+  // Observed live 23/12/2026: the Zalo CDN answers 301 to a mirror domain, same path.
+  it.each([
+    ['https://photo-stal-1.zdn.vn/a/b?x=1', 'https://photo-stal-1.zadn.vn/a/b?x=1', 301],
+    ['https://video-stal-1.dlmd.me/a/b', 'https://video-stal-1.mdchat.me/a/b', 302],
+    ['https://file-stal-1.dlfl.vn/a/b', 'https://file-stal-1.flchat.vn/a/b', 307],
+  ])('follows the CDN mirror redirect of %s', async (from, to, status) => {
+    const s = setup(async (url) =>
+      url === from ? respond(null, { status, headers: { location: to } }) : respond('x'),
+    );
+    const got = await downloadMedia(ref(from), undefined, s.deps);
+    expect(got.bytes).toEqual(new TextEncoder().encode('x'));
+    expect(s.fetch.mock.calls.map(([url]) => url)).toEqual([from, to]);
+    expect(s.fetch).toHaveBeenLastCalledWith(to, expect.objectContaining({ redirect: 'manual' }));
+  });
+
+  it.each([
+    'https://127.0.0.1/',
+    'https://evil.test/a',
+    'https://mdchat.me.evil.test/a',
+    'http://a.zdn.vn/a',
+    'https://u:p@a.zdn.vn/a',
+    'https://a.zdn.vn:8443/a',
+    'http://[',
+  ])('refuses a redirect to %s', async (location) => {
+    const s = setup(async () => respond(null, { status: 301, headers: { location } }));
+    await expectCode(downloadMedia(ref(), undefined, s.deps), 'redirect_refused');
+    expect(s.fetch).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a redirect without a target or already followed by the fetcher', async () => {
     for (const res of [
-      respond(null, { status: 302, headers: { location: 'https://127.0.0.1/' } }),
-      respond(null, { status: 307, headers: { location: 'https://a.zdn.vn/' } }),
+      respond(null, { status: 302 }),
+      respond(null, { status: 304, headers: { location: 'https://a.zdn.vn/' } }),
       { ...respond('x'), status: 200, redirected: true, headers: new Headers() },
     ]) {
       const s = setup(async () => res);
       await expectCode(downloadMedia(ref(), undefined, s.deps), 'redirect_refused');
       expect(s.fetch).toHaveBeenCalledOnce();
     }
+  });
+
+  it('stops a redirect loop after three hops', async () => {
+    const s = setup(async () =>
+      respond(null, { status: 301, headers: { location: 'https://a.zadn.vn/a' } }),
+    );
+    await expectCode(downloadMedia(ref(), undefined, s.deps), 'redirect_refused');
+    expect(s.fetch).toHaveBeenCalledTimes(4);
   });
 
   it('fails other non-200 answers with a stable code', async () => {

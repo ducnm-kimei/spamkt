@@ -60,6 +60,8 @@ type AvailabilityParams = {
   date: string;
   performerUserId?: string;
   excludeAppointmentId?: string;
+  /** Adds `now`: who and which room is free at this minute (today only). */
+  includeNow?: 'true';
 };
 
 export function useAppointmentAvailability(query: AvailabilityParams, enabled: boolean) {

@@ -322,7 +322,7 @@ describe('grant permissions on a role: POST /roles and PATCH /roles/:id', () => 
     // Independent: nothing the actor lacks is ever granted (a non-manager never creates a role).
     for (const k of ['doctor', 'sale', 'technician', 'custom'])
       expect(created.filter((c) => c.actor === k)).toEqual([]);
-    // S15-06a: the manager holds these seven customer permissions at all, so it may hand them out at all.
+    // S15-06a: the manager holds these ten customer permissions at all, so it may hand them out at all.
     const managerAll = [
       'customer.view',
       'customer.edit',
@@ -331,6 +331,11 @@ describe('grant permissions on a role: POST /roles and PATCH /roles/:id', () => 
       'customer.phone.full',
       'customer.portal_invite',
       'customer.package',
+      // S19-01 (T5): billing, held at all.
+      'customer.order',
+      'customer.payment',
+      // S32-07 (V12): voiding granted balance, held at all.
+      'customer.refund',
     ];
     expect(
       created.filter(
@@ -341,6 +346,8 @@ describe('grant permissions on a role: POST /roles and PATCH /roles/:id', () => 
       ),
     ).toEqual([]);
     expect(created.filter((c) => c.grants.startsWith('channel.connect'))).toEqual([]);
+    // S24-03a1: customer.portal_code_view is system-only too; no custom role is ever created with it.
+    expect(created.filter((c) => c.grants.startsWith('customer.portal_code_view'))).toEqual([]);
   }, 300_000);
 
   it('PATCH /roles/:id: grants of a role unassigned, held at Q.1, held chain-wide', async () => {
@@ -354,6 +361,8 @@ describe('grant permissions on a role: POST /roles and PATCH /roles/:id', () => 
           'user.manage',
           'tenant.settings',
           'channel.connect',
+          'customer.portal_code_view',
+          'inventory.cost_view',
         ].includes(c.grants[0]!.permission),
     );
     const placements: { name: string; locs: Loc[] }[] = [

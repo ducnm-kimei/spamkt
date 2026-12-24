@@ -19,3 +19,16 @@ test('E2E cleanup restores the API with the original Compose configuration', () 
   assert.ok(restoreApi > removeOverride,
     'recreate and wait for the API with base Compose only after deleting the override');
 });
+
+test('the plain smoke fails (101) when a log holds a portal verification code', () => {
+  assert.match(source, /100 account/);
+  assert.match(source, /101 a gateway\/worker\/api/);
+  const grep = source.indexOf('xác minh tài khoản khách hàng của bạn là [0-9]{6}');
+  assert.ok(grep > 0, 'anchored grep present');
+  assert.match(source, /fail 101 /);
+  const driverCall = source.indexOf('driver || rc=$?');
+  assert.ok(driverCall > 0 && driverCall < grep, 'grep runs after the driver call');
+  const exitAfter = source.indexOf('exit 0', grep);
+  assert.ok(exitAfter > grep, 'exit 0 follows the grep');
+  assert.ok(exitAfter < source.indexOf('RUN_ID='), 'inside the non-e2e branch');
+});

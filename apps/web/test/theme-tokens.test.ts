@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { BRAND_COLORS } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 
 const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8');
@@ -96,19 +95,23 @@ describe('semantic theme tokens', () => {
     expect(css).toMatch(/animation:\s*none\s*!important/);
     expect(css).toMatch(/transition:\s*none\s*!important/);
   });
+
+  it('keeps form controls at 16px on touch devices so iOS does not zoom on focus', () => {
+    expect(css).toMatch(
+      /@media \(pointer: coarse\) \{\s*body input:not\(\[type='checkbox'\]\):not\(\[type='radio'\]\),\s*body textarea,\s*body select \{\s*font-size: 16px;\s*\}\s*\}/,
+    );
+  });
 });
 
 describe('tenant brand colour overrides', () => {
-  it('has a light and both dark overrides for every non-default brand colour', () => {
-    // Pink is the default in @theme and the dark blocks, so it needs no selector of its own.
-    for (const color of BRAND_COLORS.filter((c) => c !== 'pink')) {
-      expect(css, `light ${color}`).toContain(`:root[data-brand='${color}'] {`);
-      expect(css, `auto dark ${color}`).toContain(
-        `:root:not([data-theme='light'])[data-brand='${color}'] {`,
-      );
-      expect(css, `manual dark ${color}`).toContain(
-        `:root[data-theme='dark'][data-brand='${color}'] {`,
-      );
-    }
+  it('maps the brand tokens from the runtime --tenant-* variables in light and both dark blocks', () => {
+    expect(css).toContain(':root[data-tenant-brand] {');
+    expect(css).toContain(":root:not([data-theme='light'])[data-tenant-brand] {");
+    expect(css).toContain(":root[data-theme='dark'][data-tenant-brand] {");
+    expect(css).not.toMatch(/\[data-\w*brand=/);
+    expect(block(':root[data-tenant-brand]')).toContain('--color-brand: var(--tenant-brand)');
+    expect(block(":root[data-theme='dark'][data-tenant-brand]")).toContain(
+      '--color-brand: var(--tenant-brand-dark)',
+    );
   });
 });

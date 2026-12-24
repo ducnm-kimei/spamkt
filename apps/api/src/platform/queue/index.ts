@@ -163,6 +163,7 @@ export interface JobContext {
   readonly tenantId: string;
   readonly jobId: string; // the outbox event id, the same on every delivery
   readonly finalAttempt?: boolean; // BullMQ retry budget, not attachment download count
+  readonly attempt?: number; // 1-based delivery number (attemptsMade + 1)
   readonly channelAccountId?: string; // a send job's account (the queue's, the tenant's)
   readonly addedAt?: number; // job.timestamp: when the job was added (ms since epoch)
 }
@@ -304,6 +305,7 @@ export function jobProcessor(
       jobId: jobId!,
       channelAccountId: account,
       finalAttempt: (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1),
+      attempt: (job.attemptsMade ?? 0) + 1,
       addedAt: job.timestamp,
     };
     const delay = async (ms: number): Promise<never> => {

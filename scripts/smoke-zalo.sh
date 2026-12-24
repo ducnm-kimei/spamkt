@@ -13,7 +13,8 @@
 # Exit codes: 0 passed; 2 refused (project, real gateway running); 3 stack or migrations failed;
 # 4 gateway/worker did not start; 10-19 the driver's failing step (zalo-smoke.ts SMOKE_EXIT):
 # 10 setup, 11 login, 12 connect, 13 qr, 14 connected, 15 inbound, 16 reply, 17 sent,
-# 18 profile, 19 lookup (both smoke mode only); 1 other.
+# 18 profile, 19 lookup (both smoke mode only), 100 account (smoke mode only), 101 a gateway/worker/api
+# log line holds a portal verification code; 1 other.
 # On a failure the last gateway and worker log lines (codes, no secrets or text) are printed.
 # --e2e (make e2e-zalo, S2-22a): steps 1-2 alike, then the driver does only `setup` (SMOKE_MODE=e2e-setup:
 #   fresh tenant, allowlist, a one-time handoff file on the gateway volume) and the Playwright spec
@@ -47,6 +48,10 @@
 #   63 s6-campaign, 64 s6-approve, 65 s6-send, 66 s6-reply, 67 s6-stop, 68 s6-label.
 #   S7-20c: 70 S7 setup; 71 s7-login, 72 s7-campaign, 73 s7-approve, 74 s7-complete,
 #   75 s7-send, 76 s7-reply, 77 s7-import, 78 s7-export; 79 advance watcher, 80 XLSX verify.
+#   S8: 90 S8 setup; 91-99 the s8-* inventory steps; S30-05c: 100 s8-walkin.
+#   S12-06a: 110 S12 setup; S12-06b: 111 s12-login, 112 s12-push-optin, 113 s12-book, 114 s12-pending,
+#   115 s12-approve, 116 s12-status, 117 s12-notice, 118 s12-push, 119 s12-deeplink (customer app spec);
+#   S12-06c: 120 s12-propose, 121 s12-nonotice, 122 s12-reject, 123 s12-token.
 #   Always afterwards: handoffs and the push record removed, the e2e worker removed and the dev
 #   worker started again (also after a failure, with the e2e worker's last log lines printed: codes,
 #   no secrets).
@@ -62,7 +67,7 @@ SCRIPTED_DIR=/data/scripted-zca
 SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(campaign|channel|chat)/|apps/api/src/platform/queue/worker\.module\.ts$|packages/shared/src/(messaging|zalo-streams|channel-accounts)\.ts$)'
 if [ "${1:-}" = --seams ]; then printf '%s\n' "$SEAMS"; exit 0; fi
 # The UI of the Zalo flow and the e2e itself (one source of truth for cook2 verify.sh).
-E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking|settings/shifts|shifts|my-day|campaign|customers)/|lib/(channel|inbox|appointments|public-booking|booking|shift|shifts|my-day|campaign|customers)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|lich-lam-viec|lich-cua-toi|campaign|khach-hang|cai-dat/(kenh-zalo|dat-lich|ca-lam|campaign))|dat-lich)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
+E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking|settings/shifts|shifts|my-day|campaign|customers)/|lib/(channel|inbox|appointments|public-booking|booking|shift|shifts|my-day|campaign|customers)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|lich-lam-viec|lich-cua-toi|campaign|khach-hang|cai-dat/(kenh-zalo|dat-lich|ca-lam|campaign))|dat-lich)/|messages/vi\.json$)|apps/customer-web/(app|components|lib)/|apps/customer-web/messages/vi\.json$|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
 if [ "${1:-}" = --e2e-paths ]; then printf '%s\n' "$E2E_PATHS"; exit 0; fi
 E2E=
 case "${1:-}" in
@@ -112,6 +117,7 @@ fi
 
 E2E_OUT=
 E2E_COMPOSE_OVERRIDE=
+E2E_VAPID_KEY_FILE=
 HANDOFF=
 S3_HANDOFF=
 S4_HANDOFF=
@@ -120,6 +126,7 @@ S5B_HANDOFF=
 S6_HANDOFF=
 S7_HANDOFF=
 S8_HANDOFF=
+S12_HANDOFF=
 S7_WATCHER_PID=
 S7_ADVANCE_CONTAINER="${project}-s7-advance"
 RECORD=
@@ -150,6 +157,7 @@ cleanup() {
       "$S4_HANDOFF" "$S4_HANDOFF.tmp" "$S5_HANDOFF" "$S5_HANDOFF.tmp" "$S5B_HANDOFF" "$S5B_HANDOFF.tmp" \
       "$S6_HANDOFF" "$S6_HANDOFF.tmp" "$S7_HANDOFF" "$S7_HANDOFF.tmp" \
       "$S8_HANDOFF" "$S8_HANDOFF.tmp" \
+      "$S12_HANDOFF" "$S12_HANDOFF.tmp" \
       "${S7_HANDOFF%.json}-import.xlsx" "${S7_HANDOFF%.json}-import.xlsx.tmp" \
       "${S7_HANDOFF%.json}-export.xlsx" "${S7_HANDOFF%.json}-export.xlsx.tmp" \
       "${S7_HANDOFF%.json}-advance.req" "${S7_HANDOFF%.json}-advance.req.tmp" \
@@ -160,8 +168,9 @@ cleanup() {
   fi
   $COMPOSE --profile zalo rm -sf zalo-gateway >/dev/null 2>&1 || true
   if [ -n "$E2E_COMPOSE_OVERRIDE" ]; then
-    rm -f "$E2E_COMPOSE_OVERRIDE"
+    rm -f "$E2E_COMPOSE_OVERRIDE" "$E2E_VAPID_KEY_FILE"
     E2E_COMPOSE_OVERRIDE=
+    E2E_VAPID_KEY_FILE=
     COMPOSE_FILE=$STACK_FILES
     $COMPOSE up -d --no-deps --wait --force-recreate api >/dev/null 2>&1 ||
       printf 'smoke-zalo: could not restore API with base Compose configuration\n' >&2
@@ -173,9 +182,20 @@ trap 'exit 1' INT TERM
 
 if [ -n "$E2E" ]; then
   E2E_COMPOSE_OVERRIDE=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo-compose.XXXXXX") || fail 1 "cannot create a temporary Compose override"
+  # Throwaway TEST-ONLY VAPID key pair (never a real one): the customer app shows "Bật thông báo" only
+  # when the API has push configured.
+  E2E_VAPID_KEY_FILE=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo-vapid.XXXXXX") || fail 1 "cannot create a temporary VAPID key file"
+  chmod 600 "$E2E_VAPID_KEY_FILE"
+  printf '%s' 'IyomgWWWVKBcSt-BzePiNTOKDIk-8b6fTLhYMo2gfe8' >"$E2E_VAPID_KEY_FILE" ||
+    fail 1 "cannot write the temporary VAPID key file"
   # Signed download URLs must use the endpoint reachable from the browser container.
-  printf '%s\n' 'services:' '  api:' '    environment:' '      STORAGE_PUBLIC_ENDPOINT: http://minio:9000' >"$E2E_COMPOSE_OVERRIDE" ||
-    fail 1 "cannot write the temporary Compose override"
+  {
+    printf '%s\n' 'services:' '  api:' '    environment:' '      STORAGE_PUBLIC_ENDPOINT: http://minio:9000'
+    printf '%s\n' '      PUSH_VAPID_PUBLIC_KEY: BI_4cUUNgH72D-CHe75LwV_zSfnt0pLa8luQjF3N-ZqhpRPLcl3n4yUwZuEwY9h9zOtIh8nwdQCgFFO6VD2JMOc'
+    printf '%s\n' '      PUSH_VAPID_SUBJECT: mailto:e2e@spamkt.vn' '      PUSH_VAPID_PRIVATE_KEY_FILE: /run/secrets/e2e_push_vapid_key'
+    printf '%s\n' '    secrets: [e2e_push_vapid_key]' 'secrets:' '  e2e_push_vapid_key:'
+    printf '%s\n' "    file: $E2E_VAPID_KEY_FILE"
+  } >"$E2E_COMPOSE_OVERRIDE" || fail 1 "cannot write the temporary Compose override"
   COMPOSE_FILE="$STACK_FILES:$E2E_COMPOSE_OVERRIDE"
   export COMPOSE_FILE
 fi
@@ -203,8 +223,16 @@ driver() {
 
 if [ -z "$E2E" ]; then
   log "driver: the real HTTP API through Caddy"
-  driver
-  exit $?
+  rc=0
+  driver || rc=$?
+  [ "$rc" -eq 0 ] || exit "$rc"
+  # S11-08c: no log may hold a portal verification code. Anchored on the message text on purpose
+  # (a bare 6-digit needle would match timestamps).
+  if $COMPOSE --profile zalo logs --no-color zalo-gateway worker api 2>&1 |
+    grep -Eq 'xác minh tài khoản khách hàng của bạn là [0-9]{6}'; then
+    fail 101 "a log holds a portal verification code"
+  fi
+  exit 0
 fi
 
 RUN_ID="$(date +%s)-$$"
@@ -216,6 +244,7 @@ S5B_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s5b.json
 S6_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s6.json
 S7_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s7.json
 S8_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s8.json
+S12_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s12.json
 RECORD=/zalodata/scripted-zca/e2e/push-$RUN_ID.jsonl
 
 # S3-20h (D8, D9): the recording e2e worker replaces the dev worker before any device exists.
@@ -319,6 +348,17 @@ if [ "$rc" -ne 0 ]; then
   fail 90 "e2e step s8-setup"
 fi
 
+log "e2e setup S12: a fresh customer-app tenant, branch 2 without a Zalo account, two customer phones"
+driver -e SMOKE_MODE=e2e-setup-s12 -e SMOKE_HANDOFF="$S12_HANDOFF"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  $COMPOSE run --rm --build --no-deps -e E2E_S3_CLEANUP_ONLY=1 \
+    -e E2E_S3_HANDOFF="$S3_HANDOFF" \
+    -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" \
+    e2e-zalo s3-inbox-flow.spec.mjs || log "S3 cleanup failed after S12 setup failure"
+  fail 110 "e2e step s12-setup"
+fi
+
 log "e2e: the browser through Caddy (scripts/e2e-zalo/)"
 E2E_OUT=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo.XXXXXX") || fail 1 "cannot create a temporary file"
 $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
@@ -326,12 +366,14 @@ $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
   -e E2E_S6_HANDOFF="$S6_HANDOFF" \
   -e E2E_S7_HANDOFF="$S7_HANDOFF" \
   -e E2E_S8_HANDOFF="$S8_HANDOFF" \
+  -e E2E_S12_HANDOFF="$S12_HANDOFF" \
   -e E2E_PUSH_RECORD="$RECORD" \
   -e E2E_STEP_TIMEOUT_S="${E2E_STEP_TIMEOUT_S:-${SMOKE_STEP_TIMEOUT_S:-60}}" \
   -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" e2e-zalo \
   zalo-connect-reply.spec.mjs s3-inbox-flow.spec.mjs s4-booking-flow.spec.mjs \
   s5-schedule-flow.spec.mjs s5-leave-flow.spec.mjs s6-campaign-flow.spec.mjs \
-  s7-campaign-flow.spec.mjs s7-customer-flow.spec.mjs s8-inventory-flow.spec.mjs >"$E2E_OUT" 2>&1
+  s7-campaign-flow.spec.mjs s7-customer-flow.spec.mjs s8-inventory-flow.spec.mjs \
+  s12-customer-booking.spec.mjs >"$E2E_OUT" 2>&1
 rc=$?
 cat "$E2E_OUT"
 if [ "$rc" -eq 0 ]; then
@@ -415,6 +457,21 @@ case "$step" in
   s8-complete) code=97 ;;
   s8-dashboard) code=98 ;;
   s8-navigation) code=99 ;;
+  s8-walkin) code=100 ;;
+  s12-setup) code=110 ;;
+  s12-login) code=111 ;;
+  s12-push-optin) code=112 ;;
+  s12-book) code=113 ;;
+  s12-pending) code=114 ;;
+  s12-approve) code=115 ;;
+  s12-status) code=116 ;;
+  s12-notice) code=117 ;;
+  s12-push) code=118 ;;
+  s12-deeplink) code=119 ;;
+  s12-propose) code=120 ;;
+  s12-nonotice) code=121 ;;
+  s12-reject) code=122 ;;
+  s12-token) code=123 ;;
   *) code=1 step="${step:-unknown}" ;;
 esac
 fail "$code" "e2e step $step"

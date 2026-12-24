@@ -30,7 +30,7 @@ function stubFetch(handler: () => Response | Promise<Response>) {
   );
 }
 
-const renderTab = (tab: 'lieu-trinh' | 'lich-hen' | 'tai-khoan') =>
+const renderTab = (tab: 'lieu-trinh' | 'lich-hen' | 'tai-khoan' | 'don-hang') =>
   render(
     <PortalQueryProvider>
       <GuestTab tab={tab} />
@@ -46,7 +46,8 @@ it.each([
   ['lieu-trinh', 'Liệu trình của tôi'],
   ['lich-hen', 'Lịch hẹn của tôi'],
   ['tai-khoan', 'Tài khoản'],
-] as const)('%s asks to sign in, without a button or link', async (tab, title) => {
+  ['don-hang', 'Đơn hàng của tôi'],
+] as const)('%s asks to sign in with one sign-in link', async (tab, title) => {
   stubFetch(() => jsonResponse(home));
   renderTab(tab);
   const heading = await screen.findByRole('heading', { level: 2, name: title });
@@ -56,8 +57,10 @@ it.each([
   expect(card!.textContent).toContain(
     'Đăng nhập để xem liệu trình, lịch hẹn và tài khoản của bạn.',
   );
-  expect(card!.textContent).toContain('Spa sẽ hướng dẫn bạn đăng nhập khi tính năng mở.');
-  expect(within(card!).queryAllByRole('link')).toHaveLength(0);
+  const links = within(card!).getAllByRole('link');
+  expect(links).toHaveLength(1);
+  expect(links[0]!.textContent).toBe('Đăng nhập');
+  expect(links[0]!.getAttribute('href')).toMatch(new RegExp(`/dang-nhap\\?tiep-tuc=/${tab}$`));
   expect(within(card!).queryAllByRole('button')).toHaveLength(0);
   expect(card!.textContent).not.toMatch(/\d/);
 });

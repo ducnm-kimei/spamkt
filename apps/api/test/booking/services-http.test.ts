@@ -163,10 +163,18 @@ afterAll(async () => {
 describe('/services catalogue', () => {
   it('four cases: owner writes, readers read, 403 without the permission, 404 outside', async () => {
     const svc = await created('owner', { description: MARKER, category: 'Da' });
-    expect(svc).toMatchObject({ status: 'active', version: 1, cleanupMinutes: 0 });
+    expect(svc).toMatchObject({
+      status: 'active',
+      version: 1,
+      cleanupMinutes: 0,
+      imageUrl: null,
+      hasImage: false,
+    });
     for (const key of ['owner', 'mgrA', 'saleA', 'settingsA'] as const) {
       const reply = await call(key, 'GET', '/services');
       expect(reply.status, `${key} ${reply.text}`).toBe(200);
+      // S28-02b: the image fields are present and the object key never leaves the API.
+      expect(reply.text).not.toContain('imageKey');
       expect(reply.headers['cache-control']).toBe('no-store');
       const items = (json(reply.text).items as unknown[]).map((i) => serviceSchema.parse(i));
       expect(items.map((i) => i.id)).toContain(svc.id);
@@ -294,6 +302,7 @@ describe('/branches/:branchId/services', () => {
         (i) => i.service.id === svc.id,
       );
       expect(item).toMatchObject({
+        service: { imageUrl: null, hasImage: false },
         enabled: false,
         durationMinutes: null,
         cleanupMinutes: null,

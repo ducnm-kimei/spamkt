@@ -7,8 +7,11 @@
 //   allowlisted suffix). Conservative: only hosts seen serving real attachments are added
 //   (`*.zadn.vn` serves sticker images resolved by the gateway, ported from workshopman-crm S14-14).
 //   Connection-level address vetting is supplied by the API fetcher, outside this shared reader.
-// • Redirects are refused, not followed (`redirect: 'manual'`, any 3xx or `redirected` fails):
-//   nothing observed redirects, and refusing leaves no second URL to validate.
+// • Redirects are followed by hand (`redirect: 'manual'`), at most MAX_MEDIA_REDIRECTS: the CDN
+//   answers 301 to a mirror domain (`zdn.vn` → `zadn.vn`, `dlmd.me` → `mdchat.me`, `dlfl.vn` →
+//   `flchat.vn`, observed 23/12/2026). Every hop must be https without credentials on an
+//   allowlisted host, and goes through the same fetcher, so it is address-vetted again. Anything
+//   else, or `redirected` (the fetcher followed it itself), is `redirect_refused`.
 // • Bounds: Content-Length above maxBytes fails before the body is read; the streamed count
 //   aborts past maxBytes; one overall timeout aborts the request and the body read. A declared
 //   length is allocated once and filled in place (peak ≈ maxBytes); a body that disagrees with it
@@ -33,7 +36,11 @@ export const ZALO_CDN_HOST_SUFFIXES: readonly string[] = [
   'dlmd.me',
   'dlfl.vn',
   'zadn.vn',
+  'mdchat.me',
+  'flchat.vn',
 ];
+const MAX_MEDIA_REDIRECTS = 3;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /** A 21.9 MB video downloaded in the spike; 50 MiB at a slow 1 MB/s still fits. */
 export const DEFAULT_MEDIA_TIMEOUT_MS = 60_000;
 
@@ -116,6 +123,15 @@ export function allowedMediaUrl(href: string): string | null {
   return url.href;
 }
 
+/** The next URL of a redirect answer, held to the same rules as the first one, or null. */
+function redirectTarget(res: MediaResponse, from: string): string | null {
+  const location = res.headers.get('location');
+  if (!REDIRECT_STATUSES.has(res.status) || !location) return null;
+  const url = URL.parse(location, from);
+  if (!url || url.protocol !== 'https:' || url.username || url.password) return null;
+  return allowedMediaUrl(url.href);
+}
+
 const mimeOf = (header: string | null) => (header ?? '').split(';')[0]!.trim().toLowerCase();
 
 export function safeContentType(header: string | null): string {
@@ -169,9 +185,15 @@ export async function downloadMedia(
   try {
     const init = { method: 'GET', redirect: 'manual', credentials: 'omit', signal: abort.signal };
     // Raced: a fetcher that ignores the signal still stops at the timeout.
-    const res = await Promise.race([deps.fetch(url, init as MediaRequestInit), stopped]);
-    if (res.redirected === true || (res.status >= 300 && res.status < 400)) {
-      throw new MediaError('redirect_refused');
+    let target = url;
+    let res = await Promise.race([deps.fetch(target, init as MediaRequestInit), stopped]);
+    for (let hops = 0; res.redirected === true || (res.status >= 300 && res.status < 400); hops++) {
+      const next =
+        res.redirected === true || hops >= MAX_MEDIA_REDIRECTS ? null : redirectTarget(res, target);
+      res.body?.cancel().catch(() => undefined);
+      if (!next) throw new MediaError('redirect_refused');
+      target = next;
+      res = await Promise.race([deps.fetch(target, init as MediaRequestInit), stopped]);
     }
     if (res.status !== 200) throw new MediaError('http_error');
     if (ERROR_PAGE_TYPES.has(mimeOf(res.headers.get('content-type')))) {

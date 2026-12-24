@@ -19,8 +19,11 @@ def eligible(policy, role, complexity, fix_round=0):
             continue
         if role == "code" and profile["model"] == "haiku":
             continue
-        if ((role == "code" and fix_round >= int(policy["code_escalate_opus_from_fix_round"]))
-                or (role == "brainstorm" and complexity == "high")) and name != "claude_opus55":
+        # Owner 19/12/2026: brainstorm never offers Opus; high brainstorm downgrades to Sonnet (Haiku stays
+        # eligible for narrow routine work). Opus remains for the 2nd code fix round and pinned/R3 reviews.
+        if role == "brainstorm" and name == "claude_opus55":
+            continue
+        if role == "code" and fix_round >= int(policy["code_escalate_opus_from_fix_round"]) and name != "claude_opus55":
             continue
         result[name] = profile
     return result

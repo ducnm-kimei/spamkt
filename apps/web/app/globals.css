@@ -108,135 +108,31 @@
 }
 
 /*
- * Tenant brand colour (settings.brandColor, set by the app shell as data-brand on <html>). Pink is
- * the default above and needs no block. Each colour is chosen so the brand shade keeps >= 4.5:1
- * against white text (light) and against the dark surface (dark). The dark overrides use one more
- * selector level than the light ones so they win over the automatic dark block.
+ * Tenant brand colour (settings.brandColor). lib/theme/brand-colour.ts sets data-tenant-brand and
+ * the --tenant-* variables on <html> from brandPalette (packages/shared), so any hex works and the
+ * brand keeps >= 4.5:1 against white text (light) and against the dark surface (dark). Without a
+ * colour the pink defaults above apply. The dark overrides use one more selector level than the
+ * light ones so they win over the automatic dark block.
  */
-:root[data-brand='teal'] {
-  --color-brand: oklch(52% 0.09 185);
-  --color-brand-soft: oklch(95.7% 0.027 185);
-  --color-brand-deep: oklch(31% 0.05 185);
+:root[data-tenant-brand] {
+  --color-brand: var(--tenant-brand);
+  --color-brand-ink: var(--tenant-on-brand);
+  --color-brand-soft: var(--tenant-brand-soft);
+  --color-brand-deep: var(--tenant-brand-deep);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light'])[data-brand='teal'] {
-    --color-brand: oklch(72% 0.125 185);
-    --color-brand-soft: oklch(29% 0.04 185);
-    --color-brand-deep: oklch(87% 0.07 185);
+  :root:not([data-theme='light'])[data-tenant-brand] {
+    --color-brand: var(--tenant-brand-dark);
+    --color-brand-ink: var(--tenant-on-brand-dark);
+    --color-brand-soft: var(--tenant-brand-soft-dark);
+    --color-brand-deep: var(--tenant-brand-deep-dark);
   }
 }
-:root[data-theme='dark'][data-brand='teal'] {
-  --color-brand: oklch(72% 0.125 185);
-  --color-brand-soft: oklch(29% 0.04 185);
-  --color-brand-deep: oklch(87% 0.07 185);
-}
-
-:root[data-brand='emerald'] {
-  --color-brand: oklch(52% 0.125 155);
-  --color-brand-soft: oklch(95.7% 0.027 155);
-  --color-brand-deep: oklch(31% 0.075 155);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light'])[data-brand='emerald'] {
-    --color-brand: oklch(72% 0.15 155);
-    --color-brand-soft: oklch(29% 0.04 155);
-    --color-brand-deep: oklch(87% 0.07 155);
-  }
-}
-:root[data-theme='dark'][data-brand='emerald'] {
-  --color-brand: oklch(72% 0.15 155);
-  --color-brand-soft: oklch(29% 0.04 155);
-  --color-brand-deep: oklch(87% 0.07 155);
-}
-
-:root[data-brand='blue'] {
-  --color-brand: oklch(52% 0.15 255);
-  --color-brand-soft: oklch(95.7% 0.017 255);
-  --color-brand-deep: oklch(31% 0.075 255);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light'])[data-brand='blue'] {
-    --color-brand: oklch(72% 0.145 255);
-    --color-brand-soft: oklch(29% 0.04 255);
-    --color-brand-deep: oklch(87% 0.06 255);
-  }
-}
-:root[data-theme='dark'][data-brand='blue'] {
-  --color-brand: oklch(72% 0.145 255);
-  --color-brand-soft: oklch(29% 0.04 255);
-  --color-brand-deep: oklch(87% 0.06 255);
-}
-
-:root[data-brand='violet'] {
-  --color-brand: oklch(52% 0.15 295);
-  --color-brand-soft: oklch(95.7% 0.022 295);
-  --color-brand-deep: oklch(31% 0.075 295);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light'])[data-brand='violet'] {
-    --color-brand: oklch(72% 0.15 295);
-    --color-brand-soft: oklch(29% 0.04 295);
-    --color-brand-deep: oklch(87% 0.07 295);
-  }
-}
-:root[data-theme='dark'][data-brand='violet'] {
-  --color-brand: oklch(72% 0.15 295);
-  --color-brand-soft: oklch(29% 0.04 295);
-  --color-brand-deep: oklch(87% 0.07 295);
-}
-
-:root[data-brand='red'] {
-  --color-brand: oklch(52% 0.15 25);
-  --color-brand-soft: oklch(95.7% 0.017 25);
-  --color-brand-deep: oklch(31% 0.075 25);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light'])[data-brand='red'] {
-    --color-brand: oklch(72% 0.15 25);
-    --color-brand-soft: oklch(29% 0.04 25);
-    --color-brand-deep: oklch(87% 0.065 25);
-  }
-}
-:root[data-theme='dark'][data-brand='red'] {
-  --color-brand: oklch(72% 0.15 25);
-  --color-brand-soft: oklch(29% 0.04 25);
-  --color-brand-deep: oklch(87% 0.065 25);
-}
-
-:root[data-brand='amber'] {
-  --color-brand: oklch(52% 0.11 70);
-  --color-brand-soft: oklch(95.7% 0.027 70);
-  --color-brand-deep: oklch(31% 0.065 70);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light'])[data-brand='amber'] {
-    --color-brand: oklch(72% 0.15 70);
-    --color-brand-soft: oklch(29% 0.04 70);
-    --color-brand-deep: oklch(87% 0.07 70);
-  }
-}
-:root[data-theme='dark'][data-brand='amber'] {
-  --color-brand: oklch(72% 0.15 70);
-  --color-brand-soft: oklch(29% 0.04 70);
-  --color-brand-deep: oklch(87% 0.07 70);
-}
-
-:root[data-brand='slate'] {
-  --color-brand: oklch(52% 0.02 260);
-  --color-brand-soft: oklch(95.7% 0.006 260);
-  --color-brand-deep: oklch(31% 0.02 260);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light'])[data-brand='slate'] {
-    --color-brand: oklch(72% 0.02 260);
-    --color-brand-soft: oklch(29% 0.006 260);
-    --color-brand-deep: oklch(87% 0.02 260);
-  }
-}
-:root[data-theme='dark'][data-brand='slate'] {
-  --color-brand: oklch(72% 0.02 260);
-  --color-brand-soft: oklch(29% 0.006 260);
-  --color-brand-deep: oklch(87% 0.02 260);
+:root[data-theme='dark'][data-tenant-brand] {
+  --color-brand: var(--tenant-brand-dark);
+  --color-brand-ink: var(--tenant-on-brand-dark);
+  --color-brand-soft: var(--tenant-brand-soft-dark);
+  --color-brand-deep: var(--tenant-brand-deep-dark);
 }
 
 /* QR and other future light-only regions must also reset inherited dark tokens. */
@@ -279,5 +175,16 @@
   }
   to {
     transform: translateY(0);
+  }
+}
+
+/* iOS Safari zooms the page when a focused field's text is under 16 px; keep touch form
+   controls at 16 px so the chat composer and every form stay fixed (unlayered, so it wins
+   over utility text-size classes). */
+@media (pointer: coarse) {
+  body input:not([type='checkbox']):not([type='radio']),
+  body textarea,
+  body select {
+    font-size: 16px;
   }
 }

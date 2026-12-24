@@ -7,15 +7,26 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, withTenant } from '../../../src/platform/db/index.js';
+import { config } from '../../support/session-http.js';
+import { ConfigKeyProvider } from '../../../src/platform/crypto/key-provider.js';
+import { CryptoService } from '../../../src/platform/crypto/crypto.service.js';
+import { TenantKeyRepository } from '../../../src/platform/crypto/tenant-key.repository.js';
 import { createChannelAccount } from '../../../src/modules/channel/channel-account.repository.js';
 import {
   armContactSweep,
   CONTACT_SWEEP_BATCH,
   createContactSweepLogger,
   processContactCustomers,
+  recomputeNicknamesOfAccount,
 } from '../../../src/modules/channel/inbound/contact-sweep.js';
+import { ZALO_SEND_LIMITS } from '@spamkt/shared';
+import { AuditWriter } from '../../../src/modules/audit/audit-writer.js';
+import { applyGlobalId } from '../../../src/modules/customer/customer-global-id.js';
+import { applyMerge } from '../../../src/modules/customer/customer-merge.repository.js';
 import { lockAccount } from '../../../src/modules/channel/inbound/ingest.js';
 import { findOrCreateCustomer } from '../../../src/modules/chat/inbound/thread.repository.js';
+import { phoneBlindIndex } from '../../../src/modules/customer/customer-write.service.js';
+import { phoneOwner } from '../../../src/modules/customer/zalo-profile-link.js';
 import { onGatewayConnection } from '../../support/db.js';
 import { createTestTenant } from '../../support/tenant-fixture.js';
 
@@ -34,6 +45,7 @@ vi.mock('../../../src/modules/customer/zalo-profile-link.js', async (importOrigi
   };
 });
 
+const crypto = new CryptoService(new ConfigKeyProvider(config), new TenantKeyRepository());
 const logs: string[] = [];
 const secrets: string[] = [];
 const logger = createContactSweepLogger(
@@ -46,7 +58,7 @@ const logger = createContactSweepLogger(
   }),
 );
 const sweep = (tenantId: string, limit?: number) =>
-  processContactCustomers(tenantId, { logger, ...(limit ? { limit } : {}) });
+  processContactCustomers(tenantId, { logger, crypto, ...(limit ? { limit } : {}) });
 const uid = () => {
   const value = `uid-${uuidv7()}`;
   secrets.push(value);
@@ -492,5 +504,431 @@ describe('contact sweep applies the friend globalId to a known UID (S15-22a)', (
     expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, linked: 1, failed: 0 });
     expect(await contactOf(a.tenantId, c.id)).toBe(x);
     expect((await state(a.tenantId)).conflicts).toHaveLength(1);
+  });
+});
+
+describe('contact alias sync (S29-01)', () => {
+  const contactState = (tenantId: string, id: string) =>
+    rows<{
+      alias_name: string | null;
+      alias_synced_at: string | null;
+      updated_at: string;
+    }>(
+      tenantId,
+      sql`SELECT alias_name, alias_synced_at, updated_at FROM channel_contacts WHERE id = ${id}`,
+    );
+  const customerState = (tenantId: string, id: string) =>
+    rows<{
+      nickname: string | null;
+      display_name: string | null;
+      full_name: string | null;
+      version: number;
+    }>(
+      tenantId,
+      sql`SELECT nickname, display_name, full_name, version FROM customers WHERE id = ${id}`,
+    );
+  const setAlias = (a: Account, id: string, alias: string | null) =>
+    asGateway(
+      a.tenantId,
+      `UPDATE channel_contacts SET alias_name = $2, alias_changed_at = clock_timestamp(),
+        updated_at = now() WHERE id = $1`,
+      [id, alias],
+    );
+
+  it('applies the alias of a non-friend to the customer that UID already has', async () => {
+    const a = await account();
+    const c = await friend(a, { g: null, isFriend: false });
+    await setAlias(a, c.id, 'Dino');
+    const customerId = await withTenant(a.tenantId, async (tx) => {
+      const locked = await lockAccount(tx, a.accountId, 'event');
+      return findOrCreateCustomer(tx, locked, c.uid, null);
+    });
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, linked: 0, failed: 0 });
+    expect(await customerState(a.tenantId, customerId!)).toMatchObject([{ nickname: 'Dino' }]);
+    expect(await contactOf(a.tenantId, c.id)).toBeNull();
+    await setAlias(a, c.id, null);
+    // A removed alias has no name to apply; the stale nickname must still be cleared.
+    await sweep(a.tenantId);
+    expect(await customerState(a.tenantId, customerId!)).toMatchObject([{ nickname: null }]);
+  });
+
+  it('copies the friend alias into customers.nickname and falls back to null when removed', async () => {
+    const a = await account();
+    const c = await friend(a, { g: gid() });
+    await setAlias(a, c.id, 'Chị Hà VIP');
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, linked: 1, failed: 0 });
+    const id = await contactOf(a.tenantId, c.id);
+    expect(id).not.toBeNull();
+    expect(await customerState(a.tenantId, id!)).toEqual([
+      {
+        nickname: 'Chị Hà VIP',
+        display_name: 'Friend',
+        full_name: null,
+        version: 1,
+      },
+    ]);
+    expect((await contactState(a.tenantId, c.id))[0]).toMatchObject({
+      alias_name: 'Chị Hà VIP',
+    });
+    const synced = (await contactState(a.tenantId, c.id))[0]!;
+    expect(synced.alias_synced_at).toBe(synced.updated_at);
+
+    await setAlias(a, c.id, 'Tên mới');
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, linked: 0, failed: 0 });
+    expect((await customerState(a.tenantId, id!))[0]?.nickname).toBe('Tên mới');
+    expect((await customerState(a.tenantId, id!))[0]?.version).toBe(1);
+
+    await setAlias(a, c.id, null);
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, linked: 0, failed: 0 });
+    expect((await customerState(a.tenantId, id!))[0]?.nickname).toBeNull();
+    expect((await customerState(a.tenantId, id!))[0]?.version).toBe(1);
+    expect(await sweep(a.tenantId)).toEqual({ processed: 0, linked: 0, failed: 0, more: false });
+  });
+
+  it('uses the newest synced non-empty alias across linked accounts of one customer', async () => {
+    const a = await account();
+    const b = await account(a.tenantId);
+    const g = gid();
+    const ca = await friend(a, { g });
+    const cb = await friend(b, { g });
+    await setAlias(a, ca.id, 'Alias A');
+    await setAlias(b, cb.id, 'Alias B');
+    await sweep(a.tenantId);
+    const id = (await state(a.tenantId)).customers[0]!.id;
+    expect(await contactOf(a.tenantId, ca.id)).toBe(id);
+    expect(await contactOf(a.tenantId, cb.id)).toBe(id);
+    // B's alias changed last: it wins. Removing it falls back to A's.
+    expect((await customerState(a.tenantId, id))[0]?.nickname).toBe('Alias B');
+    await setAlias(b, cb.id, null);
+    await sweep(a.tenantId);
+    expect((await customerState(a.tenantId, id))[0]?.nickname).toBe('Alias A');
+  });
+
+  it('keeps the most recently changed alias, and drops those of a removed account', async () => {
+    const a = await account();
+    const b = await account(a.tenantId);
+    const g = gid();
+    const ca = await friend(a, { g });
+    const cb = await friend(b, { g });
+    await setAlias(b, cb.id, 'Alias B');
+    await setAlias(a, ca.id, 'Alias A');
+    await sweep(a.tenantId);
+    const id = (await state(a.tenantId)).customers[0]!.id;
+    expect((await customerState(a.tenantId, id))[0]?.nickname).toBe('Alias A');
+    await withTenant(a.tenantId, async (tx) => {
+      await tx.execute(
+        sql`UPDATE channel_accounts SET lifecycle = 'removed', desired_state = 'stopped', removed_at = now()
+          WHERE id = ${a.accountId}`,
+      );
+      await recomputeNicknamesOfAccount(tx, a.accountId);
+    });
+    expect((await customerState(a.tenantId, id))[0]?.nickname).toBe('Alias B');
+  });
+
+  it('names the kept customer right away when a non-friend with an alias is merged into it', async () => {
+    const a = await account();
+    const stranger = await friend(a, { g: null, isFriend: false });
+    await setAlias(a, stranger.id, 'Dino');
+    const [from, to] = await withTenant(a.tenantId, async (tx) => {
+      const locked = await lockAccount(tx, a.accountId, 'event');
+      return [
+        (await findOrCreateCustomer(tx, locked, stranger.uid, null))!,
+        (await findOrCreateCustomer(tx, locked, uid(), null))!,
+      ];
+    });
+    await sweep(a.tenantId);
+    await withTenant(a.tenantId, (tx) =>
+      applyMerge(tx, { keptId: to, mergedId: from, actor: { kind: 'system' } }),
+    );
+    expect(await customerState(a.tenantId, to)).toMatchObject([{ nickname: 'Dino' }]);
+  });
+
+  it('does not overwrite a manual full name', async () => {
+    const a = await account();
+    const u = uid();
+    const owner = await fromMessage(a, u, gid());
+    await withTenant(a.tenantId, (tx) =>
+      tx.execute(sql`UPDATE customers SET full_name = 'Tên spa đặt' WHERE id = ${owner}`),
+    );
+    const c = await friend(a, { uid: u });
+    await setAlias(a, c.id, 'Biệt danh');
+    await sweep(a.tenantId);
+    expect(await customerState(a.tenantId, owner)).toEqual([
+      {
+        nickname: 'Biệt danh',
+        display_name: 'Friend',
+        full_name: 'Tên spa đặt',
+        version: 1,
+      },
+    ]);
+  });
+
+  it('arms a sweep when a linked contact alias is dirty', async () => {
+    const a = await account();
+    const c = await friend(a, { g: gid() });
+    await sweep(a.tenantId);
+    const count = async () =>
+      (
+        await rows<{ n: number }>(
+          a.tenantId,
+          sql`SELECT count(*)::int AS n FROM outbox_events WHERE event_type = 'queue.job'
+            AND payload->>'type' = 'channel.contact_sweep'`,
+        )
+      )[0]!.n;
+    expect(await count()).toBe(0);
+    await setAlias(a, c.id, 'Cần đồng bộ');
+    await withTenant(a.tenantId, (tx) => armContactSweep(tx, a.tenantId, a.accountId));
+    expect(await count()).toBe(1);
+    await withTenant(a.tenantId, (tx) => armContactSweep(tx, a.tenantId, a.accountId));
+    expect(await count()).toBe(1);
+  });
+});
+
+describe('named strangers (owner decision 24/12/2026)', () => {
+  const named = async (a: Account, alias = 'KH0001 Lan', g: string | null = null) => {
+    const c = await friend(a, { g, isFriend: false });
+    await asGateway(
+      a.tenantId,
+      `UPDATE channel_contacts SET alias_name = $2, display_name = NULL,
+        alias_changed_at = clock_timestamp(), updated_at = now() WHERE id = $1`,
+      [c.id, alias],
+    );
+    return c;
+  };
+  const lookups = (tenantId: string) =>
+    rows<{ uid: string; status: string; wait: number; at: string }>(
+      tenantId,
+      sql`SELECT uid, status, next_attempt_at::text AS at, round(extract(epoch FROM next_attempt_at - now()))::int AS wait
+        FROM zalo_profile_lookups ORDER BY next_attempt_at`,
+    );
+  const profileJobs = (tenantId: string) =>
+    rows(
+      tenantId,
+      sql`SELECT 1 FROM outbox_events WHERE event_type = 'queue.job'
+        AND payload->>'type' = 'channel.profile_sweep'`,
+    );
+  const nicknames = (tenantId: string) =>
+    rows<{ nickname: string | null }>(
+      tenantId,
+      sql`SELECT nickname FROM customers WHERE merged_into_id IS NULL ORDER BY nickname`,
+    );
+
+  it('become provisional zalo_sync customers with their alias, one lookup each and one job', async () => {
+    const a = await account();
+    const one = await named(a, 'KH0001 Lan');
+    const two = await named(a, 'LB0002 Mai');
+    await withTenant(a.tenantId, (tx) => armContactSweep(tx, a.tenantId, a.accountId));
+    expect(await sweep(a.tenantId)).toMatchObject({ failed: 0, more: false });
+    const s = await state(a.tenantId);
+    expect(s.customers).toMatchObject([
+      { source: 'zalo_sync', provisional: true, merged: null },
+      { source: 'zalo_sync', provisional: true, merged: null },
+    ]);
+    expect(s.created.every((e) => e.source === 'zalo_sync')).toBe(true);
+    expect(await nicknames(a.tenantId)).toEqual([
+      { nickname: 'KH0001 Lan' },
+      { nickname: 'LB0002 Mai' },
+    ]);
+    const queued = await lookups(a.tenantId);
+    expect(queued.map((l) => l.uid).sort()).toEqual([one.uid, two.uid].sort());
+    // Later than a customer who writes now.
+    for (const l of queued) expect(l).toMatchObject({ status: 'pending' });
+    expect(queued[0]!.wait).toBeGreaterThan(600);
+    // One batch: due at the very same instant, though each row has its own transaction.
+    expect(new Set(queued.map((l) => l.at)).size).toBe(1);
+    expect(await profileJobs(a.tenantId)).toHaveLength(1);
+    // Nothing left to do: no second customer, lookup or job.
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 0 });
+    expect((await state(a.tenantId)).customers).toHaveLength(2);
+  });
+
+  it('spreads lookups: one call per slot, slower than the gateway allows, with room for writers', async () => {
+    const a = await account();
+    await withTenant(a.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO zalo_profile_lookups
+          (tenant_id, channel_account_id, uid, status, next_attempt_at)
+        SELECT ${a.tenantId}::uuid, ${a.accountId}::uuid, 'seed-' || n, 'pending',
+          now() + interval '1 hour' FROM generate_series(1, 90) n`),
+    );
+    const c = await named(a);
+    await sweep(a.tenantId);
+    const mine = (await lookups(a.tenantId)).find((l) => l.uid === c.uid)!;
+    // 90 people fill two slots of 45; each slot is longer than the gateway's 10-minute gap.
+    const slot = 660;
+    expect(slot * 1000).toBeGreaterThan(ZALO_SEND_LIMITS.profileGapMs);
+    expect(mine.wait).toBeGreaterThan(3 * slot - 5);
+    expect(mine.wait).toBeLessThanOrEqual(4 * slot);
+  });
+
+  it('merge into the same person of the other branch once the globalId is known', async () => {
+    const a = await account();
+    const b = await account(a.tenantId);
+    const g = gid();
+    const known = await friend(a, { g });
+    await sweep(a.tenantId);
+    const kept = (await contactOf(a.tenantId, known.id))!;
+    const c = await named(b, 'LB0003 Hoa');
+    await sweep(a.tenantId);
+    const uidOwner = (await state(a.tenantId)).uids.find((u) => u.value === c.uid)!.customer_id;
+    expect(uidOwner).not.toBe(kept);
+    const result = await withTenant(a.tenantId, (tx) =>
+      applyGlobalId(tx, {
+        globalId: g,
+        accountId: b.accountId,
+        uidOwner,
+        audit: new AuditWriter(),
+      }),
+    );
+    expect(result).toEqual({ outcome: 'merged', customerId: kept });
+    expect(await nicknames(a.tenantId)).toEqual([{ nickname: 'LB0003 Hoa' }]);
+  });
+
+  it('leaves unnamed, excluded and gone strangers alone, and other tenants', async () => {
+    const [a, other] = [await account(), await account()];
+    await friend(a, { g: null, isFriend: false });
+    const excluded = await named(a);
+    const gone = await named(a);
+    await named(other);
+    await rows(
+      a.tenantId,
+      sql`UPDATE channel_contacts SET excluded_at = now(), excluded_by_user_id = ${a.userId}
+        WHERE id = ${excluded.id}`,
+    );
+    await asGateway(a.tenantId, 'UPDATE channel_contacts SET gone_at = now() WHERE id = $1', [
+      gone.id,
+    ]);
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 0 });
+    expect((await state(a.tenantId)).customers).toEqual([]);
+    expect((await state(other.tenantId)).customers).toEqual([]);
+  });
+});
+
+describe('contact phones (migration 0141)', () => {
+  let n = 0;
+  const newPhone = () => {
+    const value = `+8491${String(1_000_000 + n++)}`;
+    secrets.push(value);
+    return value;
+  };
+  /** What a gateway sync writes when the friend list gives this phone. */
+  const setPhone = (a: Account, id: string, value: string) =>
+    asGateway(
+      a.tenantId,
+      `UPDATE channel_contacts SET phone = $2, phone_changed_at = clock_timestamp() WHERE id = $1`,
+      [id, value],
+    );
+  const phones = (tenantId: string) =>
+    rows<{ customer_id: string; value: string }>(
+      tenantId,
+      sql`SELECT customer_id, value FROM customer_identities WHERE kind = 'phone' ORDER BY value`,
+    );
+
+  it('puts the phone on the customer in the run that links the friend, searchable by blind index', async () => {
+    const a = await account();
+    const c = await friend(a);
+    const p = newPhone();
+    await setPhone(a, c.id, p);
+    expect(await sweep(a.tenantId)).toMatchObject({ linked: 1, failed: 0 });
+    const customer = await contactOf(a.tenantId, c.id);
+    expect(await phones(a.tenantId)).toEqual([{ customer_id: customer, value: p }]);
+    const found = await withTenant(a.tenantId, async (tx) => {
+      const bidx = await phoneBlindIndex(crypto, tx, a.tenantId, p);
+      return phoneOwner(tx, bidx);
+    });
+    expect(found).toBe(customer);
+  });
+
+  it('handles a phone that arrives for an already linked friend, once: a removed phone stays removed', async () => {
+    const a = await account();
+    const c = await friend(a);
+    await sweep(a.tenantId);
+    const p = newPhone();
+    await setPhone(a, c.id, p);
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, failed: 0 });
+    expect(await phones(a.tenantId)).toHaveLength(1);
+    await rows(a.tenantId, sql`DELETE FROM customer_identities WHERE kind = 'phone'`);
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 0 });
+    expect(await phones(a.tenantId)).toEqual([]);
+  });
+
+  it('keeps the phone a customer already has', async () => {
+    const a = await account();
+    const c = await friend(a);
+    const [first, second] = [newPhone(), newPhone()];
+    await setPhone(a, c.id, first);
+    await sweep(a.tenantId);
+    await setPhone(a, c.id, second);
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, failed: 0 });
+    expect((await phones(a.tenantId)).map((r) => r.value)).toEqual([first]);
+  });
+
+  it('a friend whose phone belongs to a customer with another globalId stays apart', async () => {
+    const a = await account();
+    const b = await account(a.tenantId);
+    const known = await friend(a, { g: gid() });
+    const p = newPhone();
+    await setPhone(a, known.id, p);
+    await sweep(a.tenantId);
+    const fresh = await friend(b, { g: gid() });
+    await setPhone(b, fresh.id, p);
+    expect(await sweep(a.tenantId)).toMatchObject({ failed: 0 });
+    expect(await contactOf(a.tenantId, fresh.id)).not.toBe(await contactOf(a.tenantId, known.id));
+    expect((await state(a.tenantId)).conflicts).toMatchObject([{ kind: 'phone' }]);
+  });
+
+  it('a friend new to the CRM joins the customer who has their phone and no globalId', async () => {
+    const a = await account();
+    const p = newPhone();
+    const owner = uuidv7();
+    await withTenant(a.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${owner}, ${a.tenantId}, 'import', 'Known')`);
+      await tx.execute(sql`INSERT INTO customer_identities
+        (id, tenant_id, customer_id, kind, value, value_bidx) VALUES (${uuidv7()}, ${a.tenantId},
+          ${owner}, 'phone', ${p}, ${await phoneBlindIndex(crypto, tx, a.tenantId, p)})`);
+    });
+    const fresh = await friend(a);
+    await setPhone(a, fresh.id, p);
+    expect(await sweep(a.tenantId)).toMatchObject({ linked: 1, failed: 0 });
+    expect(await contactOf(a.tenantId, fresh.id)).toBe(owner);
+    const s = await state(a.tenantId);
+    expect(s.customers).toHaveLength(1);
+    expect(s.conflicts).toEqual([]);
+  });
+
+  it('records a conflict, never a merge, for a phone another customer holds', async () => {
+    const a = await account();
+    const [one, two] = [await friend(a), await friend(a)];
+    const p = newPhone();
+    await setPhone(a, one.id, p);
+    await sweep(a.tenantId);
+    await setPhone(a, two.id, p);
+    expect(await sweep(a.tenantId)).toMatchObject({ failed: 0 });
+    expect(await phones(a.tenantId)).toHaveLength(1);
+    expect(await merges(a.tenantId)).toEqual([]);
+    expect((await state(a.tenantId)).conflicts).toEqual([
+      {
+        kind: 'phone',
+        customer_id: await contactOf(a.tenantId, two.id),
+        other_customer_id: await contactOf(a.tenantId, one.id),
+      },
+    ]);
+  });
+
+  it('skips an excluded contact and never touches another tenant', async () => {
+    const [a, b] = [await account(), await account()];
+    const [ca, cb] = [await friend(a), await friend(b)];
+    await sweep(a.tenantId);
+    await sweep(b.tenantId);
+    await setPhone(a, ca.id, newPhone());
+    await setPhone(b, cb.id, newPhone());
+    await rows(
+      a.tenantId,
+      sql`UPDATE channel_contacts SET excluded_at = now(), excluded_by_user_id = ${a.userId}
+        WHERE id = ${ca.id}`,
+    );
+    await sweep(a.tenantId);
+    expect(await phones(a.tenantId)).toEqual([]);
+    expect(await phones(b.tenantId)).toEqual([]);
   });
 });

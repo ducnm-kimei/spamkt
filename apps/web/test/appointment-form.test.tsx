@@ -68,6 +68,7 @@ const detail: AppointmentDetail = {
   customerNote: null,
   contactName: null,
   contactPhoneE164: null,
+  source: 'staff',
   customerNotNotified: false,
 };
 function read(call: Call) {

@@ -3,6 +3,7 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { messages } from '../lib/i18n';
 import { LogoField } from '../components/settings/logo-field';
 import {
   json,
@@ -32,18 +33,26 @@ const STORAGE = 'http://storage.test/spamkt';
 
 /** Scripts the API and the storage slot (the storage URL is a different origin than /api). */
 function setup(
-  options: { logoUrl?: string | null; storage?: () => Response; attach?: () => Response } = {},
+  options: {
+    logoUrl?: string | null;
+    storage?: () => Response;
+    attach?: () => Response;
+    slot?: () => Response;
+  } = {},
 ) {
   const storageCalls: { url: string; fields: string[]; last: string }[] = [];
   const calls = mockApi((c: Call) => {
     if (c.path === '/tenant' && c.method === 'GET') return json(tenant(options.logoUrl ?? null));
     if (c.path === '/tenant/logo-upload')
-      return json({
-        url: STORAGE,
-        fields: { key: 'tenants/x/logo', policy: 'p' },
-        key: 'tenants/x/logo',
-        expiresAt: '2026-11-01T00:05:00Z',
-      });
+      return (
+        options.slot?.() ??
+        json({
+          url: STORAGE,
+          fields: { key: 'tenants/x/logo', policy: 'p' },
+          key: 'tenants/x/logo',
+          expiresAt: '2026-11-01T00:05:00Z',
+        })
+      );
     if (c.path === '/tenant/logo' && c.method === 'POST')
       return options.attach?.() ?? json(tenant('http://signed.test/logo.png'));
     if (c.path === '/tenant/logo' && c.method === 'DELETE') return json(tenant(null));
@@ -98,19 +107,108 @@ describe('LogoField', () => {
     expect(calls.some((c) => c.path === '/tenant/logo-upload')).toBe(false);
   });
 
-  it('explains a storage failure and a server-side rejection', async () => {
-    setup({ storage: () => new Response(null, { status: 403 }) });
+  it.each([
+    ['no logo', null],
+    ['a logo', 'http://signed.test/logo.png'],
+  ])('shows the reinstall note with %s, outside the input description', async (_n, logoUrl) => {
+    setup({ logoUrl });
+    renderScreen(<LogoField />);
+    const note = await screen.findByText(messages.settings.logo.reinstallNote);
+    const input = screen.getByLabelText('Chọn ảnh', { selector: 'input' });
+    const described = document.getElementById(input.getAttribute('aria-describedby') ?? '');
+    expect(described?.textContent).toBe(messages.settings.logo.hint);
+    expect(described?.contains(note)).toBe(false);
+  });
+
+  it('keeps the note next to an error row', async () => {
+    setup();
+    renderScreen(<LogoField />);
+    await screen.findByText('Chưa có logo.');
+    await userEvent.upload(
+      screen.getByLabelText('Chọn ảnh', { selector: 'input' }),
+      new File(['x'], 'a.gif', { type: 'image/gif' }),
+      { applyAccept: false },
+    );
+    expect((await screen.findByRole('alert')).textContent).toContain('PNG, JPEG hoặc WebP');
+    expect(screen.getByText(messages.settings.logo.reinstallNote)).toBeTruthy();
+  });
+
+  /** Runs one failing upload and returns the alert text; fails if anything is logged. */
+  async function failure(options: Parameters<typeof setup>[0]) {
+    const spies = (['log', 'warn', 'error', 'info'] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation(() => {}),
+    );
+    const ctx = setup(options);
     renderScreen(<LogoField />);
     await screen.findByText('Chưa có logo.');
     await pick(png());
-    expect((await screen.findByRole('alert')).textContent).toContain('Không tải ảnh lên được');
-    cleanup();
-    vi.unstubAllGlobals();
-    setup({ attach: () => problem(400, 'LOGO_INVALID') });
-    renderScreen(<LogoField />);
-    await screen.findByText('Chưa có logo.');
-    await pick(png());
-    expect((await screen.findByRole('alert')).textContent).toContain('Ảnh không hợp lệ');
+    const text = (await screen.findByRole('alert')).textContent ?? '';
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    spies.forEach((spy) => spy.mockRestore());
+    return { text, ...ctx };
+  }
+  const status = (code: number) => () => new Response(null, { status: code });
+
+  it('says the storage is unreachable when the fetch rejects', async () => {
+    const { text } = await failure({
+      storage: () => {
+        throw new TypeError('Failed to fetch');
+      },
+    });
+    expect(text).toContain('Không kết nối được');
+  });
+
+  it.each([400, 403, 499])('says the storage rejected the image on %i', async (code) => {
+    const { text } = await failure({ storage: status(code) });
+    expect(text).toContain('từ chối ảnh này');
+  });
+
+  it.each([500, 503])('says the storage is failing on %i', async (code) => {
+    const { text } = await failure({ storage: status(code) });
+    expect(text).toContain('đang lỗi');
+  });
+
+  it('says the storage is not ready when the API refuses the slot, without calling storage', async () => {
+    const { text, storageCalls } = await failure({
+      slot: () => problem(503, 'STORAGE_UNAVAILABLE'),
+    });
+    expect(text).toContain('chưa sẵn sàng');
+    expect(storageCalls).toHaveLength(0);
+  });
+
+  it('says the storage is not ready when attaching returns STORAGE_UNAVAILABLE', async () => {
+    const { text } = await failure({ attach: () => problem(503, 'STORAGE_UNAVAILABLE') });
+    expect(text).toContain('chưa sẵn sàng');
+  });
+
+  it('keeps the LOGO_INVALID message', async () => {
+    const { text } = await failure({ attach: () => problem(400, 'LOGO_INVALID') });
+    expect(text).toContain('Ảnh không hợp lệ');
+  });
+
+  it('shows the generic message for any other API error', async () => {
+    const { text } = await failure({ attach: () => problem(500, 'INTERNAL') });
+    expect(text).toContain('Chưa cập nhật được logo');
+  });
+
+  it('shows four different messages for the four storage problems', async () => {
+    const texts: string[] = [];
+    const cases: Parameters<typeof setup>[0][] = [
+      {
+        storage: () => {
+          throw new TypeError('Failed to fetch');
+        },
+      },
+      { storage: status(403) },
+      { storage: status(503) },
+      { slot: () => problem(503, 'STORAGE_UNAVAILABLE') },
+    ];
+    for (const options of cases) {
+      texts.push((await failure(options)).text);
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+    expect(new Set(texts).size).toBe(4);
   });
 
   it('removes the logo only after confirmation', async () => {

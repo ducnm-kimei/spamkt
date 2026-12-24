@@ -14,9 +14,13 @@ const warehouse = z.object({ warehouseId: z.uuid().optional() });
 const lotCode = z
   .string()
   .refine((s) => shared.isWellFormedText(s) && !s.includes('\u0000') && [...s].length <= 40);
+const searchText = z
+  .string()
+  .refine((s) => shared.isWellFormedText(s) && !s.includes('\u0000') && [...s].length <= 80);
 const balancesQuery = warehouse.extend({
   productId: z.uuid().optional(),
   lotCode: lotCode.optional(),
+  q: searchText.optional(),
 });
 const dated = {
   from: z.iso.datetime({ offset: true }).optional(),
@@ -60,15 +64,22 @@ async function requireWarehouse(tx: Tx, cov: access.Coverage, id?: string) {
 }
 @Injectable()
 export class StockReadsService {
-  private run<T>(actor: access.Actor, fn: (tx: Tx, cov: access.Coverage) => Promise<T>) {
+  private run<T>(
+    actor: access.Actor,
+    fn: (tx: Tx, cov: access.Coverage, costCov: access.Coverage | null) => Promise<T>,
+  ) {
     return access.inventoryTx(actor, async (tx, p) => {
       access.requireReader(p);
       await requireInventoryEnabled(tx);
-      return fn(tx, access.coverageOf(p, ['inventory.view', 'inventory.manage']));
+      return fn(
+        tx,
+        access.coverageOf(p, ['inventory.view', 'inventory.manage']),
+        access.costCoverage(p),
+      );
     });
   }
   balances(actor: access.Actor, raw: unknown) {
-    return this.run(actor, async (tx, cov) => {
+    return this.run(actor, async (tx, cov, costCov) => {
       const query = parsed(balancesQuery, raw);
       const input = raw as Record<string, unknown>;
       const { limit } = access.parsePage({ limit: input.limit });
@@ -78,6 +89,7 @@ export class StockReadsService {
         ...query,
         limit,
         ...(after ? { after } : {}),
+        costCov,
       });
       const items = rows.slice(0, limit);
       const last = items.at(-1);
@@ -127,12 +139,15 @@ export class StockReadsService {
     });
   }
   movements(actor: access.Actor, raw: unknown) {
-    return this.run(actor, async (tx, cov) => {
+    return this.run(actor, async (tx, cov, costCov) => {
       const query = parsed(movementsQuery, raw);
       const paging = access.parsePage(raw as Record<string, unknown>);
       await requireWarehouse(tx, cov, query.warehouseId);
       return shared.stockMovementPageSchema.parse(
-        access.pageOf(await repo.listMovements(tx, cov, { ...query, ...paging }), paging.limit),
+        access.pageOf(
+          await repo.listMovements(tx, cov, { ...query, ...paging, costCov }),
+          paging.limit,
+        ),
       );
     });
   }
@@ -147,9 +162,9 @@ export class StockReadsService {
     });
   }
   document(actor: access.Actor, id: string) {
-    return this.run(actor, async (tx, cov) => {
+    return this.run(actor, async (tx, cov, costCov) => {
       if (!access.isUuid(id) || !(await repo.documentVisible(tx, cov, id))) throw scopedNotFound();
-      const document = await readDocument(tx, id, cov);
+      const document = await readDocument(tx, id, cov, costCov);
       if (!document) throw scopedNotFound();
       return document;
     });

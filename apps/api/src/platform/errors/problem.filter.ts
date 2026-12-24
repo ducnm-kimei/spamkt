@@ -26,6 +26,8 @@ import {
   PROBLEM_CONTENT_TYPE,
   PROBLEM_DETAIL_MAX,
   STOCK_LINES_MAX,
+  orderShortageDetailsSchema,
+  type OrderShortageDetails,
   type Problem,
   shiftOverlapDetailsSchema,
 } from '@spamkt/shared';
@@ -38,7 +40,7 @@ export type Classified = {
   retryAfter?: number;
   /** An expected, already-reported 5xx: no `request failed` line, a warn access line. */
   quiet?: boolean;
-  details?: { dates: string[] };
+  details?: { dates: string[] } | OrderShortageDetails;
   lineNo?: number;
 };
 
@@ -60,7 +62,7 @@ export class AppException extends HttpException {
     readonly detail?: string,
     /** A 503's Retry-After, and quiet: expected and reported (rate-limited) by the thrower. */
     readonly retry: Pick<Classified, 'retryAfter' | 'quiet'> = {},
-    readonly details?: { dates: string[] },
+    readonly details?: { dates: string[] } | OrderShortageDetails,
     readonly lineNo?: number,
   ) {
     super({ code }, status);
@@ -91,6 +93,10 @@ function classify(error: unknown): Classified {
       status === 409 && code === 'SHIFT_OVERLAP'
         ? shiftOverlapDetailsSchema.safeParse(error.details)
         : undefined;
+    const shortage =
+      status === 422 && code === 'ORDER_INSUFFICIENT_STOCK'
+        ? orderShortageDetailsSchema.safeParse(error.details)
+        : undefined;
     const lineNo =
       status === 409 &&
       code === 'INSUFFICIENT_STOCK' &&
@@ -105,7 +111,11 @@ function classify(error: unknown): Classified {
       code,
       detail: status >= 400 && status < 500 ? safe : undefined,
       ...error.retry,
-      ...(overlap?.success ? { details: overlap.data } : {}),
+      ...(overlap?.success
+        ? { details: overlap.data }
+        : shortage?.success
+          ? { details: shortage.data }
+          : {}),
       ...(lineNo === undefined ? {} : { lineNo }),
     };
   }

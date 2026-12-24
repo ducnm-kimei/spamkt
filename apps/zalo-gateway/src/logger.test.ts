@@ -16,6 +16,7 @@ const LINE_KEYS = new Set([
   ...['channelAccountId', 'state', 'code', 'closeCode', 'attempt', 'durationMs', 'count'],
   ...['variables', 'err'],
   ...['users', 'groups', 'dropped', 'gone', 'usersComplete', 'groupsComplete'],
+  ...['avatars', 'avatarsFailed'],
 ]);
 
 const capture = () => {
@@ -57,8 +58,11 @@ describe('gateway logger', () => {
         groups: 1,
         dropped: 0,
         gone: 3,
+        avatars: 5,
+        avatarsFailed: 1,
         usersComplete: true,
         groupsComplete: false,
+        avatarUrl: 'https://s120-ava-talk.zadn.vn/avatar-sentinel.jpg',
         displayName: 'Chào chị',
         externalId: PHONE,
         globalId: 'COOKIE-SENTINEL',
@@ -70,10 +74,13 @@ describe('gateway logger', () => {
       groups: 1,
       dropped: 0,
       gone: 3,
+      avatars: 5,
+      avatarsFailed: 1,
       usersComplete: true,
       groupsComplete: false,
-      droppedFields: 3,
+      droppedFields: 4, // displayName, externalId, globalId and the avatar URL never reach a line
     });
+    expect(JSON.stringify(lines[0])).not.toContain('avatar-sentinel');
     expect(lines[1]).toMatchObject({ code: 'not_connected' });
     expect(lines[1]).not.toHaveProperty('droppedFields');
   });

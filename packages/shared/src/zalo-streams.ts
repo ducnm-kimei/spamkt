@@ -12,6 +12,8 @@ import {
   sendCommandSchema,
   utcTimestampSchema,
 } from './messaging.ts';
+import { zaloAvatarUrlField } from './zalo-avatar.ts';
+import { zaloDisplayNameField } from './zalo-display-name.ts';
 /** S0 dev/test data: inspected for a startup warning only, never consumed or modified. */
 export const ZALO_LEGACY_STREAM = 'zalo:events';
 export const ZALO_EVENTS_STREAM_PREFIX = 'zalo:events:';
@@ -80,7 +82,8 @@ export const zaloQrValueSchema = z.strictObject({
   expiresAt: utcTimestampSchema,
 });
 export const CHANNEL_ACCOUNT_COMMAND_EVENT = 'channel_account.command';
-export const CHANNEL_ACCOUNT_COMMANDS = ['start', 'stop', 'rescan'] as const;
+// `sync_messages`: one phone history sync (zca `syncMessages`, last 14 days); the phone owner confirms.
+export const CHANNEL_ACCOUNT_COMMANDS = ['start', 'stop', 'rescan', 'sync_messages'] as const;
 export const channelAccountCommandSchema = z.strictObject({
   channelAccountId: z.uuid(),
   command: z.enum(CHANNEL_ACCOUNT_COMMANDS),
@@ -173,12 +176,19 @@ export const zaloProfileReplyKey = (channelAccountId: string, requestId: string)
 export const ZALO_PROFILE_COMMAND_TTL_S = 60;
 export const ZALO_PROFILE_REPLY_TTL_S = 120;
 export const ZALO_PROFILE_WAIT_MS = 10_000;
+/** S29-01: how many uids one batch lookup may ask (one provider call, one quota slot). */
+export const ZALO_PROFILE_BATCH_MAX = 50;
+const zaloProfileUidSchema = z.union([
+  externalIdSchema,
+  z.array(externalIdSchema).min(2).max(ZALO_PROFILE_BATCH_MAX),
+]);
 export const zaloProfileRequestSchema = z.strictObject({
   version: z.literal(1),
   requestId: z.uuid(),
   tenantId: z.uuid(),
   channelAccountId: z.uuid(),
-  uid: externalIdSchema,
+  // A list is a batch lookup, answered with `zaloProfileBatchReplySchema` or an error.
+  uid: zaloProfileUidSchema,
   notAfter: z.int().positive(),
 });
 export const zaloProfileReplySchema = z.discriminatedUnion('status', [
@@ -192,6 +202,10 @@ export const zaloProfileReplySchema = z.discriminatedUnion('status', [
       .string()
       .regex(/^[A-Za-z0-9_-]{1,128}$/)
       .nullable(),
+    // S26-01: a missing key or an unusable URL parses to null (the avatar is optional, best effort).
+    avatarUrl: zaloAvatarUrlField,
+    // Zalo's display name: a missing key or an unusable value parses to null.
+    displayName: zaloDisplayNameField,
   }),
   // The provider answered but parseZaloProfile found no profile for this uid.
   z.strictObject({ status: z.literal('missing') }),
@@ -200,6 +214,19 @@ export const zaloProfileReplySchema = z.discriminatedUnion('status', [
     code: z.enum(['rate_limited', 'not_connected', 'timeout', 'failed', 'unavailable']),
   }),
 ]);
+/** A batch answer: the uids Zalo showed; one that was asked and is absent here has no profile. */
+export const zaloProfileBatchReplySchema = z.strictObject({
+  status: z.literal('batch'),
+  profiles: z
+    .array(z.strictObject({ uid: externalIdSchema, reply: zaloProfileReplySchema.options[0] }))
+    .max(ZALO_PROFILE_BATCH_MAX),
+});
+export const zaloProfileAnswerSchema = z.union([
+  zaloProfileReplySchema,
+  zaloProfileBatchReplySchema,
+]);
+export type ZaloProfileBatchReply = z.infer<typeof zaloProfileBatchReplySchema>;
+export type ZaloProfileAnswer = z.infer<typeof zaloProfileAnswerSchema>;
 export type ZaloProfileRequest = z.infer<typeof zaloProfileRequestSchema>;
 export type ZaloProfileReply = z.infer<typeof zaloProfileReplySchema>;
 
@@ -222,3 +249,44 @@ export const zaloLookupRequestSchema = z.strictObject({
   notAfter: z.int().positive(),
 });
 export type ZaloLookupRequest = z.infer<typeof zaloLookupRequestSchema>;
+
+// Portal verification codes (S11-04): the core asks the gateway to send the fixed code message to one
+// customer's Zalo. The code and the uid never reach Redis in the clear: `sealed` is an envelope
+// (binding `zaloVerifyBinding(requestId)`) whose payload is `zaloVerifyPayloadSchema`. The reply is a
+// SendResult whose `externalMessageId` is the code id.
+export const ZALO_VERIFY_COMMAND_PREFIX = 'zalo:verify:cmd:';
+export const zaloVerifyCommandKey = (channelAccountId: string): string =>
+  ZALO_VERIFY_COMMAND_PREFIX + accountId(channelAccountId);
+export function parseZaloVerifyCommandKey(key: string): string | null {
+  if (!key.startsWith(ZALO_VERIFY_COMMAND_PREFIX)) return null;
+  const id = key.slice(ZALO_VERIFY_COMMAND_PREFIX.length);
+  return id === id.toLowerCase() && accountIdSchema.safeParse(id).success ? id : null;
+}
+export const zaloVerifyClaimKey = (channelAccountId: string, requestId: string): string =>
+  `zalo:verify:claim:${accountId(channelAccountId)}:${accountId(requestId)}`;
+export const zaloVerifyReplyKey = (channelAccountId: string, requestId: string): string =>
+  `zalo:verify:reply:${accountId(channelAccountId)}:${accountId(requestId)}`;
+export const ZALO_VERIFY_COMMAND_TTL_S = 60;
+export const ZALO_VERIFY_SEALED_MAX_CHARS = 1_024;
+export const zaloVerifyBinding = (requestId: string): string => {
+  const id = z.uuid().safeParse(requestId);
+  if (!id.success) throw new TypeError('invalid verification request id');
+  return `customer_verification_codes.delivery:${id.data.toLowerCase()}`;
+};
+export const zaloVerifyRequestSchema = z.strictObject({
+  version: z.literal(1),
+  requestId: z.uuid(),
+  tenantId: z.uuid(),
+  channelAccountId: z.uuid(),
+  notAfter: z.int().positive(),
+  sealed: z
+    .string()
+    .max(ZALO_VERIFY_SEALED_MAX_CHARS)
+    .regex(/^[A-Za-z0-9+/]+={0,2}$/),
+});
+export type ZaloVerifyRequest = z.infer<typeof zaloVerifyRequestSchema>;
+export const zaloVerifyPayloadSchema = z.strictObject({
+  code: z.string().regex(/^\d{6}$/),
+  uid: externalIdSchema,
+});
+export type ZaloVerifyPayload = z.infer<typeof zaloVerifyPayloadSchema>;

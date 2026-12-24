@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,17 +36,24 @@ class OrchestrateAndCheapRoles(unittest.TestCase):
         self.assertEqual((o["provider"], o["backend"], o["model"]), ("opencode-go", "opencode", "deepseek-v4.1-flash"))
         self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")])
 
-    def test_brainstorm_sonnet_by_default_sol_fallback(self):
-        for cx in ("low", "medium"):
+    def test_brainstorm_low_haiku_and_medium_high_sonnet_with_sol_fallback(self):
+        rc, o = resolve("--role", "brainstorm", "--complexity", "low")
+        self.assertEqual(rc, 0)
+        self.assertEqual((o["provider"], o["model"]), ("claude", "haiku"))
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]],
+                         [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3"), ("xingchi", "gpt-6.1-sol")])
+        for cx in ("medium", "high"):
             rc, o = resolve("--role", "brainstorm", "--complexity", cx)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
             self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3"), ("xingchi", "gpt-6.1-sol")])
 
-    def test_brainstorm_high_uses_opus(self):
-        rc, o = resolve("--role", "brainstorm", "--complexity", "high")
-        self.assertEqual(rc, 0)
-        self.assertEqual((o["provider"], o["model"]), ("claude", "opus"))
+    def test_brainstorm_never_defaults_to_opus(self):
+        for cx in ("low", "medium", "high"):
+            rc, o = resolve("--role", "brainstorm", "--complexity", cx)
+            self.assertEqual(rc, 0)
+            self.assertNotEqual(o["model"], "opus")
+            self.assertNotIn("opus", [f["model"] for f in o["fallback"]])
 
     def test_plan_sonnet_with_sol_fallback(self):
         for cx in ("low", "medium", "high"):
@@ -55,6 +63,54 @@ class OrchestrateAndCheapRoles(unittest.TestCase):
             self.assertEqual([f["model"] for f in o["fallback"]], ["gpt-6.1-sol", "glm-5.3", "gpt-6.1-sol"])
 
 
+class PlanEffortPolicy(unittest.TestCase):
+    """P0 (owner 19/12/2026): lean plan effort for low/medium risk R0-R2; R3 or missing risk keeps medium."""
+
+    def test_low_and_medium_plan_at_r0_r2_use_low_effort_with_same_budget(self):
+        for cx, budget, timeout in (("low", 4, 1800), ("medium", 10, 2700)):
+            for risk in ("R0", "R1", "R2"):
+                with self.subTest(cx=cx, risk=risk):
+                    rc, o = resolve("--role", "plan", "--complexity", cx, "--risk", risk)
+                    self.assertEqual(rc, 0)
+                    self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
+                    self.assertEqual((o["effort"], o["max_budget_usd"], o["timeout_s"]), ("low", budget, timeout))
+                    self.assertTrue(all(f["effort"] is None for f in o["fallback"] if f["provider"] != "claude"))
+                    self.assertTrue(all(f["effort"] == "low" for f in o["fallback"] if f["provider"] == "claude"))
+
+    def test_medium_plan_at_r3_or_unknown_risk_keeps_medium_effort(self):
+        for risk in ("R3", None):
+            with self.subTest(risk=risk):
+                args = ["--role", "plan", "--complexity", "medium"]
+                if risk:
+                    args += ["--risk", risk]
+                rc, o = resolve(*args)
+                self.assertEqual(rc, 0)
+                self.assertEqual(o["effort"], "medium")
+                self.assertTrue(all(f["effort"] is None for f in o["fallback"] if f["provider"] != "claude"))
+                self.assertTrue(all(f["effort"] == "medium" for f in o["fallback"] if f["provider"] == "claude"))
+
+    def test_high_complexity_plan_keeps_high_effort_even_at_r2(self):
+        rc, o = resolve("--role", "plan", "--complexity", "high", "--risk", "R2")
+        self.assertEqual(rc, 0)
+        self.assertEqual(o["effort"], "high")
+
+    def test_owner_effort_override_still_wins(self):
+        rc, o = resolve("--role", "plan", "--complexity", "medium", "--risk", "R2", WFC_EFFORT="medium")
+        self.assertEqual(rc, 0)
+        self.assertEqual(o["effort"], "medium")
+
+    def test_claude_fallback_also_gets_the_plan_effort_cap(self):
+        with open(os.path.join(HERE, "policy.json")) as f:
+            policy = json.load(f)
+        policy["roles"]["plan"]["medium"]["fallback"] = [["claude", "opus"], ["openai", "gpt-6.1-sol"]]
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as tmp:
+            json.dump(policy, tmp)
+            tmp.flush()
+            rc, o = resolve("--role", "plan", "--complexity", "medium", "--risk", "R2", WFC_POLICY_FILE=tmp.name)
+        self.assertEqual(rc, 0)
+        self.assertEqual([(f["provider"], f["effort"]) for f in o["fallback"]], [("claude", "low"), ("openai", None)])
+
+
 class CodePolicy(unittest.TestCase):
     """Owner 12/12/2026: DeepSeek Flash for UI and low/medium logic, Sonnet for high logic, Opus only after 2 fix rounds."""
 
@@ -62,14 +118,14 @@ class CodePolicy(unittest.TestCase):
         rc, o = resolve("--role", "code", "--complexity", "high", "--area", "ui")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["model"]), ("opencode-go", "deepseek-v4.1-flash"))
-        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6-luna"), ("claude", "sonnet"), ("xingchi", "gpt-6.1-sol")])
 
-    def test_low_and_medium_logic_are_deepseek_with_sonnet_fallback(self):
+    def test_low_and_medium_logic_are_deepseek_with_luna_then_sonnet_fallback(self):
         for cx in ("low", "medium"):
             rc, o = resolve("--role", "code", "--complexity", cx, "--area", "logic")
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("opencode-go", "deepseek-v4.1-flash"))
-            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")])
+            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6-luna"), ("claude", "sonnet"), ("xingchi", "gpt-6.1-sol")])
 
     def test_high_logic_is_sonnet_with_sol_fallback(self):
         rc, o = resolve("--role", "code", "--complexity", "high", "--area", "logic")
@@ -159,8 +215,8 @@ class Output(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         lines = [ln.split() for ln in r.stdout.splitlines() if ln.strip()]
         self.assertEqual(lines, [["opencode-go", "opencode", "deepseek-v4.1-flash"],
+                                 ["openai", "opencode", "gpt-6-luna"],
                                  ["claude", "claude", "sonnet"],
-                                 ["openai", "opencode", "gpt-6.1-sol"],
                                  ["xingchi", "opencode", "gpt-6.1-sol"]])
 
     def test_overrides_win(self):

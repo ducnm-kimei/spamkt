@@ -127,6 +127,36 @@ export const dayVersion = async (tx: Tx, branchId: string, userId: string, workD
     )
   )[0]!.version;
 
+/** Highest version of each (user, date) cell, keyed `userId|workDate`; absent cells have none. */
+export async function shiftVersions(
+  tx: Tx,
+  branchId: string,
+  userIds: readonly string[],
+  dates: readonly string[],
+) {
+  const rows = await rowsOf<{ userId: string; workDate: string; version: number }>(
+    tx,
+    sql`SELECT user_id::text AS "userId", work_date::text AS "workDate", max(version)::int AS version
+    FROM shifts WHERE branch_id = ${branchId}::uuid AND user_id = ANY(${sql.param(userIds)}::uuid[])
+      AND work_date = ANY(${sql.param(dates)}::date[]) GROUP BY user_id, work_date`,
+  );
+  return new Map(rows.map((r) => [`${r.userId}|${r.workDate}`, r.version]));
+}
+
+/** Delete every shift of the selected cells; returns the removed rows. */
+export const deleteCells = (
+  tx: Tx,
+  branchId: string,
+  userIds: readonly string[],
+  dates: readonly string[],
+) =>
+  rowsOf<{ userId: string; workDate: string }>(
+    tx,
+    sql`DELETE FROM shifts WHERE branch_id = ${branchId}::uuid
+      AND user_id = ANY(${sql.param(userIds)}::uuid[]) AND work_date = ANY(${sql.param(dates)}::date[])
+    RETURNING user_id::text AS "userId", work_date::text AS "workDate"`,
+  );
+
 /** Occupied dates in ANY branch of this tenant, read only after all performer locks. */
 export const existingDates = (tx: Tx, userIds: readonly string[], dates: readonly string[]) =>
   rowsOf<{ userId: string; workDate: string }>(

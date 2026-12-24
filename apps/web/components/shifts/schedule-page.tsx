@@ -33,6 +33,7 @@ import {
   viewBranches,
 } from '@/lib/shifts/queries';
 import { AssignShiftDialog, type AssignCell } from './assign-shift-dialog';
+import { BulkAssignShiftDialog } from './bulk-assign-shift-dialog';
 import { DayPicker, dayLongLabel } from './day-picker';
 import { ScheduleMoveProvider } from './move-appointment-dialog';
 import { DayGrid, WeekGrid } from './schedule-grid';
@@ -78,6 +79,7 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
   const [revoked, setRevoked] = useState(false);
   const [pick, setPick] = useState<WeekPick | null>(null);
   const [assignCell, setAssignCell] = useState<AssignCell | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const canManage = can(me, 'shift.manage') && !revoked;
   const weekDays = weekDates(monday);
   const selectedDay = pickWeekDay(weekDays, pick, date);
@@ -101,9 +103,11 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
     roster.find((p) => p.userId === search.get('user'))?.userId ?? roster[0]?.userId ?? '';
 
   const nameOf = (id: string) => roster.find((p) => p.userId === id)?.displayName ?? '';
-  const assignDefault = (): AssignCell | null => {
-    const id = tab === 'nguoi' ? userId : (roster[0]?.userId ?? '');
-    return id ? { userId: id, workDate: date } : null;
+  const bulkDefaults = (): { dates: string[]; userIds: string[] | null } => {
+    if (tab === 'ngay')
+      return { dates: [date], userIds: role === 'tat-ca' ? null : roster.map((p) => p.userId) };
+    if (tab === 'tuan') return { dates: weekDays, userIds: null };
+    return { dates: weekDays, userIds: userId ? [userId] : [] };
   };
   const onAssign = canManage ? setAssignCell : undefined;
 
@@ -404,13 +408,14 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
                 </Notice>
               </div>
             ) : null}
-            {canManage && tab !== 'ngay' && roster.length > 0 ? (
+            {canManage && roster.length > 0 ? (
               <div className="mb-3">
                 <WeekActions
                   branchId={branchId}
                   monday={monday}
                   userId={tab === 'nguoi' ? userId : null}
-                  onAssign={() => setAssignCell(assignDefault())}
+                  allowCopy={tab !== 'ngay'}
+                  onAssign={() => setBulkOpen(true)}
                   onForbidden={() => setRevoked(true)}
                 />
               </div>
@@ -424,6 +429,18 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
             >
               {body()}
             </ScheduleMoveProvider>
+            {canManage && bulkOpen ? (
+              <BulkAssignShiftDialog
+                open={bulkOpen}
+                onClose={() => setBulkOpen(false)}
+                branchId={branchId}
+                roster={roster.map((p) => ({ id: p.userId, name: p.displayName }))}
+                weekDates={weekDays}
+                defaultDates={bulkOpen ? bulkDefaults().dates : []}
+                defaultUserIds={bulkOpen ? bulkDefaults().userIds : null}
+                onForbidden={() => setRevoked(true)}
+              />
+            ) : null}
             {canManage ? (
               <AssignShiftDialog
                 branchId={branchId}

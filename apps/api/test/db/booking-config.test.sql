@@ -16,13 +16,13 @@ BEGIN
  -- ===== Catalog, per table: table ACL, columns, column ACL, triggers, constraint names, index count.
  FOR r IN SELECT * FROM (VALUES
   ('public.services'::regclass, 'spa_app:INSERT,spa_app:SELECT',
-   'id,tenant_id,name,category,description,duration_minutes,cleanup_minutes,price_vnd,requires_doctor,resource_kind,sort_order,status,archived_at,created_at,updated_at,version,sample_key',
-   'archived_at:spa_app:UPDATE,category:spa_app:UPDATE,cleanup_minutes:spa_app:UPDATE,description:spa_app:UPDATE,duration_minutes:spa_app:UPDATE,name:spa_app:UPDATE,price_vnd:spa_app:UPDATE,requires_doctor:spa_app:UPDATE,resource_kind:spa_app:UPDATE,sort_order:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
+   'id,tenant_id,name,category,description,duration_minutes,cleanup_minutes,price_vnd,requires_doctor,resource_kind,sort_order,status,archived_at,created_at,updated_at,version,sample_key,image_key',
+   'archived_at:spa_app:UPDATE,category:spa_app:UPDATE,cleanup_minutes:spa_app:UPDATE,description:spa_app:UPDATE,duration_minutes:spa_app:UPDATE,image_key:spa_app:UPDATE,name:spa_app:UPDATE,price_vnd:spa_app:UPDATE,requires_doctor:spa_app:UPDATE,resource_kind:spa_app:UPDATE,sort_order:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
    -- version: S4-05b, migration 0059 (asserted in booking-config-version.test.sql).
    -- sample_key: S16-02a, migration 0088 (asserted in branch-booking-defaults.test.sql).
    -- doctor_flag: S4-02b, migration 0054 (asserted in booking-skills.test.sql).
    'doctor_flag:services_doctor_flag(),no_truncate:refuse_truncate()',
-   'services_archived_at_matches_status,services_category_length,services_cleanup_minutes_range,services_description_length,services_duration_minutes_range,services_name_length,services_pkey,services_price_vnd_nonnegative,services_resource_kind,services_sample_key_format,services_status,services_tenant_id_id_key,services_version_positive',
+   'services_archived_at_matches_status,services_category_length,services_cleanup_minutes_range,services_description_length,services_duration_minutes_range,services_image_key_format,services_name_length,services_pkey,services_price_vnd_nonnegative,services_resource_kind,services_sample_key_format,services_status,services_tenant_id_id_key,services_version_positive',
    4),
   ('public.branch_services'::regclass, 'spa_app:INSERT,spa_app:SELECT',
    'tenant_id,branch_id,service_id,enabled,duration_minutes,cleanup_minutes,created_at,updated_at',
@@ -165,10 +165,10 @@ BEGIN
   -- FORCE RLS on the owner: a row of tenant B under tenant A's context.
   ('INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (gen_random_uuid(),$8,''Other'',60)', '42501'),
   -- Include both campaign FK descendants in each explicit list to reach no_truncate.
-    ('TRUNCATE services, portal_services, branch_services, resources, branch_performers, shifts, staff_skills, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, time_off_requests, shift_swap_requests, time_off_request_history, shift_swap_request_history, campaign_enrollments, campaign_recipients, service_material_norm_sets, service_material_norms, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements', '42501'),
+    ('TRUNCATE services, customer_order_items, customer_payments, customer_order_returns, portal_services, branch_services, resources, branch_performers, shifts, staff_skills, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, time_off_requests, shift_swap_requests, time_off_request_history, shift_swap_request_history, campaign_enrollments, campaign_recipients, service_material_norm_sets, service_material_norms, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_items, service_package_items, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics', '42501'),
   ('TRUNCATE services CASCADE', '42501'),
-    ('TRUNCATE branch_services, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements', '42501'),
-    ('TRUNCATE resources, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements', '42501')
+    ('TRUNCATE branch_services, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics', '42501'),
+    ('TRUNCATE resources, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics', '42501')
  ) AS v(s, c) LOOP
   BEGIN
    IF stmt LIKE 'TRUNCATE %' THEN EXECUTE stmt; ELSE EXECUTE stmt USING a, ba, svc, bb, svcb, res, ba2, b; END IF;

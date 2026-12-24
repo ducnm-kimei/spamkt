@@ -344,6 +344,11 @@ describe('GET /customers/:id/timeline profile sources (S3-13b)', () => {
     await call('owner', 'DELETE', `/customers/${ids.kP}/tags/${ids.tag}`, 204);
     ids.grantP = await consent(ids.kP, 'granted');
     ids.withdrawP = await consent(ids.kP, 'withdrawn');
+    // S13-03a: the customer's own app consent (no staff recorder) is not a clinical_data consent
+    // and never reaches the consent timeline.
+    await inTenant(sql`INSERT INTO consents (id, tenant_id, customer_id, branch_id, kind, status,
+        text_version, method, recorded_by) VALUES (${uuidv7()}::uuid, ${w.ta}::uuid, ${ids.kP}::uuid,
+        ${w.B}::uuid, 'portal_clinical_view', 'granted', 'v1', 'customer_app', NULL)`);
     // saleB's customer: a phone-named tag and a consent by the phone-named staff.
     await call('owner', 'PUT', `/customers/${w.k.kSale}/tags/${ids.tag}`, 204);
     await consent(w.k.kSale, 'granted');

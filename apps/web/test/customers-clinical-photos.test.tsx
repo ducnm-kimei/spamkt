@@ -44,6 +44,20 @@ const meWith = (...permissions: string[]) => ({
 });
 const reader = meWith('customer.view', 'customer.clinical.view');
 const writer = meWith('customer.view', 'customer.clinical.view', 'customer.clinical.note');
+const scheduler = meWith(
+  'customer.view',
+  'customer.clinical.view',
+  'customer.clinical.note',
+  'appointment.view',
+);
+const SESSION = uid(60);
+const sessionRow = (id: string, status: string) => ({
+  id,
+  status,
+  startsAt: '2026-10-05T03:00:00.000Z',
+  endsAt: '2026-10-05T04:00:00.000Z',
+  serviceName: 'Trị mụn',
+});
 const ID = uid(70);
 const PHOTO = uid(84);
 const SIGNED = 'https://files.test/signed/photo-1?sig=SECRET';
@@ -71,6 +85,7 @@ const profile = {
   identities: [],
   conversations: [],
   canEdit: false,
+  avatarUrl: null,
   canRevealPhone: false,
   optedOut: false,
   optedOutAt: null,
@@ -99,6 +114,8 @@ const photo = (id: string, kind: string, takenOn: string | null) => ({
   sizeBytes: 1000,
   takenOn,
   uploadedBy: { id: uid(5), name: 'BS Lan' },
+  appointmentId: null,
+  visibility: 'internal',
   createdAt: '2026-10-01T02:00:00.000Z',
 });
 const clinical = {
@@ -109,6 +126,7 @@ const clinical = {
   notes: [],
   notesNextCursor: null,
   photos: [photo(PHOTO, 'before', '2026-10-01'), photo(uid(85), 'after', null)],
+  metrics: [],
 };
 
 interface Options {
@@ -120,6 +138,8 @@ interface Options {
   /** Checked first. */
   route?: (c: Call) => Response | undefined;
   record?: Record<string, unknown>;
+  /** What `GET /customers/{id}/appointments` answers (the upload form's session list). */
+  sessions?: Record<string, unknown>[];
 }
 /** The API is scripted by `mockApi`; the storage slot is intercepted before it, so the multipart
  * body is kept as the FormData that was sent. */
@@ -132,6 +152,8 @@ function setup(options: Options = {}) {
     if (c.path === `/customers/${ID}/timeline`) return json({ items: [], nextCursor: null });
     if (c.path === '/customer-fields') return json({ items: [] });
     if (c.path === `/customers/${ID}/consents`) return json(consents);
+    if (c.path === `/customers/${ID}/appointments`)
+      return json({ items: options.sessions ?? [], nextCursor: null });
     if (c.path === `/customers/${ID}/clinical`) return json(options.record ?? clinical);
     const photos = `/customers/${ID}/clinical/photos`;
     if (c.method === 'POST' && c.path === `${photos}/${PHOTO}/url`)
@@ -290,6 +312,95 @@ describe('uploading a photo', () => {
     const confirm = calls.find((c) => c.method === 'POST' && c.path.endsWith('/clinical/photos'));
     expect(confirm?.body).toMatchObject({ uploadId: UPLOAD_ID, kind: 'before' });
     await waitFor(() => expect(reads(calls)).toBe(2));
+  });
+
+  it('with a session picked the confirm carries its appointmentId; without one, null', async () => {
+    const { calls } = setup({
+      me: scheduler,
+      sessions: [sessionRow(SESSION, 'completed'), sessionRow(uid(61), 'pending')],
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await openClinical();
+    await userEvent.click(screen.getByRole('button', { name: 'Tải ảnh' }));
+    const select = await screen.findByLabelText('Buổi làm (không bắt buộc)');
+    // Only a session already started is offered: the pending one is not.
+    await waitFor(() => expect(within(select).getAllByRole('option')).toHaveLength(2));
+    await userEvent.selectOptions(select, SESSION);
+    choose(picture());
+    await userEvent.click(screen.getByRole('button', { name: 'Tải lên' }));
+    const confirm = () =>
+      calls.filter((c) => c.method === 'POST' && c.path.endsWith('/clinical/photos'));
+    await waitFor(() => expect(confirm()).toHaveLength(1));
+    expect(confirm()[0]?.body).toMatchObject({ appointmentId: SESSION });
+  });
+
+  it('with no session picked the confirm sends appointmentId null', async () => {
+    const { calls } = setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await openClinical();
+    await upload();
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === 'POST' && c.path.endsWith('/clinical/photos'))).toBe(
+        true,
+      ),
+    );
+    const confirm = calls.find((c) => c.method === 'POST' && c.path.endsWith('/clinical/photos'));
+    expect(confirm?.body).toMatchObject({ appointmentId: null });
+  });
+
+  it('follows the cursor: a started session on a later page is offered too', async () => {
+    const { calls } = setup({
+      me: scheduler,
+      route: (c) => {
+        if (c.path !== `/customers/${ID}/appointments`) return undefined;
+        return new URLSearchParams(c.search).get('cursor') === 'p2'
+          ? json({ items: [sessionRow(SESSION, 'completed')], nextCursor: null })
+          : json({ items: [sessionRow(uid(61), 'pending')], nextCursor: 'p2' });
+      },
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await openClinical();
+    await userEvent.click(screen.getByRole('button', { name: 'Tải ảnh' }));
+    const select = await screen.findByLabelText('Buổi làm (không bắt buộc)');
+    await waitFor(() => expect(within(select).getAllByRole('option')).toHaveLength(2));
+    expect(calls.filter((c) => c.path === `/customers/${ID}/appointments`).length).toBeGreaterThan(
+      1,
+    );
+  });
+
+  it('an unreadable session list leaves the select empty and the upload still works', async () => {
+    const { calls } = setup({
+      me: scheduler,
+      route: (c) =>
+        c.path === `/customers/${ID}/appointments` ? problem(403, 'PERMISSION_DENIED') : undefined,
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await openClinical();
+    await userEvent.click(screen.getByRole('button', { name: 'Tải ảnh' }));
+    const select = await screen.findByLabelText('Buổi làm (không bắt buộc)');
+    expect(within(select).getAllByRole('option')).toHaveLength(1);
+    choose(picture());
+    await userEvent.click(screen.getByRole('button', { name: 'Tải lên' }));
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === 'POST' && c.path.endsWith('/clinical/photos'))).toBe(
+        true,
+      ),
+    );
+  });
+
+  it('a photo tied to a session shows a badge; one without shows none', async () => {
+    setup({
+      record: {
+        ...clinical,
+        photos: [
+          { ...photo(PHOTO, 'before', '2026-10-01'), appointmentId: SESSION },
+          photo(uid(85), 'after', null),
+        ],
+      },
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await openClinical();
+    expect(screen.getAllByText('Gắn buổi làm')).toHaveLength(1);
   });
 
   it('a file of the wrong type or size: its sentence, no API call', async () => {

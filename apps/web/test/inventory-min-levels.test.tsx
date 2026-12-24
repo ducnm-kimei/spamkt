@@ -69,6 +69,8 @@ const product: Product = {
   id: uid(60),
   code: 'VT-01',
   name: 'Vật tư chưa nhập',
+  imageUrl: null,
+  hasImage: false,
   kind: 'consumable',
   baseUnit: 'ml',
   category: null,

@@ -106,6 +106,25 @@ class Reserve(unittest.TestCase):
         for value in [None, {}, {'percent': float('nan')}, {**self.meter, 'percent': -1}]:
             with self.assertRaises(ValueError): Budget(self.file).reserve(value, 1)
 
+    def test_five_hour_window_keeps_ten_percent_for_the_leader(self):
+        rolling = lambda percent, status='ok': {'status': status, 'percent': percent, 'resetsAt': '2026-12-18T05:00:00Z'}
+        budget = Budget(self.file)
+        self.assertIsInstance(budget.reserve(self.meter, 1, rolling(88)), str)      # 88 + 1 margin = 89 <= 90
+        with self.assertRaises(Reserved): budget.reserve(self.meter, 1, rolling(90))
+        with self.assertRaises(Reserved): budget.reserve(self.meter, 1, rolling(50, 'rate-limited'))
+        for bad in [{}, {'status': 'ok'}, {'status': 'ok', 'percent': float('nan')}]:
+            with self.assertRaises(ValueError): budget.reserve(self.meter, 1, bad)
+
+    def test_reserve_share_can_be_raised_but_never_below_ten_percent(self):
+        from go_reserve import worker_cap
+        import os
+        from unittest.mock import patch
+        for raw, cap in [(None, 90), ('25', 75), ('3', 90), ('x', 90), ('nan', 90), ('inf', 90)]:
+            env = {} if raw is None else {'WFC_GO_RESERVE_PCT': raw}
+            with patch.dict(os.environ, env, clear=False):
+                if raw is None: os.environ.pop('WFC_GO_RESERVE_PCT', None)
+                self.assertEqual(worker_cap(), cap)
+
 class ProxyBoundary(unittest.TestCase):
     def test_reserved_worker_is_rejected_before_any_model_request(self):
         import importlib.util
@@ -124,7 +143,7 @@ class ProxyBoundary(unittest.TestCase):
                  'go': {'monthly_usage': {'go': 100}}}
         with tempfile.TemporaryDirectory() as directory:
             upstream = SimpleNamespace(key='not-a-real-key', budget=Budget(Path(directory)/'quota.json'),
-                model=lambda name: model, get=lambda path: {'usage': {'weekly': {
+                model=lambda name: model, get=lambda path: {'usage': {'rolling': {'status': 'ok', 'percent': 5, 'resetsAt': '2026-12-21T00:00:00Z'}, 'weekly': {
                     'status': 'ok', 'percent': 89, 'resetsAt': '2026-12-21T00:00:00Z'}}})
             server = module.Proxy(upstream)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -202,7 +221,7 @@ class WrapperBoundary(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             ledger = Path(directory)/'quota.json'
             upstream = SimpleNamespace(key='not-a-real-key', budget=Budget(ledger), model=lambda name: model,
-                get=lambda path: {'usage': {'weekly': {'status': 'ok', 'percent': 30,
+                get=lambda path: {'usage': {'rolling': {'status': 'ok', 'percent': 5, 'resetsAt': '2026-12-21T00:00:00Z'}, 'weekly': {'status': 'ok', 'percent': 30,
                                                        'resetsAt': '2026-12-21T00:00:00Z'}}})
             server = module.Proxy(upstream)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -247,7 +266,7 @@ class WrapperBoundary(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             ledger = Path(directory)/'quota.json'
             upstream = SimpleNamespace(key='not-a-real-key', budget=Budget(ledger), model=lambda name: model,
-                get=lambda path: {'usage': {'weekly': {'status': 'ok', 'percent': 30,
+                get=lambda path: {'usage': {'rolling': {'status': 'ok', 'percent': 5, 'resetsAt': '2026-12-21T00:00:00Z'}, 'weekly': {'status': 'ok', 'percent': 30,
                                                        'resetsAt': '2026-12-21T00:00:00Z'}}})
             server = module.Proxy(upstream)
             thread = threading.Thread(target=server.serve_forever, daemon=True)

@@ -49,6 +49,101 @@ describe('customer import storage (S7-14b)', () => {
     expect(() => storage.importKey('invalid', importId)).toThrow(ImportStorageError);
   });
 
+  it('S13-08c: builds package import keys and keeps the two folders apart', async () => {
+    const importId = uuidv7();
+    const key = storage.packageImportKey(tenantId.toUpperCase(), importId.toUpperCase());
+    expect(key).toBe(`tenants/${tenantId}/package-imports/${importId}.xlsx`);
+    expect(() => storage.assertPackageImportKey(tenantId, key)).not.toThrow();
+    for (const invalid of [
+      key.replace(tenantId, foreignTenantId),
+      key.replace('/package-imports/', '/imports/'),
+      key.replace('/package-imports/', '/exports/'),
+      key.replace(importId, 'invalid'),
+      `${key}/../private`,
+      `${key}\n`,
+    ])
+      expect(() => storage.assertPackageImportKey(tenantId, invalid)).toThrow(ImportStorageError);
+    // Each assert accepts only its own folder.
+    expect(() => storage.assertImportKey(tenantId, key)).toThrow(ImportStorageError);
+    expect(() =>
+      storage.assertPackageImportKey(tenantId, storage.importKey(tenantId, importId)),
+    ).toThrow(ImportStorageError);
+    expect(() => storage.packageImportKey('invalid', importId)).toThrow(ImportStorageError);
+    // put/get/delete take either folder but never another tenant's or a free-form key.
+    const foreign = storage.packageImportKey(foreignTenantId, uuidv7());
+    await expect(storage.putObject(tenantId, foreign, Uint8Array.of(1))).rejects.toBeInstanceOf(
+      ImportStorageError,
+    );
+    await expect(storage.getObject(tenantId, foreign)).rejects.toBeInstanceOf(ImportStorageError);
+    await expect(storage.deleteObject(tenantId, foreign)).rejects.toBeInstanceOf(
+      ImportStorageError,
+    );
+    await expect(
+      storage.getObject(tenantId, `tenants/${tenantId}/portal/${importId}.xlsx`),
+    ).rejects.toBeInstanceOf(ImportStorageError);
+  });
+
+  it('S13-08c: round-trips and deletes a package import object', async () => {
+    const bytes = Uint8Array.of(0x50, 0x4b, 0x03, 0x04, 1, 2, 3);
+    const key = storage.packageImportKey(tenantId, uuidv7());
+    try {
+      await storage.putObject(tenantId, key, bytes);
+      expect(await storage.getObject(tenantId, key)).toEqual(new Uint8Array(bytes));
+    } finally {
+      await storage.deleteObject(tenantId, key);
+    }
+    expect(await storage.getObject(tenantId, key)).toBeUndefined();
+  });
+
+  it('S25-04b: builds product import keys and keeps the three folders apart', async () => {
+    const importId = uuidv7();
+    const key = storage.productImportKey(tenantId.toUpperCase(), importId.toUpperCase());
+    expect(key).toBe(`tenants/${tenantId}/product-imports/${importId}.xlsx`);
+    expect(() => storage.assertProductImportKey(tenantId, key)).not.toThrow();
+    for (const invalid of [
+      key.replace(tenantId, foreignTenantId),
+      key.replace('/product-imports/', '/imports/'),
+      key.replace('/product-imports/', '/package-imports/'),
+      key.replace('/product-imports/', '/exports/'),
+      key.replace(importId, 'invalid'),
+      key.replace('.xlsx', '.csv'),
+      `${key}/../private`,
+      `${key}\n`,
+    ])
+      expect(() => storage.assertProductImportKey(tenantId, invalid)).toThrow(ImportStorageError);
+    // Each assert accepts only its own folder.
+    expect(() => storage.assertImportKey(tenantId, key)).toThrow(ImportStorageError);
+    expect(() => storage.assertPackageImportKey(tenantId, key)).toThrow(ImportStorageError);
+    expect(() =>
+      storage.assertProductImportKey(tenantId, storage.importKey(tenantId, importId)),
+    ).toThrow(ImportStorageError);
+    expect(() =>
+      storage.assertProductImportKey(tenantId, storage.packageImportKey(tenantId, importId)),
+    ).toThrow(ImportStorageError);
+    expect(() => storage.productImportKey('invalid', importId)).toThrow(ImportStorageError);
+    // put/get/delete take a product key of the same tenant but never another tenant's.
+    const foreign = storage.productImportKey(foreignTenantId, uuidv7());
+    await expect(storage.putObject(tenantId, foreign, Uint8Array.of(1))).rejects.toBeInstanceOf(
+      ImportStorageError,
+    );
+    await expect(storage.getObject(tenantId, foreign)).rejects.toBeInstanceOf(ImportStorageError);
+    await expect(storage.deleteObject(tenantId, foreign)).rejects.toBeInstanceOf(
+      ImportStorageError,
+    );
+  });
+
+  it('S25-04b: round-trips and deletes a product import object', async () => {
+    const bytes = Uint8Array.of(0x50, 0x4b, 0x03, 0x04, 4, 5, 6);
+    const key = storage.productImportKey(tenantId, uuidv7());
+    try {
+      await storage.putObject(tenantId, key, bytes);
+      expect(await storage.getObject(tenantId, key)).toEqual(new Uint8Array(bytes));
+    } finally {
+      await storage.deleteObject(tenantId, key);
+    }
+    expect(await storage.getObject(tenantId, key)).toBeUndefined();
+  });
+
   it('refuses another tenant key on every operation', async () => {
     const foreignKey = storage.importKey(foreignTenantId, uuidv7());
     await expect(storage.putObject(tenantId, foreignKey, Uint8Array.of(1))).rejects.toBeInstanceOf(

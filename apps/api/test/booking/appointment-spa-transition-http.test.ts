@@ -59,6 +59,11 @@ const state = () =>
         sql`SELECT customer_id,appointment_id,branch_id,body_enc FROM customer_clinical_notes WHERE appointment_id=${id}`,
       )
     ).rows,
+    visibility: (
+      await tx.execute(
+        sql`SELECT v.customer_id,v.visibility FROM customer_clinical_visibility v JOIN customer_clinical_notes n ON n.tenant_id=v.tenant_id AND n.id=v.item_id WHERE v.item_kind='note' AND n.appointment_id=${id}`,
+      )
+    ).rows,
   }));
 beforeAll(async () => {
   f = await fixture();
@@ -75,7 +80,12 @@ beforeEach(async () => {
 it.each(routes)('%s enforces four permission cases and malformed ids', async (route) => {
   await setStatus(sources[route]);
   const before = await state();
-  const denied = route === 'start' || route === 'complete' ? 'createOnly' : 'staff';
+  const denied =
+    route === 'start' || route === 'complete'
+      ? 'createOnly'
+      : route === 'check-in'
+        ? 'noAccess'
+        : 'staff';
   expect((await call(route, denied)).status).toBe(403);
   expect((await call(route, 'manager')).status).toBe(404);
   expect((await call(route, 'foreign')).status).toBe(404);
@@ -177,6 +187,21 @@ it.each(['start', 'complete'] as const)('%s needs approval or the assigned KTV',
   );
   expect((await call(route, 'staff')).status).toBe(200);
 });
+it('assigned KTV can check in only their own appointment', async () => {
+  await setStatus('confirmed');
+  await withTenant(f.tenant, async (tx) =>
+    tx.execute(
+      sql`UPDATE appointments SET performer_user_id=${f.actors.owner.userId} WHERE id=${id}`,
+    ),
+  );
+  expect((await call('check-in', 'staff')).status).toBe(404);
+  await withTenant(f.tenant, async (tx) =>
+    tx.execute(
+      sql`UPDATE appointments SET performer_user_id=${f.actors.staff.userId} WHERE id=${id}`,
+    ),
+  );
+  expect((await call('check-in', 'staff')).status).toBe(200);
+});
 it.each(routes)('%s rejects unknown body keys and stale versions without writes', async (route) => {
   await setStatus(sources[route]);
   const before = await state();
@@ -252,6 +277,10 @@ it.each(['saved', 'permission', 'consent', 'branch'] as const)(
       const saved = await state();
       expect(saved.row).toEqual([{ status: 'completed', version: 2 }]);
       expect(saved.notes).toHaveLength(mode === 'saved' ? 1 : 0);
+      // S13-03b: the session note gets its visibility row (no portal settings: internal).
+      expect(saved.visibility).toEqual(
+        mode === 'saved' ? [{ customer_id: f.customer, visibility: 'internal' }] : [],
+      );
       if (mode === 'saved')
         expect(saved.notes[0]).toMatchObject({
           appointment_id: id,

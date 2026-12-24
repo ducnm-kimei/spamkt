@@ -106,6 +106,7 @@ Không gửi lại thông báo đã gửi cho cùng PR (`cook2-progress.sh pr` t
 | --- | --- |
 | §6.1 brainstorm, §6.2 kế hoạch và `prompt-<phase>.md` | `ref/6.1-6.2-plan.md` |
 | §6.3 chạy phase (Codex, khuôn tách phiên, mở PR bằng `ship.sh`), §6.3a Codex hết limit | `ref/6.3-execute.md` |
+| Một task = một PR (chỉ khi có `.cook2/<target>/task-pr`, tức `make wf`): thay "mỗi phase một PR" ở §6.3–6.6 | `ref/task-pr.md` |
 | §6.4 kiểm chứng ba cấp (phase: gen/fmt/lint/migrate nhẹ + đọc diff + review, cổng task nhẹ, cổng sprint build + test đầy đủ + e2e; giới hạn vòng sửa) | `ref/6.4-verify.md` |
 | §6.5 review, §6.6 merge, cổng task, cổng sprint, chế độ sprint | `ref/6.5-6.6-review-merge.md` |
 | §7 bảng lệnh của chủ dự án và mẫu trả lời | `ref/7-owner-commands.md` |

@@ -29,7 +29,8 @@ export function projectStockMinimumRows(input: {
   function emit(balance: Balance, synthetic: boolean) {
     const warehouseId = balance.warehouseId.toLowerCase();
     const productId = balance.productId.toLowerCase();
-    const { productCode, productName, baseUnit, lotCode, expiryDate, quantity } = balance;
+    const { productCode, productName, baseUnit, lotCode, expiryDate, quantity, unitCostVnd } =
+      balance;
     if (filter.warehouseId && warehouseId !== filter.warehouseId.toLowerCase()) return;
     if (filter.productId && productId !== filter.productId.toLowerCase()) return;
     if (filter.lotCode !== undefined && lotCode !== (filter.lotCode || null)) return;
@@ -48,6 +49,7 @@ export function projectStockMinimumRows(input: {
       lotCode,
       expiryDate,
       quantity,
+      ...(unitCostVnd === undefined ? {} : { unitCostVnd }),
       synthetic,
       minimumVersion: level?.version ?? null,
       minQuantity: level?.minQuantity ?? null,

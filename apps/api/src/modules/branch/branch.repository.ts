@@ -130,7 +130,8 @@ export async function syncUsedBranches(tx: Tx): Promise<void> {
 }
 
 /** Copies the platform booking frame (B2) into a just-inserted branch and enables the tenant's
- *  active sample services (B3); never creates a service (migration 0088, S16-02). */
+ *  active sample services (B3); never creates a service (migration 0088, S16-02). It also seeds the
+ *  shift templates, weekly schedules and the default warehouse `Kho chính` (migration 0120, S27-03). */
 export async function applyBookingDefaults(tx: Tx, branchId: string): Promise<void> {
   await tx.execute(sql`SELECT public.branch_booking_defaults_apply(${branchId}::uuid, false)`);
 }

@@ -21,6 +21,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import {
+  MAX_UNIT_PRICE_VND,
   STOCK_DOCUMENT_KINDS,
   STOCK_MOVEMENT_KINDS,
   type StockDocument,
@@ -44,6 +45,15 @@ class StockDocumentLineBodyDto {
   countedQuantity?: string;
   @ApiProperty({ required: false }) lotCode?: string;
   @ApiProperty({ required: false, format: 'date' }) expiryDate?: string;
+  @ApiProperty({
+    required: false,
+    type: 'integer',
+    minimum: 0,
+    maximum: MAX_UNIT_PRICE_VND,
+    nullable: true,
+    description: 'Receipt lines only: integer VND per base unit; requires inventory.cost_view.',
+  })
+  unitCostVnd?: number | null;
 }
 class StockDocumentBodyDto {
   @ApiProperty({ enum: ['receipt', 'disposal', 'stocktake', 'transfer'] })
@@ -79,6 +89,15 @@ class StockMovementDto implements StockMovement {
   @ApiProperty() enteredQuantity!: string;
   @ApiProperty() unitFactor!: string;
   @ApiProperty({ type: String, nullable: true, format: 'uuid' }) reversesMovementId!: string | null;
+  @ApiProperty({ required: false, type: String, nullable: true }) supplierLotCode?: string | null;
+  @ApiProperty({
+    required: false,
+    type: 'integer',
+    nullable: true,
+    minimum: 0,
+    maximum: MAX_UNIT_PRICE_VND,
+  })
+  unitCostVnd?: number | null;
 }
 class StockDocumentDto implements StockDocument {
   @ApiProperty({ format: 'uuid' }) id!: string;
@@ -119,11 +138,11 @@ export class StockDocumentsController {
   @ApiProblemResponse(404, 'Warehouse, product or tenant scope not found.')
   @ApiProblemResponse(
     409,
-    'IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line) or LOT_EXPIRY_MISMATCH.',
+    'IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line), LOT_EXPIRY_MISMATCH or LOT_COST_MISMATCH.',
   )
   @ApiProblemResponse(
     422,
-    'WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED, QUANTITY_INVALID or TRANSFER_SAME_WAREHOUSE.',
+    'WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED, QUANTITY_INVALID, TRANSFER_SAME_WAREHOUSE, LOT_CODE_RESERVED or LOT_CODE_TOO_LONG.',
   )
   post(
     @Req() req: Request,
@@ -154,7 +173,7 @@ export class StockDocumentsController {
   @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing, foreign or uncovered document.')
   @ApiProblemResponse(
     409,
-    'ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH or REVERSAL_NOT_ALLOWED.',
+    'ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH, LOT_COST_MISMATCH or REVERSAL_NOT_ALLOWED.',
   )
   @ApiProblemResponse(422, 'WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED.')
   reverse(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {

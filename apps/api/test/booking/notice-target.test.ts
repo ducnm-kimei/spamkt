@@ -8,11 +8,13 @@
 import { randomBytes } from 'node:crypto';
 import type { SQL } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
+import type { PhoneLookupResult } from '@spamkt/shared';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
   queueAppointmentNotice,
   queueReminderNotice,
 } from '../../src/modules/booking/appointment-notice.js';
+import { processNoticeLookup } from '../../src/modules/booking/appointment-notice-lookup.job.js';
 import { resolveNoticeTarget } from '../../src/modules/booking/notice-target.repository.js';
 import type { Tx } from '../../src/platform/db/index.js';
 import { fixture, json, sql, uuid, withTenant } from './appointments-write.fixture.js';
@@ -344,4 +346,208 @@ it('a proposal links and notifies the conversation the resolver picks (preferred
   expect(await noticeOf(a.id, 'proposed')).toEqual([
     expect.objectContaining({ conversationId: preferred, accountId: Z2 }),
   ]);
+});
+
+// S12-02b: deferring to the phone-lookup job.
+async function phone(cust: string) {
+  await inTenant((tx) =>
+    tx.execute(sql`INSERT INTO customer_identities(id,tenant_id,customer_id,kind,value,value_bidx)
+      VALUES (${uuid()},${f.tenant},${cust},'phone',${`+8490${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`},${randomBytes(32)})`),
+  );
+}
+const defer = (id: string, tenant = f.tenant) =>
+  withTenant(tenant, (tx) => resolveNoticeTarget(tx, id, byLink, { deferLookup: true }));
+const lookupJobs = (id: string) =>
+  inTenant(
+    async (tx) =>
+      (
+        await tx.execute<{ payload: { jobId?: string; data: Record<string, unknown> } }>(
+          sql`SELECT payload FROM outbox_events WHERE event_type='queue.job'
+            AND payload->>'type'='appointment.notice_lookup' AND payload::text LIKE ${`%${id}%`}`,
+        )
+      ).rows,
+  );
+
+it('deferLookup: phone, no chat, no uid -> needs_lookup; without it no_conversation', async () => {
+  const k = await customer();
+  await phone(k);
+  const a = await appointment(k, B1);
+  expect(await defer(a.id)).toEqual({ conversationId: null, reason: 'needs_lookup' });
+  expect(await resolve(a.id)).toEqual({ conversationId: null, reason: 'no_conversation' });
+  expect(await conversationsOf(k)).toEqual([]);
+});
+
+it('deferLookup: no phone identity -> no_conversation; other tenant -> undefined', async () => {
+  const k = await customer();
+  const a = await appointment(k, B1);
+  expect(await defer(a.id)).toEqual({ conversationId: null, reason: 'no_conversation' });
+  expect(await defer(a.id, uuid())).toBeUndefined();
+});
+
+it('deferLookup: a uid only on another account (Z2) still needs the lookup (Q-07)', async () => {
+  const k = await customer();
+  await phone(k);
+  await identity(Z2, k);
+  const a = await appointment(k, B1);
+  expect(await defer(a.id)).toEqual({ conversationId: null, reason: 'needs_lookup' });
+});
+
+it('deferLookup: a merged customer uses the phone of the kept customer', async () => {
+  const kept = await customer();
+  await phone(kept);
+  const merged = await customer(kept);
+  const a = await appointment(merged, B1);
+  expect(await defer(a.id)).toEqual({ conversationId: null, reason: 'needs_lookup' });
+});
+
+it('confirmed notice with phone and no chat enqueues one lookup job, no message, flag untouched', async () => {
+  const k = await customer();
+  await phone(k);
+  const a = await appointment(k, B1);
+  expect(await notify(a.id)).toBe('pending_lookup');
+  expect(await notify(a.id)).toBe('pending_lookup');
+  expect(await noticeOf(a.id)).toEqual([]);
+  expect(await flagOf(a.id)).toBe(false);
+  const jobs = await lookupJobs(a.id);
+  expect(new Set(jobs.map((j) => j.payload.jobId ?? JSON.stringify(j.payload))).size).toBe(1);
+  expect(JSON.stringify(jobs[0]!.payload)).not.toMatch(/Notice target|uid-|\+84\d{7,}|\b09\d{8}\b/);
+});
+
+it('rejected notice carries the reason code into the job; unknown text is other', async () => {
+  const k = await customer();
+  await phone(k);
+  const a = await appointment(k, B1);
+  const b = await appointment(k, B1);
+  await inTenant((tx) =>
+    queueAppointmentNotice(tx, {
+      appointmentId: a.id,
+      kind: 'rejected',
+      reason: 'khung giờ này đã kín lịch',
+    }),
+  );
+  await inTenant((tx) =>
+    queueAppointmentNotice(tx, { appointmentId: b.id, kind: 'rejected', reason: 'free text' }),
+  );
+  expect((await lookupJobs(a.id))[0]!.payload.data['reasonCode']).toBe('unavailable');
+  expect((await lookupJobs(b.id))[0]!.payload.data['reasonCode']).toBe('other');
+});
+
+it('proposed without chat keeps the old behaviour (flag true, no job)', async () => {
+  const k = await customer();
+  await phone(k);
+  const a = await appointment(k, B1);
+  const r = await inTenant((tx) =>
+    queueAppointmentNotice(tx, { appointmentId: a.id, kind: 'proposed', link: 'https://x.test/p' }),
+  );
+  expect(r).toBe('not_notified');
+  expect(await lookupJobs(a.id)).toEqual([]);
+});
+
+it('reminder with phone and no chat reports pending_lookup and enqueues a job', async () => {
+  const k = await customer();
+  await phone(k);
+  const a = await appointment(k, B1);
+  const reminderId = uuid();
+  expect(
+    await inTenant((tx) =>
+      queueReminderNotice(tx, { appointmentId: a.id, kind: 'reminder_24h', reminderId }),
+    ),
+  ).toEqual({ queued: false, reason: 'pending_lookup' });
+  expect((await lookupJobs(a.id)).length).toBeGreaterThan(0);
+});
+
+/** Runs `change` then the deferred resolve inside one transaction and rolls everything back. */
+async function resolveAfter(id: string, change: ReturnType<typeof sql>) {
+  const rollback = new Error('rollback');
+  let out: Awaited<ReturnType<typeof resolveNoticeTarget>>;
+  await inTenant(async (tx) => {
+    await tx.execute(change);
+    out = await resolveNoticeTarget(tx, id, byLink, { deferLookup: true });
+    throw rollback;
+  }).catch((e: unknown) => {
+    if (e !== rollback) throw e;
+  });
+  return out!;
+}
+
+it('deferLookup: default account removed or not default -> no lookup', async () => {
+  const k = await customer();
+  await phone(k);
+  const a = await appointment(k, B1);
+  expect(await defer(a.id)).toEqual({ conversationId: null, reason: 'needs_lookup' });
+  expect(
+    await resolveAfter(
+      a.id,
+      sql`UPDATE channel_accounts SET lifecycle='removed',desired_state='stopped',removed_at=now() WHERE id=${Z1}`,
+    ),
+  ).toEqual({ conversationId: null, reason: 'no_conversation' });
+  expect(
+    await resolveAfter(
+      a.id,
+      sql`UPDATE channel_account_branches SET is_default=false WHERE channel_account_id=${Z1} AND branch_id=${B1}`,
+    ),
+  ).toEqual({ conversationId: null, reason: 'no_conversation' });
+});
+
+it('deferLookup: a uid on the default account owned by another customer -> no lookup', async () => {
+  const k = await customer();
+  await phone(k);
+  const uid = await identity(Z1, k);
+  const owner = await customer();
+  await inTenant((tx) =>
+    tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,
+        customer_id,status,status_at,last_message_at)
+      VALUES (${uuid()},${f.tenant},${Z1},${B1},'user',${uid},${owner},'new',now(),now())`),
+  );
+  const a = await appointment(k, B1);
+  expect(await defer(a.id)).toEqual({ conversationId: null, reason: 'no_conversation' });
+  expect(await notify(a.id)).toBe('not_notified');
+  expect(await flagOf(a.id)).toBe(true);
+  expect(await lookupJobs(a.id)).toEqual([]);
+});
+
+it('a customer without a phone is not notified: flag true, no job', async () => {
+  const k = await customer();
+  const a = await appointment(k, B1);
+  expect(await notify(a.id)).toBe('not_notified');
+  expect(await flagOf(a.id)).toBe(true);
+  expect(await lookupJobs(a.id)).toEqual([]);
+});
+
+const stubLookup = (status: 'found' | 'not_found') => async (i: Record<string, unknown>) =>
+  ({
+    ...i,
+    status,
+    ...(status === 'found' ? { uid: `uid-${uuid()}`, globalId: null } : {}),
+  }) as PhoneLookupResult;
+const runLookup = (id: string, status: 'found' | 'not_found') =>
+  processNoticeLookup(
+    inTenant,
+    stubLookup(status) as never,
+    { appointmentId: id, kind: 'confirmed', reminderId: null, reasonCode: null },
+    { tenantId: f.tenant, attempt: 1 },
+  );
+
+it('after the job finds the customer the notice is queued with the same key, flag false', async () => {
+  const k = await customer();
+  await phone(k);
+  const a = await appointment(k, B1);
+  expect(await notify(a.id)).toBe('pending_lookup');
+  expect(await runLookup(a.id, 'found')).toBe('done');
+  expect(await noticeOf(a.id)).toEqual([
+    expect.objectContaining({ accountId: Z1, sendStatus: 'queued' }),
+  ]);
+  expect(await flagOf(a.id)).toBe(false);
+  expect(await notify(a.id)).toBe('replayed');
+  expect(await lookupJobs(a.id)).toHaveLength(1);
+});
+
+it('after the job finds nothing the flag is true and no message exists', async () => {
+  const k = await customer();
+  await phone(k);
+  const a = await appointment(k, B1);
+  expect(await notify(a.id)).toBe('pending_lookup');
+  expect(await runLookup(a.id, 'not_found')).toBe('not_notified');
+  expect(await noticeOf(a.id)).toEqual([]);
+  expect(await flagOf(a.id)).toBe(true);
 });

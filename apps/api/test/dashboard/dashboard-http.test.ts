@@ -9,6 +9,7 @@ import {
   dashboardResponseSchema,
   type DashboardResponse,
   PLAN_FEATURE_INVENTORY,
+  revenueReportSchema,
 } from '@spamkt/shared';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
@@ -160,7 +161,8 @@ async function fixture({ branches: branchCount = 2, rows = 1 }: Options = {}) {
     expect(reply.status, reply.text).toBe(200);
     return dashboardResponseSchema.parse(JSON.parse(reply.text));
   };
-  const addAppointment = (branch: string, who: string, interval: string) =>
+  /** `at` is an interval from now, or an exact start. */
+  const addAppointment = (branch: string, who: string, at: string | SQL, status = 'confirmed') =>
     withTenant(tenantId, async (tx) => {
       const [customer] = (
         await tx.execute<{ id: string }>(
@@ -169,10 +171,10 @@ async function fixture({ branches: branchCount = 2, rows = 1 }: Options = {}) {
             WHERE branch_id = ${branch} AND customer_id IS NOT NULL LIMIT 1`,
         )
       ).rows;
-      const start = sql`now() + ${interval}::interval`;
+      const start = typeof at === 'string' ? sql`now() + ${at}::interval` : at;
       await tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,
         performer_user_id,status,source,created_by,starts_at,ends_at,blocked_until)
-        SELECT ${uuidv7()},${tenantId},${customer!.id},${branch},${service},${who},'confirmed','staff',
+        SELECT ${uuidv7()},${tenantId},${customer!.id},${branch},${service},${who},${status},'staff',
         ${owner!.userId},${start},${start} + interval '30 minutes',${start} + interval '30 minutes'`);
     });
   return {
@@ -197,6 +199,7 @@ const CARD_KEYS = [
   'autoPausedCampaigns',
   'campaignBookings',
   'newCustomers7d',
+  'revenueToday',
   'timeOffPending',
   'unacknowledged',
   'unansweredChats',
@@ -330,6 +333,7 @@ describe('dashboard HTTP', () => {
       unacknowledged: 0,
       affectedAppointments: { capped: false },
       campaignBookings: { bookings: 0, completed: 0 },
+      revenueToday: 0,
     });
     expect(cards.unansweredChats).toMatchObject({ awaiting: 4, overdueSla: 2 });
   });
@@ -357,6 +361,7 @@ describe('dashboard HTTP', () => {
       'timeOffPending',
       'zaloAlerts',
       'affectedAppointments',
+      'revenueToday',
     ])
       expect(cards).not.toHaveProperty(key);
   });
@@ -407,6 +412,15 @@ describe('dashboard HTTP', () => {
     const blindCards = (await f.parsed(blind.token)).cards;
     expect(blindCards).not.toHaveProperty('appointmentsPending');
     expect(blindCards).not.toHaveProperty('affectedAppointments');
+  });
+
+  it('appointmentsPending: a request from before today is not counted', async () => {
+    const f = await fixture(); // one future pending per branch
+    await f.addAppointment(f.branchA, f.tech.userId, vn('-1 minute'), 'pending');
+    expect((await f.parsed()).cards.appointmentsPending).toBe(2);
+    expect((await f.parsed(f.manager.token)).cards.appointmentsPending).toBe(1);
+    await f.addAppointment(f.branchA, f.tech.userId, vn('1 minute'), 'pending'); // today counts
+    expect((await f.parsed(f.manager.token)).cards.appointmentsPending).toBe(2);
   });
 
   it('autoPausedCampaigns: counts auto_paused campaigns in the view scope; absent without campaign permission', async () => {
@@ -606,6 +620,7 @@ describe('dashboard HTTP', () => {
       autoPausedCampaigns: 0,
       campaignBookings: { bookings: 0, completed: 0 },
       affectedAppointments: { count: 0, capped: false },
+      revenueToday: 0,
     });
     expect(cards.unansweredChats).toMatchObject({ awaiting: 0, overdueSla: 0 });
   });
@@ -620,5 +635,129 @@ describe('dashboard HTTP', () => {
       });
     await run(small); // warm up (sessions, caches)
     expect(await run(large)).toBe(await run(small));
+  });
+});
+
+// S20-02b; invariants 1, 2: money collected today, only with customer.payment, in the report.view
+// branches when the caller has them, else in the scope of customer.payment.
+describe('dashboard revenueToday', () => {
+  it('counts today in the scope of the caller, matches the revenue report, follows grants', async () => {
+    const f = await fixture();
+    const other = await fixture(); // Money of another tenant never counts.
+    const [sale, cashier, reporter] = await Promise.all(
+      ['Sale', 'Cashier B', 'Reporter'].map((name) => signedIn(f.tenantId, name)),
+    );
+    const [x, y, z] = [uuidv7(), uuidv7(), uuidv7()];
+    const today = await withTenant(f.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+        SELECT ${uuidv7()},${f.tenantId},${sale!.userId},id,${f.branchA} FROM roles
+        WHERE system_key = 'sale'`);
+      for (const [who, permission, scope, branch] of [
+        [cashier!, 'customer.payment', 'branch', f.branchB],
+        [reporter!, 'report.view', 'all', null],
+      ] as const) {
+        const role = uuidv7();
+        await tx.execute(
+          sql`INSERT INTO roles(id,tenant_id,name) VALUES (${role},${f.tenantId},${permission})`,
+        );
+        await tx.execute(sql`INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope)
+          VALUES (${f.tenantId},${role},${permission},${scope})`);
+        await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+          VALUES (${uuidv7()},${f.tenantId},${who.userId},${role},${branch})`);
+      }
+      for (const id of [x, y, z])
+        await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+          VALUES (${id},${f.tenantId},'manual',${MARKER})`);
+      await tx.execute(
+        sql`UPDATE customers SET merged_into_id = ${x}, merged_at = now() WHERE id = ${z}`,
+      );
+      await tx.execute(sql`INSERT INTO customer_assignees(tenant_id,customer_id,user_id,kind)
+        VALUES (${f.tenantId},${x},${sale!.userId},'sale')`);
+      return (
+        await tx.execute<{ day: string }>(sql`SELECT
+        (clock_timestamp() AT TIME ZONE ${ZONE})::date::text AS day`)
+      ).rows[0]!.day;
+    });
+    const at = (offsetDays: number, time: string) =>
+      `${new Date(Date.parse(`${today}T00:00:00Z`) + offsetDays * 86_400_000)
+        .toISOString()
+        .slice(0, 10)}T${time}+07:00`;
+    const payment = async (
+      t: typeof f,
+      branch: string,
+      customer: string,
+      amount: number,
+      createdAt: string,
+      reverses: string | null = null,
+    ) => {
+      const id = uuidv7();
+      await asOwnerTenant(t.tenantId, (client) =>
+        client.query(
+          `INSERT INTO customer_payments
+            (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind,
+             reverses_payment_id, reason, actor_user_id, created_at)
+           VALUES ($1, $2, $3, $4, $5, 'cash', $6, $7, $8, $9, $10::timestamptz)`,
+          [
+            id,
+            t.tenantId,
+            customer,
+            branch,
+            amount,
+            reverses ? 'reversal' : 'payment',
+            reverses,
+            reverses ? 'Reverse' : null,
+            t.owner.userId,
+            createdAt,
+          ],
+        ),
+      );
+      return id;
+    };
+    await payment(f, f.branchA, x, 500_000, at(0, '00:00:01'));
+    await payment(f, f.branchB, y, 300_000, at(0, '00:00:01'));
+    await payment(f, f.branchA, z, 70_000, at(0, '00:00:01'));
+    await payment(f, f.branchB, y, 1_000, at(0, '00:00:00'));
+    await payment(f, f.branchB, x, 20_000, at(0, '00:00:01'));
+    const p6 = await payment(f, f.branchA, x, 1_000_000, at(-1, '23:59:59.999'));
+    await payment(f, f.branchA, x, 2_000_000, at(1, '00:00:00'));
+    const otherCustomer = uuidv7();
+    await withTenant(other.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+        VALUES (${otherCustomer},${other.tenantId},'manual',${MARKER})`),
+    );
+    await payment(other, other.branchA, otherCustomer, 999_000, at(0, '00:00:01'));
+
+    const revenue = async (token: string) => (await f.parsed(token)).cards.revenueToday;
+    const reportTotal = async (token: string) => {
+      const reply = await call(
+        server,
+        'GET',
+        f.host,
+        `/reports/revenue?from=${today}&to=${today}`,
+        token,
+      );
+      expect(reply.status, reply.text).toBe(200);
+      return revenueReportSchema.parse(JSON.parse(reply.text)).totalVnd;
+    };
+    for (const [token, expected] of [
+      [f.owner.token, 891_000],
+      [f.manager.token, 570_000],
+    ] as const) {
+      expect(await revenue(token)).toBe(expected);
+      expect(await reportTotal(token)).toBe(expected);
+    }
+    expect(await revenue(sale!.token)).toBe(590_000); // assigned X, including merged Z
+    expect(await revenue(cashier!.token)).toBe(321_000);
+    for (const actor of [reporter!, f.tech, f.denied])
+      expect((await f.parsed(actor.token)).cards).not.toHaveProperty('revenueToday');
+
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`DELETE FROM role_permissions WHERE permission_key = 'customer.payment'
+        AND role_id = (SELECT id FROM roles WHERE system_key = 'sale')`),
+    );
+    expect((await f.parsed(sale!.token)).cards).not.toHaveProperty('revenueToday');
+
+    await payment(f, f.branchA, x, 1_000_000, at(0, '00:00:01'), p6);
+    expect(await revenue(f.owner.token)).toBe(-109_000);
   });
 });

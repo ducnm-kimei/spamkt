@@ -53,6 +53,7 @@ const profile = (conversations: unknown[] = []) => ({
   identities: [],
   conversations,
   canEdit: false,
+  avatarUrl: null,
   canRevealPhone: false,
   optedOut: false,
   optedOutAt: null,
@@ -99,6 +100,28 @@ const withMe = (keys: string[]) => (call: Call) =>
   call.path === '/me' ? json(meWith(keys)) : undefined;
 
 describe('history tab', () => {
+  it.each([
+    ['walk_in', 1],
+    ['booking_link', 0],
+  ])('labels an appointment from %s with %i walk-in badge', async (source, count) => {
+    script({
+      items: [
+        {
+          kind: 'appointment',
+          id: uid(81),
+          at: '2026-11-13T02:30:00Z',
+          serviceName: 'Gội đầu dưỡng sinh',
+          status: 'completed',
+          source,
+        },
+      ],
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    await screen.findByText(/Gội đầu dưỡng sinh/);
+    expect(screen.queryAllByText('Tại quầy')).toHaveLength(count);
+  });
+
   it('renders appointment time, service and localized status, links to details and filters', async () => {
     const calls = script({
       items: [
@@ -107,6 +130,7 @@ describe('history tab', () => {
           id: uid(80),
           at: '2026-11-13T02:30:00Z',
           serviceName: 'Chăm sóc da',
+          source: 'staff',
           status: 'pending',
         },
       ],
@@ -153,6 +177,7 @@ describe('history tab', () => {
           id: uid(81),
           at: NOW_ISO,
           serviceName: 'Chăm sóc da',
+          source: 'staff',
           status: 'pending',
         },
       ],
@@ -199,7 +224,14 @@ describe('history tab', () => {
   it('omits an unrecognized appointment status and keeps the detail link', async () => {
     script({
       items: [
-        { kind: 'appointment', id: uid(80), ...base, serviceName: 'Chăm sóc da', status: 'x' },
+        {
+          kind: 'appointment',
+          id: uid(80),
+          ...base,
+          serviceName: 'Chăm sóc da',
+          status: 'x',
+          source: 'staff',
+        },
       ],
     });
     const user = userEvent.setup();
@@ -288,7 +320,7 @@ describe('conversations tab', () => {
       `/hop-chat/${CONV1}`,
     ]);
     expect(screen.getAllByText('Zalo · Cơ sở Q1')).toHaveLength(2);
-    expect(calls.slice(before)).toEqual([]);
+    expect(calls.slice(before).filter((c) => !c.path.endsWith('/portal'))).toEqual([]);
   });
 
   it('shows the empty sentence', async () => {

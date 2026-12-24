@@ -61,6 +61,7 @@ describe('portal preview', () => {
           ...ownerMe,
           permissions: {
             'portal.settings': { all: true, branchIds: [], assigned: false, own: false },
+            'tenant.settings': { all: true, branchIds: [], assigned: false, own: false },
           },
         });
       if (c.path === '/portal-settings')
@@ -83,6 +84,8 @@ describe('portal preview', () => {
           },
           branches: [],
           services: [],
+          packages: [],
+          products: [],
           warnings: [],
         });
       return undefined;

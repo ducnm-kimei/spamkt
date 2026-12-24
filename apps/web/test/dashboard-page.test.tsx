@@ -287,3 +287,32 @@ it('shows inventory priority rows without touching inventory notices or requesti
   expect(calls.filter((call) => call.path === '/dashboard')).toHaveLength(1);
   expect(calls.filter((call) => call.path === '/appointments')).toHaveLength(0);
 });
+
+it.each([
+  [0, '0đ'],
+  [-500_000, '-500.000đ'],
+  [1_250_000, '1.250.000đ'],
+])('shows today revenue %s as %s', async (value, shown) => {
+  api({ revenueToday: value });
+  renderPage(me({ 'customer.payment': ALL, 'report.view': ALL }));
+  const link = await screen.findByRole('link', { name: /Doanh thu thu hôm nay/ });
+  expect(link.getAttribute('href')).toBe('/bao-cao?from=2026-11-23&to=2026-11-23#doanh-thu');
+  expect(within(link).getByText(shown)).toBeTruthy();
+});
+
+it('shows no revenue card and no 0đ when the server omitted the key', async () => {
+  api({ appointmentsToday: 1 });
+  renderPage(me({ 'appointment.view': ALL, 'customer.payment': ALL }));
+  await screen.findByText('Lịch hôm nay');
+  expect(screen.queryByText('Doanh thu thu hôm nay')).toBeNull();
+  expect(screen.queryByText('0đ')).toBeNull();
+});
+
+it('hides cached revenue as soon as customer.payment is revoked', async () => {
+  mockApi(() => dash({ revenueToday: 900_000 }));
+  const { rerenderUser } = renderPage(me({ 'customer.payment': ALL }));
+  await screen.findByText('900.000đ');
+  rerenderUser(me({ 'customer.view': ALL }));
+  expect(screen.queryByText('Doanh thu thu hôm nay')).toBeNull();
+  expect(screen.queryByText('900.000đ')).toBeNull();
+});

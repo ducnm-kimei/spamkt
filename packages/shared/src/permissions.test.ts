@@ -37,7 +37,11 @@ const DOCUMENTED = [
   'customer.import',
   'customer.export',
   'customer.portal_invite',
+  'customer.portal_code_view',
   'customer.package',
+  'customer.order',
+  'customer.payment',
+  'customer.refund',
   'conversation.delete',
   'appointment.approve',
   'appointment.create',
@@ -53,6 +57,7 @@ const DOCUMENTED = [
   'inventory.view',
   'inventory.consume',
   'inventory.manage',
+  'inventory.cost_view',
   'tenant.settings',
   'subscription.manage',
   'audit.view',
@@ -80,13 +85,18 @@ const VALID_SCOPES: Record<string, string[]> = {
   'campaign.approve': ['branch', 'all'],
   'inventory.view': ['branch', 'all'],
   'inventory.manage': ['branch', 'all'],
+  'inventory.cost_view': ['branch', 'all'],
   'audit.view': ['branch', 'all'],
   'chat.view': ['assigned', 'branch', 'all'],
   'chat.send': ['assigned', 'branch', 'all'],
   'customer.view': ['assigned', 'branch', 'all'],
   'customer.edit': ['assigned', 'branch', 'all'],
   'customer.portal_invite': ['assigned', 'branch', 'all'],
+  'customer.portal_code_view': ['all'],
   'customer.package': ['assigned', 'branch', 'all'],
+  'customer.order': ['assigned', 'branch', 'all'],
+  'customer.payment': ['assigned', 'branch', 'all'],
+  'customer.refund': ['branch', 'all'],
   'customer.clinical.view': ['assigned', 'branch', 'all'],
   'customer.clinical.note': ['assigned', 'branch', 'all'],
   'customer.phone.full': ['assigned', 'branch', 'all'],
@@ -137,8 +147,22 @@ describe('permission catalogue', () => {
     expect(permissionScopeSchema.safeParse('tenant').success).toBe(false);
   });
 
-  it('keeps channel.connect as the only system-only permission', () => {
-    expect(named('systemOnly')).toEqual(['channel.connect']);
+  it('keeps channel.connect and customer.portal_code_view as the only system-only permissions', () => {
+    expect(named('systemOnly')).toEqual(['channel.connect', 'customer.portal_code_view']);
+  });
+
+  it('refuses customer.portal_code_view on a custom role grant at every scope, including all (S24-03a1)', () => {
+    expect(isValidPermissionScope('customer.portal_code_view', 'all')).toBe(true);
+    for (const scope of PERMISSION_SCOPES) {
+      expect(
+        customRoleGrantSchema.safeParse({ permission: 'customer.portal_code_view', scope }).success,
+        scope,
+      ).toBe(false);
+    }
+    expect(
+      permissionGrantSchema.safeParse({ permission: 'customer.portal_code_view', scope: 'all' })
+        .success,
+    ).toBe(true);
   });
 
   it('has chat.queue and channel.view as delegable, non-sensitive Phase 1 permissions at branch/all (P-03 (a), Q-24 (a))', () => {
@@ -200,8 +224,14 @@ describe('permission catalogue', () => {
     }
   });
 
-  it.each(['portal.settings', 'customer.portal_invite', 'customer.package'] as const)(
-    'customer-app permissions (A4): %s is delegable, non-sensitive and Phase 1',
+  it.each([
+    'portal.settings',
+    'customer.portal_invite',
+    'customer.package',
+    'customer.order',
+    'customer.payment',
+  ] as const)(
+    'customer-app and billing permissions (A4, T5): %s is delegable, non-sensitive and Phase 1',
     (permission) => {
       const scopes = VALID_SCOPES[permission];
       expect(PERMISSION_CATALOGUE[permission]).toEqual({
@@ -252,17 +282,21 @@ describe('permission catalogue', () => {
         'customer.export',
         'customer.import',
         'customer.phone.full',
+        'customer.portal_code_view',
+        'customer.refund',
+        'inventory.cost_view',
       ].sort(),
     );
   });
 
-  it('keeps the inventory namespace reserved to its three named actions', () => {
+  it('keeps the inventory namespace reserved to its four named actions', () => {
     expect(RESERVED_PERMISSION_NAMESPACES).toEqual(['inventory']);
     const inventory = entries.filter(([, definition]) => definition.module === 'inventory');
     expect(inventory.map(([name]) => name)).toEqual([
       'inventory.view',
       'inventory.consume',
       'inventory.manage',
+      'inventory.cost_view',
     ]);
     for (const [name, definition] of entries) {
       expect(definition.phase, name).toBe(1);

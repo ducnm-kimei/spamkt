@@ -11,6 +11,7 @@ import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext, SERVICE_CHANGED_FIELDS } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { PortalImageFlow } from '../portal/portal-image-flow.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import * as access from './booking-access.js';
 import * as repo from './services.repository.js';
@@ -49,7 +50,6 @@ function parsed<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
 }
 const changedKeys = <T extends object>(a: T, b: T) =>
   (Object.keys(a) as (keyof T)[]).filter((k) => a[k] !== b[k]);
-const toService = (row: repo.ServiceRow) => shared.serviceSchema.parse(row);
 const fieldsOf = (row: repo.ServiceRow): Fields =>
   Object.fromEntries((Object.keys(COLUMN) as (keyof Fields)[]).map((k) => [k, row[k]])) as Fields;
 /** Name taken (409) and the doctor-only trigger (422); anything else is rethrown. */
@@ -70,7 +70,20 @@ export type BranchServiceItem = {
 
 @Injectable()
 export class ServicesService {
-  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+  constructor(
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(PortalImageFlow) private readonly flow: PortalImageFlow,
+  ) {}
+
+  /** Response DTO: a signed image URL and a flag instead of the key. */
+  private async dto(actor: Actor, row: repo.ServiceRow): Promise<shared.BookingService> {
+    const { imageKey, ...rest } = row;
+    return shared.serviceSchema.parse({
+      ...rest,
+      hasImage: imageKey !== null,
+      imageUrl: await this.flow.readUrl(actor.tenantId, imageKey),
+    });
+  }
 
   private inTenant<T>(actor: Actor, fn: (tx: Tx, p: shared.EffectivePermissions) => Promise<T>) {
     return withTenant(actor.tenantId, async (tx) =>
@@ -84,7 +97,7 @@ export class ServicesService {
       access.requireAny(p, access.CATALOGUE_READERS);
       return repo.listServices(tx, includeArchived);
     });
-    return { items: rows.map(toService) };
+    return { items: await Promise.all(rows.map((row) => this.dto(actor, row))) };
   }
 
   /** `all` (403) → lock → cap (409) → insert (name taken: 409) → audit. */
@@ -110,7 +123,7 @@ export class ServicesService {
       await this.record(tx, actor, made.id, { action: 'created', fieldCodes: codes }, c);
       return made;
     }).catch(mapped);
-    return toService(row);
+    return this.dto(actor, row);
   }
 
   /** `all` (403) → [restore: lock first] → 404 → stale (409) → [restore: cap 409] → update. */
@@ -136,7 +149,7 @@ export class ServicesService {
       await this.record(tx, actor, cur.id, { action, fieldCodes: keys.map((k) => COLUMN[k]) }, c);
       return updated;
     }).catch(mapped);
-    return toService(row);
+    return this.dto(actor, row);
   }
 
   /** Any catalogue reader (403) → branch covered (404) → active services with the branch row. */
@@ -148,14 +161,16 @@ export class ServicesService {
       return repo.listBranchServices(tx, branchId);
     });
     return {
-      items: rows.map(({ enabled, overrideDuration, overrideCleanup, ...s }) => ({
-        service: toService(s),
-        enabled,
-        durationMinutes: overrideDuration,
-        cleanupMinutes: overrideCleanup,
-        effectiveDurationMinutes: overrideDuration ?? s.durationMinutes,
-        effectiveCleanupMinutes: overrideCleanup ?? s.cleanupMinutes,
-      })),
+      items: await Promise.all(
+        rows.map(async ({ enabled, overrideDuration, overrideCleanup, ...s }) => ({
+          service: await this.dto(actor, s),
+          enabled,
+          durationMinutes: overrideDuration,
+          cleanupMinutes: overrideCleanup,
+          effectiveDurationMinutes: overrideDuration ?? s.durationMinutes,
+          effectiveCleanupMinutes: overrideCleanup ?? s.cleanupMinutes,
+        })),
+      ),
     };
   }
 
@@ -197,6 +212,71 @@ export class ServicesService {
       return saved;
     });
     return shared.branchServiceSchema.parse(row);
+  }
+
+  /** Upload slot of a service image: `all` (403), then the body (400). */
+  async createImageUpload(actor: Actor, raw: unknown) {
+    const body = await this.inTenant(actor, async (_tx, p) => {
+      access.requireAllScope(p, SETTINGS);
+      return parsed(shared.catalogImageUploadRequestSchema, raw);
+    });
+    return this.flow.createUpload(actor.tenantId, 'service', body.contentType);
+  }
+
+  async associateImage(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
+    const body = await this.inTenant(actor, async (tx, p) => {
+      access.requireAllScope(p, SETTINGS);
+      const b = parsed(shared.serviceImageAssociateSchema, raw);
+      // Early 404 / 409 before the storage work; repeated under the row lock in setImage().
+      const cur = await repo.findService(tx, id, 'share');
+      if (cur === undefined) throw scopedNotFound();
+      this.requireEditable(cur, b.version);
+      return b;
+    });
+    const checked = await this.flow.readChecked(actor.tenantId, 'service', body.uploadKey, {
+      invalid: C.SERVICE_IMAGE_INVALID,
+      notUploaded: C.SERVICE_IMAGE_NOT_UPLOADED,
+    });
+    const key = await this.flow.put(actor.tenantId, checked);
+    const done = await this.setImage(actor, id, key, body.version, c).catch(async (e: unknown) => {
+      await this.flow.discard(actor.tenantId, key);
+      throw e;
+    });
+    await this.flow.discard(actor.tenantId, body.uploadKey);
+    return this.finishImage(actor, done);
+  }
+
+  async removeImage(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
+    const body = await this.inTenant(actor, async (_tx, p) => {
+      access.requireAllScope(p, SETTINGS);
+      return parsed(shared.serviceImageRemoveSchema, raw);
+    });
+    return this.finishImage(actor, await this.setImage(actor, id, null, body.version, c));
+  }
+
+  private async finishImage(actor: Actor, done: { previous: string | null; row: repo.ServiceRow }) {
+    if (done.previous) await this.flow.discard(actor.tenantId, done.previous);
+    return this.dto(actor, done.row);
+  }
+
+  /** Version (409) first, then archived (409). */
+  private requireEditable(cur: repo.ServiceRow, version: number) {
+    if (cur.version !== version) throw fail(409, C.VERSION_CONFLICT);
+    if (cur.status !== 'active') throw fail(409, C.SERVICE_ARCHIVED);
+  }
+
+  /** `all` (403) → row lock (404) → 409s → key swap and one audit row (none when unchanged). */
+  private setImage(actor: Actor, id: string, key: string | null, v: number, c?: AuditContext) {
+    return this.inTenant(actor, async (tx, p) => {
+      access.requireAllScope(p, SETTINGS);
+      const cur = await repo.findService(tx, id, 'update');
+      if (cur === undefined) throw scopedNotFound();
+      this.requireEditable(cur, v);
+      if (cur.imageKey === key) return { previous: null, row: cur };
+      if (!(await repo.setImageKey(tx, cur.id, v, key))) throw fail(409, C.VERSION_CONFLICT);
+      await this.record(tx, actor, cur.id, { action: 'updated', fieldCodes: ['image_key'] }, c);
+      return { previous: cur.imageKey, row: (await repo.findService(tx, cur.id, 'share'))! };
+    }).catch(mapped);
   }
 
   private record(

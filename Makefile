@@ -39,7 +39,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths test-red sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-usage wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths test-red sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 .PHONY: customer-web-test wfcoc-jev-default
 
@@ -164,9 +164,9 @@ test-suite: test-db
 	$(RUN_TEST_SQL)
 	$(MAKE) --no-print-directory test-migrate-gate
 
-sprint-gate: ## Heavy level: make sprint-gate S=S3 [MODE=normal|parallel] (whole make test, build-images, E2E smoke on origin/dev). parallel (the automated flow's default) pauses this repo's other cook2 runners, runs the tests as two lanes on their own CPU sets (scripts/cpuset-guard.sh, pinned during the gate only), then resumes the runners
-	@test -n "$(S)" || { echo "usage: make sprint-gate S=S3 [MODE=normal|parallel]"; exit 2; }
-	bash scripts/workflow-stable/sprint-gate-run.sh $(S) $(or $(MODE),normal)
+sprint-gate: ## Heavy level: make sprint-gate S=S3 [MODE=parallel|normal] (whole make test, build-images, E2E smoke on origin/dev). parallel (the automated flow's default) pauses this repo's other cook2 runners, runs the tests as two lanes on their own CPU sets (scripts/cpuset-guard.sh, pinned during the gate only), then resumes the runners
+	@test -n "$(S)" || { echo "usage: make sprint-gate S=S3 [MODE=parallel|normal]"; exit 2; }
+	bash scripts/workflow-stable/sprint-gate-run.sh $(S) $(or $(MODE),parallel)
 
 sprint-clean: ## End-of-sprint Docker cleanup of the sprint's lane stacks (the green sprint gate runs it): make sprint-clean S=S10 [ARGS=--dry-run]
 	@test -n "$(S)" || { echo "usage: make sprint-clean S=S10 [ARGS=--dry-run]"; exit 2; }
@@ -281,6 +281,10 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	bash scripts/workflow-stable/phase.test.sh
 	bash scripts/workflow-stable/oc-backend.test.sh
 	bash scripts/workflow-stable/leader-tick.test.sh
+	bash scripts/workflow-stable/net-retry.test.sh
+	bash scripts/workflow-stable/task-gate-premerge.test.sh
+	bash scripts/wfcoc/jev-config-carry.test.sh
+	bash scripts/cook2-account.test.sh
 	bash scripts/workflow-stable/opencode.test.sh
 	bash scripts/wfcoc/test_dispatch.sh
 	bash scripts/wfcoc/test_phase_wfcoc.sh
@@ -498,9 +502,9 @@ workflow-stable-oc: ## workflow-stable-bg with OpenCode as the code writer (mode
 	@test -n "$(T)" || (echo "usage: make workflow-stable-oc T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
 	@COOK2_IMPLEMENTER=opencode $(if $(OC_MODEL),COOK2_OC_MODEL="$(OC_MODEL)" COOK2_OC_PROVIDER="$(or $(OC_PROVIDER),opencode-go)") $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
-wf: ## Short for the full-Claude flow in the background: make wf T=S6|S6-11 [MERGE=owner]. Forces Claude as orchestrator and code writer (a target that ran OpenCode before switches back)
+wf: ## Short for the full-Claude flow in the background: make wf T=S6|S6-11 [MERGE=owner] [TASK_PR=0]. One task = one PR (ref/task-pr.md; TASK_PR=0 back to one PR per phase). Forces Claude as orchestrator and code writer (a target that ran OpenCode before switches back)
 	@test -n "$(T)" || (echo "usage: make wf T=S6|S6-11 [MERGE=owner]" && exit 1)
-	@COOK2_ORCH=claude COOK2_IMPLEMENTER=claude $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+	@COOK2_ORCH=claude COOK2_IMPLEMENTER=claude COOK2_TASK_PR=$(or $(TASK_PR),1) $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
 wfoc: ## Short for Claude + OpenCode in the background (make workflow-stable-oc): OpenCode writes the code, Claude brainstorms, plans, verifies, reviews. make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=..]
 	@test -n "$(T)" || (echo "usage: make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
@@ -522,6 +526,25 @@ wfcoc-bg: ## make wfcoc detached from this terminal, output in .cook2/make-cook2
 	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(ORCH_MODEL)$(ORCH_PROVIDER),COOK2_OC_ORCH_MODEL="$(ORCH_MODEL)" COOK2_OC_ORCH_PROVIDER="$(ORCH_PROVIDER)") $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") $(if $(JEV_TASKS),JEV_TASKS="$(JEV_TASKS)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
 	@echo "wfcoc $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
 
+.PHONY: wfcoc-jev wfcoc-jev-bg
+# Jev is OFF by default (make wfcoc-jev-default MODE=off). These two targets switch the slice of Jev that only chooses
+# models (scopes model,code_model) on for ONE target, then run the ordinary wfcoc flow. No controller scopes.
+# The commas of a literal would split the arguments of $(or ...), so the default scopes live in a variable.
+JEV_OPTIN_SCOPES := model,code_model
+wfcoc-jev: ## wfcoc with Jev model selection on for this target only: T=S6|S6-11 [MERGE=owner] [SCOPES=model,code_model]
+	@test -n "$(T)" || (echo "usage: make wfcoc-jev T=S6|S6-11 [MERGE=owner]" && exit 1)
+	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),$(JEV_OPTIN_SCOPES))" >/dev/null
+	@$(MAKE) --no-print-directory wfcoc T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
+wfcoc-jev-bg: ## make wfcoc-jev detached from this terminal, output in .cook2/make-cook2-<T>.out
+	@test -n "$(T)" || (echo "usage: make wfcoc-jev-bg T=S6 [MERGE=owner]" && exit 1)
+	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),$(JEV_OPTIN_SCOPES))" >/dev/null
+	@$(MAKE) --no-print-directory wfcoc-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
+wfcoc-usage: ## Token/cost per role and model plus leader wake-ups of a target, from numeric receipts: make wfcoc-usage T=S21 [ROOT=<sprint worktree>]
+	@test -n "$(T)" || (echo "usage: make wfcoc-usage T=S21 [ROOT=../spamkt-cook2-s21]" && exit 1)
+	@python3 scripts/wfcoc/usage-report.py $(T) --root "$(or $(ROOT),.)" --main-root .
+
 wfcoc-status: ## Same view as cook2-status (T=S6)
 	@$(MAKE) --no-print-directory cook2-status T=$(T)
 
@@ -529,11 +552,17 @@ wfcoc-test: ## Tests of the wfcoc router, dispatcher and code wrapper (host pyth
 	@python3 -m unittest discover -s scripts/wfcoc -p 'test_*.py'
 	@bash scripts/wfcoc/test_dispatch.sh
 	@bash scripts/wfcoc/test_phase_wfcoc.sh
+	@bash scripts/wfcoc/test_task_pr.sh
 
 .PHONY: wfcoc-jev-test wfcoc-jev-config wfcoc-jev-status
 
 wfcoc-jev-test: ## Jev state/context/API/model-routing tests (host helpers, fake external models only)
 	@python3 -m unittest discover -s scripts/wfcoc -p 'test_jev*.py'
+
+.PHONY: wfcoc-quota-recover
+wfcoc-quota-recover: ## After fixing a quota stop (new login, top-up, reset): expire the provider's holds and put the target's step back: T=S22-01 [PROVIDER=claude]
+	@test -n "$(T)" || (echo "usage: make wfcoc-quota-recover T=S22-01 [PROVIDER=claude]" && exit 1)
+	@python3 -I scripts/wfcoc/quota-recover.py $(T) --root "$(COOK2_WT)" --provider "$(or $(PROVIDER),claude)"
 
 wfcoc-jev-config: ## Configure target-local Jev: MODE=off|shadow|active [SCOPES=...] [COORDINATOR=openai_sol]
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-config T=S6-11 MODE=shadow [SCOPES=model,code_model]" && exit 1)
@@ -583,7 +612,7 @@ cook2-board: ## Sprint board of the lanes (T=S6): running, hung, waiting for the
 	@test -n "$(T)" || (echo "usage: make cook2-board T=S6 [HEAL=1]" && exit 1)
 	@scripts/workflow-stable/sprint-board.sh $(T) $(if $(HEAL),--heal)
 
-cook2-account: ## Pinned Claude account of this repo, each live cook2 runner with its account, paused runs
+cook2-account: ## Pinned Claude account of this repo (warns when this shell is another login), each live cook2 runner with its account, paused runs
 	@scripts/cook2-account.sh status
 
 cook2-pause: ## Stop every cook2 runner and session of this repo, keep worktrees/PRs/state (continue with cook2-switch)

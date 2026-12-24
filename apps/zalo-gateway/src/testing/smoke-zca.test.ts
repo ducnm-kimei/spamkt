@@ -1,8 +1,17 @@
 // The file-driven fake zca SDK of `make smoke-zalo` (S2-21d): QR login on a `scan` file, inbound
 // files emitted once, sends answered with a msgId and the self echo. No network (invariant 10).
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { renderPortalCodeMessage } from '@spamkt/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { normalizeMessage } from '../channel/normalize.js';
 import { QR_EVENT, SDK_OPTIONS, type QrEvent, type ZcaListener } from '../channel/zca-port.js';
@@ -27,6 +36,15 @@ afterEach(() => {
 });
 
 describe('smokeSdk', () => {
+  it('reports SMOKE_SELF_UID by default and the self-uid file override when present', async () => {
+    const dir = fresh();
+    const client = smokeSdk(dir)(SDK_OPTIONS);
+    const api = await client.login(OWN);
+    expect(api.getOwnId()).toBe(SMOKE_SELF_UID);
+    writeFileSync(join(dir, 'self-uid'), '7100000000000000002\n');
+    expect(api.getOwnId()).toBe('7100000000000000002');
+  });
+
   it('shows a QR, waits for the scan file, then logs in with synthetic credentials', async () => {
     const dir = fresh();
     const client = smokeSdk(dir)(SDK_OPTIONS);
@@ -121,6 +139,29 @@ describe('smokeSdk', () => {
     expect(readFileSync(join(dir, 'sent.jsonl'), 'utf8')).toBe(
       `${JSON.stringify({ msgId: one, threadId: '91' })}\n${JSON.stringify({ msgId: two, threadId: '91' })}\n`,
     );
+    api.listener.stop();
+  });
+
+  it('writes portal-codes.jsonl only for a portal code text (0600); sent.jsonl stays text-free', async () => {
+    const dir = fresh();
+    const api = await smokeSdk(dir)(SDK_OPTIONS).login(OWN);
+    api.listener.start({ retryOnClose: false });
+    await api.sendMessage('cam on chi', '91', 0 as ThreadKind);
+    expect(existsSync(join(dir, 'portal-codes.jsonl'))).toBe(false);
+    const text = renderPortalCodeMessage('123456');
+    const res = await api.sendMessage(text, '92', 0 as ThreadKind);
+    const file = join(dir, 'portal-codes.jsonl');
+    const lines = readFileSync(file, 'utf8').trim().split('\n');
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toEqual({
+      msgId: String(res.message!.msgId),
+      threadId: '92',
+      text,
+    });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    for (const l of readFileSync(join(dir, 'sent.jsonl'), 'utf8').trim().split('\n')) {
+      expect(JSON.parse(l)).not.toHaveProperty('text');
+    }
     api.listener.stop();
   });
 

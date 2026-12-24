@@ -29,6 +29,9 @@
 //   `UserBasic` as pinned by zca-js 2.2.0 (no globalId unless given), `{ "__code": n }` rejects an
 //   Error with that `code` (not a real provider meaning), `{ "__malformed": true }` resolves `{}`;
 //   no file or no entry rejects `SCRIPTED_LOOKUP_NOT_CONFIGURED`.
+// • `portal-codes.jsonl` (S11-08c, dev/test only): a text send that starts with the portal
+//   verification-code anchor appends `{ msgId, threadId, text }` (mode 0600) so the smoke driver can
+//   read the code and delete the file; no other text is ever written, `sent.jsonl` stays text-free.
 import { EventEmitter } from 'node:events';
 import {
   appendFileSync,
@@ -40,6 +43,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { PORTAL_CODE_ANCHOR } from '@spamkt/shared';
 import { z } from 'zod';
 import type { RawZcaMessage } from '../channel/normalize.js';
 import {
@@ -56,6 +60,15 @@ export const SMOKE_QR_IMAGE =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 export const SMOKE_SELF_UID = '7100000000000000001';
 export const SMOKE_POLL_MS = 200;
+
+/** The account's own Zalo uid: optional `<dir>/self-uid` (one distinct uid per fake account), else SMOKE_SELF_UID. */
+function selfUidOf(dir: string): string {
+  const file = join(dir, 'self-uid');
+  if (!existsSync(file)) return SMOKE_SELF_UID;
+  const uid = readFileSync(file, 'utf8').trim();
+  if (!/^[0-9]{1,32}$/.test(uid)) throw new Error('SMOKE_SELF_UID_INVALID');
+  return uid;
+}
 export const SMOKE_IMEI = 'smoke-imei';
 export const SMOKE_ECHO_LEAD_MS = 100;
 export const SMOKE_GROUP_ID = '7100000000000000021';
@@ -156,7 +169,7 @@ class SmokeListener extends EventEmitter implements ZcaListener {
       data: {
         msgId,
         cliMsgId: at,
-        uidFrom: SMOKE_SELF_UID,
+        uidFrom: selfUidOf(this.#dir),
         msgType: image ? 'chat.photo' : 'webchat',
         ts: at,
         content: image ? {} : content,
@@ -250,7 +263,7 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
     const listener = new SmokeListener(dir, report);
     return {
       listener,
-      getOwnId: () => SMOKE_SELF_UID,
+      getOwnId: () => selfUidOf(dir),
       sendMessage: async (payload, threadId) => {
         const n = ++sent;
         const msgId = `${Date.now()}${String(n).padStart(4, '0')}`;
@@ -259,6 +272,16 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
           join(dir, 'sent.jsonl'),
           `${JSON.stringify({ msgId, threadId, ...(image ? { image: true } : {}) })}\n`,
         );
+        if (
+          typeof payload === 'string' &&
+          payload.normalize('NFC').startsWith(PORTAL_CODE_ANCHOR)
+        ) {
+          appendFileSync(
+            join(dir, 'portal-codes.jsonl'),
+            `${JSON.stringify({ msgId, threadId, text: payload })}\n`,
+            { mode: 0o600 },
+          );
+        }
         const echo = image ? { image: true as const } : payload;
         if (n % 2 === 1) {
           listener.echo(msgId, echo, String(threadId)); // echo first (spike rule 3)
@@ -266,18 +289,27 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
         } else setTimeout(() => listener.echo(msgId, echo, String(threadId)), 0);
         return image ? { message: { msgId }, attachment: [{ msgId }] } : { message: { msgId } };
       },
-      getUserInfo: async (uid) => smokeUserInfo(dir, uid),
+      getUserInfo: async (uid) => {
+        if (!Array.isArray(uid)) return smokeUserInfo(dir, uid);
+        const merged = {};
+        for (const id of uid) {
+          const one = smokeUserInfo(dir, id) as { changed_profiles: object };
+          Object.assign(merged, one.changed_profiles);
+        }
+        return { changed_profiles: merged };
+      },
       findUser: async (digits) => smokeFindUser(dir, digits),
       getAllFriends: async (count = 200, page = 1) =>
         SMOKE_FRIENDS.slice((page - 1) * count, page * count),
+      getAliasList: async () => ({ items: [], updateTime: '' }),
       getAllGroups: async () => ({ version: '1', gridVerMap: { [SMOKE_GROUP_ID]: '1' } }),
       getGroupInfo: async (ids) => ({
         gridInfoMap: (Array.isArray(ids) ? ids : [ids]).includes(SMOKE_GROUP_ID)
           ? { [SMOKE_GROUP_ID]: { groupId: SMOKE_GROUP_ID, name: 'Smoke Group', totalMember: 3 } }
           : {},
       }),
-      getGroupChatHistory: async (id, count = 2) =>
-        id === SMOKE_GROUP_ID ? smokeGroupHistory(count) : { groupMsgs: [], more: 0 },
+      getCloudMessage: async (id) =>
+        id === SMOKE_GROUP_ID ? smokeGroupHistory(2) : { groupMsgs: [], hasMore: 0 },
     };
   };
   const client: ZcaClient = {

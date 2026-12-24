@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { tenants, userBranchRoles } from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { BrandIconService } from '../../src/modules/tenant/brand-icon.service.js';
 import { BrandingService } from '../../src/modules/tenant/branding.service.js';
 import { TenantService } from '../../src/modules/tenant/tenant.service.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
@@ -24,6 +25,7 @@ import {
   json,
   signedIn,
 } from '../support/session-http.js';
+import { realImage } from '../support/branding-fixture.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 // Browsers reach the store at the public endpoint; in the tools container that is the internal one.
@@ -36,8 +38,9 @@ const config = {
 };
 const HOST_A = 'logo-a.spa.localhost';
 const HOST_B = 'logo-b.spa.localhost';
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Array(64).fill(7)]);
-const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, ...Array(64).fill(7)]);
+// Real 600x600 images: association renders the icon set from them (S23-01b).
+let PNG: Buffer;
+let JPEG: Buffer;
 let app: Awaited<ReturnType<typeof createApp>>;
 let port = 0;
 let tenantA = '';
@@ -84,6 +87,8 @@ const audits = (tid: string) =>
   });
 
 beforeAll(async () => {
+  PNG = await realImage(600, 600, [31, 104, 188]);
+  JPEG = await realImage(600, 600, [188, 104, 31], 'jpeg');
   tenantA = await createTestTenant('Spa logo A');
   tenantB = await createTestTenant('Spa logo B');
   bindHost(HOST_A, tenantA);
@@ -278,12 +283,13 @@ live('logo lifecycle', () => {
     const gone = await call('DELETE', '/tenant/logo', owner.token);
     expect(json(gone.text).logoUrl).toBeNull();
     const after = await settings(tenantA);
-    expect([after.logoKey, after.logoContentType, after.future, after.brandColor]).toEqual([
-      undefined,
-      undefined,
-      'x',
-      'blue',
-    ]);
+    expect([
+      after.logoKey,
+      after.logoContentType,
+      after.logoIconVersion,
+      after.future,
+      after.brandColor,
+    ]).toEqual([undefined, undefined, undefined, 'x', '#1f68bc']);
     expect(await storage.headLogo(tenantA, key)).toBeUndefined();
     expect((await call('DELETE', '/tenant/logo', owner.token)).status).toBe(200);
     expect(await audits(tenantA)).toHaveLength(before + 1);
@@ -294,8 +300,9 @@ live('audit atomicity', () => {
   it('a failing audit rolls the association back; the old logo object survives', async () => {
     const failing = new BrandingService(
       storage,
-      new TenantService(config, {} as never, {} as never, storage),
+      new TenantService(config, {} as never, {} as never, storage, {} as never),
       { record: () => Promise.reject(new Error('audit down')) } as unknown as AuditWriter,
+      new BrandIconService(storage),
     );
     const key = await uploaded(PNG);
     await expect(

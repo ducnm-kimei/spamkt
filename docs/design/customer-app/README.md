@@ -83,9 +83,11 @@ Cột **Ánh xạ**: **P1** = làm thật ở Phase 1 (S10); **P2-cờ** = dựn
 | Phần tử mẫu | Ánh xạ | Ghi chú / task |
 | --- | --- | --- |
 | Toàn tab (cờ tắt) | Thay | thành tab **Lịch hẹn**: Sắp tới + Lịch sử, hủy theo quy tắc spa (D11). S10-09 |
-| Thẻ "Tổng chi tiêu tại spa" | P2-cờ | ẩn tới khi Phase 2 có bán hàng. S10-12 |
-| Tab con "Gói dịch vụ (n)" | P2-cờ | dữ liệu thật từ gói liệu trình (giá tham khảo chỉ hiển thị, D7), mã/ ngày tạo, trạng thái. S10-12 |
-| Tab con "Sản phẩm (n)" | P2-cờ | trạng thái trống "Chưa có đơn sản phẩm" tới khi Phase 2 có bán hàng; không dữ liệu giả ở production. S10-12 |
+| Thẻ tổng chi tiêu tại spa | P2-cờ | hai mục cạnh nhau **Tổng chi tiêu** (tổng dòng đơn `active` gồm dịch vụ, gói và sản phẩm) và **Số dư** (tiền khách đã trả chưa gắn đơn active, dùng được, từ `creditAvailableVnd`); giữ nguyên khi đổi tab. S20-04 |
+| Tab con "Liệu trình" | P2-cờ | lịch sử liệu trình từ `GET me/treatment-history`: gói đã mua (kèm giá, cơ sở, trạng thái) và buổi dịch vụ lẻ đã hoàn thành, không lặp buổi đã trừ từ gói; không lấy dòng dịch vụ lẻ theo đơn để tránh trùng. S20-04 |
+| Tab con "Sản phẩm" | P2-cờ | đơn dòng sản phẩm bán lẻ (`kind = 'retail'`) của khách từ `GET me/orders?tab=product`; đơn trộn lọc riêng dòng sản phẩm, tên, đơn giá, số lượng, thành tiền, trạng thái. S20-04 |
+| Tab con "Thanh toán" | P2-cờ | cây theo từng đơn (dịch vụ, gói và sản phẩm) từ `GET me/orders` (không lọc tab): dòng đơn, tổng đơn, đã thanh toán, còn nợ/thu thừa, các khoản thu gắn đơn (gồm cả dòng "Trừ số dư") và trạng thái thanh toán. S20-04 |
+| Tab con "Lịch sử thu tiền" | P2-cờ | chỉ các lần thu tiền mặt/chuyển khoản/thẻ và đảo thu từ `GET me/payments` (không gồm dòng `credit` "Trừ số dư" — dòng đó ở tab Thanh toán): ngày, số tiền, phương thức/nguồn, cơ sở, các dòng dịch vụ/gói/sản phẩm của đơn (hoặc "Trả chung"). S20-04 |
 
 ### Tin nhắn (`viewChat`)
 

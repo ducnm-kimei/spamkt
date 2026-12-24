@@ -45,7 +45,7 @@ const ID = '0199f1c2-7a4b-7c3d-8e9f-a0b1c2d3e4f5';
 const NOTE = '0199f1c2-7a4b-7c3d-8e9f-111111111111';
 const BUSINESS = ['message', 'queue', 'mention', 'assigned', 'sla'] as const;
 const MANIFEST = [{ url: '/offline.html', revision: 'r1' }];
-const ICON = '/icons/icon-192.png';
+const ICON = '/api/brand/icon/icon-192';
 const listeners = new Map<string, (event: never) => void>();
 const scope = {
   location: { origin: ORIGIN },
@@ -393,6 +393,16 @@ describe('caching and lifecycle', () => {
 describe('push', () => {
   const valid = { v: 1, kind: 'diagnostic', id: ID, title: 'Chị Lan', body: 'Em đặt lịch 15h' };
 
+  it('uses the same-origin brand icon, never a payload icon or badge', () => {
+    expect(ICON).toMatch(/^\/api\/brand\/icon\/icon-192$/);
+    push(
+      json({ ...valid, icon: 'https://evil.example/x.png', badge: 'https://evil.example/b.png' }),
+    );
+    const { options } = lastShown();
+    expect(options).toHaveProperty('icon', ICON);
+    expect(options).not.toHaveProperty('badge');
+  });
+
   it('shows the cleaned text of a valid payload, waiting on showNotification', () => {
     const pending = Promise.resolve();
     scope.registration.showNotification.mockReturnValue(pending);
@@ -403,7 +413,6 @@ describe('push', () => {
       options: {
         body: 'Em đặt lịch 15h',
         icon: ICON,
-        badge: ICON, // no monochrome asset yet, as in ref/sw.js
         lang: 'vi',
         tag: `diagnostic:${ID}`,
         renotify: true, // same tag again alerts again
@@ -471,7 +480,7 @@ describe('push', () => {
     expect(waits).toHaveLength(1);
     expect(lastShown()).toEqual({
       title: worker.GENERIC_PUSH_TITLE,
-      options: { body: worker.GENERIC_PUSH_BODY, icon: ICON, badge: ICON, lang: 'vi' }, // no tag
+      options: { body: worker.GENERIC_PUSH_BODY, icon: ICON, lang: 'vi' }, // no tag
     });
   });
 

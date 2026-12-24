@@ -80,6 +80,10 @@ const manager: Me = {
   ],
   permissions: { 'inventory.view': BRANCH, 'inventory.manage': BRANCH },
 };
+const costOwner: Me = {
+  ...owner,
+  permissions: { ...owner.permissions, 'inventory.cost_view': ALL },
+};
 const creator: Me = {
   ...manager,
   user: { ...manager.user, id: uid(52), fullName: 'Người tạo' },
@@ -225,6 +229,8 @@ const receiptProduct: ProductPage['items'][number] = {
   id: approvedDetail.lines[0]!.productId,
   code: 'VT-NHAN-01',
   name: 'Dung dịch nhận hàng',
+  imageUrl: null,
+  hasImage: false,
   kind: 'consumable',
   category: null,
   baseUnit: 'chai',
@@ -357,6 +363,14 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+
+function describedText(el: HTMLElement): string {
+  return (el.getAttribute('aria-describedby') ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((id) => document.getElementById(id)?.textContent ?? '')
+    .join(' ');
+}
 
 describe('purchase-order list', () => {
   it.each([
@@ -2081,6 +2095,86 @@ describe('purchase-order receiving', () => {
     },
   );
 
+  it('shows the cost field only with inventory.cost_view and sends the per-receipt unit cost', async () => {
+    const order = approvedDetail;
+    navigation.search = `id=${order.id}`;
+    const calls = setup({
+      me: costOwner,
+      order: () => json(order),
+      receipt: () => json(receiptResult(order), 201),
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const fields = receiptFields(dialog);
+    await user.selectOptions(fields.unit, 'thùng');
+    fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+    const cost = dialog.getAllByLabelText('Giá vốn')[0] as HTMLInputElement;
+    expect(cost.getAttribute('inputmode')).toBe('numeric');
+    fireEvent.change(cost, { target: { value: '15000' } });
+    await user.click(submitReceipt(dialog));
+    await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+    expect(receiptCalls(calls)[0]!.body).toEqual({
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.100',
+          unitCostVnd: 15000,
+        },
+      ],
+    } satisfies PurchaseOrderReceipt);
+    cleanup();
+
+    const branchCostManager: Me = {
+      ...manager,
+      permissions: { ...manager.permissions, 'inventory.cost_view': BRANCH },
+    };
+    const branchCalls = setup({
+      me: branchCostManager,
+      order: () => json(order),
+    });
+    navigation.search = `id=${order.id}`;
+    renderScreen(<Page />);
+    const branchDialog = await openReceipt(user);
+    const branchFields = receiptFields(branchDialog);
+    await user.selectOptions(branchFields.unit, 'thùng');
+    fireEvent.change(branchFields.quantity, { target: { value: '0,100' } });
+    const branchCost = branchDialog.getAllByLabelText('Giá vốn')[0] as HTMLInputElement;
+    fireEvent.change(branchCost, { target: { value: '-1' } });
+    await user.click(submitReceipt(branchDialog));
+    expect(
+      await branchDialog.findByText('Giá vốn phải là số nguyên từ 0 đến 2.147.483.647.'),
+    ).toBeTruthy();
+    expect(receiptCalls(branchCalls)).toHaveLength(0);
+    cleanup();
+
+    const deniedCalls = setup({
+      me: manager,
+      order: () => json(order),
+      warehouses: () => json({ items: [warehouse], nextCursor: null }),
+      receipt: () => json(receiptResult(order), 201),
+    });
+    navigation.search = `id=${order.id}`;
+    renderScreen(<Page />);
+    const denied = await openReceipt(user);
+    expect(denied.queryByLabelText('Giá vốn')).toBeNull();
+    const deniedFields = receiptFields(denied);
+    await user.selectOptions(deniedFields.unit, 'thùng');
+    fireEvent.change(deniedFields.quantity, { target: { value: '0,100' } });
+    await user.click(submitReceipt(denied));
+    await waitFor(() => expect(receiptCalls(deniedCalls)).toHaveLength(1));
+    expect(receiptCalls(deniedCalls)[0]!.body).toEqual({
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.100',
+        },
+      ],
+    } satisfies PurchaseOrderReceipt);
+  });
+
   it.each([
     {
       name: 'existing dated lot',
@@ -2479,13 +2573,44 @@ describe('purchase-order receiving', () => {
     expect(second.lot.value).toBe('lot-a');
   });
 
-  it('rejects expiry without a lot and sends it only after an exact absent-lot lookup', async () => {
+  it('sends expiry without a lot and checks manual lots by exact lookup', async () => {
     const order = approvedDetail;
     navigation.search = `id=${order.id}`;
     const calls = setup({
       me: manager,
       order: () => json(order),
-      receipt: () => problem(409, 'LOT_EXPIRY_MISMATCH'),
+      receipt: () => json(receiptResult(order), 201),
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const fields = receiptFields(dialog);
+    expect(describedText(fields.lot)).toMatch(/tự cấp mã lô/);
+    await user.selectOptions(fields.unit, 'thùng');
+    fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+    fireEvent.change(fields.expiry, { target: { value: '2028-02-29' } });
+    await user.click(submitReceipt(dialog));
+    await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+    expect(lotCalls(calls)).toHaveLength(0);
+    expect(receiptCalls(calls)[0]!.body).toEqual({
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.100',
+          expiryDate: '2028-02-29',
+        },
+      ],
+    } satisfies PurchaseOrderReceipt);
+  });
+
+  it('sends a manual lot only after an exact absent-lot lookup', async () => {
+    const order = approvedDetail;
+    navigation.search = `id=${order.id}`;
+    const calls = setup({
+      me: manager,
+      order: () => json(order),
+      receipt: () => json(receiptResult(order), 201),
     });
     const user = userEvent.setup();
     renderScreen(<Page />);
@@ -2493,11 +2618,6 @@ describe('purchase-order receiving', () => {
     const fields = receiptFields(dialog);
     await user.selectOptions(fields.unit, 'thùng');
     fireEvent.change(fields.quantity, { target: { value: '0,100' } });
-    fireEvent.change(fields.expiry, { target: { value: '2028-02-29' } });
-    await user.click(submitReceipt(dialog));
-    expect((await dialog.findAllByRole('alert')).length).toBeGreaterThan(0);
-    expect(lotCalls(calls)).toHaveLength(0);
-    expect(writeCalls(calls)).toHaveLength(0);
     fireEvent.change(fields.lot, { target: { value: 'NEW-LOT' } });
     fireEvent.blur(fields.lot);
     await waitFor(() => expect(lotCalls(calls)).toHaveLength(1));
@@ -2516,6 +2636,31 @@ describe('purchase-order receiving', () => {
         },
       ],
     } satisfies PurchaseOrderReceipt);
+  });
+
+  it('allows several blank-lot rows of one product without a duplicate error', async () => {
+    const order = approvedDetail;
+    navigation.search = `id=${order.id}`;
+    const calls = setup({
+      me: manager,
+      order: () => json(order),
+      receipt: () => json(receiptResult(order), 201),
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const first = receiptFields(dialog);
+    await user.selectOptions(first.unit, 'thùng');
+    fireEvent.change(first.quantity, { target: { value: '0,100' } });
+    await user.click(dialog.getByRole('button', { name: /thêm (dòng|lô)/i }));
+    const second = receiptFields(dialog, 1);
+    await user.selectOptions(second.unit, 'thùng');
+    fireEvent.change(second.quantity, { target: { value: '0,200' } });
+    await user.click(submitReceipt(dialog));
+    await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+    const lines = (receiptCalls(calls)[0]!.body as PurchaseOrderReceipt).lines;
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(line).not.toHaveProperty('lotCode');
   });
 
   it('converts 0.290 of a current factor-100 unit exactly and permits receiving the full 29.000 remainder', async () => {

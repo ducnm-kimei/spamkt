@@ -5,6 +5,7 @@ import {
   portalSettingsViewSchema,
   portalPublicHomeSchema,
   portalPublicManifestSchema,
+  portalPublicProductListSchema,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
@@ -20,6 +21,8 @@ let f: Awaited<ReturnType<typeof portalWorld>>;
 let app: Awaited<ReturnType<typeof createApp>> | undefined;
 let port: number;
 let slotDate: string;
+const pkgId = uuid();
+const productId = uuid();
 const endpoint = 'https://storage.example.test';
 const canaries = [
   'INTERNAL-description',
@@ -95,10 +98,41 @@ beforeAll(async () => {
     await tx.execute(
       sql`INSERT INTO customers(id,tenant_id,source,display_name) VALUES (${uuid()},${f.ta},'manual',${canaries[4]})`,
     );
+    const pkgSvc = uuid();
+    await tx.execute(
+      sql`INSERT INTO services(id,tenant_id,name,duration_minutes,cleanup_minutes) VALUES (${pkgSvc}::uuid,${f.ta}::uuid,'Package leak service',30,0)`,
+    );
+    await tx.execute(
+      sql`INSERT INTO service_packages(id,tenant_id,name,description,created_by,updated_by) VALUES (${pkgId}::uuid,${f.ta}::uuid,'Leak scan package','Harmless package text',${f.actors.owner.userId}::uuid,${f.actors.owner.userId}::uuid)`,
+    );
+    await tx.execute(
+      sql`INSERT INTO service_package_items(id,tenant_id,package_id,service_id,sessions_included) VALUES (${uuid()}::uuid,${f.ta}::uuid,${pkgId}::uuid,${pkgSvc}::uuid,3)`,
+    );
+    await tx.execute(
+      sql`UPDATE services SET image_key=${`tenants/${f.ta}/portal/${uuid()}.png`} WHERE id=${f.svc}`,
+    );
+    await tx.execute(
+      sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, sale_price_vnd, image_key, created_by)
+        VALUES (${productId}::uuid, ${f.ta}::uuid, ${productId.slice(-12)}, 'Leak scan serum', 'retail', 'chai', 250000,
+          ${`tenants/${f.ta}/portal/${uuid()}.webp`}, ${f.actors.owner.userId}::uuid)`,
+    );
+    await tx.execute(
+      sql`INSERT INTO portal_products (tenant_id, product_id, published, updated_by)
+        VALUES (${f.ta}::uuid, ${productId}::uuid, true, ${f.actors.owner.userId}::uuid)`,
+    );
     await tx.execute(
       sql`UPDATE portal_settings SET logo_key=${`tenants/${f.ta}/portal/${uuid()}.png`}, cover_key=${`tenants/${f.ta}/portal/${uuid()}.webp`}`,
     );
   });
+  expect(
+    (
+      await f.call('owner', 'PUT', `/portal-settings/packages/${pkgId}`, {
+        version: 0,
+        published: true,
+        sortOrder: 0,
+      })
+    ).status,
+  ).toBe(200);
   app = await createApp(
     {
       ...config,
@@ -138,7 +172,7 @@ it('scans every registered public portal response for private data and only perm
       return;
     }
     if (typeof value !== 'string') return;
-    if (['spa.logoUrl', 'spa.coverUrl', 'icons[].src'].includes(path)) {
+    if (['spa.logoUrl', 'spa.coverUrl'].includes(path) || /(^|\.)imageUrl$/.test(path)) {
       expect(value.startsWith(`${endpoint}/`), path).toBe(true);
       return;
     }
@@ -149,6 +183,7 @@ it('scans every registered public portal response for private data and only perm
   for (const route of routes) {
     const [method, path] = route.split(' ');
     let target = path!
+      .replace(/\/portal\/public\/packages\/:id\b/, `/portal/public/packages/${pkgId}`)
       .replace(/:branchId\b/g, f.branchA)
       .replace(/:serviceId\b/g, f.svc)
       .replace(/:id\b/g, path!.includes('/services/') ? f.svc : f.branchA)
@@ -166,16 +201,21 @@ it('scans every registered public portal response for private data and only perm
       expect(home.spa.coverUrl).not.toBeNull();
       expect(home.branches.map((b) => b.id)).toEqual([f.branchA]);
       expect(home.serviceGroups.flatMap((g) => g.services.map((s) => s.id))).toEqual([f.svc]);
+      expect(home.serviceGroups[0]!.services[0]!.imageUrl).not.toBeNull();
     }
     if (path === '/portal/public/manifest')
-      expect(portalPublicManifestSchema.parse(body).icons).toEqual([
-        {
-          src: expect.stringMatching(new RegExp(`^${endpoint}/`)),
-          type: 'image/png',
-          purpose: 'any',
-          sizes: '512x512',
-        },
+      expect(
+        portalPublicManifestSchema.parse(body).icons.map((icon) => icon.src.split('?')[0]),
+      ).toEqual([
+        '/api/brand/icon/icon-192',
+        '/api/brand/icon/icon-512',
+        '/api/brand/icon/icon-512-maskable',
       ]);
+    if (path === '/portal/public/products') {
+      const products = portalPublicProductListSchema.parse(body).products;
+      expect(products.map((p) => p.id)).toEqual([productId]);
+      expect(products[0]!.imageUrl).not.toBeNull();
+    }
     scan(body);
   }
 });

@@ -17,6 +17,7 @@ import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { onGatewayConnection } from '../support/db.js';
 import { send } from '../support/http.js';
 import {
   bindHost,
@@ -285,6 +286,63 @@ describe('GET /notifications and POST /notifications/read', () => {
     ]);
     expect(reply.text).not.toContain(conv.id);
     expect(reply.text).not.toContain(PHONE);
+  });
+
+  it('a group notification names the group from channel_contacts, else the title, else null', async () => {
+    const accountId = await withTenant(ta, async (tx) => {
+      const found = await tx.execute<{ id: string }>(
+        sql`SELECT id FROM channel_accounts WHERE branch_id = ${B} LIMIT 1`,
+      );
+      return found.rows[0]!.id;
+    });
+    const group = async (title: string | null, contactName: string | null | undefined) => {
+      const [id, threadId] = [uuidv7(), `grp-${uuidv7()}`];
+      await withTenant(ta, async (tx) => {
+        await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id,
+            channel_account_id, customer_id, thread_type, thread_id, title, status, status_at,
+            last_message_at)
+          VALUES (${id}, ${ta}, ${B}, ${accountId}, NULL, 'group', ${threadId}, ${title}, 'new',
+            now(), now() - interval '1 hour')`);
+      });
+      if (contactName !== undefined) {
+        await onGatewayConnection(async (query) => {
+          await query('BEGIN');
+          try {
+            await query("SELECT set_config('app.tenant_id', $1, true)", [ta]);
+            await query(
+              `INSERT INTO channel_contacts (tenant_id, id, channel_account_id,
+                 kind, external_id, display_name, global_id, is_friend, member_count, last_synced_at)
+               VALUES ($1, $2, $3, 'group', $4, $5, NULL, NULL, NULL, now())`,
+              [ta, uuidv7(), accountId, threadId, contactName],
+            );
+            await query('COMMIT');
+          } catch (error) {
+            await query('ROLLBACK');
+            throw error;
+          }
+        });
+      }
+      return id;
+    };
+    const synced = await group('Tieu de cu', 'Nhom Spa Hoa');
+    const titled = await group('Tieu de nhom', undefined);
+    const bare = await group(null, undefined);
+    const rowOf = async (conversationId: string) =>
+      (await rows(ta, u.mgrB.userId, 1, { conversationId }))[0]!;
+    const [nSynced, nTitled, nBare] = [await rowOf(synced), await rowOf(titled), await rowOf(bare)];
+    const mgr = new Map((await listed(u.mgrB, '?limit=50')).items.map((i) => [i.id, i]));
+    expect(mgr.get(nSynced)!.conversation).toEqual({ id: synced, name: 'Nhom Spa Hoa' });
+    expect(mgr.get(nTitled)!.conversation).toEqual({ id: titled, name: 'Tieu de nhom' });
+    expect(mgr.get(nBare)!.conversation).toEqual({ id: bare, name: null });
+
+    // Out of scope: the same group row keeps neither conversation id nor name.
+    const [hidden] = await rows(ta, u.noChat.userId, 1, { conversationId: synced });
+    const reply = await list(u.noChat, '?limit=50');
+    expect(reply.status).toBe(200);
+    const page = notificationListSchema.parse(json(reply.text));
+    expect(page.items.find((i) => i.id === hidden)).toMatchObject({ conversation: null });
+    expect(reply.text).not.toContain('Nhom Spa Hoa');
+    expect(reply.text).not.toContain(synced);
   });
 
   it('campaign kinds carry the campaign id only while the caller still passes its view scope', async () => {

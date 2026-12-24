@@ -1,4 +1,4 @@
-// S5-11b; CLAUDE.md invariant 2: one scalar SQL fragment per count card, each built from the
+// S5-11b; CLAUDE.md invariant 2: one scalar SQL fragment per card, each built from the
 // scope of the card's own permission. A card without its permission yields undefined: the
 // subselect and the key are left out altogether (never 0). Values are bind parameters.
 import { type DashboardCardKey, type EffectivePermissions, scopeOf } from '@spamkt/shared';
@@ -8,6 +8,7 @@ import { campaignBookingsCardSql } from '../campaign/campaign-report.repository.
 import { campaignViewWhere } from '../campaign/campaign-scope.js';
 import { CHANNEL_ACCOUNT_RESOURCE } from '../channel/channel-health.repository.js';
 import { CONVERSATION_VIEW } from '../chat/conversation-scope.js';
+import { collectedRevenueSql } from '../customer/billing/customer-billing-reports.repository.js';
 import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
 import { coverageOf } from '../inventory/inventory-access.js';
 import { expiringCountSql, lowStockCountSql } from '../inventory/inventory-alerts.repository.js';
@@ -63,6 +64,15 @@ export const DASHBOARD_CARD_SQL: Record<Exclude<DashboardCardKey, 'affectedAppoi
       'expiring', (${expiringCountSql(cov, sql`COALESCE((SELECT expiry_alert_days FROM inventory_settings), 30)`)}))`;
   },
   campaignBookings: (effective, userId, w) => campaignBookingsCardSql(effective, userId, w),
+  revenueToday: (effective, userId, w) =>
+    collectedRevenueSql(
+      {
+        userId,
+        payment: scopeOf(effective, 'customer.payment'),
+        report: scopeOf(effective, 'report.view'),
+      },
+      { start: w.dayStart, end: w.dayEnd },
+    ),
   unansweredChats: (effective, userId, w) => {
     const scope = scopeOf(effective, 'chat.view');
     if (!scope) return undefined;
@@ -76,10 +86,14 @@ export const DASHBOARD_CARD_SQL: Record<Exclude<DashboardCardKey, 'affectedAppoi
     (w) => sql`a.starts_at >= ${ts(w.dayStart)} AND a.starts_at < ${ts(w.dayEnd)}
       AND a.status IN ('confirmed', 'checked_in', 'in_progress', 'completed', 'no_show')`,
   ),
-  appointmentsPending: (effective, userId) => {
+  appointmentsPending: (effective, userId, w) => {
     const where = approvalScopeWhere(effective, userId);
     if (!where) return undefined;
-    return count(sql`appointments a`, sql`a.status = 'pending' AND ${where}`);
+    // S28-06: a request from before today is past due, as on the pending tab.
+    return count(
+      sql`appointments a`,
+      sql`a.status = 'pending' AND a.starts_at >= ${ts(w.dayStart)} AND ${where}`,
+    );
   },
   timeOffPending: (effective, userId) => {
     const scope = scopeOf(effective, 'shift.manage');

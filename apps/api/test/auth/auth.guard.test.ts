@@ -593,6 +593,8 @@ describe('route access metadata', () => {
           'PUT /portal-settings': 'permission:portal.settings',
           'PUT /portal-settings/branches/:branchId': 'permission:portal.settings',
           'PUT /portal-settings/services/:serviceId': 'permission:portal.settings',
+          'PUT /portal-settings/packages/:packageId': 'permission:portal.settings',
+          'PUT /portal-settings/products/:productId': 'permission:portal.settings',
           'GET /healthz': 'public',
           'GET /readyz': 'public',
           'GET /permissions': 'permission:role.manage', // S1-14b
@@ -640,6 +642,31 @@ describe('route access metadata', () => {
           'PATCH /tenant/campaign': 'permission:tenant.settings',
           'POST /customers/:id/opt-in': 'permission:customer.edit',
           'POST /customers/:id/opt-out': 'permission:customer.edit',
+          'GET /customers/:id/orders': 'permission:customer.view', // S19-03b
+          'POST /customers/:id/orders': 'permission:customer.order',
+          'POST /customers/:id/orders/:oid/cancel': 'permission:customer.order',
+          'GET /customers/:id/orders/:oid/returns': 'permission:customer.view', // S33-05a
+          'POST /customers/:id/orders/:oid/returns': 'permission:customer.refund', // S33-03c
+          'GET /customers/:id/packages': 'permission:customer.view', // S13-01c
+          'POST /customers/:id/packages': 'permission:customer.package', // S13-01b
+          'POST /customers/:id/package-sales': 'permission:customer.package', // S20-03b
+          'GET /customer-package-templates': 'permission:customer.package', // S25-07
+          'GET /orders': 'permission:customer.view', // S25-05
+          'GET /customers/:id/packages/:pid': 'permission:customer.view',
+          'GET /customers/:id/packages/:pid/usages': 'permission:customer.view', // S13-01c
+          'POST /customers/:id/packages/:pid/usages': 'permission:customer.package',
+          'POST /customers/:id/packages/:pid/usages/:uid/reverse': 'permission:customer.package',
+          'POST /customers/:id/packages/:pid/convert': 'permission:customer.refund', // S33-01b
+          'POST /customers/:id/packages/:pid/conversions/:uid/reverse':
+            'permission:customer.refund',
+          'PATCH /customers/:id/packages/:pid': 'permission:customer.package',
+          'POST /customers/:id/packages/:pid/cancel': 'permission:customer.package',
+          'GET /customers/:id/payments': 'permission:customer.view', // S20-01a
+          'GET /customers/:id/billing': 'permission:customer.view',
+          'POST /customers/:id/balance-adjustments': 'permission:customer.refund', // S33-04a
+          'POST /customers/:id/balance-adjustments/:gid/void': 'permission:customer.refund',
+          'POST /customers/:id/payments': 'permission:customer.payment', // S19-04b
+          'POST /customers/:id/payments/:pid/reverse': 'permission:customer.payment',
           'POST /appointments/:id/confirm': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/propose': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/reject': 'authenticated', // service rechecks the appointment permission
@@ -651,18 +678,49 @@ describe('route access metadata', () => {
           'GET /conversations/:id/booking-link/branches': 'permission:appointment.create',
           'POST /conversations/:id/booking-link': 'permission:appointment.create',
           'GET /public/booking/:token': 'public',
+          'GET /brand/info': 'public',
+          'GET /brand/icon/:name': 'public',
           'GET /portal/public/home': 'public',
           'GET /portal/public/manifest': 'public',
           'GET /portal/public/branches': 'public',
           'GET /portal/public/branches/:id': 'public',
           'GET /portal/public/services': 'public',
           'GET /portal/public/services/:id': 'public',
+          'GET /portal/public/packages': 'public',
+          'GET /portal/public/packages/:id': 'public',
+          'GET /portal/public/products': 'public',
           'GET /portal/public/slots': 'public',
+          'POST /portal/auth/change-password': 'public',
+          'POST /portal/auth/login': 'public',
+          'POST /portal/auth/logout': 'public',
+          'POST /portal/auth/register': 'public',
+          'POST /portal/auth/reset': 'public',
+          'POST /portal/auth/start': 'public',
+          'POST /portal/auth/verify': 'public',
+          'GET /portal/me': 'public',
+          'GET /portal/me/appointments': 'public',
+          'GET /portal/me/appointments/:id': 'public',
+          'POST /portal/me/appointments': 'public',
+          'POST /portal/me/appointments/:id/accept-proposal': 'public',
+          'GET /portal/me/consents': 'public',
+          'POST /portal/me/consents': 'public',
+          'POST /portal/me/holds': 'public',
+          'GET /portal/me/orders': 'public', // S20-04a
+          'GET /portal/me/payments': 'public', // S20-04b
+          'GET /portal/me/treatment-history': 'public', // S20-04 treatment history
+          'GET /portal/me/packages/:id/clinical': 'public',
+          'GET /portal/me/packages': 'public',
+          'GET /portal/me/packages/:id': 'public',
+          'GET /portal/me/packages/:id/sessions': 'public',
+          'POST /portal/me/push-subscriptions': 'public',
+          'GET /portal/me/push-subscriptions': 'public',
+          'DELETE /portal/me/push-subscriptions': 'public',
           'GET /public/booking/:token/slots': 'public',
           'POST /public/booking/:token/hold': 'public',
           'POST /public/booking/:token/requests': 'public',
           'POST /public/booking/:token/proposal/confirm': 'public',
           'GET /customers/:id/appointments': 'permission:customer.view',
+          'POST /customers/:id/walk-in': 'permission:appointment.create', // S30-02a
           'GET /branches/:branchId/booking-settings': 'permission:booking.settings',
           'GET /branches/:branchId/booking-settings/checklist': 'permission:booking.settings',
           'GET /branches/:branchId/booking-settings/shift-coverage': 'permission:booking.settings',
@@ -675,9 +733,16 @@ describe('route access metadata', () => {
           'GET /branches/:branchId/staff-skills': 'permission:booking.settings',
           'GET /branches/:branchId/time-off': 'authenticated',
           'GET /branches/:branchId/time-off/:id': 'permission:shift.manage',
+          'GET /service-packages': 'permission:booking.settings',
+          'GET /vouchers': 'permission:booking.settings', // S32-04
+          'GET /voucher-options': 'permission:customer.order', // S32-06
+          'GET /service-packages/imports/template': 'permission:booking.settings', // S13-08c
+          'GET /service-packages/imports/:id': 'permission:booking.settings',
           'GET /services': 'authenticated',
           'GET /tenant/booking': 'permission:booking.settings',
           'PATCH /branches/:branchId/resources/:resourceId': 'permission:booking.settings',
+          'PATCH /service-packages/:id': 'permission:booking.settings',
+          'PATCH /vouchers/:id': 'permission:booking.settings',
           'PATCH /services/:id': 'permission:booking.settings',
           'PATCH /tenant/booking': 'permission:booking.settings',
           'POST /branches/:branchId/resources': 'permission:booking.settings',
@@ -693,10 +758,21 @@ describe('route access metadata', () => {
           'POST /branches/:branchId/time-off/:id/approve': 'permission:shift.manage',
           'POST /branches/:branchId/time-off/:id/cancel': 'authenticated',
           'POST /branches/:branchId/time-off/:id/reject': 'permission:shift.manage',
+          'POST /service-packages': 'permission:booking.settings',
+          'POST /vouchers': 'permission:booking.settings',
+          'POST /service-packages/imports': 'permission:booking.settings', // S13-08c
+          'POST /service-packages/imports/:id/confirm': 'permission:booking.settings',
+          'POST /service-packages/:id/image': 'permission:booking.settings',
+          'POST /service-packages/:id/image/remove': 'permission:booking.settings',
+          'POST /service-packages/image-uploads': 'permission:booking.settings',
           'POST /services': 'permission:booking.settings',
+          'POST /services/image-uploads': 'permission:booking.settings', // S28-02b
+          'POST /services/:id/image': 'permission:booking.settings',
+          'POST /services/:id/image/remove': 'permission:booking.settings',
           'PUT /branches/:branchId/booking-settings': 'permission:booking.settings',
           'PUT /branches/:branchId/services/:serviceId': 'permission:booking.settings',
           'PUT /branches/:branchId/shift-templates/:id': 'permission:shift.manage',
+          'PUT /branches/:branchId/shifts/bulk': 'permission:shift.manage',
           'PUT /branches/:branchId/shifts/:userId/:workDate': 'permission:shift.manage',
           'PUT /branches/:branchId/staff-skills/:userId': 'permission:booking.settings',
           'GET /branches/:id': 'authenticated',
@@ -740,13 +816,24 @@ describe('route access metadata', () => {
           'GET /customers/:id/timeline': 'permission:customer.view', // S3-13a
           'GET /reports/response-times': 'permission:report.view', // S3-16e
           'GET /reports/appointments': 'permission:report.view', // S5-11a
+          'GET /reports/revenue': 'permission:report.view', // S19-05a
+          'GET /reports/customer-debt': 'permission:report.view', // S19-05b
+          'GET /reports/customer-balance': 'permission:report.view', // S32-08b
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
+          'GET /customers/:id/portal': 'permission:customer.view', // S11-06a
+          'POST /customers/:id/portal/code': 'permission:customer.portal_invite',
+          'POST /customers/:id/portal/code/:codeId/reveal': 'permission:customer.portal_code_view', // S24-03a2
+          'POST /customers/:id/portal/revoke': 'permission:customer.portal_invite',
+          'POST /conversations/:id/portal-code': 'permission:customer.portal_invite', // S24-03a3
           'GET /customers/:id/consents': 'permission:customer.view', // S3-12d
           'POST /customers/:id/consents': 'permission:customer.clinical.note',
           'GET /customers/:id/clinical': 'permission:customer.clinical.view', // S3-12e
           'GET /customers/:id/clinical/notes': 'permission:customer.clinical.view',
           'PATCH /customers/:id/clinical/profile': 'permission:customer.clinical.note', // S3-12f
           'POST /customers/:id/clinical/notes': 'permission:customer.clinical.note',
+          'PUT /customers/:id/clinical/sessions/:appointmentId/metrics':
+            'permission:customer.clinical.note', // S13-03b
+          'PUT /customers/:id/clinical/visibility': 'permission:customer.clinical.note',
           'POST /customers/:id/clinical/photos/uploads': 'permission:customer.clinical.note', // S3-12h
           'POST /customers/:id/clinical/photos': 'permission:customer.clinical.note',
           'POST /customers/:id/clinical/photos/:photoId/url': 'permission:customer.clinical.view',
@@ -773,6 +860,7 @@ describe('route access metadata', () => {
           'POST /channel-accounts': 'permission:channel.connect',
           'GET /channel-accounts/:id/qr': 'permission:channel.connect',
           'POST /channel-accounts/:id/rescan': 'permission:channel.connect',
+          'POST /channel-accounts/:id/sync-messages': 'permission:channel.connect',
           'DELETE /channel-accounts/:id': 'permission:channel.connect',
           'GET /channel-accounts/branch-links': 'permission:channel.connect', // S15-03b
           'PUT /channel-accounts/branch-links/:id': 'permission:channel.connect',
@@ -845,6 +933,15 @@ describe('route access metadata', () => {
           'PATCH /inventory/products/:id': 'permission:inventory.manage',
           'POST /inventory/products/:id/archive': 'permission:inventory.manage',
           'POST /inventory/products/:id/restore': 'permission:inventory.manage',
+          // S28-02b
+          'POST /inventory/products/image-uploads': 'permission:inventory.manage',
+          'POST /inventory/products/:id/image': 'permission:inventory.manage',
+          'POST /inventory/products/:id/image/remove': 'permission:inventory.manage',
+          // S25-04
+          'GET /inventory/product-imports/template': 'permission:inventory.manage',
+          'GET /inventory/product-imports/:id': 'permission:inventory.manage',
+          'POST /inventory/product-imports': 'permission:inventory.manage',
+          'POST /inventory/product-imports/:id/confirm': 'permission:inventory.manage',
           'GET /inventory/warehouses': 'authenticated',
           'POST /inventory/warehouses': 'permission:inventory.manage',
           'PATCH /inventory/warehouses/:id': 'permission:inventory.manage',

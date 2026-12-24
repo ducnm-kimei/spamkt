@@ -19,7 +19,22 @@ const TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 type LogoType = (typeof TYPES)[number];
 const MAX_BYTES = 1024 * 1024;
 
-class UploadError extends Error {}
+// The message is only the kind: never a URL, a signed field or a key.
+class UploadError extends Error {
+  constructor(readonly kind: 'unreachable' | 'rejected' | 'storageServer') {
+    super(kind);
+  }
+}
+
+type Problem =
+  | 'type'
+  | 'size'
+  | 'invalid'
+  | 'unreachable'
+  | 'rejected'
+  | 'storageServer'
+  | 'storageDown'
+  | 'generic';
 
 export function LogoField() {
   const t = useTranslations('settings.logo');
@@ -28,9 +43,7 @@ export function LogoField() {
   const { toast } = useToast();
   const input = useRef<HTMLInputElement>(null);
   const hint = useId();
-  const [problem, setProblem] = useState<'type' | 'size' | 'invalid' | 'upload' | 'generic' | null>(
-    null,
-  );
+  const [problem, setProblem] = useState<Problem | null>(null);
   const [removing, setRemoving] = useState(false);
 
   const tenant = useQuery({
@@ -49,7 +62,8 @@ export function LogoField() {
       for (const [key, value] of Object.entries(slot.fields)) form.append(key, value);
       form.append('file', file);
       const stored = await fetch(slot.url, { method: 'POST', body: form }).catch(() => null);
-      if (!stored?.ok) throw new UploadError();
+      if (!stored) throw new UploadError('unreachable');
+      if (!stored.ok) throw new UploadError(stored.status >= 500 ? 'storageServer' : 'rejected');
       return unwrap(api.POST('/tenant/logo', { body: { key: slot.key } }));
     },
     onSuccess: (data) => {
@@ -57,8 +71,10 @@ export function LogoField() {
       toast({ title: t('saved') });
     },
     onError: (error) => {
-      if (error instanceof UploadError) setProblem('upload');
+      if (error instanceof UploadError) setProblem(error.kind);
       else if (error instanceof ApiError && error.code === 'LOGO_INVALID') setProblem('invalid');
+      else if (error instanceof ApiError && error.code === 'STORAGE_UNAVAILABLE')
+        setProblem('storageDown');
       else setProblem('generic');
     },
   });
@@ -113,6 +129,7 @@ export function LogoField() {
       <p id={hint} className="text-sm text-ink-muted">
         {t('hint')}
       </p>
+      <p className="text-sm text-ink-muted">{t('reinstallNote')}</p>
       <div className="flex flex-wrap gap-2">
         <Button
           variant="outline"

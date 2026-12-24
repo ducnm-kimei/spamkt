@@ -2,6 +2,8 @@
 # Tests of scripts/wfcoc/phase-wfcoc.sh --plan (the model it will give the code implementer), no Docker, no real model:
 #   bash scripts/wfcoc/test_phase_wfcoc.sh   (exit 0 = pass)
 set -uo pipefail
+# the runner exports WFC_POLICY_FILE / WFC_PROVIDER / WFC_MODEL: these tests assert the repo policy with no owner pin
+for v in ${!WFC_@}; do [ "$v" = WFC_PHASE_NESTED ] || unset "$v"; done
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 WRAP="$SRC/scripts/wfcoc/phase-wfcoc.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/wfcoc-phase.XXXXXX")
@@ -15,10 +17,14 @@ printf '{"complexity": "medium"}\n' > .cook2/S9/state.json
 printf 'edit apps/web/src/chat/Messages.tsx\n' > .cook2/S9/S9-01/prompt-S9-01a.md
 printf 'edit apps/api/src/tenant/repository.ts\n' > .cook2/S9/S9-01/prompt-S9-01b.md
 plan() { COOK2_SPRINT=S9 bash "$WRAP" "$@" --plan 2>&1; }
+# has_line PATTERN TEXT: whole-line match on already-captured text. Never `cmd | grep -q` (grep -q closes the pipe at the
+# first match; bash printf writes one write(2) per line, so the writer gets SIGPIPE and pipefail makes rc 141, randomly).
+has_line() { grep -qx -- "$1" <<<"$2" || { printf '  want line: %s\n  got:\n%s\n' "$1" "$2" >&2; return 1; }; }
 
 t_ui_medium_deepseek() {
-  plan S9-01 S9-01a b | grep -qx 'opencode-go opencode deepseek-v4.1-flash' || return 1
-  plan S9-01 S9-01a b | grep -qx 'claude claude sonnet' || return 1
+  local o; o=$(plan S9-01 S9-01a b) || return 1
+  has_line 'opencode-go opencode deepseek-v4.1-flash' "$o" || return 1
+  has_line 'claude claude sonnet' "$o" || return 1
 }
 t_logic_high_sonnet() {
   printf '{"complexity": "high"}\n' > .cook2/S9/state.json
@@ -26,8 +32,8 @@ t_logic_high_sonnet() {
   a=$(plan S9-01 S9-01b b); local rc=$?
   printf '{"complexity": "medium"}\n' > .cook2/S9/state.json
   [ $rc -eq 0 ] || return 1
-  printf '%s\n' "$a" | grep -qx 'claude claude sonnet' || return 1
-  printf '%s\n' "$a" | grep -qx 'opencode-go opencode glm-5.3'
+  has_line 'claude claude sonnet' "$a" || return 1
+  has_line 'opencode-go opencode glm-5.3' "$a"
 }
 t_second_fix_round_opus() {
   echo 2 > .cook2/S9/S9-01/fix-rounds-S9-01a
@@ -36,10 +42,21 @@ t_second_fix_round_opus() {
   [ "$a" = "claude claude opus" ]
 }
 t_override_complexity() {
-  WFC_COMPLEXITY=high plan S9-01 S9-01a b | grep -qx 'claude claude sonnet'
+  local o; o=$(WFC_COMPLEXITY=high plan S9-01 S9-01a b) || return 1
+  has_line 'claude claude sonnet' "$o"
 }
 t_r3_alone_keeps_policy() {
-  WFC_RISK=R3 plan S9-01 S9-01a b | grep -qx 'opencode-go opencode deepseek-v4.1-flash'
+  local o; o=$(WFC_RISK=R3 plan S9-01 S9-01a b) || return 1
+  has_line 'opencode-go opencode deepseek-v4.1-flash' "$o"
+}
+t_plan_assertions_survive_long_plan_output() {
+  local rc=0
+  ( plan() { printf '%s\n' 'opencode-go opencode deepseek-v4.1-flash' 'claude claude sonnet' 'opencode-go opencode glm-5.3'; seq 1 30000; }
+    t_ui_medium_deepseek && t_logic_high_sonnet && t_override_complexity && t_r3_alone_keeps_policy ) || rc=1
+  # guard: long output without the deepseek line must still FAIL the policy assertions
+  ( plan() { printf '%s\n' 'claude claude sonnet'; seq 1 30000; }
+    ! t_r3_alone_keeps_policy 2>/dev/null && ! t_ui_medium_deepseek 2>/dev/null ) || rc=1
+  return $rc
 }
 base() { COOK2_SPRINT=S9 bash "$WRAP" "$@" --print-base 2>&1; }
 t_base_dev_normalized() { [ "$(base S9-01 S9-01a b dev)" = "origin/dev" ]; }
@@ -97,7 +114,7 @@ calls() { grep -c '^phase ' "$MARK" 2>/dev/null || echo 0; }
 t_rec_phase_structured_quota_still_falls_back() {   # GUARD: a real quota stops the model; the next candidate continues the tree
   FAKE_P1=quota run_phase; local rc=$?
   [ $rc -eq 0 ] && [ "$(calls)" = 2 ] && grep -q 'n=1 impl=opencode model=deepseek-v4.1-flash' "$MARK" \
-    && grep -q 'n=2 impl=claude model=sonnet resume=continue' "$MARK"
+    && grep -q 'n=2 impl=opencode model=gpt-6-luna resume=continue' "$MARK"
 }
 t_rec_phase_logic_failure_with_limit_prose_does_not_switch() {   # verify/test failure of a rate-limiter task, last log lines mention limits
   FAKE_P1=prose_fail run_phase; local rc=$?
@@ -116,7 +133,7 @@ t_rec_phase_transient_5xx_does_not_switch_and_is_reported() {
 t_rec_phase_enabled_quota_event_recorded_before_switch() {
   mkjev "$T/pj2"
   WFC_JEV_STATE_DIR="$T/pj2" FAKE_P1=quota run_phase; local rc=$?
-  [ $rc -eq 0 ] && grep -q 'n=2 impl=claude .* seen=1$' "$MARK" \
+  [ $rc -eq 0 ] && grep -q 'n=2 impl=opencode model=gpt-6-luna .* seen=1$' "$MARK" \
     && ev_has "$T/pj2" 'len(p) == 1 and p[0].get("failure_class") == "quota" and p[0].get("provider") == "opencode-go" and p[0].get("model") == "deepseek-v4.1-flash" and p[0].get("role") == "code" and p[0].get("attempt") == 1' \
     && ! grep -qE 'You have hit|Claude usage limit' "$T/pj2/state.json"
 }
@@ -153,12 +170,12 @@ t_rec_phase_exhausted_primary_is_skipped() {
   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from jev import availability as a
 a.record(sys.argv[2], "pre", 1, {"provider":"opencode-go","backend":"opencode","model":"deepseek-v4.1-flash","role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/pj8" || return 1
   WFC_JEV_STATE_DIR="$T/pj8" run_phase; local rc=$?
-  [ $rc -eq 0 ] && [ "$(calls)" = 1 ] && grep -q 'n=1 impl=claude model=sonnet' "$MARK"
+  [ $rc -eq 0 ] && [ "$(calls)" = 1 ] && grep -q 'n=1 impl=opencode model=gpt-6-luna' "$MARK"
 }
 t_rec_phase_all_unavailable_starts_nothing() {
   mkjev "$T/pj9"
   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from jev import availability as a
-for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6.1-sol"),("xingchi","opencode","gpt-6.1-sol")),1):
+for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6-luna"),("xingchi","opencode","gpt-6.1-sol")),1):
     a.record(sys.argv[2], "pre", i, {"provider":p,"backend":b,"model":m,"role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/pj9" || return 1
   WFC_JEV_STATE_DIR="$T/pj9" run_phase; local rc=$?
   [ $rc -eq 1 ] && [ ! -e "$MARK" ]
@@ -216,6 +233,7 @@ check t_logic_high_sonnet
 check t_second_fix_round_opus
 check t_override_complexity
 check t_r3_alone_keeps_policy
+check t_plan_assertions_survive_long_plan_output
 check t_base_dev_normalized
 check t_base_main_normalized
 check t_base_empty_is_origin_dev
@@ -235,5 +253,12 @@ check t_rec_phase_exhausted_primary_is_skipped
 check t_rec_phase_all_unavailable_starts_nothing
 check t_jev_key_file_reaches_phase_resolve_not_the_writer
 check t_jev_key_file_override_reaches_phase_and_is_hidden_from_the_writer
+
+t_ambient_runner_env_ignored() {   # the runner exports WFC_POLICY_FILE / WFC_PROVIDER / WFC_MODEL to the gate that runs this file
+  [ -z "${WFC_PHASE_NESTED:-}" ] || return 0   # the nested run below: skip, avoids recursion
+  WFC_PHASE_NESTED=1 WFC_POLICY_FILE="$T/none.json" WFC_PROVIDER=claude WFC_MODEL=sonnet \
+    bash "$SRC/scripts/wfcoc/test_phase_wfcoc.sh" >"$T/nested.out" 2>&1 && ! grep -q '^FAIL' "$T/nested.out"
+}
+check t_ambient_runner_env_ignored
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

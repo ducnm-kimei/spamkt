@@ -64,6 +64,7 @@ function setup(text = JSON.stringify(credentials)) {
     lastContactSync: async () => null,
     upsertContacts: async () => 0,
     markContactsGone: async () => 0,
+    syncAvatars: async () => 0,
     groupsToPull: async () => [],
     markHistoryPulled: async () => 0,
   };
@@ -115,5 +116,68 @@ it('maps the account identity unique conflict to a safe credential error', async
   ).rejects.toMatchObject({
     code: 'CREDENTIALS_ACCOUNT_IN_USE',
     message: 'CREDENTIALS_ACCOUNT_IN_USE',
+  });
+});
+
+describe('openSealed (portal code delivery, S11-04b)', () => {
+  const binding = 'customer_verification_codes.delivery:0199c000-0000-7000-8000-00000000d001';
+  const payload = JSON.stringify({ code: '654321', uid: '555000111' });
+  const sealWith = (over: { tenantId?: string; binding?: string } = {}) => {
+    const dek = Buffer.alloc(32, 87);
+    try {
+      return seal(
+        dek,
+        { purpose: 'data', tenantId: scope.tenantId, keyVersion: 1, binding, ...over },
+        Buffer.from(payload),
+      );
+    } finally {
+      dek.fill(0);
+    }
+  };
+
+  it('opens an envelope sealed with the tenant DEK and the same binding', async () => {
+    const { store } = setup();
+    const plain = await store.openSealed(scope.tenantId, binding, sealWith());
+    expect(plain.toString('utf8')).toBe(payload);
+    plain.fill(0);
+  });
+
+  it.each([
+    {
+      name: 'another binding',
+      sealed: () => sealWith({ binding: `${binding.slice(0, -1)}2` }),
+    },
+    {
+      name: 'another tenant in the envelope',
+      sealed: () => sealWith({ tenantId: '0199c000-0000-7000-8000-000000000002' }),
+    },
+    { name: 'garbage', sealed: () => Buffer.from('not an envelope') },
+    { name: 'an empty buffer', sealed: () => Buffer.alloc(0) },
+    {
+      name: 'a tampered envelope',
+      sealed: () => {
+        const enc = sealWith();
+        enc[enc.length - 1] = enc[enc.length - 1]! ^ 1;
+        return enc;
+      },
+    },
+  ])('fails with SEALED_OPEN_FAILED for $name, never quoting the data', async ({ sealed }) => {
+    const { store } = setup();
+    const error = await store.openSealed(scope.tenantId, binding, sealed()).catch((e) => e);
+    expect(error).toMatchObject({ code: 'SEALED_OPEN_FAILED', message: 'SEALED_OPEN_FAILED' });
+    expect(error.cause).toBeUndefined();
+    expect(String(error) + JSON.stringify(error)).not.toContain('654321');
+  });
+
+  it('maps an unknown key version and a database failure to the same code', async () => {
+    const { store, q } = setup();
+    vi.mocked(q.dekVersion).mockResolvedValueOnce(null);
+    await expect(store.openSealed(scope.tenantId, binding, sealWith())).rejects.toMatchObject({
+      code: 'SEALED_OPEN_FAILED',
+    });
+    vi.mocked(q.dekVersion).mockRejectedValueOnce(new GatewayDbError('DB_FAILED'));
+    await expect(store.openSealed(scope.tenantId, binding, sealWith())).rejects.toMatchObject({
+      code: 'SEALED_OPEN_FAILED',
+    });
   });
 });

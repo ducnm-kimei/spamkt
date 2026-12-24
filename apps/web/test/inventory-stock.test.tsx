@@ -79,6 +79,8 @@ const product: Product = {
   id: uid(60),
   code: 'SP-01',
   name: 'Tinh chất A',
+  imageUrl: null,
+  hasImage: false,
   kind: 'consumable',
   baseUnit: 'ml',
   category: null,
@@ -172,7 +174,6 @@ const table = () => within(screen.getByRole('table', { name: 'Danh sách tồn k
 async function loaded() {
   await screen.findByRole('table', { name: 'Danh sách tồn kho' });
   await screen.findByRole('option', { name: warehouse.name });
-  await screen.findByRole('option', { name: `${product.code} · ${product.name}` });
 }
 afterEach(() => {
   cleanup();
@@ -231,6 +232,31 @@ describe('configured stock expiry on the real page', () => {
       await act(async () => release());
     },
   );
+
+  it('shows the cost column only with inventory.cost_view and renders recorded costs', async () => {
+    const costOwner: Me = {
+      ...owner,
+      permissions: { ...owner.permissions, 'inventory.cost_view': ALL },
+    };
+    setup({
+      me: costOwner,
+      list: () =>
+        page([
+          { ...balance, unitCostVnd: 12000 },
+          { ...balance, lotCode: 'NO-COST', expiryDate: null, unitCostVnd: null },
+        ]),
+    });
+    renderScreen(<Page />);
+    await loaded();
+    expect(await table().findByRole('columnheader', { name: 'Giá vốn' })).toBeTruthy();
+    expect(table().getByText('12.000đ')).toBeTruthy();
+    cleanup();
+
+    setup({ me: owner, list: () => page([{ ...balance, unitCostVnd: 12000 }]) });
+    renderScreen(<Page />);
+    await loaded();
+    expect(table().queryByRole('columnheader', { name: 'Giá vốn' })).toBeNull();
+  });
 
   it('retains the document-creation action and opens its real dialog', async () => {
     polyfillDialog();
@@ -406,7 +432,7 @@ describe('stock and configured minimum integration', () => {
     expect(table().queryByText('10 ml')).toBeNull();
   });
 
-  it('deduplicates overlapping late real lots and preserves unsubmitted filter inputs on refresh', async () => {
+  it('deduplicates overlapping late real lots and preserves applied filter inputs on refresh', async () => {
     const user = userEvent.setup();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     setup({
@@ -434,16 +460,19 @@ describe('stock and configured minimum integration', () => {
 });
 
 describe('inventory stock', () => {
-  it('stacks owner filters below the desktop breakpoint', async () => {
+  it('keeps owner filters on one row from the desktop breakpoint', async () => {
     setup({ me: owner });
     renderScreen(<Page />);
     await loaded();
-    const form = screen.getByRole('button', { name: 'Áp dụng' }).closest('form');
-    expect(form).not.toBeNull();
-    for (const className of ['grid', 'lg:flex', 'lg:flex-wrap', 'lg:items-end']) {
-      expect(form!.classList.contains(className)).toBe(true);
+    const form = screen.getByRole('search', { name: 'Bộ lọc tồn kho' });
+    for (const className of ['grid', 'lg:flex', 'lg:flex-nowrap', 'lg:items-end']) {
+      expect(form.classList.contains(className)).toBe(true);
     }
-    expect(form!.classList.contains('flex')).toBe(false);
+    expect(form.classList.contains('flex')).toBe(false);
+    expect(form.querySelectorAll('select')).toHaveLength(1);
+    expect(form.querySelectorAll('input[role="combobox"]')).toHaveLength(1);
+    expect(within(form).getByRole('combobox', { name: 'Sản phẩm' })).toBeTruthy();
+    expect(within(form).queryByRole('button', { name: 'Áp dụng' })).toBeNull();
   });
 
   it('renders lot expiry, exact quantities and the stock navigation link', async () => {
@@ -466,7 +495,7 @@ describe('inventory stock', () => {
     expect(screen.getByRole('note').textContent).toContain('không sửa trực tiếp số tồn');
   });
 
-  it('applies warehouse and product filters and retains them for the next cursor', async () => {
+  it('applies warehouse and product filters immediately and retains them for the next cursor', async () => {
     const user = userEvent.setup();
     const calls = setup({
       list: (call) =>
@@ -476,14 +505,15 @@ describe('inventory stock', () => {
     });
     renderScreen(<Page />);
     await loaded();
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Kho' }), warehouse.id);
-    expect(lists(calls)).toHaveLength(1);
-    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
-    await waitFor(() =>
-      expect(params(lists(calls)[1]!)).toEqual({ limit: '50', warehouseId: warehouse.id }),
+    expect(params(lists(calls)[0]!)).toEqual({ limit: '50' });
+    await user.click(screen.getByRole('combobox', { name: 'Sản phẩm' }));
+    await user.click(
+      await screen.findByRole('option', { name: `${product.code} · ${product.name}` }),
     );
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Sản phẩm' }), product.id);
-    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
+    await waitFor(() =>
+      expect(params(lists(calls)[1]!)).toEqual({ limit: '50', productId: product.id }),
+    );
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Kho' }), warehouse.id);
     await waitFor(() =>
       expect(params(lists(calls)[2]!)).toEqual({
         limit: '50',
@@ -491,16 +521,31 @@ describe('inventory stock', () => {
         productId: product.id,
       }),
     );
+    await user.click(screen.getByRole('button', { name: 'Bỏ chọn sản phẩm' }));
+    await waitFor(() =>
+      expect(params(lists(calls)[3]!)).toEqual({ limit: '50', warehouseId: warehouse.id }),
+    );
+    await user.click(screen.getByRole('combobox', { name: 'Sản phẩm' }));
+    await user.click(
+      await screen.findByRole('option', { name: `${product.code} · ${product.name}` }),
+    );
+    await waitFor(() =>
+      expect(params(lists(calls)[4]!)).toEqual({
+        limit: '50',
+        warehouseId: warehouse.id,
+        productId: product.id,
+      }),
+    );
     await user.click(await screen.findByRole('button', { name: 'Xem thêm' }));
     await waitFor(() =>
-      expect(params(lists(calls)[3]!)).toEqual({
+      expect(params(lists(calls)[5]!)).toEqual({
         limit: '50',
         warehouseId: warehouse.id,
         productId: product.id,
         cursor: 'c1',
       }),
     );
-    expect(table().getByText('LOT-NEXT')).toBeTruthy();
+    expect(await table().findByText('LOT-NEXT')).toBeTruthy();
   });
 
   it('shows an empty state before any receipt', async () => {
@@ -518,8 +563,8 @@ describe('inventory stock', () => {
     renderScreen(<Page />);
     await loaded();
     await user.selectOptions(screen.getByRole('combobox', { name: 'Kho' }), warehouse.id);
-    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
     expect(await screen.findByText('Không có kết quả phù hợp.')).toBeTruthy();
+    expect(params(lists(calls)[1]!)).toEqual({ limit: '50', warehouseId: warehouse.id });
     await user.click(screen.getAllByRole('button', { name: 'Xóa bộ lọc' })[1]!);
     await waitFor(() => expect(lists(calls)).toHaveLength(3));
     expect(params(lists(calls)[2]!)).toEqual({ limit: '50' });
@@ -531,11 +576,7 @@ describe('inventory stock', () => {
     const calls = setup({ me: viewOnly, list: () => page([balance], 'c1') });
     renderScreen(<Page />);
     await loaded();
-    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual([
-      'Áp dụng',
-      'Xóa bộ lọc',
-      'Xem thêm',
-    ]);
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Xem thêm']);
     expect(screen.queryByText(/Bán/)).toBeNull();
     expect(calls.every((call) => call.method === 'GET')).toBe(true);
   });
@@ -592,7 +633,7 @@ describe('inventory stock', () => {
     ]);
   });
 
-  it('searches all products and keeps the selected product when absent from results', async () => {
+  it('searches all products, keeps the selected product when absent, and clears back to all', async () => {
     const user = userEvent.setup();
     const calls = setup({
       products: (call) =>
@@ -603,8 +644,16 @@ describe('inventory stock', () => {
     });
     renderScreen(<Page />);
     await loaded();
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Sản phẩm' }), product.id);
-    await user.type(screen.getByRole('searchbox', { name: 'Tìm sản phẩm' }), 'khác');
+    const combo = screen.getByRole('combobox', { name: 'Sản phẩm' });
+    await user.click(combo);
+    await user.click(
+      await screen.findByRole('option', { name: `${product.code} · ${product.name}` }),
+    );
+    await waitFor(() =>
+      expect(params(lists(calls)[1]!)).toEqual({ limit: '50', productId: product.id }),
+    );
+    await user.click(combo);
+    await user.type(combo, 'khác');
     await waitFor(() =>
       expect(
         calls.some(
@@ -615,11 +664,13 @@ describe('inventory stock', () => {
         ),
       ).toBe(true),
     );
-    expect(screen.getByRole('option', { name: `${product.code} · ${product.name}` })).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
-    await waitFor(() =>
-      expect(params(lists(calls)[1]!)).toEqual({ limit: '50', productId: product.id }),
-    );
+    const kept = await screen.findByRole('option', {
+      name: `${product.code} · ${product.name}`,
+    });
+    expect(kept.getAttribute('aria-selected')).toBe('true');
+    await user.click(screen.getByRole('button', { name: 'Bỏ chọn sản phẩm' }));
+    await waitFor(() => expect(params(lists(calls)[2]!)).toEqual({ limit: '50' }));
+    expect((combo as HTMLInputElement).placeholder).toBe('Tất cả sản phẩm');
   });
 
   it('shows a labeled skeleton while balances are pending', async () => {

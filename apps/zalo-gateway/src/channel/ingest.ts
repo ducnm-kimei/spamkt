@@ -30,7 +30,7 @@
 //   once, at once; pending calls reject with it, no completion after it. Returned promises are
 //   observed (ignoring one never raises unhandledRejection). Nothing here logs.
 import { createHash } from 'node:crypto';
-import { sendCommandSchema, type InboundMessage } from '@spamkt/shared';
+import { redactPortalCodes, sendCommandSchema, type InboundMessage } from '@spamkt/shared';
 import { z } from 'zod';
 import { StallTimer, type Timer } from '../stall.js';
 import {
@@ -193,12 +193,19 @@ export function replayMode(value: unknown): [RawEnvelope, Mode] {
   return [envelope, message && invalid === undefined ? 'message' : 'malformed'];
 }
 
-/** Copied on arrival, so a later mutation by the caller is not stored; uncloneable: as is. */
+/**
+ * Copied on arrival and masked HERE, before any raw append (S11-04a, ADR 0002 §3). Uncloneable: a
+ * redacted copy of the original (the writer dead-letters it); if that fails, a marker.
+ */
 function snapshot<T>(value: T): T {
   try {
-    return structuredClone(value);
+    return redactPortalCodes(structuredClone(value));
   } catch {
-    return value; // a function, symbol or proxy: the writer dead-letters it anyway
+    try {
+      return redactPortalCodes(value);
+    } catch {
+      return { redactionFailed: true } as T;
+    }
   }
 }
 

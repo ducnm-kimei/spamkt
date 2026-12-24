@@ -43,6 +43,7 @@ import {
   type StreamRecord,
 } from '../../../src/modules/channel/inbound/stream-record.js';
 import { findOrCreateCustomer } from '../../../src/modules/chat/inbound/thread.repository.js';
+import { saveProfileAvatarSource } from '../../../src/modules/channel/channel-avatar.js';
 import { linkZaloPhone } from '../../../src/modules/customer/zalo-profile-link.js';
 import { phoneBlindIndex } from '../../../src/modules/customer/customer-write.service.js';
 import { CryptoService } from '../../../src/platform/crypto/crypto.service.js';
@@ -879,7 +880,7 @@ const profiledMessage = createMessageHandler(logger, {
   profileLogger,
 });
 const phoneHint = (phone = '+84912345678'): ProfileHint => ({
-  reply: { status: 'found', phone, globalId: null },
+  reply: { status: 'found', phone, globalId: null, avatarUrl: null, displayName: null },
 });
 async function messageRecord(f: Fixture, m = event(f)): Promise<StreamRecord> {
   secrets.push(m.threadId);
@@ -1088,9 +1089,30 @@ describe('Zalo profile phone linking (S15-09d)', () => {
     },
   );
   it.each([
-    [{ status: 'found', phone: null, globalId: 'private-global' }, 'done'],
-    [{ status: 'found', phone: null, globalId: null }, 'missing'],
-    [{ status: 'found', phone: '+84912345678', globalId: null }, 'missing'],
+    [
+      {
+        status: 'found',
+        phone: null,
+        globalId: 'private-global',
+        avatarUrl: null,
+        displayName: null,
+      },
+      'done',
+    ],
+    [
+      { status: 'found', phone: null, globalId: null, avatarUrl: null, displayName: null },
+      'missing',
+    ],
+    [
+      {
+        status: 'found',
+        phone: '+84912345678',
+        globalId: null,
+        avatarUrl: null,
+        displayName: null,
+      },
+      'missing',
+    ],
     [{ status: 'missing' }, 'missing'],
     [{ status: 'error', code: 'unavailable' }, 'pending'],
   ] as const)('marks a new uid from reply %j as %s', async (reply, status) => {
@@ -1215,7 +1237,13 @@ describe('Zalo profile phone linking (S15-09d)', () => {
         VALUES (${a.tenantId}, 'synthetic-gid-sweep', ${kept}, ${a.channelAccountId})`);
       await tx.execute(sql`UPDATE customers SET provisional = true WHERE id = ${temp}`);
     });
-    await sweep(b, { status: 'found', phone: null, globalId: 'synthetic-gid-sweep' });
+    await sweep(b, {
+      status: 'found',
+      phone: null,
+      globalId: 'synthetic-gid-sweep',
+      avatarUrl: null,
+      displayName: null,
+    });
     const state = await profileState(a);
     expect(state.customers).toEqual(
       expect.arrayContaining([
@@ -1244,7 +1272,13 @@ describe('Zalo profile phone linking (S15-09d)', () => {
   it('sweep found without globalId marks missing', async () => {
     const f = await fixture();
     await ingestProfile(f, null);
-    await sweep(f, { status: 'found', phone: null, globalId: null });
+    await sweep(f, {
+      status: 'found',
+      phone: null,
+      globalId: null,
+      avatarUrl: null,
+      displayName: null,
+    });
     const state = await profileState(f);
     expect(state.lookups).toMatchObject([{ status: 'missing', attempts: 0 }]);
     expect(state.identities.map((i) => i.kind)).toEqual(['zalo_uid']);
@@ -1253,6 +1287,78 @@ describe('Zalo profile phone linking (S15-09d)', () => {
         .rows,
     ).toEqual([]);
   });
+  it('asks several waiting uids of one account in a single batch call', async () => {
+    const f = await fixture();
+    const first = event(f);
+    const second = event(f);
+    await ingestProfile(f, null, first);
+    await ingestProfile(f, null, second);
+    await due(f);
+    const reply = {
+      status: 'batch',
+      profiles: [
+        {
+          uid: first.threadId,
+          reply: {
+            status: 'found',
+            phone: null,
+            globalId: `g-${uuidv7()}`,
+            avatarUrl: null,
+            displayName: 'Tên Zalo',
+          },
+        },
+      ],
+    };
+    const { request } = await answering(f, reply, () =>
+      processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 1000 }),
+    );
+    expect([...(request.uid as string[])].sort()).toEqual([first.threadId, second.threadId].sort());
+    const lookups = (await profileState(f)).lookups;
+    expect(lookups.find((l) => l.uid === first.threadId)).toMatchObject({ status: 'done' });
+    // Asked and not shown: missing, like a single lookup that found nobody.
+    expect(lookups.find((l) => l.uid === second.threadId)).toMatchObject({ status: 'missing' });
+  });
+  it('a lookup refused by our own hourly window never uses up the tries', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    for (let i = 0; i < 12; i++) {
+      await due(f);
+      await sweep(f, { status: 'error', code: 'rate_limited' });
+    }
+    expect((await profileState(f)).lookups).toMatchObject([
+      { status: 'pending', attempts: 1, delay: 600, last_error: 'rate_limited' },
+    ]);
+  });
+  it('an account without a session never uses up the tries', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    for (let i = 0; i < 12; i++) {
+      await due(f);
+      await sweep(f, { status: 'error', code: 'not_connected' });
+    }
+    expect((await profileState(f)).lookups).toMatchObject([
+      { status: 'pending', attempts: 1, delay: 1800, last_error: 'not_connected' },
+    ]);
+  });
+  it('a refused lookup joins the next stranger slot of its account', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    await due(f);
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO zalo_profile_lookups
+          (tenant_id, channel_account_id, uid, status, next_attempt_at)
+        SELECT tenant_id, channel_account_id, 'slot', 'pending',
+          to_timestamp(660 * (1 + floor(extract(epoch FROM now() + interval '5 seconds') / 660)))
+        FROM zalo_profile_lookups`),
+    );
+    await sweep(f, { status: 'error', code: 'rate_limited' });
+    const due2 = await withTenant(
+      f.tenantId,
+      async (tx) =>
+        (await tx.execute(sql`SELECT DISTINCT next_attempt_at FROM zalo_profile_lookups`)).rows,
+    );
+    expect(due2).toHaveLength(1);
+  });
   it('uses the specified backoff and resets failed only when a new message arrives', async () => {
     const f = await fixture();
     const m = event(f);
@@ -1260,13 +1366,13 @@ describe('Zalo profile phone linking (S15-09d)', () => {
     const delays = [60, 300, 1800, 7200, 21600, 21600, 21600, 21600, 21600, 21600];
     for (let i = 0; i < delays.length; i++) {
       await due(f);
-      await sweep(f, { status: 'error', code: 'rate_limited' });
+      await sweep(f, { status: 'error', code: 'timeout' });
       expect((await profileState(f)).lookups).toMatchObject([
         {
           status: i === 9 ? 'failed' : 'pending',
           attempts: i + 1,
           delay: delays[i],
-          last_error: 'rate_limited',
+          last_error: 'timeout',
         },
       ]);
     }
@@ -1420,12 +1526,12 @@ describe('Zalo profile phone linking (S15-09d)', () => {
       'pending',
     ]);
   });
-  it.each([undefined, 20])(
-    'processes at most five rows with limit %s and leaves due work for the next pass',
+  it.each([5])(
+    'processes at most %s rows when limited and leaves due work for the next pass',
     async (limit) => {
       const f = await fixture();
       for (let i = 0; i < 6; i++) await ingestProfile(f, null);
-      const deps = { redis, crypto, waitMs: 0, ...(limit === undefined ? {} : { limit }) };
+      const deps = { redis, crypto, waitMs: 0, limit };
       await processDueProfileLookups(f.tenantId, deps);
       let state = await profileState(f);
       expect(state.lookups.filter((l) => l.attempts === 1)).toHaveLength(5);
@@ -1435,6 +1541,12 @@ describe('Zalo profile phone linking (S15-09d)', () => {
       expect(state.lookups.every((l) => l.attempts === 1)).toBe(true);
     },
   );
+  it('takes every due row of one account in one pass by default', async () => {
+    const f = await fixture();
+    for (let i = 0; i < 6; i++) await ingestProfile(f, null);
+    await processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 0 });
+    expect((await profileState(f)).lookups.map((l) => l.attempts)).toEqual([1, 1, 1, 1, 1, 1]);
+  });
   it('uses the Redis profile protocol before ingest and avoids looking up a known uid again', async () => {
     const f = await fixture();
     const m = event(f);
@@ -1616,5 +1728,139 @@ describe('zalo_sync promotion (S15-22b)', () => {
     const outcomes = consume(f);
     await drained(f, outcomes, 2);
     expect(await sourceOf(f, id)).toBe('zalo');
+  });
+});
+
+// S26-01c: the inline profile hint stores the avatar source best-effort (real DB, no Zalo).
+const AVATAR_A = 'https://s120-ava-talk.zadn.vn/a/first.jpg';
+const AVATAR_B = 'https://s120-ava-talk.zadn.vn/b/second.jpg';
+const avatarHint = (avatarUrl: string | null): ProfileHint => ({
+  reply: { status: 'found', phone: null, globalId: null, avatarUrl, displayName: null },
+});
+const avatarRows = (f: Fixture) =>
+  withTenant(
+    f.tenantId,
+    async (tx) =>
+      (
+        await tx.execute<{
+          kind: string;
+          external_id: string;
+          source_url: string;
+          status: string;
+          updated_at: string;
+        }>(sql`SELECT kind, external_id, source_url, status, updated_at::text AS updated_at
+        FROM channel_avatars ORDER BY external_id`)
+      ).rows,
+  );
+const avatarHandler = (saveAvatar: typeof saveProfileAvatarSource) =>
+  createMessageHandler(logger, { profileLogger, saveAvatar });
+
+describe('profile hint Zalo display name', () => {
+  it('uses the inline profile displayName when the message carries no sender name', async () => {
+    const f = await fixture();
+    const m = event(f, { senderName: null });
+    await ingestProfile(
+      f,
+      {
+        reply: {
+          status: 'found',
+          phone: null,
+          globalId: null,
+          avatarUrl: null,
+          displayName: '  Chị Hoa  ',
+        },
+      },
+      m,
+    );
+    expect((await snapshot(f)).customers[0]?.display_name).toBe('Chị Hoa');
+    const identity = await withTenant(f.tenantId, async (tx) => {
+      const r = await tx.execute<{ display_name: string | null }>(sql`
+        SELECT display_name FROM customer_identities
+        WHERE kind = 'zalo_uid' AND channel_account_id = ${f.channelAccountId} AND value = ${m.threadId}`);
+      return r.rows[0]?.display_name;
+    });
+    expect(identity).toBe('Chị Hoa');
+  });
+});
+
+describe('profile hint avatar source (S26-01c)', () => {
+  it('stores one pending user row for a customer text with an avatar hint', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await ingestProfile(f, avatarHint(AVATAR_A), m);
+    expect(await avatarRows(f)).toMatchObject([
+      { kind: 'user', external_id: m.threadId, source_url: AVATAR_A, status: 'pending' },
+    ]);
+    expect((await snapshot(f)).messages).toHaveLength(1);
+  });
+
+  it('stores nothing without an avatar url', async () => {
+    const f = await fixture();
+    await ingestProfile(f, avatarHint(null));
+    expect(await avatarRows(f)).toEqual([]);
+  });
+
+  it('stores nothing for other_device or group messages', async () => {
+    const f = await fixture();
+    await ingestProfile(
+      f,
+      avatarHint(AVATAR_A),
+      event(f, { direction: 'outbound', origin: 'other_device', externalMessageId: null }),
+    );
+    await ingestProfile(
+      f,
+      avatarHint(AVATAR_A),
+      event(f, { threadType: 'group', threadId: `grp-${uuidv7()}` }),
+    );
+    expect(await avatarRows(f)).toEqual([]);
+  });
+
+  it('keeps the message, conversation and customer when saveAvatar throws', async () => {
+    const f = await fixture();
+    const handler = avatarHandler(async () => {
+      throw new Error('AVATAR_FAILED');
+    });
+    await ingestProfile(f, avatarHint(AVATAR_A), event(f), handler);
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.conversations).toHaveLength(1);
+    expect((await profileState(f)).customers).toHaveLength(1);
+    expect(await redis.xlen(f.streams.deadLetterKey)).toBe(0);
+    expect(await avatarRows(f)).toEqual([]);
+  });
+
+  it('recovers from a real database error inside the helper savepoint', async () => {
+    const f = await fixture();
+    // An external_id with a space violates the channel_avatars CHECK inside the helper's savepoint.
+    const handler = avatarHandler((tx, i) => saveProfileAvatarSource(tx, { ...i, uid: 'bad uid' }));
+    await ingestProfile(f, avatarHint(AVATAR_A), event(f), handler);
+    expect((await snapshot(f)).messages).toHaveLength(1);
+    expect(await avatarRows(f)).toEqual([]);
+    expect(await redis.xlen(f.streams.deadLetterKey)).toBe(0);
+  });
+
+  it('is idempotent on replay and never overwrites an existing url', async () => {
+    const f = await fixture();
+    const first = event(f);
+    await ingestProfile(f, avatarHint(AVATAR_A), first);
+    const [before] = await avatarRows(f);
+    const again = () => event(f, { threadId: first.threadId, senderUid: first.senderUid });
+    await ingestProfile(f, avatarHint(AVATAR_A), again());
+    await ingestProfile(f, avatarHint(AVATAR_B), again());
+    const rows = await avatarRows(f);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toEqual(before);
+    expect(rows[0]!.source_url).toBe(AVATAR_A);
+  });
+
+  it('fills an existing row that has no source url', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO channel_avatars (tenant_id, id, channel_account_id, kind, external_id)
+        VALUES (${f.tenantId}, ${uuidv7()}, ${f.channelAccountId}, 'user', ${m.threadId})`),
+    );
+    await ingestProfile(f, avatarHint(AVATAR_A), m);
+    expect((await avatarRows(f))[0]).toMatchObject({ source_url: AVATAR_A, status: 'pending' });
   });
 });

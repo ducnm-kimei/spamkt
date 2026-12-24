@@ -46,7 +46,7 @@ class Sandbox:
             os.makedirs(os.path.join(self.home, ".claude-" + acc))
         self.stopped = os.path.join(t, "stopped")
         # sessions: list of (account dir basename or None for any, session dict); `agents` prints those of the CLAUDE_CONFIG_DIR in use
-        table = [{"acc": a, **dict(s, cwd=self.wt)} for a, s in sessions]
+        table = [{"acc": a, **dict(s, cwd=s.get("cwd", self.wt))} for a, s in sessions]
         write_exec(
             os.path.join(self.bin, "claude"),
             "#!/usr/bin/env bash\n"
@@ -55,6 +55,14 @@ class Sandbox:
             f'if [ "$1" = stop ]; then echo "$2 $acc" >> {self.stopped}; exit 0; fi\n',
         )
         write_exec(os.path.join(self.bin, "docker"), "#!/usr/bin/env bash\nexit 1\n")  # `docker info` fails: no Docker steps
+        self.gh("echo '[]'")  # no open PR on the lane branch (the real gh would query GitHub)
+
+    def gh(self, body):
+        write_exec(os.path.join(self.bin, "gh"), "#!/usr/bin/env bash\n" + body + "\n")
+
+    def state(self, text):
+        with open(os.path.join(self.wt, ".cook2", "S9-01", "state.json"), "w") as f:
+            f.write(text)
 
     def run(self, script, *args, **env):
         e = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR" and not k.startswith("COOK2_")}
@@ -98,6 +106,66 @@ class ReapSpawnMark(unittest.TestCase):
         self.assertIn("reap: lane S9-01", self.reap(sb))
 
 
+class ReapKeepsWaitingLanes(unittest.TestCase):
+    """A lane waiting for the owner (blocked/needs_owner, or with an open PR) is not a dead lane (23/12/2026, S32-01/S32-02)."""
+
+    def reap(self, sb):
+        r = sb.run(LANES, "reap", COOK2_REAP_DRY="1")
+        return r.stdout + r.stderr
+
+    def assertKept(self, out, why=None):
+        self.assertNotIn("reap: lane S9-01 has no runner", out)
+        self.assertIn("reap: lane S9-01 kept (", out)
+        if why:
+            self.assertIn(why, out)
+
+    def test_state_step_blocked_is_kept(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state('{"step": "blocked"}')
+        self.assertKept(self.reap(sb), "blocked")
+
+    def test_state_step_needs_owner_is_kept(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state('{"step": "needs_owner"}')
+        self.assertKept(self.reap(sb), "needs_owner")
+
+    def test_open_pr_is_kept(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state('{"step": "verifying"}')
+        sb.gh("echo '[{\"number\": 7}]'")
+        self.assertKept(self.reap(sb), "PR")
+
+    def test_gh_failure_fails_closed(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.gh("exit 1")
+        self.assertKept(self.reap(sb), "gh")
+
+    def test_unreadable_state_fails_closed(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state("{not json")
+        self.assertKept(self.reap(sb), "state.json")
+
+    def test_other_step_without_pr_is_still_reaped(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state('{"step": "verifying"}')
+        out = self.reap(sb)
+        self.assertIn("reap: lane S9-01 has no runner", out)
+        self.assertNotIn("kept (", out)
+
+    def test_kept_reason_is_printed_once(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        sb.state('{"step": "blocked"}')
+        self.assertKept(self.reap(sb))
+        self.assertNotIn("kept (", self.reap(sb))
+
+
 class LaneCloseSessions(unittest.TestCase):
     def test_without_id_stops_live_sessions_of_the_worktree_only(self):
         sb = Sandbox([(None, {"id": "aaa111", "state": "idle"}), (None, {"id": "bbb222", "state": "stopped"}), (None, {"id": "ccc333", "state": "working"})])
@@ -129,6 +197,35 @@ class LaneCloseSessions(unittest.TestCase):
         with open(removed) as f:
             self.assertEqual(sorted(set(f.read().split())), ["aaa111", "bbb222"])
         self.assertNotIn("bbb222", {i for i, _ in sb.stops()})  # already stopped: only removed
+
+    def test_a_symlinked_session_cwd_is_still_stopped_and_removed(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        link = os.path.join(sb.tmp.name, "wt-link")
+        os.symlink(sb.wt, link)
+        removed = os.path.join(sb.tmp.name, "removed")
+        write_exec(
+            os.path.join(sb.bin, "claude"),
+            "#!/usr/bin/env bash\n"
+            'acc=$(basename "${CLAUDE_CONFIG_DIR:-none}")\n'
+            f"if [ \"$1\" = agents ]; then echo '[{{\"id\":\"lnk111\",\"state\":\"idle\",\"cwd\":\"{link}\"}}]'; exit 0; fi\n"
+            f'if [ "$1" = stop ]; then echo "$2 $acc" >> {sb.stopped}; exit 0; fi\n'
+            f'if [ "$1" = rm ]; then echo "$2 $acc" >> {removed}; exit 0; fi\n',
+        )
+        sb.run(CLOSE, "S9-01", "stopped")
+        self.assertEqual(sb.stops(), [("lnk111", ".claude")])
+        with open(removed) as f:
+            self.assertEqual(f.read().split(), ["lnk111", ".claude"])
+
+    def test_a_session_without_cwd_is_ignored(self):
+        sb = Sandbox([(None, {"id": "nocwd", "state": "idle", "cwd": ""})])
+        self.addCleanup(sb.tmp.cleanup)
+        removed = os.path.join(sb.tmp.name, "removed")
+        with open(os.path.join(sb.bin, "claude"), "a") as f:
+            f.write(f'if [ "$1" = rm ]; then echo "$2" >> {removed}; exit 0; fi\n')
+        sb.run(CLOSE, "S9-01", "stopped")
+        self.assertEqual(sb.stops(), [])
+        self.assertFalse(os.path.exists(removed))
 
     def test_sibling_lane_with_the_same_prefix_is_not_matched(self):
         sb = Sandbox()
@@ -343,10 +440,13 @@ class ReapSessions(unittest.TestCase):
     """reap_sessions: one session per worktree. Every other background session of the worktree, on every account, is stopped and
     removed from the list (owner rule 11/12/2026); kept ids and a foreign session that is working right now are left alone."""
 
-    def run_reap(self, sessions, keep=(), accounts=("acc1",)):
+    def run_reap(self, sessions, keep=(), accounts=("acc1",), symlink=False):
         sb = Sandbox(accounts=accounts)
         self.addCleanup(sb.tmp.cleanup)
-        table = [{"acc": a, "kind": "background", **dict(s, cwd=s.get("cwd", sb.wt))} for a, s in sessions]
+        link = os.path.join(sb.tmp.name, "wt-link")
+        if symlink:
+            os.symlink(sb.wt, link)
+        table = [{"acc": a, "kind": "background", **dict(s, cwd=s.get("cwd", sb.wt).replace("{link}", link))} for a, s in sessions]
         calls = os.path.join(sb.tmp.name, "calls")
         write_exec(
             os.path.join(sb.bin, "claude"),
@@ -395,6 +495,62 @@ reap_sessions {" ".join(keep)} && echo rc=0 || echo rc=1
     def test_other_worktrees_and_interactive_sessions_are_ignored(self):
         _, calls = self.run_reap([(".claude", {"id": "sib", "state": "done", "cwd": "/elsewhere"}), (".claude", {"id": "term", "state": "working", "kind": "interactive"})])
         self.assertEqual(calls, [])
+
+    def test_a_symlinked_session_cwd_still_matches_the_worktree(self):
+        rc, calls = self.run_reap([(".claude", {"id": "link1", "state": "done", "status": "idle", "cwd": "{link}"})], symlink=True)
+        self.assertEqual(rc, "rc=0")
+        self.assertEqual(sorted(calls), ["rm link1 .claude", "stop link1 .claude"])
+
+    def test_a_symlinked_subdirectory_of_the_worktree_matches(self):
+        _, calls = self.run_reap([(".claude", {"id": "link2", "state": "done", "status": "idle", "cwd": "{link}/.cook2"})], symlink=True)
+        self.assertEqual(sorted(calls), ["rm link2 .claude", "stop link2 .claude"])
+
+    def test_a_session_without_cwd_is_ignored(self):
+        rc, calls = self.run_reap([(".claude", {"id": "nocwd", "state": "done", "status": "idle", "cwd": ""})])
+        self.assertEqual((rc, calls), ("rc=0", []))
+
+
+class OtherBusy(unittest.TestCase):
+    """other_busy: another busy Claude session of this checkout blocks a new one; paths are compared as physical paths."""
+
+    def run_case(self, sessions, symlink=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        wt = os.path.join(tmp.name, "wt")
+        os.makedirs(wt)
+        link = os.path.join(tmp.name, "wt-link")
+        if symlink:
+            os.symlink(wt, link)
+        bindir = os.path.join(tmp.name, "bin")
+        os.makedirs(bindir)
+        table = json.dumps([dict(s, cwd=s.get("cwd", wt).replace("{link}", link).replace("{wt}", wt)) for s in sessions])
+        write_exec(
+            os.path.join(bindir, "claude"),
+            "#!/usr/bin/env bash\n"
+            f"[ \"$1\" = agents ] && {{ echo '{table}'; exit 0; }}\n"
+            "exit 0\n",
+        )
+        script = f"""set -u
+PATH={bindir}:$PATH
+SESSION=cur
+{_extract("other_busy")}
+other_busy && echo busy || echo free
+"""
+        r = subprocess.run(["bash", "-c", script], cwd=wt, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_a_symlinked_session_cwd_still_counts_as_busy(self):
+        out = self.run_case([{"cwd": "{link}", "status": "busy", "sessionId": "other"}], symlink=True)
+        self.assertEqual(out, "busy")
+
+    def test_a_session_without_cwd_is_not_busy(self):
+        out = self.run_case([{"cwd": "", "status": "busy", "sessionId": "other"}])
+        self.assertEqual(out, "free")
+
+    def test_a_sibling_path_with_the_same_prefix_is_not_busy(self):
+        out = self.run_case([{"cwd": "{wt}-extra", "status": "busy", "sessionId": "other"}])
+        self.assertEqual(out, "free")
 
 
 class LeaderContinue(unittest.TestCase):

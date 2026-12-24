@@ -72,6 +72,14 @@ export class CustomerListItemDto implements shared.CustomerListItem {
     description: 'Always masked, including for customer.phone.full holders.',
   })
   phone!: string | null;
+  @ApiProperty({
+    type: String,
+    format: 'uri',
+    nullable: true,
+    description:
+      '5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.',
+  })
+  avatarUrl!: string | null;
   @ApiProperty({ type: [CustomerTagRefDto], maxItems: 100 }) tags!: shared.CustomerListItem['tags'];
   @ApiProperty({ enum: [...shared.CUSTOMER_SOURCES] }) source!: shared.CustomerListItem['source'];
   @ApiProperty({ enum: [...shared.CUSTOMER_TIERS] }) tier!: shared.CustomerListItem['tier'];
@@ -144,6 +152,8 @@ export class CustomerDetailDto implements Detail {
   @ApiProperty({ type: 'integer', minimum: 1 }) version!: number;
   @ApiProperty(MASKED) fullName!: string | null;
   @ApiProperty(MASKED) displayName!: string | null;
+  @ApiProperty(MASKED) nickname!: string | null;
+  @ApiProperty({ type: String, nullable: true }) customerCode!: string | null;
   @ApiProperty({
     type: String,
     nullable: true,
@@ -151,6 +161,14 @@ export class CustomerDetailDto implements Detail {
     description: 'Always masked.',
   })
   phone!: string | null;
+  @ApiProperty({
+    type: String,
+    format: 'uri',
+    nullable: true,
+    description:
+      '5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.',
+  })
+  avatarUrl!: string | null;
   @ApiProperty({ type: String, format: 'date', nullable: true }) birthDate!: string | null;
   @ApiProperty({ enum: [...shared.CUSTOMER_GENDERS] }) gender!: Detail['gender'];
   @ApiProperty(MASKED) address!: string | null;
@@ -207,6 +225,15 @@ const BIRTH = { format: 'date', description: 'From 1900-01-01 to today (Asia/Ho_
 export class UpdateCustomerBodyDto implements shared.UpdateCustomerBody {
   @ApiProperty({ type: 'integer', minimum: 1, description: 'Version last read.' }) version!: number;
   @ApiProperty({ ...NAME, required: false }) fullName?: string;
+  @ApiProperty({
+    minLength: 0,
+    maxLength: 50,
+    type: String,
+    nullable: true,
+    required: false,
+    description: 'Trimmed; blank or null clears it.',
+  })
+  customerCode?: string | null;
   @ApiProperty({ ...BIRTH, type: String, nullable: true, required: false })
   birthDate?: string | null;
   @ApiProperty({ enum: [...shared.CUSTOMER_GENDERS], required: false }) gender?: Detail['gender'];
@@ -227,6 +254,14 @@ export class UpdateCustomerBodyDto implements shared.UpdateCustomerBody {
 }
 export class CreateCustomerBodyDto implements shared.CreateCustomerBody {
   @ApiProperty(NAME) fullName!: string;
+  @ApiProperty({
+    maxLength: 50,
+    type: String,
+    nullable: true,
+    required: false,
+    description: 'Optional customer code; blank or null is stored as null.',
+  })
+  customerCode?: string | null;
   @ApiProperty({
     required: false,
     minLength: 1,

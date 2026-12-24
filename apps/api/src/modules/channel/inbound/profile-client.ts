@@ -8,7 +8,8 @@ import {
   zaloProfileCommandKey,
   zaloProfileReplyKey,
   zaloProfileRequestSchema,
-  zaloProfileReplySchema,
+  zaloProfileAnswerSchema,
+  type ZaloProfileAnswer,
   type ZaloProfileReply,
 } from '@spamkt/shared';
 import { withTenant } from '../../../platform/db/index.js';
@@ -26,6 +27,25 @@ export async function requestZaloProfile(
   input: { tenantId: string; channelAccountId: string; uid: string },
   waitMs: number,
 ): Promise<ZaloProfileReply | null> {
+  const answer = await askGateway(redis, input, waitMs);
+  return answer?.status === 'batch' ? null : answer;
+}
+
+/** S29-01: one gateway call for 2..50 uids of one account: a batch answer or an error. */
+export async function requestZaloProfiles(
+  redis: Redis,
+  input: { tenantId: string; channelAccountId: string; uids: string[] },
+  waitMs: number,
+): Promise<ZaloProfileAnswer | null> {
+  const { uids, ...scope } = input;
+  return askGateway(redis, { ...scope, uid: uids }, waitMs);
+}
+
+async function askGateway(
+  redis: Redis,
+  input: { tenantId: string; channelAccountId: string; uid: string | string[] },
+  waitMs: number,
+): Promise<ZaloProfileAnswer | null> {
   if (!Number.isFinite(waitMs) || waitMs <= 0) return null;
   let conn: Redis | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -42,7 +62,7 @@ export async function requestZaloProfile(
     const timeout = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), Math.max(0, request.notAfter - Date.now())).unref();
     });
-    const poll = async (): Promise<ZaloProfileReply | null> => {
+    const poll = async (): Promise<ZaloProfileAnswer | null> => {
       const key = zaloProfileCommandKey(input.channelAccountId);
       const pushed = await client
         .multi()
@@ -54,7 +74,8 @@ export async function requestZaloProfile(
         const value = await client.getdel(
           zaloProfileReplyKey(input.channelAccountId, request.requestId),
         );
-        if (value !== null) return zaloProfileReplySchema.safeParse(JSON.parse(value)).data ?? null;
+        if (value !== null)
+          return zaloProfileAnswerSchema.safeParse(JSON.parse(value)).data ?? null;
         await sleep(Math.min(100, Math.max(0, request.notAfter - Date.now())));
       }
       return null;

@@ -255,6 +255,24 @@ export function useRescan(accountId: string) {
   });
 }
 
+/**
+ * "Đồng bộ tin nhắn": asks the gateway to pull the phone's recent chats (14 days). The answer is the
+ * account unchanged; the owner confirms on the phone and the chats arrive in the inbox on their own.
+ */
+export function useSyncMessages(accountId: string) {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      unwrap(
+        session.api().POST('/channel-accounts/{id}/sync-messages', {
+          params: { path: { id: accountId } },
+        }),
+      ),
+    onSettled: () => void client.invalidateQueries({ queryKey: CHANNEL_KEYS.all }),
+  });
+}
+
 /** S15-11a: replace the active Zalo accounts that serve one branch, and the branch's default. */
 export function useUpdateBranchLinks() {
   const session = useAuthSession();

@@ -5,8 +5,15 @@ import { CustomerProfile } from '@/components/customers/customer-profile';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export default async function Page({ params }: Readonly<{ params: Promise<{ id: string }> }>) {
+export default async function Page({
+  params,
+  searchParams,
+}: Readonly<{
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}>) {
   const { id } = await params;
   if (!UUID.test(id)) notFound();
-  return <CustomerProfile id={id} />;
+  const { tab } = await searchParams;
+  return <CustomerProfile id={id} initialTab={typeof tab === 'string' ? tab : undefined} />;
 }

@@ -74,6 +74,7 @@ const CUSTOMER = {
   tier: 'new',
   stage: 'consulting',
   createdAt: '2026-11-20T03:00:00.000Z',
+  avatarUrl: null,
   saleAssignees: [],
 };
 

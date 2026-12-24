@@ -2,7 +2,6 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  Flower2,
   LayoutDashboard,
   CalendarCheck,
   CalendarClock,
@@ -13,19 +12,20 @@ import {
   MessageCircle,
   ScrollText,
   Settings,
+  ShoppingBag,
   UserRoundCog,
   Users,
   UsersRound,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { avatarInitials } from '@/components/ui/avatar';
 import type { BranchChoice } from '@/lib/auth/branch-selection';
 import type { Me } from '@/lib/auth/use-me';
 import { cn } from '@/lib/utils';
 import { BranchSelector } from './branch-selector';
 import { isNavCurrent, navGroups, visibleNavItems, type NavItem } from './nav';
 import { ProfileMenu } from './profile-menu';
+import { TenantBrand } from './tenant-brand';
 import { Badge } from '@/components/ui/badge';
 import { can } from '@/lib/auth/use-me';
 import { usePendingAppointmentCount } from '@/lib/appointments/queries';
@@ -35,6 +35,7 @@ const icons = {
   overview: LayoutDashboard,
   inbox: MessageCircle,
   customers: Users,
+  retail: ShoppingBag,
   appointments: CalendarDays,
   schedule: CalendarClock,
   shiftRequests: CalendarDays,
@@ -91,12 +92,14 @@ export function NavList({
 export function Sidebar({
   me,
   tenantName,
+  tenantLogoUrl,
   branch,
   onChoose,
   onLogout,
 }: Readonly<{
   me: Me;
   tenantName?: string;
+  tenantLogoUrl?: string | null;
   branch: BranchChoice;
   onChoose: (choice: BranchChoice) => void;
   onLogout: () => void;
@@ -110,36 +113,16 @@ export function Sidebar({
       : item,
   );
   return (
-    <aside className="fixed inset-y-0 left-0 z-30 flex w-[236px] flex-col border-r border-line bg-surface-raised px-[18px] pt-8 pb-4 min-[761px]:max-[1350px]:w-[212px] min-[761px]:max-[1350px]:px-3 phone:hidden">
+    <aside className="fixed inset-y-0 left-0 z-30 flex w-[236px] flex-col border-r border-line bg-surface-raised px-[18px] pt-5 pb-4 min-[761px]:max-[1350px]:w-[212px] min-[761px]:max-[1350px]:px-3 phone:hidden">
       <Link
         href="/"
-        aria-label={t('logoHome')}
-        className="flex min-h-11 shrink-0 items-center gap-3 rounded-control px-2 text-brand focus-visible:outline-2 focus-visible:outline-brand"
+        aria-label={tenantName ? t('logoHome', { name: tenantName }) : t('logoHomeNoName')}
+        className="flex min-h-11 min-w-0 shrink-0 items-center rounded-control px-1 focus-visible:outline-2 focus-visible:outline-brand"
       >
-        <Flower2 aria-hidden="true" className="size-[30px]" />
-        <span className="font-display text-3xl font-semibold">
-          spamkt
-          <span className="block font-sans text-xs tracking-widest text-ink-muted">
-            {t('logoTagline')}
-          </span>
-        </span>
+        <TenantBrand name={tenantName} logoUrl={tenantLogoUrl} className="w-full" />
       </Link>
-      <div className="my-7 flex shrink-0 items-start gap-3 rounded-card border border-line bg-surface p-3">
-        <span
-          aria-hidden="true"
-          className="flex size-10 shrink-0 items-center justify-center rounded-control bg-brand-soft text-sm font-semibold text-brand"
-        >
-          {avatarInitials(tenantName ?? '')}
-        </span>
-        <div className="min-w-0 flex-1">
-          {tenantName ? <p className="text-sm font-semibold break-words">{tenantName}</p> : null}
-          <BranchSelector
-            branches={me.branches}
-            value={branch}
-            onChange={onChoose}
-            className="flex-col items-stretch gap-0 [&_label]:text-xs [&_select]:w-full [&_select]:min-w-0 [&_select]:max-w-full [&_select]:px-1"
-          />
-        </div>
+      <div className="mt-3 mb-5 flex min-w-0 shrink-0 flex-col gap-3">
+        <BranchSelector branches={me.branches} value={branch} onChange={onChoose} />
       </div>
       <p className="mb-3 px-3 text-xs tracking-widest text-ink-muted uppercase">{t('workspace')}</p>
       <nav aria-label={t('mainNav')} className="min-h-0 flex-1 overflow-y-auto px-1 pb-4">

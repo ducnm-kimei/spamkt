@@ -1,4 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import type { PhoneLookupResult } from '@spamkt/shared';
+import { processNoticeLookup } from '../../src/modules/booking/appointment-notice-lookup.job.js';
 import { v5 as uuidv5 } from 'uuid';
 import {
   listReminders,
@@ -95,7 +98,8 @@ const state = (a: Appointment, tenant = f.tenant) =>
       }>(sql`
     SELECT payload FROM outbox_events WHERE event_type='queue.job' AND
     (payload->'data'->>'appointmentId'=${a.id} OR payload->'data'->>'messageId' IN
-      (SELECT outbound_message_id::text FROM appointment_reminders WHERE appointment_id=${a.id}))`)
+      (SELECT outbound_message_id::text FROM appointment_reminders WHERE appointment_id=${a.id}))
+    AND payload->>'type' <> 'customer_push.appointment'`)
     ).rows,
   }));
 const seedPendingRows = (a: Appointment) =>
@@ -712,4 +716,79 @@ it('leaves a reminder already handed to the send queue untouched by a later opt-
   expect(reminder.messageId).not.toBeNull();
   expect(reminder.status).not.toBe('skipped');
   expect(await sendCount(a)).toEqual({ messages: 1, jobs: 1 });
+});
+
+// S12-02b: a due reminder with a phone and no thread waits for the lookup job.
+async function lookupCase() {
+  const id = uuid(),
+    customer = uuid(),
+    account = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`UPDATE tenants SET settings=jsonb_set(settings,'{booking}',
+      ${JSON.stringify({ reminders: { reminder_24h: true, reminder_2h: true }, messageTemplates: { reminder_24h: privateText } })}::jsonb)`);
+    // The branch needs an active default account; unset any earlier default so the branch_link trigger marks this one.
+    await tx.execute(
+      sql`UPDATE channel_account_branches SET is_default=false WHERE branch_id=${f.branch} AND is_default`,
+    );
+    await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
+      VALUES (${account},${f.tenant},${f.branch},'zalo_personal',${f.actors.owner.userId})`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${customer},${f.tenant},'manual',${privateName + ' 0987654321'})`);
+    await tx.execute(sql`INSERT INTO customer_identities(id,tenant_id,customer_id,kind,value,value_bidx)
+      VALUES (${uuid()},${f.tenant},${customer},'phone',${`+8490${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`},${randomBytes(32)})`);
+    await tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,performer_user_id,status,source,created_by,starts_at,ends_at,blocked_until)
+      VALUES (${id},${f.tenant},${customer},${f.branch},${f.service},${f.actors.staff.userId},'confirmed','staff',${f.actors.owner.userId},
+      ${start}::timestamptz,${start}::timestamptz+interval '30 minutes',${start}::timestamptz+interval '35 minutes')`);
+  });
+  const a = { id, startsAt: start, customer };
+  await run(a);
+  await run(a, due);
+  return a;
+}
+const lookupJobs = async (a: Appointment) =>
+  (await state(a)).jobs.filter((j) => j.payload.type === 'appointment.notice_lookup');
+const lookupStub = (status: 'found' | 'not_found') => async (i: Record<string, unknown>) =>
+  ({
+    ...i,
+    status,
+    ...(status === 'found' ? { uid: `uid-${uuid()}`, globalId: null } : {}),
+  }) as PhoneLookupResult;
+const lookupNow = (a: Appointment, status: 'found' | 'not_found', reminderId: string) =>
+  processNoticeLookup(
+    (fn) => withTenant(f.tenant, fn),
+    lookupStub(status) as never,
+    { appointmentId: a.id, kind: 'reminder_24h', reminderId, reasonCode: null },
+    { tenantId: f.tenant, attempt: 1 },
+  );
+
+it('a due reminder with a phone and no thread enqueues one lookup job and stays queued', async () => {
+  const a = await lookupCase();
+  const s = await state(a);
+  expect(s.messages).toEqual([]);
+  expect(s.reminders[0]).toMatchObject({ status: 'queued', reason: null, messageId: null });
+  const jobs = await lookupJobs(a);
+  expect(jobs).toHaveLength(1);
+  expect(jobs[0]!.payload.jobId).toBe(
+    uuidv5(`${s.reminders[0]!.id.toLowerCase()}/reminder-lookup`, uuidv5.URL),
+  );
+  await run(a, due);
+  expect(await lookupJobs(a)).toHaveLength(1);
+  expect((await state(a)).reminders[0]).toMatchObject({ status: 'queued', messageId: null });
+});
+it('after the lookup finds the customer the next scan queues one reminder message', async () => {
+  const a = await lookupCase();
+  const id = (await state(a)).reminders[0]!.id;
+  expect(await lookupNow(a, 'found', id)).toBe('done');
+  await run(a, due);
+  const s = await state(a);
+  expect(s.messages).toHaveLength(1);
+  expect(s.reminders[0]!.messageId).toBe((s.messages[0] as { id: string }).id);
+});
+it('after the lookup finds nothing the reminder is skipped as no_conversation', async () => {
+  const a = await lookupCase();
+  const id = (await state(a)).reminders[0]!.id;
+  expect(await lookupNow(a, 'not_found', id)).toBe('not_notified');
+  const s = await state(a);
+  expect(s.reminders[0]).toMatchObject({ status: 'skipped', reason: 'no_conversation' });
+  expect(s.messages).toEqual([]);
 });

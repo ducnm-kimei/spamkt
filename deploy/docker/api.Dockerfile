@@ -22,6 +22,11 @@ ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
 # (dev, worker and runtime stages alike) is set before any JavaScript runs. Keep it above
 # ARGON2_CONCURRENCY (a test checks).
 ENV UV_THREADPOOL_SIZE=8
+# S23-02a: the initial-letter brand icons are drawn by sharp (libvips + pango) from a TrueType font
+# file; the slim base image has no fonts or fontconfig, so install them (DejaVu Sans Bold).
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core \
+  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
 # Manifests only, so the npm ci layers are reused until a manifest or the lockfile changes.

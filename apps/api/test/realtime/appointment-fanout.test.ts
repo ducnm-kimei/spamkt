@@ -265,6 +265,7 @@ async function makeAppointment(
   status: string,
   performer: string | null,
   createdBy: string,
+  source: 'staff' | 'walk_in' = 'staff',
 ): Promise<string> {
   const { serviceId, customerId } = t === a ? fixture.a : fixture.b;
   const id = uuidv7();
@@ -281,7 +282,7 @@ async function makeAppointment(
     (id,tenant_id,customer_id,branch_id,service_id,performer_user_id,status,source,created_by,
       starts_at,ends_at,blocked_until,internal_note,
       proposed_starts_at,proposed_ends_at,proposed_expires_at)
-    VALUES (${id},${t.tenantId},${customerId},${t.q1},${serviceId},${performer},${status},'staff',
+    VALUES (${id},${t.tenantId},${customerId},${t.q1},${serviceId},${performer},${status},${source},
       ${createdBy},'2030-01-02T03:04:05Z'::timestamptz,'2030-01-02T03:34:05Z'::timestamptz,
       '2030-01-02T03:39:05Z'::timestamptz,${PRIVATE_NOTE},
       ${proposal.startsAt},${proposal.endsAt},${proposal.expiresAt})`),
@@ -338,6 +339,30 @@ describe('recipients = the API scope', () => {
     }
     expect(eventCopies(connOf('sale'), PENDING)).toEqual([]);
     expect(eventCopies(connOf('manager'), PENDING)).toHaveLength(APPROVAL.size);
+  });
+
+  it('a walk-in reaches the same people, with id and status only', async () => {
+    const walkIn = await makeAppointment(
+      a,
+      'completed',
+      world.actors.find((x) => x.key === 'technician')!.userId,
+      world.actors.find((x) => x.key === 'owner')!.userId,
+      'walk_in',
+    );
+    reset();
+    await publish(a.tenantId, 'appointment.completed', {
+      appointmentId: walkIn,
+      customerId: fixture.a.customerId,
+      serviceId: fixture.a.serviceId,
+      branchId: a.q1,
+    });
+    await settle();
+    for (const conn of conns) {
+      const got = copies(conn, CHANGED, walkIn);
+      expect(got, conn.key).toHaveLength(RECEIVES[conn.key]!.changed ? 1 : 0);
+      for (const frame of got)
+        expect(frame.payload).toEqual({ appointmentId: walkIn, status: 'completed' });
+    }
   });
 
   it('carries the current status, not the event name, and no name, phone, service or time', async () => {

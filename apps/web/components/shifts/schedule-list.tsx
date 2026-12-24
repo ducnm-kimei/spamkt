@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
+import { customerLabel } from '@/lib/appointments/customer-label';
 import { Badge } from '@/components/ui/badge';
 import type { Appointment } from '@/lib/appointments/model';
 import { minuteLabel, vnMinutes, type CellState, type MobilePerson } from '@/lib/shifts/grid';
@@ -50,7 +51,9 @@ export function ScheduleAppointment({
         <span className="font-semibold">{time}</span>
         <Badge tone={statusTone(appointment.status)}>{t(`status.${appointment.status}`)}</Badge>
       </span>
-      <span className="mt-1 block font-medium">{appointment.customer.name}</span>
+      <span className="mt-1 block font-medium">
+        {customerLabel(appointment.customer.name, t('unnamedCustomer'))}
+      </span>
       <span className="block text-ink-muted">{appointment.serviceName}</span>
     </Link>
   );

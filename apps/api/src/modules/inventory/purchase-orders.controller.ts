@@ -218,10 +218,13 @@ export class PurchaseOrdersController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'PERMISSION_DENIED or INVENTORY_DISABLED.')
   @ApiProblemResponse(404, 'NOT_FOUND: missing, foreign or uncovered order or line.')
-  @ApiProblemResponse(409, 'INVALID_TRANSITION, IDEMPOTENCY_KEY_REUSED or LOT_EXPIRY_MISMATCH.')
+  @ApiProblemResponse(
+    409,
+    'INVALID_TRANSITION, IDEMPOTENCY_KEY_REUSED, LOT_EXPIRY_MISMATCH or LOT_COST_MISMATCH.',
+  )
   @ApiProblemResponse(
     422,
-    'RECEIVE_EXCEEDS_ORDERED, QUANTITY_INVALID, PRODUCT_ARCHIVED or WAREHOUSE_ARCHIVED.',
+    'RECEIVE_EXCEEDS_ORDERED, QUANTITY_INVALID, PRODUCT_ARCHIVED, WAREHOUSE_ARCHIVED, LOT_CODE_RESERVED or LOT_CODE_TOO_LONG.',
   )
   receive(
     @Req() req: Request,

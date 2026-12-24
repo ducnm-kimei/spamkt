@@ -1,6 +1,7 @@
 // PATCH /api/tenant (S1-12b) over HTTP (runtime wiring: no OTP channel) and through TenantService with
 // an available fake channel: the four authorization cases, strict body, only changed keys audited, no-op
 // writes, unrelated settings kept, atomic refusal of a mixed request, audit content.
+import { contrastRatio, tenantSettingsUpdateRequestSchema } from '@spamkt/shared';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { tenants, userBranchRoles } from '../../src/db/schema/index.js';
@@ -8,6 +9,7 @@ import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { LoginOtpSettingsService } from '../../src/modules/auth/login-otp-settings.service.js';
 import { unavailableOtpChannel } from '../../src/modules/auth/otp-channel.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
+import { BrandIconService } from '../../src/modules/tenant/brand-icon.service.js';
 import { TenantService } from '../../src/modules/tenant/tenant.service.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { BrandingStorage } from '../../src/platform/storage/branding-storage.js';
@@ -100,9 +102,9 @@ describe('PATCH /api/tenant authorization', () => {
     expect(reply.headers['cache-control']).toBe('no-store');
     expect(json(reply.text)).toMatchObject({
       name: 'Spa Mới',
-      settings: { loginOtp: 'off', brandColor: 'blue' },
+      settings: { loginOtp: 'off', brandColor: '#1f68bc' },
     });
-    expect((await stored(tenantA)).settings).toMatchObject({ future: 'x', brandColor: 'blue' });
+    expect((await stored(tenantA)).settings).toMatchObject({ future: 'x', brandColor: '#1f68bc' });
     expect((await stored(tenantB)).name).toBe('Spa settings B');
   });
 
@@ -119,7 +121,14 @@ describe('PATCH /api/tenant body', () => {
     {},
     { name: '   ' },
     { name: 'x'.repeat(121) },
-    { brandColor: '#123456' },
+    { brandColor: '#12345' },
+    { brandColor: '#1234567' },
+    { brandColor: '123456' },
+    { brandColor: '#gggggg' },
+    { brandColor: '' },
+    { brandColor: null },
+    { brandColor: 5 },
+    { brandColor: 'purple' },
     { loginOtp: 'totp' },
     { slug: 'new-slug' },
     { status: 'active' },
@@ -146,7 +155,7 @@ describe('audit and no-op', () => {
     expect(last.settingKeys).toEqual([]);
     const color = rows.find((r) => (r.settingKeys as string[]).includes('brand_color'));
     expect(color).toMatchObject({ displayName: 'changed', settingKeys: ['brand_color'] });
-    expect(JSON.stringify(rows)).not.toMatch(/Spa Mới|blue/);
+    expect(JSON.stringify(rows)).not.toMatch(/Spa Mới|blue|1f68bc/);
   });
 
   it('a request that changes nothing writes and audits nothing', async () => {
@@ -177,13 +186,14 @@ describe('TenantService with an available OTP channel', () => {
       new LoginOtpSettingsService(channel, new AuditWriter()),
       new AuditWriter(),
       new BrandingStorage(config),
+      new BrandIconService(new BrandingStorage(config)),
     );
   const actor = () => ({ tenantId: tenantA, userId: owner.userId });
 
   it('a mixed request is one transaction and one audit row, loginOtp written by the OTP service', async () => {
     const before = (await audits(tenantA)).length;
     const out = await svc().update(actor(), { name: 'Spa OTP', loginOtp: 'on' });
-    expect(out.settings).toMatchObject({ loginOtp: 'on', brandColor: 'blue' });
+    expect(out.settings).toMatchObject({ loginOtp: 'on', brandColor: '#1f68bc' });
     const rows = await audits(tenantA);
     expect(rows.length).toBe(before + 1);
     expect(rows.at(-1)).toMatchObject({
@@ -201,6 +211,7 @@ describe('TenantService with an available OTP channel', () => {
       new LoginOtpSettingsService(unavailableOtpChannel, new AuditWriter()),
       new AuditWriter(),
       new BrandingStorage(config),
+      new BrandIconService(new BrandingStorage(config)),
     );
     await down.update(actor(), { loginOtp: 'on' }); // already on: no-op, no 409
     const failing = {
@@ -211,6 +222,7 @@ describe('TenantService with an available OTP channel', () => {
       new LoginOtpSettingsService(new FakeOtpChannel(), failing),
       failing,
       new BrandingStorage(config),
+      new BrandIconService(new BrandingStorage(config)),
     );
     const before = await stored(tenantA);
     await expect(broken.update(actor(), { name: 'Roll back', loginOtp: 'off' })).rejects.toThrow(
@@ -224,11 +236,11 @@ describe('TenantService with an available OTP channel', () => {
   it('concurrent name and color updates both survive', async () => {
     await Promise.all([
       svc().update(actor(), { name: 'Song song' }),
-      svc().update(actor(), { brandColor: 'violet' }),
+      svc().update(actor(), tenantSettingsUpdateRequestSchema.parse({ brandColor: 'violet' })),
     ]);
     expect(await stored(tenantA)).toMatchObject({
       name: 'Song song',
-      settings: { brandColor: 'violet', future: 'x' },
+      settings: { brandColor: '#7152b5', future: 'x' },
     });
   });
 });
@@ -309,7 +321,7 @@ describe('tenant lock-screen privacy (S3-14c)', () => {
     expect(reply.status).toBe(200);
     expect((await stored(tenantA)).settings).toEqual({
       loginOtp: 'off',
-      brandColor: 'red',
+      brandColor: '#af3c3a',
       push: { other: 1, privacyMode: true },
     });
     expect((await audits(tenantA)).slice(n)).toEqual([
@@ -497,5 +509,96 @@ describe('tenant consent text version (S3-12b)', () => {
       );
     }
     expect(await stored(tenantA)).toEqual(before);
+  });
+});
+
+describe('brand colour contract (S21-05a)', () => {
+  const seed = (settings: unknown) =>
+    withTenant(tenantA, (tx) =>
+      tx.execute(
+        sql`UPDATE tenants SET settings = ${JSON.stringify(settings)}::jsonb WHERE id = ${tenantA}`,
+      ),
+    );
+  const colorOf = async () => (await stored(tenantA)).settings.brandColor;
+  const colorAudits = async () =>
+    (await audits(tenantA)).filter((r) => (r.settingKeys as string[]).includes('brand_color'));
+  const ratioOk = (hex: string) => contrastRatio(hex, '#ffffff') >= 4.5;
+
+  it('a legacy name or an upper-case hex is stored as lowercase hex', async () => {
+    await seed({});
+    const named = await patch({ brandColor: 'blue' }, owner.token);
+    expect(named.status).toBe(200);
+    expect(json(named.text)).toMatchObject({ settings: { brandColor: '#1f68bc' }, warnings: [] });
+    expect(await colorOf()).toBe('#1f68bc');
+    const hex = await patch({ brandColor: '#AA3366' }, owner.token);
+    expect(json(hex.text)).toMatchObject({ settings: { brandColor: '#aa3366' }, warnings: [] });
+    expect(await colorOf()).toBe('#aa3366');
+  });
+
+  it('the same colour again, as a name then as hex, is 200 with no write and no audit', async () => {
+    await seed({});
+    expect((await patch({ brandColor: 'blue' }, owner.token)).status).toBe(200);
+    const n = (await colorAudits()).length;
+    const before = await stored(tenantA);
+    expect((await patch({ brandColor: 'blue' }, owner.token)).status).toBe(200);
+    expect((await patch({ brandColor: '#1F68BC' }, owner.token)).status).toBe(200);
+    expect((await colorAudits()).length).toBe(n);
+    expect(await stored(tenantA)).toEqual(before);
+  });
+
+  it('a light colour is darkened to AA with a warning; sending the result back is clean', async () => {
+    await seed({});
+    const reply = await patch({ brandColor: '#ffcc00' }, owner.token);
+    expect(reply.status).toBe(200);
+    const body = json(reply.text) as { settings: { brandColor: string }; warnings: string[] };
+    expect(body.warnings).toEqual(['BRAND_COLOR_DARKENED']);
+    expect(body.settings.brandColor).not.toBe('#ffcc00');
+    expect(ratioOk(body.settings.brandColor)).toBe(true);
+    expect(await colorOf()).toBe(body.settings.brandColor);
+    const n = (await colorAudits()).length;
+    const again = await patch({ brandColor: body.settings.brandColor }, owner.token);
+    expect(json(again.text)).toMatchObject({ warnings: [] });
+    const light = await patch({ brandColor: '#ffcc00' }, owner.token);
+    expect(json(light.text)).toMatchObject({
+      warnings: ['BRAND_COLOR_DARKENED'],
+      settings: { brandColor: body.settings.brandColor },
+    });
+    expect((await colorAudits()).length).toBe(n);
+    const darkened = body.settings.brandColor.slice(1);
+    expect(JSON.stringify(await audits(tenantA))).not.toMatch(
+      new RegExp(`1f68bc|blue|${darkened}`, 'i'),
+    );
+  });
+
+  it('a plain read has no warnings; stored legacy names and odd values read back safely', async () => {
+    await seed({ brandColor: 'blue' });
+    const read = (token: string) =>
+      send(server.port, 'GET', `${HOST_A}:${server.port}`, '/tenant', {
+        lines: [['authorization', `Bearer ${token}`]],
+      });
+    expect(json((await read(owner.token)).text)).toMatchObject({
+      settings: { brandColor: '#1f68bc' },
+      warnings: [],
+    });
+    expect(await colorOf()).toBe('blue');
+  });
+
+  it.each([['sale'], ['manager']] as const)(
+    '%s (system role) is 403 and nothing is written',
+    async (who) => {
+      await seed({});
+      const token = who === 'sale' ? sale.token : manager.token;
+      const before = await stored(tenantA);
+      expect(codeOf(await patch({ brandColor: 'blue' }, token))).toBe('403 PERMISSION_DENIED');
+      expect(await stored(tenantA)).toEqual(before);
+    },
+  );
+
+  it('owner B on host B changes only B; B token on host A is 401', async () => {
+    await seed({});
+    expect((await patch({ brandColor: 'pink' }, ownerB.token)).status).toBe(401);
+    expect((await patch({ brandColor: 'pink' }, ownerB.token, HOST_B)).status).toBe(200);
+    expect((await stored(tenantB)).settings.brandColor).toBe('#a53c75');
+    expect(await colorOf()).toBeUndefined();
   });
 });

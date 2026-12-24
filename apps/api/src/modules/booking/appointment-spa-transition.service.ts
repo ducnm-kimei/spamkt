@@ -80,6 +80,7 @@ export class AppointmentSpaTransitionService {
         version: number;
         reasonCode?: (typeof REJECT_REASON_CODES)[number];
         note?: string | undefined;
+        notifyCustomer?: boolean;
         clinicalNote?: z.infer<typeof completeTransitionSchema>['clinicalNote'];
       } = parsed.data;
       if (row.version !== b.version) throw fail(409, 'VERSION_CONFLICT');
@@ -95,6 +96,7 @@ export class AppointmentSpaTransitionService {
           to,
           version: b.version,
           actor: { kind: 'user', id: actor.userId },
+          notifyCustomer: b.notifyCustomer ?? true,
           ...(b.reasonCode
             ? { reasonCode: b.reasonCode, ...(b.note !== undefined ? { reason: b.note } : {}) }
             : {}),

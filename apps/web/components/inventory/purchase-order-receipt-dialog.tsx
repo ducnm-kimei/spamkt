@@ -2,6 +2,7 @@
 
 import {
   convertToBaseQuantity,
+  MAX_UNIT_PRICE_VND,
   purchaseOrderReceiptBodySchema,
   purchaseOrderReceiptLotQuerySchema,
   purchaseOrderReceiptLotSchema,
@@ -20,7 +21,11 @@ import { ApiError, unwrap } from '@/lib/api/client';
 import type { operations } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { ME_QUERY_KEY, type Me } from '@/lib/auth/use-me';
-import { manageCoversBranch, manageCoversCentral } from '@/lib/inventory/access';
+import {
+  costViewCoversWarehouse,
+  manageCoversBranch,
+  manageCoversCentral,
+} from '@/lib/inventory/access';
 import { unitOptions } from '@/lib/inventory/document-form';
 import { errorLineNo, useInventoryErrorText } from '@/lib/inventory/errors';
 import {
@@ -60,6 +65,7 @@ type Row = {
   quantity: string;
   lotCode: string;
   expiryDate: string;
+  unitCost: string;
   lookup: Lookup | null;
 };
 type FrozenWrite = Readonly<{ id: string; key: string; body: ReceiptBody; rowKeys: string[] }>;
@@ -71,8 +77,8 @@ type Validation =
   | 'exceeds'
   | 'duplicate'
   | 'lot'
+  | 'cost'
   | 'expiry'
-  | 'expiryNeedsLot'
   | 'lookup'
   | 'note'
   | 'lines';
@@ -116,6 +122,7 @@ const newRow = (lineId: string): Row => ({
   quantity: '',
   lotCode: '',
   expiryDate: '',
+  unitCost: '',
   lookup: null,
 });
 function sameOrder(
@@ -320,6 +327,7 @@ function ReceiptEditor({
       coversWarehouse(latestMe, snapshot, latestWarehouse) &&
       receivingWarehouse !== undefined &&
       latestWarehouse?.branchId?.toLowerCase() === receivingWarehouse.branchId?.toLowerCase() &&
+      (!costAllowed || costViewCoversWarehouse(latestMe, receivingWarehouse)) &&
       products !== undefined &&
       snapshot.lines.every((line) =>
         products.some(
@@ -361,6 +369,8 @@ function ReceiptEditor({
   const locked = frozen !== null || mutation.isPending;
   const changed = stale || !sameOrder(snapshot, order);
   const allowed = receivable(order) && coversWarehouse(me, order, warehouse);
+  const costAllowed =
+    receivingWarehouse !== undefined && costViewCoversWarehouse(me, receivingWarehouse);
   // A committed receipt can change progress before its lost response is explicitly reconciled.
   const canReconcile =
     uncertain &&
@@ -533,11 +543,18 @@ function ReceiptEditor({
         totals.set(line.id, total);
         if (total > (remaining(line) ?? 0n)) nextErrors[`${row.key}.quantity`] = 'exceeds';
       }
-      if (line) {
-        const pair = `${line.productId.toLowerCase()}\u0000${lotCode ?? ''}`;
+      if (line && lotCode) {
+        const pair = `${line.productId.toLowerCase()}\u0000${lotCode}`;
         if (seen.has(pair)) nextErrors[`${row.key}.lotCode`] = 'duplicate';
         seen.add(pair);
       }
+      const costText = costAllowed ? row.unitCost.trim() : '';
+      if (
+        costAllowed &&
+        costText !== '' &&
+        (!/^\d+$/.test(costText) || Number(costText) > MAX_UNIT_PRICE_VND)
+      )
+        nextErrors[`${row.key}.unitCost`] = 'cost';
       if (lotCode) {
         if (
           !purchaseOrderReceiptLotQuerySchema.safeParse({ productId: line?.productId, lotCode })
@@ -547,13 +564,14 @@ function ReceiptEditor({
         else if (row.lookup?.status !== 'ready' || row.lookup.code !== lotCode)
           nextErrors[`${row.key}.lotCode`] = 'lookup';
         else if (row.lookup.result.exists) expiryDate = row.lookup.result.expiryDate ?? undefined;
-      } else if (expiryDate) nextErrors[`${row.key}.expiryDate`] = 'expiryNeedsLot';
+      }
       return {
         lineId: row.lineId,
         enteredUnit: unit?.name ?? row.unit,
         enteredQuantity: quantity(row.quantity),
         ...(lotCode ? { lotCode } : {}),
         ...(expiryDate ? { expiryDate } : {}),
+        ...(costText ? { unitCostVnd: Number(costText) } : {}),
       };
     });
     const body: ReceiptBody = { lines, ...(note === '' ? {} : { note }) };
@@ -563,24 +581,15 @@ function ReceiptEditor({
         const [field, index, column] = issue.path;
         if (field === 'note') nextErrors.note = 'note';
         else if (field === 'lines' && typeof index === 'number' && rows[index]) {
-          const columnName =
-            column === 'enteredQuantity'
-              ? 'quantity'
-              : column === 'enteredUnit'
-                ? 'unit'
-                : column === 'lotCode'
-                  ? 'lotCode'
-                  : column === 'expiryDate'
-                    ? 'expiryDate'
-                    : 'lineId';
-          nextErrors[`${rows[index].key}.${columnName}`] ??=
-            columnName === 'expiryDate'
-              ? 'expiry'
-              : columnName === 'lotCode'
-                ? 'lot'
-                : columnName === 'lineId'
-                  ? 'line'
-                  : columnName;
+          let columnName: 'quantity' | 'unit' | 'lotCode' | 'expiryDate' | 'unitCost' | 'lineId' =
+            'lineId';
+          let validation: Validation = 'line';
+          if (column === 'enteredQuantity') [columnName, validation] = ['quantity', 'quantity'];
+          else if (column === 'enteredUnit') [columnName, validation] = ['unit', 'unit'];
+          else if (column === 'lotCode') [columnName, validation] = ['lotCode', 'lot'];
+          else if (column === 'expiryDate') [columnName, validation] = ['expiryDate', 'expiry'];
+          else if (column === 'unitCostVnd') [columnName, validation] = ['unitCost', 'cost'];
+          nextErrors[`${rows[index].key}.${columnName}`] ??= validation;
         } else nextErrors.form = 'lines';
       }
     if (Object.keys(nextErrors).length) {
@@ -887,11 +896,14 @@ function ReceiptEditor({
                     aria-describedby={
                       errors[`${row.key}.lotCode`]
                         ? `${id}-${row.key}.lotCode-error`
-                        : `${id}-${row.key}-lookup`
+                        : `${id}-${row.key}-lotHint ${id}-${row.key}-lookup`
                     }
                     onChange={(event) => changeRow(row.key, { lotCode: event.target.value })}
                     onBlur={() => void lookupLot(row)}
                   />
+                  <p id={`${id}-${row.key}-lotHint`} className="text-sm text-ink-muted">
+                    {t('lotHint')}
+                  </p>
                   {message(`${row.key}.lotCode`)}
                   <div
                     id={`${id}-${row.key}-lookup`}
@@ -933,6 +945,34 @@ function ReceiptEditor({
                   {message(`${row.key}.expiryDate`)}
                 </div>
               </div>
+              {costAllowed ? (
+                <div
+                  className="flex min-w-0 flex-col gap-1.5 sm:max-w-[calc(50%-0.375rem)]"
+                  data-invalid={!!errors[`${row.key}.unitCost`]}
+                >
+                  <label htmlFor={`${id}-${row.key}-unitCost`} className="text-sm font-medium">
+                    {t('unitCost')}
+                  </label>
+                  <Input
+                    id={`${id}-${row.key}-unitCost`}
+                    inputMode="numeric"
+                    maxLength={10}
+                    value={row.unitCost}
+                    disabled={locked || !allowed}
+                    {...errorProps(`${row.key}.unitCost`)}
+                    aria-describedby={
+                      errors[`${row.key}.unitCost`]
+                        ? `${id}-${row.key}.unitCost-error`
+                        : `${id}-${row.key}-unitCost-hint`
+                    }
+                    onChange={(event) => changeRow(row.key, { unitCost: event.target.value })}
+                  />
+                  {message(`${row.key}.unitCost`)}
+                  <p id={`${id}-${row.key}-unitCost-hint`} className="text-sm text-ink-muted">
+                    {t('unitCostHint', { unit: product?.baseUnit ?? '' })}
+                  </p>
+                </div>
+              ) : null}
               {rows.length > 1 ? (
                 <Button
                   variant="ghost"

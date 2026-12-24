@@ -75,7 +75,7 @@ const receipt = async (productId: string, warehouseId = w.whA) =>
       {
         kind: 'receipt',
         warehouseId,
-        lines: [materialLine(productId, '10')],
+        lines: [{ ...materialLine(productId, '10'), lotCode: 'MATRIX' }],
       },
       uuid(),
     ),
@@ -241,11 +241,17 @@ afterAll(async () => {
 describe('independent inventory authorization oracle', () => {
   it('pins all five template grants and their real seeded DB copies without editing them', async () => {
     const expected = {
-      owner: { 'inventory.view': 'all', 'inventory.manage': 'all', 'inventory.consume': 'all' },
+      owner: {
+        'inventory.view': 'all',
+        'inventory.manage': 'all',
+        'inventory.consume': 'all',
+        'inventory.cost_view': 'all',
+      },
       manager: {
         'inventory.view': 'branch',
         'inventory.manage': 'branch',
         'inventory.consume': 'branch',
+        'inventory.cost_view': 'branch',
       },
       doctor: { 'inventory.view': 'all' },
       sale: {},

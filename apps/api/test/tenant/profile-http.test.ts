@@ -132,6 +132,7 @@ describe('GET /api/tenant', () => {
           consentTextVersion: null,
         },
       });
+      expect(body.warnings).toEqual([]);
       expect(body.defaultHostname).toBe(`${body.slug}.spa.localhost`);
       expect(reply.text).not.toContain('future');
       expect(reply.text).not.toContain('status');
@@ -165,6 +166,23 @@ describe('GET /api/tenant', () => {
       slaMinutes: 15,
       consentTextVersion: null,
     });
+  });
+
+  it('reads the brand colour as lowercase hex; legacy names map, invalid values are null', async () => {
+    const read = async (value: string) => {
+      await withTenant(tenantA, (tx) =>
+        tx.execute(
+          sql`UPDATE tenants SET settings = ${JSON.stringify({ brandColor: value })}::jsonb`,
+        ),
+      );
+      const { settings } = json((await get('/tenant', owner.token)).text);
+      return (settings as { brandColor: unknown }).brandColor;
+    };
+    expect(await read('teal')).toBe('#087970');
+    expect(await read('#AA3366')).toBe('#aa3366');
+    expect(await read('#fff')).toBeNull();
+    expect(await read('rubbish')).toBeNull();
+    await withTenant(tenantA, (tx) => tx.execute(sql`UPDATE tenants SET settings = '{}'`));
   });
 
   it('documents the same fields in Swagger as the zod contract', () => {

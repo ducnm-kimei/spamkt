@@ -48,6 +48,30 @@ const WRITES = [
   'POST /customers/:id/consents',
   // S3-12f: same reason (the caller's branch); it answers an id and an instant only.
   'POST /customers/:id/clinical/notes',
+  // S19-03b: order writes answer ids, names and VND totals only; GET /customers/:id/orders joins
+  // the read scan.
+  'POST /customers/:id/orders',
+  'POST /customers/:id/orders/:oid/cancel',
+  // S33-03c: a return answers ids, quantities, VND and the handling only.
+  'POST /customers/:id/orders/:oid/returns',
+  // S13-01b: package writes answer ids, names, session counts and masked texts only.
+  'POST /customers/:id/packages',
+  'POST /customers/:id/package-sales',
+  'PATCH /customers/:id/packages/:pid',
+  'POST /customers/:id/packages/:pid/cancel',
+  // S13-01c: manual use and reversal answer the package (ids, counts, masked texts) only; both
+  // package lists join the read scan.
+  'POST /customers/:id/packages/:pid/usages',
+  'POST /customers/:id/packages/:pid/usages/:uid/reverse',
+  // S33-01b: a conversion and its undo answer the package only.
+  'POST /customers/:id/packages/:pid/convert',
+  'POST /customers/:id/packages/:pid/conversions/:uid/reverse',
+  // S19-04b: payment writes answer ids, names, VND amounts and a masked reason only.
+  'POST /customers/:id/payments',
+  'POST /customers/:id/payments/:pid/reverse',
+  // S33-04a: an adjustment and its void answer ids, VND and a status only, never the reason.
+  'POST /customers/:id/balance-adjustments',
+  'POST /customers/:id/balance-adjustments/:gid/void',
 ];
 const ALL_ROUTES = Object.entries(ROUTE_SPECS)
   .map(([route, spec]) => ({ verb: route.split(' ')[0]!, path: route.split(' ')[1]!, spec }))

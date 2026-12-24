@@ -20,7 +20,9 @@ import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { localDate } from '@/lib/appointments/model';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
+import { formatVnd } from '@/lib/booking/services';
 import { DocumentFormDialog } from '@/components/inventory/document-form-dialog';
+import { canViewCost } from '@/lib/inventory/access';
 import { useInventoryErrorText } from '@/lib/inventory/errors';
 import { writableWarehouses } from '@/lib/inventory/document-form';
 import { useLowStockAlerts, useMinimumProducts, useMinLevels } from '@/lib/inventory/min-levels';
@@ -44,9 +46,12 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
   const generation = useIdentityGeneration();
   // Settings first: the expiry badges wait for the configured threshold, never a silent default.
   const settings = useInventorySettings(generation);
-  const [filters, setFilters] = useState<StockFilters>({});
   const [warehouseId, setWarehouseId] = useState('');
   const [product, setProduct] = useState<Product | null>(null);
+  const filters: StockFilters = {
+    ...(warehouseId ? { warehouseId } : {}),
+    ...(product ? { productId: product.id } : {}),
+  };
   const [documentOpen, setDocumentOpen] = useState(false);
   const [documentKey, setDocumentKey] = useState(0);
   const { warehouses, isPending: warehousesPending } = useAllWarehouses();
@@ -76,13 +81,12 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
   const clear = () => {
     setWarehouseId('');
     setProduct(null);
-    setFilters({});
   };
-  const clearButton = (
+  const clearButton = filtered ? (
     <Button variant="ghost" onClick={clear}>
       {t('actions.clear')}
     </Button>
-  );
+  ) : null;
   const documentAction = canCreateDocument ? (
     <Button
       onClick={() => {
@@ -109,11 +113,13 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
     ) : undefined;
   const today = localDate(new Date().toISOString());
   const warnDays = settings.data?.expiryAlertDays;
+  const showCost = canViewCost(me);
   const columns = [
     'warehouse',
     'product',
     'lot',
     'expiry',
+    ...(showCost ? (['cost'] as const) : []),
     'quantity',
     'minimum',
     'status',
@@ -159,6 +165,7 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
               dateStyle: 'short',
             })
           : t('none'),
+        ...(showCost ? [row.unitCostVnd == null ? t('none') : formatVnd(row.unitCostVnd)] : []),
         `${displayQuantity(row.quantity)} ${row.baseUnit}`,
         <div key="minimum" className="flex flex-wrap items-center gap-1">
           <span>
@@ -277,14 +284,10 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
         </Notice>
       ) : null}
       <form
-        className="grid gap-3 lg:flex lg:flex-wrap lg:items-end rounded-card border border-line bg-surface-raised p-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setFilters({
-            ...(warehouseId ? { warehouseId } : {}),
-            ...(product ? { productId: product.id } : {}),
-          });
-        }}
+        role="search"
+        aria-label={t('filters.label')}
+        onSubmit={(event) => event.preventDefault()}
+        className="grid gap-3 rounded-card border border-line bg-surface-raised p-4 sm:grid-cols-2 lg:flex lg:flex-nowrap lg:items-end"
       >
         <WarehouseSelect
           id={`${id}-warehouse`}
@@ -294,17 +297,18 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
           warehouses={warehouses}
           branches={me.branches}
           allLabel={t('allWarehouses')}
+          className="min-w-0 lg:w-64 lg:flex-none"
         />
-        <ProductSelect
-          id={`${id}-product`}
-          label={t('filters.product')}
-          value={product}
-          onChange={setProduct}
-          status="all"
-        />
-        <Button type="submit" variant="outline">
-          {t('actions.apply')}
-        </Button>
+        <div className="min-w-0 sm:col-span-2 lg:col-span-1 lg:flex-1">
+          <ProductSelect
+            id={`${id}-product`}
+            label={t('filters.product')}
+            value={product}
+            onChange={setProduct}
+            status="all"
+            allowAll
+          />
+        </div>
         {clearButton}
       </form>
       {list.isPending ? (

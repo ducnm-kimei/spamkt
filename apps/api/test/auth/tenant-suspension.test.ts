@@ -29,6 +29,7 @@ import { loadApiConfig, redisOptions } from '../../src/platform/config/config.mo
 import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
 import { EventSubscriber } from '../../src/platform/outbox/subscriber.js';
 import { eventChannel } from '../../src/platform/outbox/relay.js';
+import { insertSession } from '../../src/modules/portal/auth/customer-session.repository.js';
 import { createProvisionedTenant } from '../support/provisioned-tenant-fixture.js';
 
 const LIFE = { idleSeconds: 3600, absoluteSeconds: 7200 };
@@ -218,6 +219,61 @@ describe('durable revocation', () => {
       after: { reason: 'user_disabled' },
     });
     await reactivate();
+  });
+});
+
+// S11-03d: the same sweep also revokes customer-portal sessions the cutoff voided (hygiene only: the
+// guard predicate already refuses them).
+const customerSession = (forTenant = tenantId) =>
+  withTenant(forTenant, async (tx) => {
+    const customerId = uuidv7();
+    const accountId = uuidv7();
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customerId}::uuid, ${forTenant}::uuid, 'manual', 'Cutoff Customer')`);
+    await tx.execute(sql`INSERT INTO customer_accounts (id, tenant_id, phone_enc, phone_bidx,
+        key_version, phone_verified_at, customer_id, terms_accepted_at, terms_version)
+      VALUES (${accountId}::uuid, ${forTenant}::uuid, ${randomBytes(33)}, ${randomBytes(32)}, 1,
+        now(), ${customerId}::uuid, now(), 'v1')`);
+    const sessionId = await insertSession(tx, { accountId, tokenDigest: randomBytes(32) });
+    return { sessionId, accountId };
+  });
+const customerRevoked = (forTenant: string, sessionId: string) =>
+  withTenant(forTenant, async (tx) => {
+    const { rows } = await tx.execute<{ r: string | null; at: Date | null }>(
+      sql`SELECT revoke_reason AS r, revoked_at AS at FROM customer_sessions WHERE id = ${sessionId}::uuid`,
+    );
+    return rows[0]!;
+  });
+
+describe('customer portal sessions', () => {
+  it('sweeps customer sessions created before the cutoff with the staff ones, leaves later ones, is idempotent', async () => {
+    const other = await createProvisionedTenant();
+    const foreign = await customerSession(other.tenantId);
+    const staff = await newSession();
+    const old = await customerSession();
+    await sleep(5);
+    await suspend();
+    expect(await sweepCutOffSessions(tenantId, 1)).toBeGreaterThanOrEqual(2);
+    expect((await revokedOf(staff.sessionId))?.r).toBe('tenant_suspended');
+    expect(await customerRevoked(tenantId, old.sessionId)).toMatchObject({ r: 'tenant_cutoff' });
+    expect((await customerRevoked(tenantId, old.sessionId)).at).not.toBeNull();
+    const audits = await withTenant(tenantId, async (tx) => {
+      const { rows } = await tx.execute<{ after: Record<string, unknown>; actor_kind: string }>(
+        sql`SELECT after, actor_kind FROM audit_logs
+          WHERE action = 'portal.sessions_revoked' AND object_id = ${old.accountId}::uuid`,
+      );
+      return rows;
+    });
+    expect(audits).toEqual([
+      { after: { reason: 'tenant_cutoff', count: 1 }, actor_kind: 'system' },
+    ]);
+    expect(await sweepCutOffSessions(tenantId)).toBe(0); // idempotent
+    await reactivate();
+    const later = await customerSession();
+    expect(await sweepCutOffSessions(tenantId)).toBe(0);
+    expect((await customerRevoked(tenantId, later.sessionId)).at).toBeNull();
+    expect((await customerRevoked(tenantId, old.sessionId)).r).toBe('tenant_cutoff'); // stays void
+    expect((await customerRevoked(other.tenantId, foreign.sessionId)).at).toBeNull();
   });
 });
 

@@ -298,6 +298,7 @@ const appointment = (id: string, startsAt: string, status: Appointment['status']
   customer: { id: null, name: 'Khách' },
   contactName: null,
   contactPhoneE164: null,
+  source: 'staff',
   customerNotNotified: false,
   customerNote: null,
   internalNote: null,
@@ -341,5 +342,92 @@ describe('nextAppointments', () => {
     expect(next).toHaveLength(5);
     expect(next.map((item) => item.id)).toEqual(['07', '06', '05', '04', '03']);
     expect(nextAppointments([])).toEqual([]);
+  });
+});
+
+describe('revenueToday', () => {
+  const BRANCHES = { ...NONE, branchIds: ['b'] };
+  const response = (value: unknown): DashboardResponse => ({
+    date: DATE,
+    cards: { revenueToday: value as number },
+  });
+  const payer = permissionsMe(['customer.payment']);
+  const HREF = `/bao-cao?from=${DATE}&to=${DATE}#doanh-thu`;
+
+  it('omits the card when the server omitted its key', () => {
+    expect(visibleCards({ date: DATE, cards: {} }, DATE, payer)).toEqual([]);
+  });
+
+  it.each([0, -500_000, 1_250_000])('keeps the server value %s', (value) => {
+    expect(visibleCards(response(value), DATE, payer)).toEqual([
+      { key: 'revenueToday', count: value, money: true },
+    ]);
+  });
+
+  it.each([1.5, '900', null, Number.NaN])('rejects the value %s', (value) => {
+    expect(visibleCards(response(value), DATE, payer)).toEqual([]);
+  });
+
+  it('needs a current customer.payment grant', () => {
+    expect(visibleCards(response(900), DATE)).toEqual([]);
+    expect(visibleCards(response(900), DATE, permissionsMe(['report.view']))).toEqual([]);
+    expect(
+      visibleCards(response(900), DATE, permissionsMe([], { 'customer.payment': NONE })),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['no report.view', {}],
+    ['report.view own', { 'report.view': { ...NONE, own: true } }],
+  ])('has no link with %s', (_name, report) => {
+    const me = permissionsMe([], {
+      'customer.payment': { ...NONE, assigned: true },
+      ...report,
+    });
+    const [card] = visibleCards(response(900), DATE, me);
+    expect(card?.key).toBe('revenueToday');
+    expect(card?.href).toBeUndefined();
+  });
+
+  it.each([ALL, BRANCHES])('links to the report for report.view %o', (scope) => {
+    const me = permissionsMe(['customer.payment'], { 'report.view': scope });
+    expect(visibleCards(response(900), DATE, me)[0]?.href).toBe(HREF);
+  });
+
+  it('sits directly after the pending appointments', () => {
+    const cards = visibleCards(
+      {
+        date: DATE,
+        cards: {
+          appointmentsToday: 1,
+          appointmentsPending: 1,
+          newCustomers7d: 1,
+          revenueToday: 900,
+        },
+      },
+      DATE,
+      payer,
+    );
+    expect(cards.map((card) => card.key)).toEqual([
+      'appointmentsToday',
+      'appointmentsPending',
+      'revenueToday',
+      'newCustomers7d',
+    ]);
+  });
+
+  it('is money, not a to-do, for the empty-day line', () => {
+    const day = { date: DATE, cards: { appointmentsToday: 0, revenueToday: 900 } };
+    expect(isEmptyDay(visibleCards(day, DATE, payer))).toBe(true);
+    expect(isEmptyDay(visibleCards(response(900), DATE, payer))).toBe(false);
+  });
+
+  it('is expected in the skeleton only with customer.payment', () => {
+    expect(expectedKeys(payer)).toContain('revenueToday');
+    expect(expectedKeys(permissionsMe(['report.view']))).not.toContain('revenueToday');
+  });
+
+  it('adds no priority row', () => {
+    expect(priorityRows(response(900), payer)).toEqual([]);
   });
 });

@@ -33,7 +33,7 @@ def main():
     configure.add_argument("--state-dir", required=True)
     configure.add_argument("--mode", choices=("off", "shadow", "active"), default="off")
     configure.add_argument("--scopes", default="model,code_model")
-    configure.add_argument("--profiles", default="go_flash,go_glm53,claude_sonnet55,claude_opus55")
+    configure.add_argument("--profiles", default="go_flash,go_glm53,claude_haiku55,claude_sonnet55,claude_opus55")
     configure.add_argument('--coordinator-profile', choices=('go_flash', 'go_glm53', 'openai_sol'))
     for name in ('status', 'board', 'recommend-models'):
         status = commands.add_parser(name)

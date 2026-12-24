@@ -20,12 +20,12 @@ import {
   type SendResult,
   type SessionState,
   type SessionStatus,
-  type ZaloProfileReply,
+  type ZaloProfileAnswer,
   ZALO_LOOKUP_WAIT_MS,
   ZALO_PROFILE_WAIT_MS,
 } from '@spamkt/shared';
 import { v5 as uuidv5 } from 'uuid';
-import { failed } from '../channel/send-queue.js';
+import { failed, type ResultKey, type VerificationSend } from '../channel/send-queue.js';
 import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { GatewayDbError, type ListedAccount } from '../db/gateway-db.js';
 import type { GatewayAccount } from '../config.js';
@@ -53,9 +53,12 @@ export const SEND_RESULT_MS = 120_000;
 // Keep its IPC request open for all three budgets plus delivery time, so a valid result is taken.
 export const PROFILE_RESULT_MS =
   DEFAULT_SEND_LIMITS.maxWaitMs + DEFAULT_SEND_LIMITS.sendTimeoutMs + ZALO_PROFILE_WAIT_MS + 5_000;
-export const CONTACTS_RESULT_MS = 10 * 60_000;
+export const CONTACTS_RESULT_MS = 22 * 60_000;
 /** Above the child's 60 s SDK deadline plus the durable ingress write of up to 200 messages. */
 export const GROUP_HISTORY_RESULT_MS = 3 * 60_000;
+/** Phone confirmation (up to 2 min) plus the transfer. */
+export type SyncProgressMessage = Extract<ipc.ChildMessage, { type: 'sync_progress' }>;
+export const SYNC_MESSAGES_RESULT_MS = 2 * 60 * 60_000; // thousands of chats, one request at a time
 export const MAX_SEND_ATTEMPT = 10; // the highest `attempt` of send(); the dev server stays below
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
@@ -166,6 +169,7 @@ export class Supervisor {
   #reconciling = Promise.resolve();
   #listed = new Map<string, ListedAccount>();
   #generation = 0;
+  readonly #syncProgress = new Map<string, (progress: SyncProgressMessage) => void>();
   readonly #rescans = new Map<string, Promise<void>>();
   #stopping: Promise<{ timedOut: boolean }> | null = null;
 
@@ -335,16 +339,48 @@ export class Supervisor {
     const requestId = attempt === 0 ? id : uuidv5(String(attempt), id);
     const joined = slot.inflight.get(requestId);
     if (joined) return joined;
-    const result = this.#postSend(slot, run, command, requestId);
+    const result = this.#postSend(
+      slot,
+      run,
+      { type: 'send', ...slot.scope, requestId, command },
+      command,
+      requestId,
+    );
     slot.inflight.set(requestId, result);
     void result.finally(() => slot.inflight.delete(requestId));
     return result;
   }
 
-  async #postSend(slot: Slot, run: Run, command: SendCommand, requestId: string) {
-    const id = command.externalMessageId.toLowerCase();
-    const unknown = failed(command, 'unknown', false);
-    const raw = { type: 'send', ...slot.scope, requestId, command };
+  /**
+   * Posts one portal verification code (S11-04b) to its account's current child and resolves with
+   * the child's `SendResult` keyed by `requestId` (the code id); never rejects. Same outcomes as
+   * `send` (no run `not_connected`, no answer in time `unknown`), but no inflight join: a repeated
+   * requestId is `unknown`, never a second post. The code and uid only travel in the IPC message.
+   */
+  async sendVerification(v: VerificationSend): Promise<SendResult> {
+    const rid = v.requestId.toLowerCase();
+    const ids: ResultKey = {
+      tenantId: v.tenantId,
+      channelAccountId: v.channelAccountId,
+      externalMessageId: rid,
+    };
+    const slot = this.#slots.get(v.channelAccountId.toLowerCase());
+    const run = slot?.run;
+    if (!slot || !run || run.code !== undefined || this.#stopping || !run.child.connected) {
+      return failed(ids, 'not_connected', true);
+    }
+    return this.#postSend(
+      slot,
+      run,
+      { type: 'verify_send', ...slot.scope, requestId: rid, uid: v.uid, code: v.code },
+      ids,
+      rid,
+    );
+  }
+
+  async #postSend(slot: Slot, run: Run, raw: unknown, ids: ResultKey, requestId: string) {
+    const id = ids.externalMessageId.toLowerCase();
+    const unknown = failed(ids, 'unknown', false);
     const awaited = { type: 'send_result', externalMessageId: id } as const;
     let message: ipc.SupervisorMessage;
     let wait: ReturnType<ipc.PendingRequests['wait']>;
@@ -353,8 +389,8 @@ export class Supervisor {
       wait = slot.pending.wait(awaited, SEND_RESULT_MS, requestId);
     } catch (err) {
       const code = err instanceof ipc.IpcError ? err.code : 'IPC_INVALID';
-      if (code === 'IPC_TOO_MANY_PENDING') return failed(command, 'temporary', true);
-      return code === 'IPC_DUPLICATE_REQUEST' ? unknown : failed(command, 'invalid_command', false);
+      if (code === 'IPC_TOO_MANY_PENDING') return failed(ids, 'temporary', true);
+      return code === 'IPC_DUPLICATE_REQUEST' ? unknown : failed(ids, 'invalid_command', false);
     }
     run.sends.add(wait.id);
     let unsent = false;
@@ -365,13 +401,13 @@ export class Supervisor {
     }
     const result = await wait.reply.then(
       (r) => (r.type === 'send_result' ? r.result : unknown),
-      () => (unsent ? failed(command, 'not_connected', true) : unknown),
+      () => (unsent ? failed(ids, 'not_connected', true) : unknown),
     );
     run.sends.delete(wait.id); // settled or timed out: its outcome is final for the caller
     return result;
   }
 
-  async profile(accountId: string, uid: string): Promise<ZaloProfileReply> {
+  async profile(accountId: string, uid: string | string[]): Promise<ZaloProfileAnswer> {
     const slot = this.#slots.get(accountId.toLowerCase());
     const run = slot?.run;
     if (
@@ -577,6 +613,66 @@ export class Supervisor {
     }
   }
 
+  /** One phone sync (zca `syncMessages`) in the child; counts only. */
+  async syncMessages(
+    scope: ipc.IpcScope,
+    days: number,
+    ingest: boolean,
+    resume: {
+      skip?: readonly string[];
+      onProgress?: (progress: SyncProgressMessage) => void;
+    } = {},
+  ): Promise<ipc.SyncMessagesResult> {
+    const slot = this.#slots.get(scope.channelAccountId.toLowerCase());
+    const run = slot?.run;
+    if (
+      !slot ||
+      !run ||
+      slot.scope.tenantId.toLowerCase() !== scope.tenantId.toLowerCase() ||
+      run.code !== undefined ||
+      run.verdict ||
+      slot.draining ||
+      this.#stopping ||
+      !run.child.connected
+    )
+      return { ok: false, code: 'not_connected' };
+    let wait: ReturnType<ipc.PendingRequests['wait']> | undefined;
+    try {
+      wait = slot.pending.wait({ type: 'sync_messages_result' }, SYNC_MESSAGES_RESULT_MS);
+      const message = ipc.parseSupervisorMessage(
+        {
+          type: 'sync_messages',
+          ...slot.scope,
+          requestId: wait.id,
+          days,
+          ingest,
+          ...(resume.skip?.length ? { skip: [...resume.skip] } : {}),
+        },
+        slot.scope,
+      );
+      run.profiles.add(wait.id);
+      const id = wait.id;
+      if (resume.onProgress) this.#syncProgress.set(id, resume.onProgress);
+      try {
+        run.child.send(message, (error) => void (error && slot.pending.drop(id)));
+      } catch {
+        slot.pending.forget(id);
+      }
+      const result = await wait.reply;
+      return result.type === 'sync_messages_result'
+        ? result.result
+        : { ok: false, code: 'sync_messages_failed' };
+    } catch {
+      return { ok: false, code: 'sync_messages_failed' };
+    } finally {
+      if (wait) {
+        slot.pending.forget(wait.id);
+        run.profiles.delete(wait.id);
+        this.#syncProgress.delete(wait.id);
+      }
+    }
+  }
+
   /**
    * Stops every child and launch (bounded), then the queued writes (a retry: one last try).
    * `timedOut`: a child outlived its kill bound or the writes their flush bound (STOP_TIMEOUT).
@@ -735,12 +831,14 @@ export class Supervisor {
     }
     if (m.type === 'qr') return;
     if (m.type === 'qr_cleared') return this.#clearQr(slot);
+    if (m.type === 'sync_progress') return this.#syncProgress.get(m.requestId)?.(m);
     if (
       m.type === 'send_result' ||
       m.type === 'profile_result' ||
       m.type === 'lookup_result' ||
       m.type === 'contacts_result' ||
-      m.type === 'group_history_result'
+      m.type === 'group_history_result' ||
+      m.type === 'sync_messages_result'
     ) {
       try {
         if (slot.pending.settle(m) === 'late' && m.type === 'send_result')

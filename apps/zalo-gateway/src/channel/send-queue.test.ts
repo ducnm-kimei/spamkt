@@ -9,6 +9,7 @@ import type {
   SendResult,
   SessionStatus,
 } from '@spamkt/shared';
+import { renderPortalCodeMessage } from '@spamkt/shared';
 import { FakeChannel as SharedFakeChannel } from '@spamkt/shared/testing';
 import { describe, expect, it, vi } from 'vitest';
 import type { ZaloProfile } from './profile.js';
@@ -18,6 +19,8 @@ import {
   createQueuedChannel,
   LookupRejectedError,
   type SendQueueOptions,
+  type VerificationSend,
+  type VerificationText,
 } from './send-queue.js';
 
 // Lets a test make windows.start() refuse (QuotaRefusedError) although the pass saw wait 0: the
@@ -134,8 +137,26 @@ class FakeChannel implements MessagingChannel {
   lookupBehaviour: (phone: string) => Promise<string> = (phone) => Promise.resolve(`uid-${phone}`);
   profileArgs: string[] = [];
   profileBehaviour: (uid: string) => Promise<ZaloProfile | null> = (uid) =>
-    Promise.resolve({ phone: '+84912345678', globalId: `G-${uid}` });
+    Promise.resolve({
+      phone: '+84912345678',
+      globalId: `G-${uid}`,
+      avatarUrl: null,
+      displayName: null,
+    });
   startBehaviour = () => Promise.resolve();
+  /** What the provider was asked, in call order: send, verify, lookup, profile. */
+  trace: string[] = [];
+  readonly verifications: { at: number; v: VerificationText }[] = [];
+  verifyBehaviour: (v: VerificationText) => Promise<SendResult> = (v) =>
+    Promise.resolve({
+      status: 'sent',
+      tenantId: v.tenantId,
+      channelAccountId: v.channelAccountId,
+      externalMessageId: v.requestId,
+      externalEventId: 'verify-msg',
+      cliMsgId: null,
+      sentAt: new Date(this.clock()).toISOString(),
+    });
   behaviour: (c: SendCommand) => Promise<SendResult> = (c) =>
     Promise.resolve({
       status: 'sent',
@@ -163,10 +184,17 @@ class FakeChannel implements MessagingChannel {
   });
   send(c: SendCommand): Promise<SendResult> {
     this.sendStarts.push({ at: this.clock(), command: c });
+    this.trace.push('send');
     return this.behaviour(c);
+  }
+  sendVerification(v: VerificationText): Promise<SendResult> {
+    this.verifications.push({ at: this.clock(), v });
+    this.trace.push('verify');
+    return this.verifyBehaviour(v);
   }
   findUser(...args: [string]): Promise<string> {
     this.lookups++;
+    this.trace.push('lookup');
     this.findUserArgs.push(args);
     return this.lookupBehaviour(args[0]);
   }
@@ -174,8 +202,15 @@ class FakeChannel implements MessagingChannel {
     const uid = await this.findUser(request.phone);
     return { ...request, status: 'found', uid, globalId: null };
   }
+  async getProfiles(uids: string[]) {
+    const found = await Promise.all(uids.map(async (uid) => [uid, await this.getProfile(uid)]));
+    return found.flatMap(([uid, profile]) =>
+      profile ? [{ uid: uid as string, profile: profile as ZaloProfile }] : [],
+    );
+  }
   getProfile(uid: string): Promise<ZaloProfile | null> {
     this.profileArgs.push(uid);
+    this.trace.push('profile');
     return this.profileBehaviour(uid);
   }
 }
@@ -1473,6 +1508,17 @@ describe('with the shared FakeChannel (@spamkt/shared/testing)', () => {
     const time = fakeTime();
     class LookupFake extends SharedFakeChannel {
       getProfile = () => Promise.resolve(null);
+      getProfiles = () => Promise.resolve([]);
+      sendVerification = (v: VerificationText): Promise<SendResult> =>
+        Promise.resolve({
+          status: 'sent',
+          tenantId: v.tenantId,
+          channelAccountId: v.channelAccountId,
+          externalMessageId: v.requestId,
+          externalEventId: null,
+          cliMsgId: null,
+          sentAt: new Date(START).toISOString(),
+        });
     }
     const shared = new LookupFake({ echo: 'none' });
     const channel = createQueuedChannel(() => shared, time.deps);
@@ -1727,7 +1773,12 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     const { channel, fake, advance } = await setup();
     const found = channel.profile('u1');
     await advance(1);
-    await expect(found).resolves.toEqual({ phone: '+84912345678', globalId: 'G-u1' });
+    await expect(found).resolves.toEqual({
+      phone: '+84912345678',
+      globalId: 'G-u1',
+      avatarUrl: null,
+      displayName: null,
+    });
     expect(fake.profileArgs).toEqual(['u1']);
     expect(fake.sendStarts).toHaveLength(0);
     expect(fake.lookups).toBe(0);
@@ -1779,20 +1830,31 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     expect(order).toEqual(['send:manual', 'lookup:+84912345678', 'profile:u1', 'send:reminder']);
   });
 
-  it('allows 20 an hour and refuses the 21st rate_limited without calling the SDK', async () => {
+  it('refuses a profile that could only run after the core stopped waiting', async () => {
     const { channel, fake, advance } = await setup();
-    const found = Array.from({ length: 21 }, (_, i) => channel.profile(`u${i}`));
-    const all = Promise.allSettled(found);
-    await advance(HOUR / 2);
-    const settled = await all;
-    expect(fake.profileArgs).toHaveLength(20);
-    expect(fake.profileArgs).not.toContain('u20');
-    const last = settled[20];
-    expect(last?.status).toBe('rejected');
-    expect(last?.status === 'rejected' && last.reason).toBeInstanceOf(LookupRejectedError);
-    expect(last?.status === 'rejected' && (last.reason as LookupRejectedError).code).toBe(
-      'rate_limited',
-    );
+    const first = channel.profile('u0');
+    await advance(GAP);
+    await first;
+    await advance(600_000 - 30_000); // 30 s before the next slot: under maxWaitMs, over the wait
+    const refused = rejection(channel.profile('u1'));
+    await advance(30_000);
+    expect((await refused).code).toBe('rate_limited');
+    expect(fake.profileArgs).toEqual(['u0']);
+  });
+
+  it('allows one call per 10 minutes and refuses one in between without calling the SDK', async () => {
+    const { channel, fake, advance } = await setup();
+    const first = channel.profile('u0');
+    await advance(GAP);
+    await first;
+    const refused = rejection(channel.profile('u1'));
+    await advance(GAP);
+    expect((await refused).code).toBe('rate_limited');
+    await advance(600_000);
+    const later = channel.profile('u2');
+    await advance(GAP);
+    await later;
+    expect(fake.profileArgs).toEqual(['u0', 'u2']);
   });
 
   it('keeps its window apart from lookups: a full profile hour still lets a lookup run', async () => {
@@ -1813,10 +1875,10 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     const { channel, fake, advance } = await setup({
       quota: { initial: { sends: [START - 1_000], bulk: [], lookups: [] } },
     });
-    const found = Array.from({ length: 20 }, (_, i) => channel.profile(`u${i}`));
-    await advance(HOUR / 2);
-    await Promise.all(found);
-    expect(fake.profileArgs).toHaveLength(20);
+    const found = channel.profile('u0');
+    await advance(GAP);
+    await found;
+    expect(fake.profileArgs).toEqual(['u0']);
   });
 
   it('only tightens: 50 an hour stays 20, 5 an hour is 5', async () => {
@@ -1826,10 +1888,12 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
       }),
     ).toThrow(RangeError);
     const { channel, fake, advance } = await setup({ limits: { profilesPerHour: 5 } });
-    const found = Array.from({ length: 6 }, (_, i) => channel.profile(`u${i}`));
-    const all = Promise.allSettled(found);
-    await advance(HOUR / 2);
-    const settled = await all;
+    const settled: PromiseSettledResult<unknown>[] = [];
+    for (let n = 0; n < 6; n++) {
+      const all = Promise.allSettled([channel.profile(`u${n}`)]);
+      await advance(600_000);
+      settled.push(...(await all));
+    }
     expect(fake.profileArgs).toHaveLength(5);
     expect(settled[5]?.status).toBe('rejected');
   });
@@ -1870,6 +1934,7 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     expect(channel.stalled()).toBe(false);
     expect(onStall).not.toHaveBeenCalled();
     fake.profileBehaviour = () => Promise.resolve(null);
+    await advance(600_000);
     const next = channel.profile('next');
     const reply = channel.send(command());
     await advance(3 * GAP);
@@ -1904,5 +1969,193 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     await advance(1);
     await found;
     expect(reserve).toHaveBeenCalledWith(['profiles'], START + DEFAULT_SEND_LIMITS.sendTimeoutMs);
+  });
+});
+
+describe('portal verification codes (S11-04b): the verification lane', () => {
+  const verification = (over: Partial<VerificationSend> = {}): VerificationSend => ({
+    tenantId,
+    channelAccountId,
+    requestId: randomUUID(),
+    uid: '987654321',
+    code: '123456',
+    ...over,
+  });
+  const NOT_SENT = { status: 'failed', retryable: false, error: 'invalid_command' };
+
+  it('goes after manual sends and before lookups, profiles and reminders', async () => {
+    const { channel, fake, advance } = await setup();
+    const first = channel.send(command('manual', 'in flight'));
+    const all = [
+      channel.send(command('reminder', 'reminder')),
+      channel.profile('u1'),
+      channel.lookup(lookupRequest()),
+      channel.sendVerification(verification()),
+      channel.send(command('manual', 'manual')),
+    ];
+    await advance(HOUR);
+    await Promise.all([first, ...all]);
+    expect(fake.trace).toEqual(['send', 'send', 'verify', 'lookup', 'profile', 'send']);
+    expect(fake.sendStarts.map((s) => (s.command.content as { text: string }).text)).toEqual([
+      'in flight',
+      'manual',
+      'reminder',
+    ]);
+  });
+
+  it('waits behind every queued manual send', async () => {
+    const { channel, fake, advance } = await setup();
+    const sent = [channel.send(command('manual', 'm0')), channel.send(command('manual', 'm1'))];
+    sent.push(channel.send(command('manual', 'm2')));
+    const code = channel.sendVerification(verification());
+    await advance(HOUR);
+    await Promise.all(sent);
+    await expect(code).resolves.toMatchObject({ status: 'sent' });
+    expect(fake.trace).toEqual(['send', 'send', 'send', 'verify']);
+  });
+
+  it('starts at least one gap after a manual start, and a lookup yields to it', async () => {
+    const { channel, fake, advance } = await setup();
+    const manual = channel.send(command('manual', 'first'));
+    const found = channel.lookup(lookupRequest());
+    const code = channel.sendVerification(verification());
+    await advance(GAP - 1);
+    expect(fake.verifications).toHaveLength(0);
+    expect(fake.lookups).toBe(0);
+    await advance(1);
+    await expect(code).resolves.toMatchObject({ status: 'sent' });
+    expect(fake.verifications[0]!.at - fake.sendStarts[0]!.at).toBeGreaterThanOrEqual(GAP);
+    expect(fake.verifications[0]!.at - START).toBe(GAP);
+    expect(fake.lookups).toBe(0); // the lookup did not take the verification's gap
+    await advance(HOUR);
+    await Promise.all([manual, found]);
+    expect(fake.trace).toEqual(['send', 'verify', 'lookup']);
+  });
+
+  it('sends the fixed template to the uid and answers keyed by the request id', async () => {
+    const { channel, fake, advance } = await setup();
+    const v = verification({ code: '654321', uid: '555000111' });
+    const pending = channel.sendVerification(v);
+    await advance(1);
+    await expect(pending).resolves.toMatchObject({
+      status: 'sent',
+      tenantId,
+      channelAccountId,
+      externalMessageId: v.requestId,
+    });
+    expect(fake.verifications).toHaveLength(1);
+    expect(fake.verifications[0]!.v).toEqual({
+      tenantId,
+      channelAccountId,
+      requestId: v.requestId,
+      uid: '555000111',
+      text: renderPortalCodeMessage('654321'),
+    });
+    expect(fake.sendStarts).toHaveLength(0);
+  });
+
+  it('fails rate_limited (retryable, no provider call) when queued past maxWaitMs', async () => {
+    const { channel, fake, advance } = await setup();
+    const n = DEFAULT_SEND_LIMITS.maxWaitMs / GAP + 10;
+    const manual = Array.from({ length: n }, () => channel.send(command('manual')));
+    const code = channel.sendVerification(verification());
+    await advance(HOUR);
+    await Promise.all(manual);
+    await expect(code).resolves.toMatchObject({
+      status: 'failed',
+      error: 'rate_limited',
+      retryable: true,
+    });
+    expect(fake.verifications).toHaveLength(0);
+  });
+
+  it('fails not_connected (retryable) on a disconnected session, without a provider call', async () => {
+    const { channel, fake, advance } = await setup();
+    fake.connected = false;
+    const code = channel.sendVerification(verification());
+    await advance(1);
+    await expect(code).resolves.toMatchObject({
+      status: 'failed',
+      error: 'not_connected',
+      retryable: true,
+    });
+    expect(fake.verifications).toHaveLength(0);
+  });
+
+  it('fails not_connected before the account is bound', async () => {
+    const { channel, fake } = await setup({ start: false });
+    await expect(channel.sendVerification(verification())).resolves.toMatchObject({
+      status: 'failed',
+      error: 'not_connected',
+      retryable: true,
+    });
+    expect(fake.verifications).toHaveLength(0);
+  });
+
+  it('fails temporary (retryable) when the quota reservation is rejected', async () => {
+    const reserve = vi.fn(() => Promise.reject(new Error('redis down')));
+    const { channel, fake, advance } = await setup({ quota: { reserve } });
+    const code = channel.sendVerification(verification());
+    await advance(1);
+    await expect(code).resolves.toMatchObject({
+      status: 'failed',
+      error: 'temporary',
+      retryable: true,
+    });
+    expect(fake.verifications).toHaveLength(0);
+  });
+
+  it('answers unknown (never retried) when the provider throws', async () => {
+    const { channel, fake, advance } = await setup();
+    fake.verifyBehaviour = () => Promise.reject(new Error('SECRET-MARK'));
+    const v = verification();
+    const code = channel.sendVerification(v);
+    await advance(1);
+    const result = await code;
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: 'unknown',
+      retryable: false,
+      externalMessageId: v.requestId,
+    });
+    expect(JSON.stringify(result)).not.toContain('SECRET-MARK');
+  });
+
+  it('answers unknown when the provider answers about another code id', async () => {
+    const { channel, fake, advance } = await setup();
+    fake.verifyBehaviour = (v) =>
+      Promise.resolve({
+        status: 'sent',
+        tenantId: v.tenantId,
+        channelAccountId: v.channelAccountId,
+        externalMessageId: randomUUID(),
+        externalEventId: null,
+        cliMsgId: null,
+        sentAt: new Date(START).toISOString(),
+      });
+    const code = channel.sendVerification(verification());
+    await advance(1);
+    await expect(code).resolves.toMatchObject({
+      status: 'failed',
+      error: 'unknown',
+      retryable: false,
+    });
+  });
+
+  it.each<{ name: string; over: Partial<VerificationSend> }>([
+    { name: 'an empty uid', over: { uid: '' } },
+    { name: 'a 5-digit code', over: { code: '12345' } },
+    { name: 'a 7-digit code', over: { code: '1234567' } },
+    { name: 'a code with a letter', over: { code: '12345a' } },
+    { name: 'a request id that is not a uuid', over: { requestId: 'not-a-uuid' } },
+    { name: 'another account', over: { channelAccountId: '0190a6b2-0000-7000-8000-0000000000ff' } },
+    { name: 'another tenant', over: { tenantId: '0190a6b2-0000-7000-8000-0000000000ee' } },
+  ])('refuses $name as invalid_command, provider uncalled', async ({ over }) => {
+    const { channel, fake, advance } = await setup();
+    const result = await channel.sendVerification(verification(over));
+    await advance(HOUR);
+    expect(result).toMatchObject(NOT_SENT);
+    expect(fake.verifications).toHaveLength(0);
+    expect(fake.trace).toEqual([]);
   });
 });

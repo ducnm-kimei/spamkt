@@ -1,6 +1,12 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { v5 as uuidv5, v7 as uuid } from 'uuid';
-import { canTransition, type AppointmentStatus } from '@spamkt/shared';
+import {
+  APPOINTMENT_AUTO_NO_SHOW_REASON_CODE,
+  APPOINTMENT_EXPIRED_REASON_CODE,
+  canTransition,
+  isSystemPastDueTransition,
+  type AppointmentStatus,
+} from '@spamkt/shared';
 import type { Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import type { AuditContext } from '../audit/audit-entry.js';
@@ -9,6 +15,7 @@ import type { TRANSITION_REASON_CODES } from './appointment-transition-dto.js';
 import { queueAppointmentNotice, rejectNoticeReason } from './appointment-notice.js';
 import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { enqueueAppointmentReminder } from './appointment-reminder.job.js';
+import { enqueueCustomerPushForStatus } from '../portal/push/customer-push.job.js';
 import { skipPendingReminders } from './appointment-reminder.repository.js';
 export async function loadForTransition(tx: Tx, id: string, scope: SQL) {
   return (
@@ -21,7 +28,11 @@ type Input = {
   row: Row;
   to: AppointmentStatus;
   version: number;
-  actor: { kind: 'user'; id: string } | { kind: 'system' } | { kind: 'anonymous' };
+  actor:
+    | { kind: 'user'; id: string }
+    | { kind: 'system' }
+    | { kind: 'anonymous' }
+    | { kind: 'customer'; id: string };
   reasonCode?: (typeof TRANSITION_REASON_CODES)[number];
   reason?: string;
   allocation?: {
@@ -29,13 +40,32 @@ type Input = {
     resourceId: string | null;
     blockedUntil: string | number;
   };
+  /** False cancels/changes the state without notifying the customer. Defaults to true. */
+  notifyCustomer?: boolean;
   context?: AuditContext;
 };
 /** The only transition write: CAS, history, event and audit share the caller's transaction. */
 export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) {
-  const { row, to, version, actor, reasonCode, reason, allocation, context } = input;
+  const {
+    row,
+    to,
+    version,
+    actor,
+    reasonCode,
+    reason,
+    allocation,
+    notifyCustomer = true,
+    context,
+  } = input;
   if (row.version !== version) throw fail(409, 'VERSION_CONFLICT');
-  if (!canTransition(row.status, to)) throw fail(409, 'INVALID_TRANSITION');
+  // S28-06: the past-due edges and their two reason codes belong to the system alone.
+  const systemPastDue =
+    actor.kind === 'system' && isSystemPastDueTransition(row.status, to, reasonCode);
+  const systemOnlyCode =
+    reasonCode === APPOINTMENT_EXPIRED_REASON_CODE ||
+    reasonCode === APPOINTMENT_AUTO_NO_SHOW_REASON_CODE;
+  if ((!canTransition(row.status, to) && !systemPastDue) || (systemOnlyCode && !systemPastDue))
+    throw fail(409, 'INVALID_TRANSITION');
   // Use row.endsAt, not row.blockedUntil: current configuration decides the cleanup time.
   const blockedUntil = new Date(
     Math.max(
@@ -80,12 +110,13 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
     );
   // Q-41: the customer notice shares this transaction (proposals: transition service, it alone
   // holds the one-time link token).
-  if (to === 'confirmed' || to === 'rejected')
+  if (notifyCustomer && (to === 'confirmed' || to === 'rejected'))
     await queueAppointmentNotice(tx, {
       appointmentId: row.id,
       kind: to,
       ...(to === 'rejected' ? { reason: rejectNoticeReason(reasonCode) } : {}),
     });
+  if (notifyCustomer) await enqueueCustomerPushForStatus(tx, row.id, to, saved.version);
   if (to === 'confirmed')
     await enqueueAppointmentReminder(tx, row.id, saved.startsAt, saved.version);
   await audit.record(tx, {

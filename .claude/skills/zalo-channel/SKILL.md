@@ -56,7 +56,7 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 ## Tin ra: luôn qua hàng đợi theo tài khoản
 
 - API kiểm quyền → `messages` trạng thái `queued` → BullMQ queue `send:<channel_account_id>` (concurrency 1). Không có đường gọi gateway trực tiếp.
-- Ưu tiên: chat tay > nhắc lịch/xác nhận lịch > campaign.
+- Ưu tiên: chat tay > mã xác minh cổng khách > tra SĐT/hồ sơ > nhắc lịch/xác nhận lịch > campaign.
 - Rate limiter theo tài khoản (A16, S15-13): giãn cách ≥ 2 s + ngẫu nhiên < 1 s giữa hai tin, giữ qua khởi động lại; không trần tin/giờ, tin/ngày (cấu hình chỉ siết, đặt lại trần được trong 1–1000; hằng số ở `packages/shared/src/send-limits.ts`); hạn mức riêng cho khách chưa kết bạn giữ 3/giờ, 25/ngày (Q-49 (b)).
 - Kết quả `sent` / `failed` (kèm mã lỗi) cập nhật realtime; retry có giới hạn với lỗi tạm thời, không retry lỗi bị chặn.
 

@@ -92,6 +92,12 @@ export class StockReadsController {
     schema: { type: 'string', maxLength: 40 },
     description: 'Empty string selects balances without a lot.',
   })
+  @ApiQuery({
+    name: 'q',
+    required: false,
+    schema: { type: 'string', maxLength: 80 },
+    description: 'Case-insensitive substring of product code or name.',
+  })
   @ApiOperation({ operationId: 'listStockBalances' })
   @response(shared.stockBalancePageSchema)
   balances(@Req() req: Request, @Query() query: unknown) {

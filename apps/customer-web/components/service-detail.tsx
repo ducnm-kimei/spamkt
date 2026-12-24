@@ -4,8 +4,10 @@
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { t } from '../lib/i18n';
+import { saveDraft } from '../lib/return-flow';
 import { call, formatVnd, portalClient, publicErrorKind } from '../lib/portal/public';
 import { CustomerShell, UnavailableNotice } from './customer-shell';
+import { ServiceCover } from './row-thumb';
 
 /** One published service by a lower-case id; the id only travels in the path. */
 export function useService(id: string) {
@@ -25,6 +27,7 @@ function ServiceContent({ service }: Readonly<{ service: PublicService }>) {
 
   return (
     <>
+      {service.imageUrl !== null && <ServiceCover url={service.imageUrl} name={service.name} />}
       <section className="khach-card">
         <p>{service.category !== null ? `${service.category} · ${minutes}` : minutes}</p>
         {price != null && (
@@ -34,6 +37,18 @@ function ServiceContent({ service }: Readonly<{ service: PublicService }>) {
           <p className="khach-description">{service.publicDescription}</p>
         )}
       </section>
+      <Link
+        className="khach-action"
+        href="/dat-lich"
+        onClick={() =>
+          saveDraft({
+            serviceId: service.id,
+            branchId: service.branches.length === 1 ? service.branches[0]!.id : undefined,
+          })
+        }
+      >
+        {t('booking.cta')}
+      </Link>
       {service.branches.length > 0 && (
         <section aria-labelledby="khach-co-tai">
           <h2 className="khach-section-title" id="khach-co-tai">

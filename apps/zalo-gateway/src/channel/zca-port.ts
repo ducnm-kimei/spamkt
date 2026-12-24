@@ -25,6 +25,7 @@ import { LoginQRCallbackEventType, ThreadType, Zalo, type Credentials } from 'zc
 import { z } from 'zod';
 import { externalIdSchema, type SendCommand, type SendImageMimeType } from '@spamkt/shared';
 import { AUXILIARY_EVENTS, type AuxiliaryEvent } from './ingest-types.js';
+import { SyncRecorder, syncCause, tapSocket, type SyncDiag } from './sync-diag.js';
 import type { SentIds } from './origin.js';
 import { credentialsSchema, type ZaloCredentials } from '../session/credentials-schema.js';
 import { toCloseCode } from '../session/lifecycle.js';
@@ -37,6 +38,7 @@ export const LISTENER_ERROR_LIMIT = 3;
 export const LISTENER_ERROR_WINDOW_MS = 60_000;
 
 /** The SDK options this port always uses. */
+const MAX_HISTORY_PAGES = 6; // 50 per page: covers GROUP_HISTORY_COUNT with room for short pages
 export const SDK_OPTIONS = { selfListen: true, checkUpdate: false, logging: false } as const;
 
 /** The parts of zca-js this port uses, structurally, so tests inject a fake. */
@@ -67,13 +69,30 @@ export interface ZcaApi {
     attachment?: readonly { msgId?: number | string }[] | null;
   }>;
   /** zca-js 2.2.0: `{ changed_profiles: { [key]: { userId, phoneNumber?, globalId?, … } } }`. */
-  getUserInfo(userId: string): Promise<unknown>;
+  getUserInfo(userId: string | string[]): Promise<unknown>;
   /** Pinned 2.2.0: Promise<UserBasic>, runtime checked here before projecting uid/globalId. */
   findUser(phoneNumber: string): Promise<unknown>;
   getAllFriends(count?: number, page?: number): Promise<unknown>;
+  /** zca-js 2.4.0 alias list: `{ items: [{ userId, alias }], updateTime }`, newer pages unknown. */
+  getAliasList?(count?: number, page?: number): Promise<unknown>;
   getAllGroups(): Promise<unknown>;
+  /** zca-js 2.4.0: needs the started listener; the phone may ask the user to confirm. */
+  syncMessages?(options: {
+    from: number;
+    deviceName?: string;
+    onProgress?: (event: unknown) => void;
+    // Added by patches/zca-sync-batches.mjs.
+    pauseMs?: number;
+    skipPartitions?: readonly string[];
+    onBatch?: (batch: unknown) => Promise<void>;
+  }): Promise<unknown>;
   getGroupInfo(groupId: string | string[]): Promise<unknown>;
-  getGroupChatHistory(groupId: string, count?: number): Promise<unknown>;
+  /** zca-js 2.4.0 (Zalo removed /api/group/history): one page of up to 50, `hasMore`/`lastMsgId`/`isOld` to continue. */
+  getCloudMessage(
+    groupId: string,
+    lastMsgId?: string,
+    options?: { isOld?: boolean },
+  ): Promise<unknown>;
   /** zca-js 2.2.0 sticker catalogue lookup; optional in test fakes that never send stickers. */
   getStickersDetail?(
     stickerId: number,
@@ -102,6 +121,9 @@ type PortLookupResult =
   | ({ status: 'found' } & z.infer<typeof lookupIdentitySchema>)
   | { status: 'not_connected' }
   | { status: 'failed'; reason: 'provider_error' | 'malformed_result' };
+
+/** Rest before each message request of a phone sync: back-to-back requests got 1006. */
+export const SYNC_PAUSE_MS = 5_000;
 
 /** The real SDK. zca-js's typed EventEmitter is narrower than ZcaListener's string events. */
 export const zcaSdk: ZcaSdkFactory = (options) => new Zalo(options) as unknown as ZcaClient;
@@ -156,14 +178,41 @@ export type ZcaPortErrorCode =
   | 'contacts_failed'
   | 'busy' // a contact collection already runs for this account (S15-15c)
   | 'group_history_failed'
+  | 'sync_messages_failed'
+  | 'sync_unsupported' // the SDK has no syncMessages
+  | 'sync_incompatible' // Zalo's libzproto build no longer matches this zca-js (needs a glue update)
+  | 'sync_refused' // Zalo refused the sync request (ack code in sdkCode)
+  | 'sync_sdk_failed' // any other SDK failure of the sync (phone offline/rejected, keys, timeout)
+  | 'sync_ingest_failed' // converted messages could not be written to the durable ingress
   | 'sticker_failed';
 
 export class ZcaPortError extends Error {
   override readonly name = 'ZcaPortError';
-  constructor(readonly code: ZcaPortErrorCode) {
+  /** `sdkCode`: the SDK's numeric error code (a number, never its text), when it gave one. */
+  constructor(
+    readonly code: ZcaPortErrorCode,
+    readonly sdkCode?: number,
+    readonly diag?: SyncDiag,
+  ) {
     super(code); // a stable code, never SDK text
   }
 }
+
+/** The SDK's numeric error code, if any; its message is never read for output. */
+const sdkNumericCode = (err: unknown): number | undefined => {
+  const code = (err as { code?: unknown } | null)?.code;
+  // Same bound as the IPC schema: a larger code would get the whole result refused.
+  return typeof code === 'number' && Number.isSafeInteger(code) && Math.abs(code) <= 1_000_000
+    ? code
+    : undefined;
+};
+// zca-js 2.4.0 syncMessages throws this text when Zalo answers the request with an error ack.
+// Matched only to choose a stable constant; the text itself is never kept or logged.
+// zca-js throws this text when Zalo's wasm module no longer matches its glue (a new web build).
+const syncIncompatible = (err: unknown) =>
+  err instanceof Error && err.message.includes('libzproto) is not compatible');
+const syncRefused = (err: unknown) =>
+  err instanceof Error && err.message.startsWith('Zalo refused the sync request');
 
 export interface ZcaPortOptions {
   inputs: ZcaInputs;
@@ -202,6 +251,7 @@ export class ZcaPort {
   #open = false; // the socket answered `connected` and has not closed since
   #fatal = false;
   #errors: number[] = []; // listener error times in the window
+  readonly #sync = new SyncRecorder();
   #abortQr: (() => unknown) | null = null;
   #cancelLogin: ((code: ZcaPortErrorCode) => void) | null = null;
   #qrRenewals = 0;
@@ -243,16 +293,18 @@ export class ZcaPort {
       l.on(event, (...args: unknown[]) => {
         if (!this.#stopped) handler(...args);
       });
-    const closed = (type: 'disconnected' | 'closed', code: unknown) => {
+    const closed = (type: 'disconnected' | 'closed', code: unknown, reason: unknown) => {
       this.#open = false;
+      this.#sync.closed(toCloseCode(code), reason);
       this.#emit({ type, closeCode: toCloseCode(code) });
     };
     on('connected', () => {
       this.#open = true;
       this.#emit({ type: 'connected' });
     });
-    on('disconnected', (code) => closed('disconnected', code));
-    on('closed', (code) => closed('closed', code));
+    on('disconnected', (code, reason) => closed('disconnected', code, reason));
+    on('closed', (code, reason) => closed('closed', code, reason));
+    on('sync_event', (event) => this.#sync.syncEvent(event));
     on('error', () => this.#listenerError()); // SDK text dropped
     on('message', (m) => this.#input(() => this.#o.inputs.message(m)));
     on('undo', (u) => this.#input(() => this.#o.inputs.undo(u)));
@@ -274,6 +326,7 @@ export class ZcaPort {
       this.#detach(l);
       throw new ZcaPortError('start_failed');
     }
+    tapSocket(l, this.#sync); // the socket exists only once started
     this.#started = true;
   }
 
@@ -355,7 +408,7 @@ export class ZcaPort {
    * answer carries the full phone: returned to the caller only. A throw is `profile_failed` (the
    * SDK's text, which may quote the phone, never leaves).
    */
-  async getUserInfo(uid: string): Promise<unknown> {
+  async getUserInfo(uid: string | string[]): Promise<unknown> {
     const api = this.#ready();
     try {
       return await api.getUserInfo(uid);
@@ -388,6 +441,23 @@ export class ZcaPort {
     }
   }
 
+  /** Whether the logged-in SDK exposes getAliasList (contacts discovery skips it otherwise). */
+  aliasesAvailable(): boolean {
+    return typeof this.#api?.getAliasList === 'function';
+  }
+
+  /** Friend aliases (tên gợi nhớ) for this account; raw, parsed by contacts.ts. */
+  async aliasesPage(page: number, count: number): Promise<unknown> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    if (typeof api.getAliasList !== 'function') throw new ZcaPortError('contacts_failed');
+    try {
+      return await api.getAliasList(count, page);
+    } catch {
+      throw new ZcaPortError('contacts_failed');
+    }
+  }
+
   async groupIds(): Promise<unknown> {
     const api = this.#ready();
     if (!this.#open) throw new ZcaPortError('not_connected');
@@ -408,12 +478,82 @@ export class ZcaPort {
     }
   }
 
+  /**
+   * The phone's conversations and messages since `from` (epoch ms), raw, handed to `onBatch` one
+   * request at a time (patched SDK), so what arrived survives a dropped socket. `skip`: partitions
+   * a previous call already delivered.
+   */
+  async syncMessages(
+    from: number,
+    onBatch: (batch: unknown, selfUid: string) => Promise<void>,
+    skip: readonly string[] = [],
+  ): Promise<{ diag: SyncDiag | undefined }> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    if (typeof api.syncMessages !== 'function') throw new ZcaPortError('sync_unsupported');
+    this.#sync.begin(this.#o.clock());
+    let ingestFailed = false;
+    const deliver = async (batch: unknown) => {
+      try {
+        await onBatch(batch, String(api.getOwnId()));
+      } catch (err) {
+        ingestFailed = true;
+        throw err;
+      }
+    };
+    try {
+      const rest = await api.syncMessages({
+        from,
+        deviceName: 'Spa Marketing',
+        pauseMs: SYNC_PAUSE_MS,
+        skipPartitions: skip,
+        onBatch: deliver,
+        onProgress: (event) => this.#sync.progress(event),
+      });
+      // What the SDK still returns at the end: the error list (and, unpatched, everything).
+      await deliver(rest);
+      return { diag: this.#sync.end(this.#o.clock(), 'none') };
+    } catch (err) {
+      throw new ZcaPortError(
+        ingestFailed
+          ? 'sync_ingest_failed'
+          : syncIncompatible(err)
+            ? 'sync_incompatible'
+            : syncRefused(err)
+              ? 'sync_refused'
+              : 'sync_sdk_failed',
+        sdkNumericCode(err),
+        this.#sync.end(this.#o.clock(), syncCause(err)),
+      );
+    }
+  }
+
   async groupHistory(groupId: string, count: number): Promise<unknown> {
     const api = this.#ready();
     if (!this.#open) throw new ZcaPortError('not_connected');
     try {
-      return await api.getGroupChatHistory(groupId, count);
-    } catch {
+      // Pages of up to 50, newest first; stops at `count`, at the end, or when a page adds nothing.
+      const groupMsgs: unknown[] = [];
+      let cursor: string | undefined;
+      let isOld = false;
+      for (let page = 0; page < MAX_HISTORY_PAGES && groupMsgs.length < count; page++) {
+        const answer = (await api.getCloudMessage(groupId, cursor, { isOld })) as {
+          groupMsgs?: unknown;
+          hasMore?: unknown;
+          isOld?: unknown;
+          lastMsgId?: unknown;
+        } | null;
+        const msgs = answer?.groupMsgs;
+        if (!Array.isArray(msgs)) throw new ZcaPortError('group_history_failed');
+        groupMsgs.push(...msgs);
+        const next = typeof answer?.lastMsgId === 'string' ? answer.lastMsgId : undefined;
+        if (!answer?.hasMore || msgs.length === 0 || next === undefined || next === cursor) break;
+        cursor = next;
+        isOld = Boolean(answer.isOld);
+      }
+      return { groupMsgs };
+    } catch (err) {
+      if (err instanceof ZcaPortError) throw err;
       throw new ZcaPortError('group_history_failed');
     }
   }

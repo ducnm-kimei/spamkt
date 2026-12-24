@@ -88,6 +88,37 @@ class ModelEngine(unittest.TestCase):
         self.assertEqual(len(failures), 1, "failed/unknown-usage API attempts must remain visible")
         self.assertEqual(json.loads(failures[0].read_text())["failure_class"], "unavailable")
 
+    def test_low_confidence_choice_is_an_abstention_and_keeps_the_router_default(self):
+        self.configure("active")   # S22-01, 17/12/2026: Jev sent a UI task to Sonnet at confidence 0.42, router said Flash
+
+        class Unsure:
+            def choose(self, *args):
+                return {"source": "jev", "choice": "claude_sonnet55", "model": "jev-test", "confidence": 0.42,
+                        "usage": {"input_tokens": 50, "output_tokens": 4}, "probabilities": {}}
+
+        result = resolve_run(self.policy, self.opts, Unsure)
+        self.assertEqual(result["model"], "deepseek-v4.1-flash")
+        self.assertEqual(result["jev"]["status"], "fallback")
+        record = json.loads(next((self.root / "state" / "requests").glob("*.json")).read_text())
+        self.assertEqual((record["failure_class"], record["reason"]), ("abstain", "low_confidence"))
+        self.assertEqual(list((self.root / "state" / "assessments").glob("*.json")), [], "no usable assessment is cached")
+
+    def test_confident_choice_is_applied_and_the_floor_is_overridable(self):
+        self.configure("active")
+        result = resolve_run(self.policy, self.opts, self.client)   # FakeClient: confidence 0.7 -> GLM
+        self.assertEqual(result["jev"]["status"], "active")
+        self.assertEqual(result["jev"]["profile_id"], "go_glm53")
+        def fresh(name):   # a failed assessment is cached negatively per state dir, so each case gets its own
+            d = self.root / name
+            d.mkdir()
+            (d / "config.json").write_text((self.root / "state" / "config.json").read_text())
+            return {**self.opts, "state_dir": str(d)}
+
+        with patch.dict(os.environ, {"WFC_JEV_MIN_CONFIDENCE": "0.9"}):
+            self.assertEqual(resolve_run(self.policy, fresh("high"), self.client)["jev"]["status"], "fallback")
+        with patch.dict(os.environ, {"WFC_JEV_MIN_CONFIDENCE": "banana"}):   # unparsable: the default floor, not a crash
+            self.assertEqual(resolve_run(self.policy, fresh("junk"), self.client)["jev"]["status"], "active")
+
     def test_compulsory_opus_and_review_uses_policy_chain_without_jev(self):
         self.configure("active")
         result = resolve_run(self.policy, {**self.opts, "fix_round": "2"}, self.client)
@@ -108,6 +139,115 @@ class ModelEngine(unittest.TestCase):
         result = resolve_run(self.policy, {**self.opts, "no_assess": "true"}, self.client)
         self.assertEqual(result["model"], "glm-5.3")
         self.assertEqual(len(self.calls), 1)
+
+    def _state_with_profiles(self, name, scopes, profiles, mode="active"):
+        directory = self.root / name
+        directory.mkdir()
+        (directory / "config.json").write_text(json.dumps({
+            "schema_version": 1, "mode": mode, "scopes": scopes, "profiles": profiles}))
+        return directory
+
+    @staticmethod
+    def _v2(**changes):
+        brief = {
+            "schema_version": 2, "task_id": "S1-01", "scope_revision": 1, "stage": "plan",
+            "goal": "Use an existing pattern", "task_kind": "test_fix", "work_nature": "routine",
+            "risk": "R1", "complexity": "low", "area": "ui", "open_design_questions": 0,
+            "settled_decisions": ["Q-1 settled"], "expected_files": ["test/example.test.ts"],
+            "pattern_refs": ["test/example.test.ts:1"], "verification": ["vitest run test/example.test.ts"],
+            "risk_controls": ["test-only change"], "acceptance": ["test passes"], "evidence": ["test/example.test.ts:1"],
+        }
+        brief.update(changes)
+        return brief
+
+    def test_brainstorm_low_defaults_to_haiku(self):
+        directory = self._state_with_profiles("off-brainstorm", ["model"], ["go_flash", "claude_haiku55"], mode="off")
+        result = resolve_run(self.policy, {**self.opts, "role": "brainstorm", "complexity": "low", "state_dir": str(directory)}, self.client)
+        self.assertEqual((result["provider"], result["model"]), ("claude", "haiku"))
+        self.assertEqual(self.calls, [])
+
+    def test_brainstorm_candidates_drop_opus_and_allow_haiku(self):
+        directory = self._state_with_profiles(
+            "bst-state", ["model"], ["go_flash", "go_glm53", "claude_haiku55", "claude_sonnet55", "claude_opus55"])
+
+        class HaikuClient:
+            def choose(self, state, options, instructions):
+                self.calls = (state, options, instructions)
+                return {"source": "jev", "choice": "claude_haiku55", "model": "jev-test",
+                        "usage": {"input_tokens": 50, "output_tokens": 4},
+                        "confidence": 0.7, "probabilities": {}}
+
+        client = HaikuClient()
+        result = resolve_run(self.policy, {**self.opts, "role": "brainstorm", "complexity": "high",
+                                           "state_dir": str(directory)}, lambda: client)
+        self.assertEqual(result["model"], "haiku")
+        self.assertIn("claude_haiku55", client.calls[1])
+        self.assertNotIn("claude_opus55", client.calls[1])
+        self.assertIn("cost_tier", client.calls[1]["claude_haiku55"])
+        self.assertIn("claude_haiku55", client.calls[2])
+
+    def test_brief_v2_scope_fields_reach_jev_and_are_validated(self):
+        directory = self._state_with_profiles(
+            "brief-v2-state", ["model"], ["go_flash", "go_glm53", "claude_haiku55", "claude_sonnet55", "claude_opus55"])
+        opts = {**self.opts, "role": "plan", "complexity": "low", "risk": "R1", "state_dir": str(directory)}
+        self.brief.write_text(json.dumps(self._v2()))
+        resolve_run(self.policy, opts, self.client)
+        self.assertEqual(self.calls[0][0]["task"]["task_kind"], "test_fix")
+        self.assertEqual(self.calls[0][0]["task"]["work_nature"], "routine")
+        self.assertEqual(self.calls[0][0]["task"]["open_design_questions"], 0)
+        self.assertEqual(self.calls[0][0]["task"]["pattern_refs"], ["test/example.test.ts:1"])
+        for bad in (self._v2(task_kind="nonsense"), self._v2(expected_files="not-a-list"), {**self._v2(), "schema_version": 3}):
+            self.brief.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                resolve_run(self.policy, opts, self.client)
+
+    def test_costlier_than_baseline_needs_upgrade_confidence_and_novel_or_safety_brief(self):
+        profiles = ["go_flash", "go_glm53", "claude_haiku55", "claude_sonnet55", "claude_opus55"]
+        class OpusClient:
+            def __init__(self, confidence):
+                self.confidence = confidence
+            def choose(self, state, options, instructions):
+                return {"source": "jev", "choice": "claude_opus55", "model": "jev-test",
+                        "usage": {"input_tokens": 50, "output_tokens": 4},
+                        "confidence": self.confidence, "probabilities": {}}
+
+        def run(name, brief, confidence):
+            directory = self._state_with_profiles(name, ["model"], profiles)
+            self.brief.write_text(json.dumps(brief))
+            return resolve_run(self.policy, {**self.opts, "role": "plan", "complexity": "medium",
+                                             "risk": "R2", "state_dir": str(directory)}, lambda: OpusClient(confidence))
+
+        routine = run("upgrade-routine", self._v2(), 0.9)
+        self.assertEqual(routine["model"], "sonnet")   # Opus is never a justified upgrade on a routine brief
+        record = json.loads(next((self.root / "upgrade-routine" / "requests").glob("*.json")).read_text())
+        self.assertEqual((record["failure_class"], record["reason"]), ("abstain", "upgrade_not_justified"))
+
+        low = run("upgrade-lowconf", self._v2(work_nature="novel_design"), 0.6)
+        self.assertEqual(low["model"], "sonnet")       # below the 0.65 upgrade floor
+
+        ok = run("upgrade-novel", self._v2(work_nature="novel_design"), 0.7)
+        self.assertEqual(ok["model"], "opus")          # high confidence + novel design may upgrade Sonnet -> Opus
+
+    def test_brainstorm_never_offers_opus_even_to_a_confident_client(self):
+        directory = self._state_with_profiles(
+            "bst-no-opus", ["model"], ["go_flash", "go_glm53", "claude_haiku55", "claude_sonnet55", "claude_opus55"])
+
+        class OpusClient:
+            def choose(self, state, options, instructions):
+                self.options = options
+                return {"source": "jev", "choice": "claude_opus55", "model": "jev-test",
+                        "usage": {"input_tokens": 50, "output_tokens": 4},
+                        "confidence": 0.9, "probabilities": {}}
+
+        client = OpusClient()
+        brief = self._v2()
+        self.brief.write_text(json.dumps(brief))
+        result = resolve_run(self.policy, {**self.opts, "role": "brainstorm", "complexity": "high",
+                                           "state_dir": str(directory)}, lambda: client)
+        self.assertEqual(result["model"], "sonnet")   # Opus is absent from brainstorm candidates -> invalid, fallback Sonnet
+        self.assertNotIn("claude_opus55", client.options)
+        record = json.loads(next((directory / "requests").glob("*.json")).read_text())
+        self.assertEqual(record["failure_class"], "invalid")
 
 
 if __name__ == "__main__":

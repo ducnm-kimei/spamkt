@@ -255,6 +255,54 @@ describe('GET /customers', () => {
   it.each(['hong', 'nguyen', 'HỒNG', 'Hồng'])('finds folded word starts: %s', async (q) => {
     expect(await ids('owner', search(q))).toEqual([kB]);
   });
+  it('finds the Zalo alias by any word, never by a phone number typed into it (S29-01)', async () => {
+    const set = (nickname: string | null) =>
+      withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE customers SET nickname = ${nickname} WHERE id = ${kDisplay}`),
+      );
+    await set('KH3682\tVũ Khánh 0354 599 495 Bưởi');
+    try {
+      for (const q of ['KH3682', 'vu khanh', 'khánh', 'buoi', 'anh'])
+        expect(await ids('owner', search(q))).toEqual([kDisplay]);
+      for (const q of ['0354', '599', '495']) expect(await ids('owner', search(q))).toEqual([]);
+      // A code right before a phone, and a phone glued to a word.
+      await set('KH3682 0354 599 495 Linh0912 345 678');
+      expect(await ids('owner', search('KH3682'))).toEqual([kDisplay]);
+      for (const q of ['0354', '345', '678']) expect(await ids('owner', search(q))).toEqual([]);
+      // Glued to a word and not starting with 0 (the alias is shown masked).
+      for (const name of ['Linh84912 345 678', 'Linh84912.345.678', 'Linh912 345 678']) {
+        await set(name);
+        for (const q of ['linh8', 'linh9', 'linh84912 3', '345', '678'])
+          expect(await ids('owner', search(q))).toEqual([]);
+      }
+      await set('KH10912 345 678');
+      for (const q of ['kh1', 'KH10912', '345']) expect(await ids('owner', search(q))).toEqual([]);
+      // A cut must never start in the middle of a phone and keep its first digits.
+      for (const name of [
+        'Linh 912 345 078 0987 654 321',
+        'Linh 912 345 078 - 12/05/1990',
+        'Linh +84 912 045 678 0987 654 321',
+      ]) {
+        await set(name);
+        for (const q of ['linh 9', 'linh 912', '912', '345'])
+          expect(await ids('owner', search(q))).toEqual([]);
+      }
+      // Capitals glued to the first digits look like a code: at most those 4 digits are searchable.
+      for (const name of [
+        'LAN0912 345678',
+        'HÀ0912 345678',
+        'LAN0912 34 56 78',
+        'KH0912.345678',
+        'KH0912 345 678',
+      ]) {
+        await set(name);
+        for (const q of ['lan0912 3', 'ha0912 3', 'kh0912 3', 'kh0912.3', '345', '912 3'])
+          expect(await ids('owner', search(q))).toEqual([]);
+      }
+    } finally {
+      await set(null);
+    }
+  });
   it('uses display name fallback and excludes non-word starts', async () => {
     expect(await ids('owner', search('anh'))).toEqual([kDisplay]);
     expect(await ids('owner', search('ong'))).toEqual([]);

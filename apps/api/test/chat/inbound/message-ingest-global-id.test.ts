@@ -98,7 +98,7 @@ const gid = () => {
   return g;
 };
 const found = (globalId: string | null, phone: string | null = null): ProfileHint => ({
-  reply: { status: 'found', phone, globalId },
+  reply: { status: 'found', phone, globalId, avatarUrl: null, displayName: null },
 });
 
 async function fixture(tenantId = '') {
@@ -361,7 +361,13 @@ describe('inbound globalId (S15-14c)', () => {
       s = await state(a.tenantId);
       const owner = s.globalIds[0]!.customer_id;
       expect(owner).not.toBe(temp);
-      await sweep(a, { status: 'found', phone: null, globalId: g });
+      await sweep(a, {
+        status: 'found',
+        phone: null,
+        globalId: g,
+        avatarUrl: null,
+        displayName: null,
+      });
       s = await state(a.tenantId);
       expect(s.customers).toEqual(
         expect.arrayContaining([expect.objectContaining({ id: temp, merged: owner })]),
@@ -397,7 +403,13 @@ describe('inbound globalId (S15-14c)', () => {
     await appointmentOf(a, temp);
     await ingest(b, found(g));
     const owner = (await state(a.tenantId)).globalIds[0]!.customer_id;
-    await sweep(a, { status: 'found', phone: null, globalId: g });
+    await sweep(a, {
+      status: 'found',
+      phone: null,
+      globalId: g,
+      avatarUrl: null,
+      displayName: null,
+    });
     const s = await state(a.tenantId);
     expect(
       live(s)
@@ -510,6 +522,64 @@ describe('inbound globalId (S15-14c)', () => {
     expect(s.jobs).toHaveLength(1);
     expect(s.customers.map((c) => c.id)).toEqual([owner]);
     expect(s.messages).toHaveLength(2);
+  });
+
+  it('a stranger lookup waiting for its slot runs now when they write, a claimed one is left alone', async () => {
+    const f = await fixture();
+    const waits = async (interval: string) => {
+      const m = event(f);
+      await ingest(f, null, m);
+      await withTenant(f.tenantId, (tx) =>
+        tx.execute(sql`UPDATE zalo_profile_lookups
+          SET next_attempt_at = now() + ${interval}::interval WHERE uid = ${m.threadId}`),
+      );
+      await ingest(f, null, event(f, m.threadId));
+      return withTenant(
+        f.tenantId,
+        async (tx) =>
+          (
+            await tx.execute<{ due: boolean }>(sql`SELECT next_attempt_at <= now() AS due
+              FROM zalo_profile_lookups WHERE uid = ${m.threadId}`)
+          ).rows[0]!.due,
+      );
+    };
+    expect(await waits('5 hours')).toBe(true);
+    expect(await waits('200 seconds')).toBe(false);
+  });
+
+  it('a looked-up phone of a CRM customer takes in the untouched zalo_sync stranger', async () => {
+    const f = await fixture();
+    const phone = `+8490${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`;
+    const known = uuidv7();
+    const stranger = await withTenant(f.tenantId, async (tx) => {
+      const id = uuidv7();
+      const uid = `uid-${uuidv7()}`;
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, provisional)
+        VALUES (${id}, ${f.tenantId}, 'zalo_sync', true)`);
+      await tx.execute(sql`INSERT INTO customer_identities
+        (id, tenant_id, customer_id, kind, channel_account_id, value)
+        VALUES (${uuidv7()}, ${f.tenantId}, ${id}, 'zalo_uid', ${f.channelAccountId}, ${uid})`);
+      await tx.execute(sql`INSERT INTO zalo_profile_lookups
+        (tenant_id, channel_account_id, uid, status)
+        VALUES (${f.tenantId}, ${f.channelAccountId}, ${uid}, 'pending')`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${known}, ${f.tenantId}, 'import', 'Known')`);
+      await tx.execute(sql`INSERT INTO customer_identities
+        (id, tenant_id, customer_id, kind, value, value_bidx) VALUES (${uuidv7()}, ${f.tenantId},
+          ${known}, 'phone', ${phone}, ${await phoneBlindIndex(crypto, tx, f.tenantId, phone)})`);
+      return id;
+    });
+    await sweep(f, found(gid(), phone)!.reply!);
+    const state = await withTenant(
+      f.tenantId,
+      async (tx) =>
+        (
+          await tx.execute(sql`SELECT merged_into_id AS merged,
+            (SELECT count(*)::int FROM customer_identity_conflicts) AS conflicts
+            FROM customers WHERE id = ${stranger}`)
+        ).rows,
+    );
+    expect(state).toEqual([{ merged: known, conflicts: 0 }]);
   });
 
   it('a failed backfill lookup returns to pending with attempts 0 on a new message', async () => {

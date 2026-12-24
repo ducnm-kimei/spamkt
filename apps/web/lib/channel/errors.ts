@@ -6,6 +6,7 @@ import { ApiError } from '../api/client';
 export type ChannelErrorKey =
   | 'limit'
   | 'confirmRequired'
+  | 'syncNotConnected'
   | 'archivedBranch'
   | 'forbidden'
   | 'notFound'
@@ -19,6 +20,8 @@ export function channelErrorKey(error: unknown): ChannelErrorKey {
       return 'limit';
     case CHANNEL_ACCOUNT_ERROR_CODES.CHANNEL_RESCAN_CONFIRM_REQUIRED:
       return 'confirmRequired';
+    case CHANNEL_ACCOUNT_ERROR_CODES.CHANNEL_SYNC_NOT_CONNECTED:
+      return 'syncNotConnected';
     case BRANCH_ERROR_CODES.BRANCH_ARCHIVED:
       return 'archivedBranch';
   }

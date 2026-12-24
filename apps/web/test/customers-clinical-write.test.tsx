@@ -75,6 +75,7 @@ const profile = {
   identities: [],
   conversations: [],
   canEdit: false,
+  avatarUrl: null,
   canRevealPhone: false,
   optedOut: false,
   optedOutAt: null,
@@ -102,6 +103,8 @@ const note = (n: number, body: string, createdAt: string) => ({
   body,
   branchId: uid(2),
   author: { id: uid(5), name: 'BS Lan' },
+  appointmentId: null,
+  visibility: 'internal',
   createdAt,
 });
 const clinical = (over: Record<string, unknown> = {}) => ({
@@ -121,6 +124,7 @@ const clinical = (over: Record<string, unknown> = {}) => ({
   notes: [note(83, 'Duy trì phục hồi', '2026-10-21T02:00:00.000Z')],
   notesNextCursor: null,
   photos: [],
+  metrics: [],
   ...over,
 });
 
@@ -144,6 +148,7 @@ function setup(options: Options = {}) {
     if (c.path === `/customers/${ID}/timeline`) return json({ items: [], nextCursor: null });
     if (c.path === '/customer-fields') return json({ items: [] });
     if (c.path === `/customers/${ID}/consents`) return json(consents);
+    if (c.path === `/customers/${ID}/appointments`) return json({ items: [], nextCursor: null });
     if (c.path === `/customers/${ID}/clinical`) return json(options.record?.() ?? clinical());
     if (c.method === 'PATCH' && c.path === `/customers/${ID}/clinical/profile`)
       return options.patch?.() ?? json(PATCHED);

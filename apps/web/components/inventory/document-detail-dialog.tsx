@@ -11,6 +11,7 @@ import { useToast } from '@/components/ui/toast';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import type { Me } from '@/lib/auth/use-me';
+import { formatVnd } from '@/lib/booking/services';
 import {
   canReverseDocument,
   creatorKey,
@@ -88,6 +89,7 @@ export function DocumentDetailDialog({
       sending.current = false;
     }
   };
+  const showCost = doc?.lines.some((line) => Object.hasOwn(line, 'unitCostVnd')) ?? false;
   const columns = [
     'line',
     'product',
@@ -96,6 +98,7 @@ export function DocumentDetailDialog({
     'quantity',
     'lot',
     'expiry',
+    ...(showCost ? (['cost'] as const) : []),
   ] as const;
   return (
     <>
@@ -189,6 +192,9 @@ export function DocumentDetailDialog({
                             dateStyle: 'short',
                           })
                         : none,
+                      ...(showCost
+                        ? [line.unitCostVnd == null ? none : formatVnd(line.unitCostVnd)]
+                        : []),
                     ];
                     return (
                       <tr key={line.id} className="align-top">

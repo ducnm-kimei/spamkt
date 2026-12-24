@@ -17,6 +17,7 @@ import {
   visibleCards,
   type VisibleCard,
 } from '@/lib/dashboard/model';
+import { formatVnd } from '@/lib/public-booking/model';
 import { useDashboard, useDashboardRealtime } from '@/lib/dashboard/queries';
 import { InventoryNotices } from './inventory-notices';
 import { NextAppointmentsCard } from './next-appointments-card';
@@ -30,10 +31,16 @@ function CardBody({ card }: Readonly<{ card: VisibleCard }>) {
   return (
     <>
       <p className="text-sm font-medium text-ink-muted">{t(`cards.${card.key}.label`)}</p>
-      <p className="text-4xl font-semibold text-ink">
-        {card.count}
-        {card.capped ? '+' : ''}
-      </p>
+      {card.money ? (
+        <p className="text-3xl font-semibold break-words text-ink tabular-nums">
+          {formatVnd(card.count)}
+        </p>
+      ) : (
+        <p className="text-4xl font-semibold text-ink">
+          {card.count}
+          {card.capped ? '+' : ''}
+        </p>
+      )}
       {card.key === 'campaignBookings' && card.completed !== undefined ? (
         <p className="text-sm text-ink-muted">
           {t('cards.campaignBookings.completed', { count: card.completed })}
@@ -79,7 +86,7 @@ export function DashboardPage({ me }: Readonly<{ me: Me }>) {
   const dashboard = useDashboard(JSON.stringify(me.permissions));
   useDashboardRealtime();
   const data = dashboard.data;
-  const cards = data ? visibleCards(data, data.date) : [];
+  const cards = data ? visibleCards(data, data.date, me) : [];
   const notices = data && !dashboard.isError ? inventoryNotices(data, me) : [];
   const priority = data && !dashboard.isError ? priorityRows(data, me) : [];
   const canSeeAppointments = can(me, 'appointment.view');

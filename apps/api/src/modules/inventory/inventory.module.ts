@@ -1,9 +1,14 @@
 import { Module } from '@nestjs/common';
+import { BrandingStorage } from '../../platform/storage/branding-storage.js';
+import { ImportStorage } from '../../platform/storage/import-storage.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { BookingModule } from '../booking/booking.module.js';
+import { PortalImageFlow } from '../portal/portal-image-flow.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { ConsumptionController } from './consumption.controller.js';
 import { ConsumptionService } from './consumption.service.js';
+import { ProductImportController } from './import/product-import.controller.js';
+import { ProductImportService } from './import/product-import.service.js';
 import { InventorySettingsController } from './inventory-settings.controller.js';
 import { InventorySettingsService } from './inventory-settings.service.js';
 import { MinLevelsController } from './min-levels.controller.js';
@@ -29,6 +34,7 @@ import { WarehousesService } from './warehouses.service.js';
 @Module({
   imports: [AuditModule, RbacModule, BookingModule],
   controllers: [
+    ProductImportController,
     ProductsController,
     SuppliersController,
     WarehousesController,
@@ -42,6 +48,10 @@ import { WarehousesService } from './warehouses.service.js';
     PendingIssuesController,
   ],
   providers: [
+    ImportStorage,
+    BrandingStorage,
+    PortalImageFlow,
+    ProductImportService,
     ProductsService,
     SuppliersService,
     WarehousesService,

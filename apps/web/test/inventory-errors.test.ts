@@ -14,6 +14,8 @@ describe('inventoryErrorKey', () => {
     [409, INVENTORY_ERROR_CODES.VERSION_CONFLICT, 'versionConflict'],
     [409, INVENTORY_ERROR_CODES.BASE_UNIT_LOCKED, 'baseUnitLocked'],
     [409, INVENTORY_ERROR_CODES.PRODUCT_ARCHIVED, 'productArchived'],
+    [400, INVENTORY_ERROR_CODES.PRODUCT_IMAGE_INVALID, 'imageInvalid'],
+    [409, INVENTORY_ERROR_CODES.PRODUCT_IMAGE_NOT_UPLOADED, 'imageNotUploaded'],
     [409, INVENTORY_ERROR_CODES.BRANCH_ARCHIVED, 'branchArchived'],
     [409, INVENTORY_ERROR_CODES.WAREHOUSE_NAME_TAKEN, 'warehouseNameTaken'],
     [409, 'PURCHASE_ORDER_OPEN', 'purchaseOrderOpen'],
@@ -30,6 +32,7 @@ describe('inventoryErrorKey', () => {
     [409, 'SECOND_APPROVER_REQUIRED', 'secondApproverRequired'],
     [409, 'SUPPLIER_ARCHIVED', 'supplierArchived'],
     [422, 'RECEIVE_EXCEEDS_ORDERED', 'receiveExceedsOrdered'],
+    [409, INVENTORY_ERROR_CODES.LOT_COST_MISMATCH, 'lotCostMismatch'],
   ])('maps %s %s to %s', (status, code, key) => {
     expect(inventoryErrorKey(apiError(status, code))).toBe(key);
   });
@@ -68,6 +71,16 @@ describe('inventoryErrorKey', () => {
     expect(messages.inventory.errors.purchaseOrderOpen).toBe(
       'Còn đơn đặt hàng đang mở tham chiếu sản phẩm hoặc kho này.',
     );
+    expect(messages.inventory.errors.lotCostMismatch).toBe(
+      'Giá vốn khác giá vốn đã ghi của lô này. Hãy nhập mã lô khác hoặc để trống để tách lô mới.',
+    );
+  });
+
+  it.each([
+    ['imageInvalid', 'Ảnh không hợp lệ hoặc quá nhỏ.'],
+    ['imageNotUploaded', 'Ảnh chưa được tải lên. Hãy thử lại.'],
+  ] as const)('explains product image error %s in Vietnamese', (key, text) => {
+    expect(messages.inventory.errors[key]).toBe(text);
   });
 
   it.each([

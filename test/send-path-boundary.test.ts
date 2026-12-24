@@ -297,3 +297,83 @@ describe('first-reply self-assignment and assignee writes', () => {
       expect(flagged([[file, source]], rule, []), source).toEqual([]);
   });
 });
+
+// Portal verification codes (S11-04c, invariants 5, 6, 7): a second, narrower send path. Its keyspace
+// (`zalo:verify:`) lives in the contract, the gateway's command server and the core delivery client;
+// only the code dispatcher imports that client, and in the gateway only the DB runtime hands the
+// supervisor's `sendVerification` to the server. No client of the web apps may name any of it.
+const VERIFY_KEYSPACE =
+  /\b(?:zaloVerify(?:Command|Claim|Reply)Key|parseZaloVerifyCommandKey|ZALO_VERIFY_COMMAND_PREFIX)\b|zalo:verify:/;
+const VERIFY_CLIENT = 'apps/api/src/modules/portal/auth/code-delivery.client.ts';
+const VERIFY_KEYSPACE_FILES = [
+  'packages/shared/src/zalo-streams.ts',
+  'apps/zalo-gateway/src/supervisor/send-server.ts',
+  VERIFY_CLIENT,
+];
+const VERIFY_CLIENT_IMPORT =
+  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"`][^'"`]*\/code-delivery\.client(?:\.[cm]?[jt]s)?['"`]/;
+const VERIFY_CLIENT_IMPORTERS = [
+  'apps/api/src/modules/portal/auth/remote-code-dispatcher.ts',
+  'apps/api/src/modules/portal/staff/conversation-portal-code.service.ts',
+];
+const SUPERVISOR_VERIFY = /supervisor\.sendVerification\s*\(/;
+const SUPERVISOR_VERIFY_FILES = ['apps/zalo-gateway/src/supervisor/runtime.ts'];
+
+describe('portal verification send path', () => {
+  const runtime = sources(`{apps,packages}/**/src/**/*.${EXT}`);
+
+  it('finds the sources it guards', () => {
+    expect(runtime).toEqual(
+      expect.arrayContaining([...VERIFY_KEYSPACE_FILES, ...VERIFY_CLIENT_IMPORTERS]),
+    );
+    expect(runtime).toEqual(expect.arrayContaining(SUPERVISOR_VERIFY_FILES));
+  });
+
+  it('keeps the verify keyspace in the contract, the gateway server and the core client', () => {
+    expect(offenders(runtime, VERIFY_KEYSPACE, VERIFY_KEYSPACE_FILES)).toEqual([]);
+  });
+
+  it('lets only the remote code dispatcher and the conversation code service import the core delivery client', () => {
+    expect(offenders(runtime, VERIFY_CLIENT_IMPORT, VERIFY_CLIENT_IMPORTERS)).toEqual([]);
+  });
+
+  it('calls the supervisor sendVerification only from the DB runtime', () => {
+    const gateway = runtime.filter((file) => file.startsWith('apps/zalo-gateway/src/'));
+    expect(gateway.length).toBeGreaterThan(0);
+    expect(offenders(gateway, SUPERVISOR_VERIFY, SUPERVISOR_VERIFY_FILES)).toEqual([]);
+  });
+
+  it('keeps every verify-path name out of apps/web, tests included', () => {
+    const web = sources(`apps/web/**/*.${EXT}`, true);
+    expect(web.length).toBeGreaterThan(0);
+    const names = new RegExp(
+      `${VERIFY_KEYSPACE.source}|code-delivery\\.client|deliverCode|sendVerification`,
+    );
+    expect(offenders(web, names, [])).toEqual([]);
+  });
+
+  it('the matchers flag synthetic offending sources', () => {
+    const offending = [
+      [VERIFY_KEYSPACE, "import { zaloVerifyCommandKey } from '@spamkt/shared';"],
+      [VERIFY_KEYSPACE, 'const key = zaloVerifyClaimKey(account, id);'],
+      [VERIFY_KEYSPACE, 'const key = zaloVerifyReplyKey(account, id);'],
+      [VERIFY_KEYSPACE, 'const id = parseZaloVerifyCommandKey(key);'],
+      [VERIFY_KEYSPACE, 'redis.rpush(ZALO_VERIFY_COMMAND_PREFIX + id, payload);'],
+      [VERIFY_KEYSPACE, "const key = 'zalo:verify:cmd:' + id;"],
+      [VERIFY_CLIENT_IMPORT, "import { deliverCode } from './auth/code-delivery.client.js';"],
+      [VERIFY_CLIENT_IMPORT, "export * from '../portal/auth/code-delivery.client.ts';"],
+      [VERIFY_CLIENT_IMPORT, "const m = await import('./code-delivery.client.js');"],
+      [SUPERVISOR_VERIFY, 'await supervisor.sendVerification(v);'],
+      [SUPERVISOR_VERIFY, 'send: (v) => supervisor.sendVerification (v),'],
+    ] as const;
+    for (const [pattern, code] of offending) expect(pattern.test(code), code).toBe(true);
+    const harmless = [
+      [VERIFY_KEYSPACE, "const key = zaloSendCommandKey(id); // 'zalo:send:'"],
+      [VERIFY_KEYSPACE, 'const key = zaloLookupCommandKey(id);'],
+      [VERIFY_CLIENT_IMPORT, "import { x } from './code-delivery.clients.js';"],
+      [SUPERVISOR_VERIFY, "type S = Pick<Supervisor, 'start' | 'sendVerification'>;"],
+      [SUPERVISOR_VERIFY, 'await this.#d.supervisor.send(command, attempt);'],
+    ] as const;
+    for (const [pattern, code] of harmless) expect(pattern.test(code), code).toBe(false);
+  });
+});

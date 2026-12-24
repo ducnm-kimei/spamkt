@@ -31,6 +31,10 @@ import {
 import { createProfileHint } from '../../modules/channel/inbound/profile-client.js';
 import { processDueProfileLookups } from '../../modules/channel/inbound/profile-sweep.js';
 import {
+  avatarBackfillHandlers,
+  createAvatarBackfillLogger,
+} from '../../modules/channel/inbound/avatar-backfill.js';
+import {
   CONTACT_SWEEP_JOB,
   CONTACT_SWEEP_MORE_MS,
   createContactSweepLogger,
@@ -40,6 +44,7 @@ import { phoneBlindIndex } from '../../modules/customer/customer-write.service.j
 import { sql } from 'drizzle-orm';
 import { resolveCoreSendLimits, type CoreSendLimits } from '../../modules/chat/send/send-rate.js';
 import { createSendHandlers, SEND_REDIS_OPTIONS } from '../../modules/chat/send/send.processor.js';
+import { avatarFetchHandlers } from '../../modules/channel/avatar-fetch.job.js';
 import { mediaDownloadHandlers } from '../../modules/chat/media/media-download.job.js';
 import { createSafeMediaFetch } from '../../modules/chat/media/safe-fetch.js';
 import { MediaStorage } from '../storage/media-storage.js';
@@ -47,6 +52,7 @@ import { ExportStorage } from '../storage/export-storage.js';
 // S3-15d2 (US-PUSH-03,05; brainstorm §3.6; invariants 1,2,4,7): use the d1 runner.
 import { CryptoModule } from '../crypto/crypto.module.js';
 import { CryptoService } from '../crypto/crypto.service.js';
+import { createCustomerPushHandlers } from '../../modules/portal/push/customer-push.job.js';
 import { createPushDeliveryHandlers } from '../../modules/push/push-delivery.js';
 import type { PushTransport } from '../../modules/push/push-transport.js';
 import { PermissionsService } from '../../modules/rbac/permissions.service.js';
@@ -60,6 +66,8 @@ import { createAppointmentNotifyHandlers } from '../../modules/booking/appointme
 import { createCampaignNotifyHandlers } from '../../modules/campaign/campaign-notify.js';
 import { createShiftNotifyHandlers } from '../../modules/shift/shift-notify.js';
 import { PENDING_OVERDUE_HANDLERS } from '../../modules/booking/appointment-overdue.job.js';
+import { createNoticeLookupHandlers } from '../../modules/booking/appointment-notice-lookup.job.js';
+import { requestPhoneLookup } from '../../modules/channel/phone-lookup.client.js';
 import { APPOINTMENT_REMINDER_HANDLERS } from '../../modules/booking/appointment-reminder.job.js';
 import { CAMPAIGN_DISPATCH_HANDLERS } from '../../modules/campaign/campaign-dispatch.job.js';
 import { CAMPAIGN_TICK_HANDLERS } from '../../modules/campaign/campaign-tick.job.js';
@@ -85,14 +93,23 @@ import {
 import {
   appointmentCompletedSubscription,
   customerCreatedSubscription,
+  packageExpiringSubscription,
 } from '../../modules/campaign/campaign-trigger.consumer.js';
 import { messageReceivedReplySubscription } from '../../modules/campaign/campaign-reply.consumer.js';
 import { campaignBookingProgressSubscriptions } from '../../modules/campaign/campaign-report-progress.consumer.js';
 import { inventoryAutoDeductSubscription } from '../../modules/inventory/auto-deduct.consumer.js';
 import { INVENTORY_ALERT_HANDLERS } from '../../modules/inventory/inventory-alert.job.js';
+import { CODE_SCRUB_HANDLERS } from '../../modules/portal/auth/code-scrub.job.js';
 import { INVENTORY_RECONCILE_HANDLERS } from '../../modules/inventory/inventory-reconcile.job.js';
+import {
+  CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
+  customerPackageAutoUseSubscription,
+} from '../../modules/customer/packages/customer-package-auto-use.js';
+import { CUSTOMER_PACKAGE_EXPIRY_HANDLERS } from '../../modules/customer/packages/customer-package-expiry.job.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
+import { APPOINTMENT_PAST_DUE_HANDLERS } from '../../modules/booking/appointment-past-due.job.js';
+import { CUSTOMER_BALANCE_EXPIRY_HANDLERS } from '../../modules/customer/billing/customer-balance-expiry.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
 import { LOGGER, loggerModule, NestLogger } from '../logger/http-logging.js';
 import { type EventSubscription, EventSubscriber } from '../outbox/subscriber.js';
@@ -130,8 +147,13 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
     handlers: {
       ...TOKEN_CLEANUP_HANDLERS,
       ...HOLD_CLEANUP_HANDLERS,
+      ...APPOINTMENT_PAST_DUE_HANDLERS,
       ...INVENTORY_RECONCILE_HANDLERS,
+      ...CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
+      ...CUSTOMER_PACKAGE_EXPIRY_HANDLERS,
       ...INVENTORY_ALERT_HANDLERS,
+      ...CODE_SCRUB_HANDLERS,
+      ...CUSTOMER_BALANCE_EXPIRY_HANDLERS,
     },
     concurrency: 1,
   },
@@ -171,6 +193,20 @@ export function mergeMaintenanceHandlers(
   return merged;
 }
 
+/** Adds handlers to the registration of `queue` (any queue); no registration = unchanged. */
+export function mergeQueueHandlers(
+  registrations: readonly WorkerRegistration[],
+  queue: QueueName,
+  handlers: JobHandlers,
+): WorkerRegistration[] {
+  const merged = [...registrations];
+  const index = merged.findIndex((registration) => registration.queue === queue);
+  if (index < 0) return merged;
+  const current = merged[index]!;
+  merged[index] = { ...current, handlers: { ...current.handlers, ...handlers } };
+  return merged;
+}
+
 /** The pub/sub subscriptions of the production worker (S1-16m). S6-10c stops campaigns on tenant
  * suspension or channel down; S7-08b/c enroll running campaigns from appointment/customer events;
  * S7-10a attributes message.received replies after ingest commits.
@@ -179,6 +215,7 @@ export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
   withCampaignTenantStop(tenantSuspendedSubscription) as EventSubscription,
   channelDownSubscription as EventSubscription,
   customerCreatedSubscription as EventSubscription,
+  packageExpiringSubscription as EventSubscription,
   messageReceivedReplySubscription as EventSubscription,
   ...campaignBookingProgressSubscriptions.map((s) => {
     if (s.type !== appointmentCompletedSubscription.type) return s as EventSubscription;
@@ -196,6 +233,12 @@ export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
             inventoryAutoDeductSubscription.handle({
               ...event,
               data: inventoryAutoDeductSubscription.schema.parse(event.data),
+            }),
+          ),
+          Promise.resolve().then(() =>
+            customerPackageAutoUseSubscription.handle({
+              ...event,
+              data: customerPackageAutoUseSubscription.schema.parse(event.data),
             }),
           ),
         ]);
@@ -238,6 +281,7 @@ export class WorkerRuntime implements OnModuleDestroy {
   private deadLetters: DeadLetterWatch | undefined;
   private redis: Redis | undefined;
   private pushRedis: Redis | undefined;
+  private lookupRedis: Redis | undefined;
   private pushPermissionRedis: Redis | undefined;
   private exportLockRedis: Redis | undefined;
   private exportStorage: ExportStorage | undefined;
@@ -394,32 +438,56 @@ export class WorkerRuntime implements OnModuleDestroy {
           run: async (_data, job) => {
             const result = await processContactCustomers(job.tenantId, {
               logger: contactSweepLogger,
+              crypto: this.crypto,
             });
             if (result.more) await job.delay(CONTACT_SWEEP_MORE_MS);
           },
         },
       },
+      // S26-02d: bounded avatar backfill for non-friend users, armed per 30-minute bucket.
+      ...avatarBackfillHandlers({
+        redis,
+        logger: createAvatarBackfillLogger(config.logLevel, options.destination),
+      }),
       ...exportHandlers,
       ...createFilePurgeHandlers(importStorage, exportPurgeRunner),
       ...CUSTOMER_IMPORT_HANDLERS(importStorage, this.crypto),
     };
-    const registrations = mergeMaintenanceHandlers(options.registrations, customerHandlers);
+    const lookupRedis = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
+    this.lookupRedis = lookupRedis;
+    lookupRedis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
+    const registrations = mergeQueueHandlers(
+      mergeMaintenanceHandlers(options.registrations, customerHandlers),
+      'reminder',
+      createNoticeLookupHandlers((i) => requestPhoneLookup(lookupRedis, i).then((r) => r.result)),
+    );
     if (config.storage === undefined) {
       logger.warn('worker.customer_export_disabled', { code: 'STORAGE_MISSING' });
     }
     if (options.media) {
-      if (config.storage)
+      if (config.storage) {
+        // S26-02b: media downloads and avatar fetches share the media queue and its two slots.
+        const fetch = createSafeMediaFetch();
+        const storage = mediaStorage ?? new MediaStorage(config.storage, config.nodeEnv);
         registrations.push({
           queue: 'media',
-          handlers: mediaDownloadHandlers({
-            fetch: createSafeMediaFetch(),
-            storage: mediaStorage ?? new MediaStorage(config.storage, config.nodeEnv),
-            logLevel: config.logLevel,
-            destination: options.destination,
-          }),
+          handlers: {
+            ...mediaDownloadHandlers({
+              fetch,
+              storage,
+              logLevel: config.logLevel,
+              destination: options.destination,
+            }),
+            ...avatarFetchHandlers({
+              fetch,
+              storage,
+              logLevel: config.logLevel,
+              destination: options.destination,
+            }),
+          },
           concurrency: 2,
         });
-      else logger.warn('worker.media_disabled', { code: 'STORAGE_MISSING' });
+      } else logger.warn('worker.media_disabled', { code: 'STORAGE_MISSING' });
     }
     // S3-15d2 (US-PUSH-03,05; brainstorm §3.6; invariants 1,2,4): own clients, closed
     // after the workers so in-flight permission checks and delivery claims can finish.
@@ -433,14 +501,21 @@ export class WorkerRuntime implements OnModuleDestroy {
       redis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
       registrations.push({
         queue: 'push',
-        handlers: createPushDeliveryHandlers({
-          config,
-          permissions,
-          crypto: this.crypto,
-          redis,
-          logger: this.appLogger,
-          transport: options.push.transport,
-        }),
+        handlers: {
+          ...createPushDeliveryHandlers({
+            config,
+            permissions,
+            crypto: this.crypto,
+            redis,
+            logger: this.appLogger,
+            transport: options.push.transport,
+          }),
+          ...createCustomerPushHandlers({
+            config,
+            crypto: this.crypto,
+            transport: options.push.transport,
+          }),
+        },
         concurrency: 4,
       });
     }
@@ -530,6 +605,8 @@ export class WorkerRuntime implements OnModuleDestroy {
     this.exportStorage?.onModuleDestroy();
     this.exportStorage = undefined;
     this.pushRedis?.disconnect();
+    this.lookupRedis?.disconnect();
+    this.lookupRedis = undefined;
     this.pushPermissionRedis?.disconnect();
     this.pushRedis = this.pushPermissionRedis = undefined;
     this.importStorage?.onModuleDestroy(); // after the workers: no purge is in flight

@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
 import {
   PLAN_FEATURE_INVENTORY,
+  lotDatePart,
   purchaseOrderSchema,
   purchaseOrderReceiptSchema,
   type PurchaseOrder,
@@ -514,7 +515,6 @@ describe('purchase order receipt HTTP', () => {
       { ...bodyOf(order), note: '' },
       { ...bodyOf(order), extra: true },
       bodyOf(order, '1', 0, { productId: product }),
-      bodyOf(order, '1', 0, { expiryDate: '2027-01-01' }),
       { ...bodyOf(order), note: 'x'.repeat(501) },
       { lines: Array.from({ length: 201 }, () => bodyOf(order).lines[0]) },
     ])
@@ -524,6 +524,65 @@ describe('purchase order receipt HTTP', () => {
     expect(codeOf(await receive(order, bodyOf(order, '1', 0, { enteredUnit: 'unknown' })))).toBe(
       '422 QUANTITY_INVALID',
     );
+    const accepted = resultOf(
+      await receive(order, bodyOf(order, '1', 0, { expiryDate: '2027-01-01' })),
+    );
+    expect(accepted.document.lines[0]!.lotCode).toMatch(
+      new RegExp(`^NB-${lotDatePart(new Date())}-\\d{3}$`),
+    );
+  });
+  it('auto-generates NB lot codes for blank-lot lines with expiry and cost', async () => {
+    const order = await createOrder({ single: true });
+    const key = uuidv7();
+    const body = bodyOf(order, '4', 0, { expiryDate: '2027-01-01', unitCostVnd: 1500 });
+    const first = resultOf(await receive(order, body, key));
+    const line = first.document.lines[0]!;
+    const pattern = new RegExp(`^NB-${lotDatePart(new Date())}-\\d{3}$`);
+    expect(line.lotCode).toMatch(pattern);
+    expect(line.supplierLotCode).toBeNull();
+    expect(line.expiryDate).toBe('2027-01-01');
+    expect(line.unitCostVnd).toBe(1500);
+    const lotCount = () =>
+      withTenant(
+        ta,
+        async (tx) =>
+          (
+            await tx.execute(
+              sql`SELECT lot_code, supplier_lot_code, expiry_date::text AS expiry_date, unit_cost_vnd::int AS unit_cost_vnd
+                  FROM stock_lots WHERE lot_code = ${line.lotCode} AND product_id = ${product}::uuid`,
+            )
+          ).rows,
+      );
+    const lots = await lotCount();
+    expect(lots).toHaveLength(1);
+    expect(lots[0]).toMatchObject({
+      supplier_lot_code: null,
+      expiry_date: '2027-01-01',
+      unit_cost_vnd: 1500,
+    });
+    const balance = await withTenant(
+      ta,
+      async (tx) =>
+        (
+          await tx.execute(
+            sql`SELECT quantity::text AS quantity FROM stock_balances WHERE lot_code = ${line.lotCode} AND product_id = ${product}::uuid`,
+          )
+        ).rows,
+    );
+    expect(balance).toEqual([{ quantity: '4.000' }]);
+    const before = await snapshot();
+    const replay = resultOf(await receive(order, body, key), 200);
+    expect(replay.document.lines[0]!.lotCode).toBe(line.lotCode);
+    expect(await snapshot()).toEqual(before);
+    expect(await lotCount()).toHaveLength(1);
+  });
+  it('numbers two blank-lot lines of one order line consecutively', async () => {
+    const order = await createOrder({ single: true });
+    const lineBody = bodyOf(order, '3').lines[0]!;
+    const result = resultOf(await receive(order, { lines: [lineBody, lineBody] }));
+    const seq = result.document.lines.map((l) => Number(/-(\d{3})$/.exec(l.lotCode ?? '')?.[1]));
+    expect(seq).toHaveLength(2);
+    expect(seq[1]).toBe(seq[0]! + 1);
   });
   it('forbids reversing linked receipts while preserving manual receipt reversal', async () => {
     const order = await createOrder();

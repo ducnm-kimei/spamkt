@@ -43,11 +43,18 @@ import {
   type LifecycleOutcome,
   type Scheduler,
 } from '../session/lifecycle.js';
+import { convertSync, syncBatchSchema } from './sync-convert.js';
+import type { SyncDiag } from './sync-diag.js';
 import { collectContacts, GROUP_HISTORY_COUNT, type ContactSnapshot } from './contacts.js';
 import { IngressError, type Ingress } from './ingest.js';
 import { downloadMedia, type MediaFetch } from './media.js';
 import { DEFAULT_HOLD_MS, identity, type PendingSend, type SentIds } from './origin.js';
-import { parseZaloProfile, type ZaloProfile } from './profile.js';
+import {
+  parseZaloProfile,
+  parseZaloProfiles,
+  type UidProfile,
+  type ZaloProfile,
+} from './profile.js';
 import { MAX_TIMER_MS, resolveSendLimits } from './send-limits.js';
 import {
   createQueuedChannel,
@@ -56,6 +63,8 @@ import {
   type SendQueueDeps,
   type ProfileSource,
   type SendQueueOptions,
+  type VerificationSink,
+  type VerificationText,
 } from './send-queue.js';
 import {
   THREAD,
@@ -69,7 +78,8 @@ import {
 export const DEFAULT_SWEEP_EVERY_MS = 10_000;
 export const START_BUDGET = 1 / 3; // of sendTimeoutMs for `sendStarted`; the rest: the SDK call
 export const CATCH_UP_EVERY_MS = 5_000; // between `input_failed` catch-ups (then one follow-up)
-export const CONTACT_COLLECT_TIMEOUT_MS = 8 * 60_000; // below the supervisor's 10-minute IPC wait
+// 20,000 aliases and 5,000 groups are about 300 calls, 1 s apart.
+export const CONTACT_COLLECT_TIMEOUT_MS = 20 * 60_000; // below the supervisor's 22-minute IPC wait
 export const GROUP_HISTORY_TIMEOUT_MS = 60_000; // the SDK call only; the durable write is awaited
 
 export type ZcaIngress = ZcaInputs &
@@ -104,9 +114,31 @@ export interface ZcaChannelOptions {
   deleteMedia?: (key: string) => Promise<void>;
 }
 
+/** One request's worth of a phone sync, already durable. */
+export interface SyncProgress {
+  partitions: string[];
+  done: number;
+  total: number;
+  messages: number;
+}
+export interface SyncResume {
+  /** Conversations an earlier attempt already stored. */
+  skip?: readonly string[];
+  onProgress?: (progress: SyncProgress) => void;
+}
+export interface SyncMessagesCounts {
+  diag?: SyncDiag;
+  conversations: number;
+  messages: number;
+  ingested: number;
+  skipped: number;
+  errors: number;
+  types: Record<string, number>;
+}
 export type ZcaChannel = QueuedChannel & {
   contacts(): Promise<ContactSnapshot>;
   pullGroupHistory(groupId: string): Promise<number>;
+  syncMessages(days: number, ingest: boolean, resume?: SyncResume): Promise<SyncMessagesCounts>;
 };
 /** The account's channel: the zca adapter inside its own per-account send queue. */
 export function createZcaChannel(
@@ -140,10 +172,11 @@ export function createZcaChannel(
     send,
     contacts: () => adapter.contacts(),
     pullGroupHistory: (groupId) => adapter.pullGroupHistory(groupId),
+    syncMessages: (days, ingest, resume) => adapter.syncMessages(days, ingest, resume),
   };
 }
 
-class ZcaAdapter implements MessagingChannel, ProfileSource {
+class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
   readonly kind = 'zalo_personal' as const;
   readonly #o: ZcaChannelOptions;
   readonly #deps: SendQueueDeps;
@@ -256,6 +289,13 @@ class ZcaAdapter implements MessagingChannel, ProfileSource {
     if (!this.#live()) throw new ZcaPortError('not_connected');
     return parseZaloProfile(await this.#port.getUserInfo(uid), uid);
   }
+  /** S29-01: the batch form of `getProfile`; an unreadable answer is an error, never "nobody". */
+  async getProfiles(uids: string[]): Promise<UidProfile[]> {
+    if (!this.#live()) throw new ZcaPortError('not_connected');
+    const found = parseZaloProfiles(await this.#port.getUserInfo(uids), uids);
+    if (found === null) throw new ZcaPortError('profile_failed');
+    return found;
+  }
   async contacts(): Promise<ContactSnapshot> {
     if (!this.#live()) throw new ZcaPortError('not_connected');
     if (this.#contactJob) throw new ZcaPortError('busy');
@@ -283,7 +323,7 @@ class ZcaAdapter implements MessagingChannel, ProfileSource {
     return run;
   }
   /**
-   * One getGroupChatHistory call (GROUP_HISTORY_COUNT, zca-js 2.2.0 has no cursor), then every
+   * Pages of getCloudMessage up to GROUP_HISTORY_COUNT (zca-js 2.4.0; the old endpoint is gone), then every
    * message through `Ingress.history` with the group thread type: resolves with the item count only
    * once all are durable (invariant 4); any failure is `group_history_failed`, nothing acknowledged.
    */
@@ -319,6 +359,53 @@ class ZcaAdapter implements MessagingChannel, ProfileSource {
       throw new ZcaPortError('group_history_failed');
     }
     return msgs.length;
+  }
+  /** One phone sync into the durable ingress (shares the contact job slot). Counts only. */
+  async syncMessages(
+    days: number,
+    ingest: boolean,
+    resume: SyncResume = {},
+  ): Promise<SyncMessagesCounts> {
+    if (!this.#live()) throw new ZcaPortError('not_connected');
+    if (this.#contactJob) throw new ZcaPortError('busy');
+    const run = this.#syncMessages(days, ingest, resume).finally(() => {
+      if (this.#contactJob === run) this.#contactJob = null;
+    });
+    this.#contactJob = run;
+    return run;
+  }
+  async #syncMessages(
+    days: number,
+    ingest: boolean,
+    { skip, onProgress }: SyncResume,
+  ): Promise<SyncMessagesCounts> {
+    const from = this.#deps.wall() - days * 86_400_000;
+    const sum: SyncMessagesCounts = {
+      conversations: 0,
+      messages: 0,
+      ingested: 0,
+      skipped: 0,
+      errors: 0,
+      types: {},
+    };
+    const store = async (raw: unknown, selfUid: string) => {
+      const conv = convertSync(raw, selfUid);
+      if (ingest) {
+        if (conv.user.length) await this.#o.ingress.history(conv.user, THREAD.user);
+        if (conv.group.length) await this.#o.ingress.history(conv.group, THREAD.group);
+        sum.ingested += conv.user.length + conv.group.length;
+      }
+      sum.conversations += conv.conversations;
+      sum.messages += conv.messages;
+      sum.skipped += conv.skipped;
+      sum.errors += conv.errors;
+      for (const [type, n] of Object.entries(conv.types))
+        sum.types[type] = (sum.types[type] ?? 0) + n;
+      const batch = syncBatchSchema.safeParse(raw);
+      if (batch.success) onProgress?.({ ...batch.data, messages: conv.messages });
+    };
+    const { diag } = await this.#port.syncMessages(from, store, skip);
+    return { ...sum, ...(diag ? { diag } : {}) };
   }
   resolveStickerImage(stickerId: number): Promise<string | null> {
     return this.#port.getStickerImageUrl(stickerId);
@@ -392,6 +479,27 @@ class ZcaAdapter implements MessagingChannel, ProfileSource {
     const { tenantId, channelAccountId, externalMessageId } = command;
     const { externalEventId = null, cliMsgId = null } = ids;
     const scope = { tenantId, channelAccountId, externalMessageId };
+    return { status: 'sent', ...scope, externalEventId, cliMsgId, sentAt: toUtcInstant(at) };
+  }
+
+  /**
+   * A portal code (S11-04b): ONE sendText of the already rendered template, outside the echo
+   * correlator (no begin/complete notices). Its echo is an ordinary `other_device` message, whose
+   * digits the ingress masks before the raw append (S11-04a). The SDK's error never leaves.
+   */
+  async sendVerification(v: VerificationText): Promise<SendResult> {
+    const { tenantId, channelAccountId, requestId: externalMessageId } = v;
+    const scope = { tenantId, channelAccountId, externalMessageId };
+    if (!this.#live()) return failed(scope, 'not_connected', true);
+    const at = this.#deps.wall();
+    let ids: SentIds;
+    try {
+      ids = await this.#port.sendText(v.text, v.uid, 'user');
+    } catch (err) {
+      const ambiguous = !(err instanceof ZcaPortError) || err.code === 'send_failed';
+      return ambiguous ? failed(scope, 'unknown', false) : failed(scope, 'not_connected', true);
+    }
+    const { externalEventId = null, cliMsgId = null } = ids;
     return { status: 'sent', ...scope, externalEventId, cliMsgId, sentAt: toUtcInstant(at) };
   }
 

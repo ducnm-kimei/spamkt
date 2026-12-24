@@ -4,7 +4,7 @@ import { openOutboundUserConversation } from '../chat/inbound/thread.repository.
 
 export type NoticeTarget =
   | { conversationId: string }
-  | { conversationId: null; reason: 'no_conversation' | 'channel_removed' };
+  | { conversationId: null; reason: 'no_conversation' | 'channel_removed' | 'needs_lookup' };
 
 /** The account `ca` is linked to the appointment's branch (its branch list, not ca.branch_id). */
 const listedForBranch = sql`EXISTS (SELECT 1 FROM channel_account_branches cab
@@ -16,13 +16,17 @@ const listedForBranch = sql`EXISTS (SELECT 1 FROM channel_account_branches cab
  * with alias `a` = appointments), (2) the latest 1-1 conversation of the (effective, after merge)
  * customer on an active account listed for B, (3) B's default account when the customer has a
  * zalo_uid identity on that very account (Q-07: never across accounts; the thread is created),
- * (4) nothing. Never looks a phone number up (no findUser). Session state is ignored: a
+ * (4) nothing. Session state is ignored: a
  * disconnected active account still queues on its own send queue. `undefined` = not visible (RLS).
+ * Never looks a phone number up here (no findUser, not inside a business transaction): with
+ * `deferLookup`, a customer with a phone and no uid on B's default account gets `needs_lookup` and
+ * the caller enqueues the lookup job instead. `(4)` is then `no_conversation`.
  */
 export async function resolveNoticeTarget(
   tx: Tx,
   appointmentId: string,
   preferred: SQL,
+  opts: { deferLookup?: boolean } = {},
 ): Promise<NoticeTarget | undefined> {
   const head = (
     await tx.execute<{
@@ -72,6 +76,21 @@ export async function resolveNoticeTarget(
       customerId: head.customerId,
     });
     if (opened !== null) return { conversationId: opened };
+  }
+  if (identity === undefined && opts.deferLookup) {
+    const lookable = (
+      await tx.execute<{ ok: boolean }>(sql`
+        SELECT EXISTS (
+          SELECT 1 FROM channel_account_branches cab
+          JOIN channel_accounts ca ON ca.tenant_id = cab.tenant_id AND ca.id = cab.channel_account_id
+            AND ca.lifecycle = 'active' AND ca.kind = 'zalo_personal'
+          WHERE cab.branch_id = ${head.branchId}::uuid AND cab.is_default
+            AND EXISTS (SELECT 1 FROM customer_identities ci
+              WHERE ci.tenant_id = cab.tenant_id AND ci.kind = 'phone'
+                AND ci.customer_id = ${head.customerId}::uuid)
+        ) AS ok`)
+    ).rows[0];
+    if (lookable?.ok === true) return { conversationId: null, reason: 'needs_lookup' };
   }
   return {
     conversationId: null,

@@ -70,6 +70,36 @@ it('0099: the migration catalog gate accepts the split grants and rejects extra 
   }
 });
 
+it('0118: the migration catalog gate rejects extra channel_avatars access', async () => {
+  const snapshot = await readCatalog((text) => onFreshConnection((q) => q(text)));
+  expect(gate(JSON.stringify(snapshot))).toEqual({ code: 0, lines: ['catalog-gate: ok'] });
+  const avatars = snapshot.relations.find(
+    (r) => r.schema === 'public' && r.name === 'channel_avatars',
+  );
+  expect(avatars).toBeDefined();
+  for (const [role, privilege, column] of [
+    ['spa_app', 'INSERT', null],
+    ['spa_app', 'DELETE', null],
+    ['spa_app', 'UPDATE', null],
+    ['spa_gateway', 'SELECT', null],
+    ['spa_gateway', 'DELETE', null],
+    ['spa_gateway', 'SELECT', 'storage_key'],
+    ['spa_gateway', 'UPDATE', 'storage_key'],
+    ['spa_gateway', 'UPDATE', 'status'],
+    ['spa_platform', 'SELECT', null],
+    ['spa_relay', 'SELECT', null],
+  ] as const) {
+    avatars!.grants.push({ role, privilege, column, grantable: false });
+    const category = column === null ? 'privilege' : 'column-privilege';
+    const subject = `public.channel_avatars${column === null ? '' : `.${column}`}`;
+    expect(gate(JSON.stringify(snapshot))).toEqual({
+      code: 1,
+      lines: [`catalog-gate: ${category}-${role}-${privilege}: ${subject}`],
+    });
+    avatars!.grants.pop();
+  }
+});
+
 // S15-07f, migration 0100 (ADR 0003 M19): customers.primary_branch_id, its FK and both indexes are
 // gone. pg_catalog is readable by every role, so spa_app sees columns it holds no grant on (unlike
 // information_schema.columns, which hides them).
@@ -401,7 +431,7 @@ describe('migrations 0000-0003: tenant tables', () => {
   // spa_app's column grants in the next test. spa_platform: no table-level grant on tenants (INSERT revoked in 0027, S1-16i) and UPDATE of
   // tenants.name, status, updated_at (0011, S1-04b), SELECT of tenants list columns (0019 id; 0023 slug, name, status, created_at, updated_at); no
   // other column grant.
-  it.each([...TABLES, 'channel_contacts'] as const)(
+  it.each([...TABLES, 'channel_contacts', 'channel_avatars'] as const)(
     '%s: explicit grants only (owner, spa_app, spa_platform, spa_gateway), no PUBLIC',
     async (table) => {
       const [found] = await query(`SELECT to_regclass('public.' || $1) IS NOT NULL AS found`, [
@@ -421,7 +451,10 @@ describe('migrations 0000-0003: tenant tables', () => {
       expect(await acl('pg_class c, aclexplode(c.relacl) a')).toEqual([
         {
           grantee: 'spa_app',
-          privileges: table === 'channel_contacts' ? 'SELECT' : EXPECTED_ACL[table],
+          privileges:
+            table === 'channel_contacts' || table === 'channel_avatars'
+              ? 'SELECT'
+              : EXPECTED_ACL[table],
         },
       ]);
       // Column grants of anyone but spa_app (the next test) and spa_relay (outbox-relay.test.ts),
@@ -475,7 +508,15 @@ describe('migrations 0000-0003: tenant tables', () => {
                         privileges: 'INSERT,SELECT',
                       }),
                     ),
-                    ...['global_id', 'is_friend', 'last_synced_at'].map((col) => ({
+                    ...[
+                      'alias_changed_at',
+                      'alias_name',
+                      'global_id',
+                      'is_friend',
+                      'last_synced_at',
+                      'phone',
+                      'phone_changed_at',
+                    ].map((col) => ({
                       grantee: 'spa_gateway',
                       col,
                       privileges: 'INSERT,SELECT,UPDATE',
@@ -493,7 +534,24 @@ describe('migrations 0000-0003: tenant tables', () => {
                     { grantee: 'spa_gateway', col: 'excluded_at', privileges: 'SELECT' },
                     { grantee: 'spa_gateway', col: 'updated_at', privileges: 'UPDATE' },
                   ].sort((a, b) => a.col.localeCompare(b.col))
-                : [],
+                : table === 'channel_avatars'
+                  ? // S26-01a, 0118: identity + source URL only; never storage_key or fetch state.
+                    [
+                      ...['channel_account_id', 'external_id', 'id', 'kind', 'tenant_id'].map(
+                        (col) => ({
+                          grantee: 'spa_gateway',
+                          col,
+                          privileges: 'INSERT,SELECT',
+                        }),
+                      ),
+                      {
+                        grantee: 'spa_gateway',
+                        col: 'source_url',
+                        privileges: 'INSERT,SELECT,UPDATE',
+                      },
+                      { grantee: 'spa_gateway', col: 'updated_at', privileges: 'UPDATE' },
+                    ].sort((a, b) => a.col.localeCompare(b.col))
+                  : [],
       );
     },
   );
@@ -559,6 +617,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'digest_key_version',
           'expires_at',
           'resend_after',
+          'lookup_at',
         ].map((c) => ({
           col: `customer_verification_codes.${c}`,
           privileges: 'INSERT,SELECT',
@@ -567,6 +626,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           col: `customer_verification_codes.${c}`,
           privileges: 'SELECT,UPDATE',
         })),
+        { col: 'customer_verification_codes.code_enc', privileges: 'INSERT,SELECT,UPDATE' },
         { col: 'customer_verification_codes.created_at', privileges: 'SELECT' },
         ...[
           'id',
@@ -594,6 +654,33 @@ describe('migrations 0000-0003: tenant tables', () => {
           privileges: 'SELECT,UPDATE',
         })),
         { col: 'customer_sessions.created_at', privileges: 'SELECT' },
+        // S12-03a, migration 0110: endpoint/keys envelopes stay encrypted; bindings are immutable.
+        ...[
+          'id',
+          'tenant_id',
+          'customer_account_id',
+          'customer_session_id',
+          'endpoint_enc',
+          'p256dh_enc',
+          'auth_enc',
+          'key_version',
+          'endpoint_bidx',
+          'last_seen_at',
+        ].map((c) => ({
+          col: `customer_push_subscriptions.${c}`,
+          privileges: [
+            'endpoint_enc',
+            'p256dh_enc',
+            'auth_enc',
+            'key_version',
+            'endpoint_bidx',
+            'last_seen_at',
+          ].includes(c)
+            ? 'INSERT,SELECT,UPDATE'
+            : 'INSERT,SELECT',
+        })),
+        { col: 'customer_push_subscriptions.created_at', privileges: 'SELECT' },
+        { col: 'customer_push_subscriptions.updated_at', privileges: 'SELECT,UPDATE' },
         // S10-03, migration 0087: column-only publication grants; identity and creation time stay fixed.
         ...[
           'portal_settings.enabled',
@@ -674,11 +761,32 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'customer_merges.actor_kind', privileges: 'INSERT' },
         // S15-15a, migration 0099: only the API owns the customer link and exclusion pair.
         ...[
+          'channel_contacts.alias_synced_at',
           'channel_contacts.customer_id',
           'channel_contacts.excluded_at',
           'channel_contacts.excluded_by_user_id',
+          'channel_contacts.phone_synced_at',
           'channel_contacts.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
+        // S26-01a, migration 0118: the API owns the fetch state; INSERT mirrors the gateway's six columns.
+        ...insert('channel_avatars', [
+          'channel_account_id',
+          'external_id',
+          'id',
+          'kind',
+          'tenant_id',
+        ]),
+        { col: 'channel_avatars.source_url', privileges: 'INSERT,UPDATE' },
+        ...[
+          'attempts',
+          'fetched_at',
+          'last_error',
+          'mime_type',
+          'next_attempt_at',
+          'status',
+          'storage_key',
+          'updated_at',
+        ].map((c) => ({ col: `channel_avatars.${c}`, privileges: 'UPDATE' })),
         // S15-22b, migration 0101: zalo_sync -> zalo|booking only (trigger source_guard).
         { col: 'customers.source', privileges: 'UPDATE' },
         // S2-03, migration 0032: projected account reads; server-stamped status events.
@@ -812,6 +920,8 @@ describe('migrations 0000-0003: tenant tables', () => {
         ].map((c) => ({ col: `user_notification_settings.${c}`, privileges: 'UPDATE' })),
         // S3-04b, migration 0047.
         ...insert('customer_clinical_photos', [
+          // S13-03a, migration 0109.
+          'appointment_id',
           'customer_id',
           'id',
           'kind',
@@ -860,6 +970,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           'services.cleanup_minutes',
           'services.description',
           'services.duration_minutes',
+          // S28-02a, migration 0122: catalogue image key.
+          'services.image_key',
           'services.name',
           'services.price_vnd',
           'services.requires_doctor',
@@ -1030,7 +1142,11 @@ describe('migrations 0000-0003: tenant tables', () => {
           'products.base_unit',
           'products.category',
           'products.code',
+          // S28-02a, migration 0122: catalogue image key.
+          'products.image_key',
           'products.name',
+          // S25-01, migration 0114: sale_price_vnd column grant.
+          'products.sale_price_vnd',
           'products.status',
           'products.updated_at',
           'products.version',
@@ -1129,6 +1245,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'appointment_id',
           'code',
           'created_by',
+          'customer_order_id',
           'dest_warehouse_id',
           'id',
           'idempotency_key',
@@ -1161,6 +1278,259 @@ describe('migrations 0000-0003: tenant tables', () => {
           'reason',
           'tenant_id',
         ]),
+        // S19-01a, migration 0106: orders (state columns updatable), immutable items, payment ledger.
+        ...insert('customer_orders', [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'branch_id',
+          'created_by',
+          'idempotency_key',
+          'request_hash',
+        ]),
+        ...insert('customer_order_items', [
+          'id',
+          'tenant_id',
+          'order_id',
+          'kind',
+          'service_id',
+          'customer_package_id',
+          'unit_price_vnd',
+          'product_id',
+          'quantity',
+          'cost_total_vnd',
+          'voucher_id',
+          'voucher_name',
+          'face_value_vnd',
+          'valid_days',
+        ]),
+        ...insert('customer_payments', [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'order_id',
+          'branch_id',
+          'amount_vnd',
+          'method',
+          'kind',
+          'reverses_payment_id',
+          'reason',
+          'actor_user_id',
+          'grant_source',
+          'expires_on',
+          'grant_id',
+          'order_item_id',
+          'close_reason',
+        ]),
+        // S33-02a, migration 0138: the append-only ledger of returned order lines.
+        ...insert('customer_order_returns', [
+          'id',
+          'tenant_id',
+          'branch_id',
+          'order_item_id',
+          'quantity',
+          'value_vnd',
+          'handling',
+          'grant_id',
+          'reason',
+          'idempotency_key',
+          'request_hash',
+          'line_no',
+          'actor_user_id',
+        ]),
+        ...['status', 'cancel_reason', 'version', 'updated_at'].map((c) => ({
+          col: `customer_orders.${c}`,
+          privileges: 'UPDATE',
+        })),
+        // S13-01a, migration 0108: packages, their service lines and the append-only usage ledger.
+        ...insert('customer_packages', [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'catalog_package_id',
+          'created_by',
+          // S31-03, migration 0133: fixed at sale.
+          'kind',
+          'valid_days',
+        ]),
+        ...['title', 'branch_id', 'expires_on', 'reference_price_vnd', 'internal_note'].map(
+          (c) => ({
+            col: `customer_packages.${c}`,
+            privileges: 'INSERT,UPDATE',
+          }),
+        ),
+        ...[
+          'status',
+          'cancel_reason',
+          'version',
+          'updated_at',
+          // S31-06, migration 0136: reminder marks set by the expiry job.
+          'expiring_7_at',
+          'expiring_1_at',
+        ].map((c) => ({
+          col: `customer_packages.${c}`,
+          privileges: 'UPDATE',
+        })),
+        ...insert('customer_package_items', [
+          'id',
+          'tenant_id',
+          'package_id',
+          'service_id',
+          'price_vnd',
+        ]),
+        { col: 'customer_package_items.sessions_included', privileges: 'INSERT,UPDATE' },
+        { col: 'customer_package_items.updated_at', privileges: 'UPDATE' },
+        ...insert('customer_package_usages', [
+          'id',
+          'tenant_id',
+          'package_id',
+          'package_item_id',
+          'kind',
+          'appointment_id',
+          'reverses_usage_id',
+          'reason',
+          'actor_user_id',
+          // S31-04, migration 0134: sessions taken by the expiry entry.
+          'sessions',
+          // S33-01a, migration 0142: the balance grant of a conversion entry.
+          'grant_id',
+        ]),
+        // S13-08a, migration 0111: the service package catalogue (table-level SELECT/DELETE/INSERT of
+        // portal_packages do not show here). Imports and packages have no DELETE.
+        // S31-03, migration 0133: kind is set once; valid_days of the catalogue stays editable.
+        ...insert('service_packages', ['id', 'tenant_id', 'created_by', 'kind']),
+        ...[
+          'name',
+          'description',
+          'reference_price_vnd',
+          'sort_order',
+          'updated_by',
+          'valid_days',
+        ].map((c) => ({
+          col: `service_packages.${c}`,
+          privileges: 'INSERT,UPDATE',
+        })),
+        ...['image_key', 'status', 'archived_at', 'version', 'updated_at'].map((c) => ({
+          col: `service_packages.${c}`,
+          privileges: 'UPDATE',
+        })),
+        // S32-04, migration 0131: the voucher catalogue (no DELETE, as service_packages).
+        ...insert('vouchers', ['id', 'tenant_id', 'created_by']),
+        ...[
+          'name',
+          'face_value_vnd',
+          'sale_price_vnd',
+          'valid_days',
+          'sort_order',
+          'updated_by',
+        ].map((c) => ({ col: `vouchers.${c}`, privileges: 'INSERT,UPDATE' })),
+        ...['status', 'archived_at', 'version', 'updated_at'].map((c) => ({
+          col: `vouchers.${c}`,
+          privileges: 'UPDATE',
+        })),
+        ...insert('service_package_items', ['id', 'tenant_id', 'package_id', 'service_id']),
+        { col: 'service_package_items.sessions_included', privileges: 'INSERT,UPDATE' },
+        { col: 'service_package_items.updated_at', privileges: 'UPDATE' },
+        ...[
+          'published',
+          'public_description',
+          'sort_order',
+          'version',
+          'updated_by',
+          'updated_at',
+        ].map((c) => ({ col: `portal_packages.${c}`, privileges: 'UPDATE' })),
+        // Migration 0121: publication of retail products, same shape as portal_packages.
+        ...[
+          'published',
+          'public_description',
+          'sort_order',
+          'version',
+          'updated_by',
+          'updated_at',
+        ].map((c) => ({ col: `portal_products.${c}`, privileges: 'UPDATE' })),
+        ...insert('service_package_imports', [
+          'id',
+          'tenant_id',
+          'created_by',
+          'file_key',
+          'file_bytes',
+          'row_count',
+          'preview_valid',
+          'preview_duplicate',
+          'preview_invalid',
+          'file_expires_at',
+        ]),
+        { col: 'service_package_imports.errors', privileges: 'INSERT,UPDATE' },
+        ...[
+          'confirmed_by',
+          'confirmed_at',
+          'status',
+          'processed_rows',
+          'created_count',
+          'updated_count',
+          'invalid_count',
+          'failure_code',
+          'file_deleted_at',
+          'completed_at',
+          'version',
+          'updated_at',
+        ].map((c) => ({ col: `service_package_imports.${c}`, privileges: 'UPDATE' })),
+        // S25-04b, migration 0117: product catalog import (like service_package_imports, no DELETE).
+        ...insert('product_imports', [
+          'id',
+          'tenant_id',
+          'created_by',
+          'file_key',
+          'file_bytes',
+          'content_sha256',
+          'row_count',
+          'preview',
+          'file_expires_at',
+        ]),
+        { col: 'product_imports.errors', privileges: 'INSERT,UPDATE' },
+        ...[
+          'confirmed_by',
+          'confirmed_at',
+          'status',
+          'processed_rows',
+          'created_count',
+          'updated_count',
+          'document_count',
+          'stock_line_count',
+          'invalid_count',
+          'file_deleted_at',
+          'completed_at',
+          'version',
+          'updated_at',
+        ].map((c) => ({ col: `product_imports.${c}`, privileges: 'UPDATE' })),
+        // S13-03a, migration 0109: encrypted session metrics (no DELETE, no UPDATE of the customer or
+        // appointment) and the per-item visibility (no DELETE, no UPDATE of the item key).
+        ...insert('customer_clinical_session_metrics', [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'appointment_id',
+          'recorded_by',
+        ]),
+        ...['metrics_enc', 'key_version', 'updated_by'].map((c) => ({
+          col: `customer_clinical_session_metrics.${c}`,
+          privileges: 'INSERT,UPDATE',
+        })),
+        ...['version', 'updated_at'].map((c) => ({
+          col: `customer_clinical_session_metrics.${c}`,
+          privileges: 'UPDATE',
+        })),
+        ...insert('customer_clinical_visibility', [
+          'tenant_id',
+          'item_kind',
+          'item_id',
+          'customer_id',
+        ]),
+        ...['visibility', 'updated_by'].map((c) => ({
+          col: `customer_clinical_visibility.${c}`,
+          privileges: 'INSERT,UPDATE',
+        })),
+        { col: 'customer_clinical_visibility.updated_at', privileges: 'UPDATE' },
         // S8-04b, migration 0082: append-only stock movements, no server-stamped created_at.
         ...insert('stock_movements', [
           'appointment_id',
@@ -1181,7 +1551,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'quantity',
           'reverses_movement_id',
           'source',
+          // S25-01, migration 0114: supplier lot code and unit cost are insert-only column grants.
+          'supplier_lot_code',
           'tenant_id',
+          'unit_cost_vnd',
           'unit_factor',
           'warehouse_id',
         ]),
@@ -1221,6 +1594,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'blocked_until',
           'booking_link_id',
           'branch_id',
+          'customer_id',
           'ends_at',
           'expires_at',
           'id',
@@ -1238,10 +1612,12 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'customers.address', privileges: 'UPDATE' },
         { col: 'customers.birth_date', privileges: 'UPDATE' },
         { col: 'customers.custom_fields', privileges: 'UPDATE' },
+        { col: 'customers.customer_code', privileges: 'UPDATE' },
         { col: 'customers.full_name', privileges: 'UPDATE' },
         { col: 'customers.gender', privileges: 'UPDATE' },
         { col: 'customers.merged_at', privileges: 'UPDATE' },
         { col: 'customers.merged_into_id', privileges: 'UPDATE' },
+        { col: 'customers.nickname', privileges: 'UPDATE' },
         { col: 'customers.stage', privileges: 'UPDATE' },
         { col: 'customers.tier', privileges: 'UPDATE' },
         { col: 'customers.version', privileges: 'UPDATE' },
@@ -3408,6 +3784,33 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S15-05a: booking_links_conversation_fk re-created on (tenant_id, conversation_id); owner SELECT
   // revoked/restored around validation, as in 0070.
   '0094_s15_booking_link_conversation_fk.sql': ['booking_links_conversation_fk'],
+  // S12-01a: FK of the new nullable appointment_holds.customer_id (NULL on every row) to customers;
+  // SELECT revoked/restored around validation, as in 0056.
+  '0107_s12_portal_booking.sql': ['appointment_holds_customer_fk'],
+  // S13-01a: the 0106 debt, FK of customer_order_items.customer_package_id (NULL on every row the API
+  // wrote) to the new customer_packages; SELECT revoked/restored around validation, as in 0056.
+  '0108_s13_customer_packages.sql': ['customer_order_items_package_fk'],
+  // S32-01: FKs of the new nullable customer_payments.grant_id and order_item_id (NULL on every row)
+  // to customer_payments and customer_order_items; SELECT revoked/restored around validation.
+  '0130_s32_customer_ledger_grants.sql': [
+    'customer_payments_grant_fk',
+    'customer_payments_order_item_fk',
+  ],
+  // S32-04: FK of the new nullable customer_order_items.voucher_id (NULL on every row) to the new
+  // vouchers; SELECT revoked/restored around validation, as in 0115.
+  '0131_s32_vouchers.sql': ['customer_order_items_voucher_fk'],
+  // S25-02a: FK of the new nullable customer_order_items.product_id (NULL on every row) to products;
+  // SELECT revoked/restored around validation, as in 0108.
+  '0115_s25_order_item_product.sql': ['customer_order_items_product_fk'],
+  // S25-03a: FK of the new nullable stock_documents.customer_order_id (NULL on every row) to
+  // customer_orders; SELECT revoked/restored around validation, as in 0115.
+  '0116_s25_sale_issue_order_link.sql': ['stock_documents_customer_order_fk'],
+  // S13-08a: the 0108 gap, FK of customer_packages.catalog_package_id (NULL on every row) to the new
+  // service_packages; SELECT revoked/restored around validation, as in 0108.
+  '0111_s13_service_package_catalog.sql': ['customer_packages_catalog_package_fk'],
+  // S13-03a: the FK of the new nullable customer_clinical_photos.appointment_id (NULL on every row) to
+  // appointments; SELECT revoked/restored around validation, as in 0057.
+  '0109_s13_clinical_metrics_visibility.sql': ['customer_clinical_photos_appointment_fk'],
   // S15-08a: campaigns_channel_account_fk re-created on (tenant_id, channel_account_id), and
   // campaign_recipients_campaign_fk on (tenant_id, campaign_id) plus the new
   // campaign_recipients_campaign_account_fk to campaign_channel_accounts (backfilled in the same
@@ -3417,6 +3820,12 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
     'campaign_recipients_campaign_fk',
     'campaign_recipients_campaign_account_fk',
   ],
+  // S30-01a: FK of the new nullable appointments.customer_package_item_id (NULL on every row) to
+  // customer_package_items; SELECT revoked/restored around validation, as in 0108.
+  '0139_s30_walk_in_source.sql': ['appointments_package_item_fk'],
+  // S33-01a: FK of the new nullable customer_package_usages.grant_id (NULL on every row) to
+  // customer_payments; SELECT revoked/restored around validation, as in 0108.
+  '0142_s33_package_conversion.sql': ['customer_package_usages_grant_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
@@ -3845,6 +4254,17 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     expect(text).toMatch(/^-- Rollback\b/m);
     expect(text).not.toMatch(/\bCONCURRENTLY\b/i);
     expect(statements.filter((s) => /^ALTER TABLE .* FOREIGN KEY/is.test(s))).toEqual([]);
+    expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toEqual([]);
+  });
+
+  it('0118 documents rollback and stays safe in one transaction without data changes', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0118_s26_channel_avatars.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text).map((s) => s.trim());
+    expect(text).toMatch(/^-- Rollback\b/m);
+    expect(text).not.toMatch(/\bCONCURRENTLY\b/i);
     expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toEqual([]);
   });
 

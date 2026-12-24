@@ -19,7 +19,11 @@ export type CustomerPermission =
   | 'customer.edit'
   | 'customer.phone.full'
   | 'customer.clinical.view'
-  | 'customer.clinical.note';
+  | 'customer.clinical.note'
+  | 'customer.order'
+  | 'customer.package'
+  | 'customer.payment'
+  | 'customer.refund';
 
 /** A customer as the fixture built it: assignees named by actor key (or any other label). */
 export interface BuiltCustomer {

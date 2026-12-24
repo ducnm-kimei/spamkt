@@ -33,6 +33,23 @@ class PutShiftDayBodyDto {
   @ApiProperty({ type: 'integer', minimum: 0, maximum: 2147483647 }) version!: number;
   @ApiProperty({ type: [String], format: 'uuid', maxItems: 6 }) templateIds!: string[];
 }
+class BulkPutShiftsBodyDto {
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    maxItems: 200,
+    description: 'Omit to apply to all eligible branch staff (at most 200).',
+  })
+  userIds?: string[];
+  @ApiProperty({ type: [String], format: 'date', minItems: 1, maxItems: 7 }) dates!: string[];
+  @ApiProperty({ type: [String], format: 'uuid', maxItems: 6 }) templateIds!: string[];
+}
+class ShiftBulkResultDto {
+  @ApiProperty({ type: 'integer', minimum: 0 }) appliedCells!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) created!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) removed!: number;
+  @ApiProperty({ type: [String], format: 'uuid', maxItems: 200 }) affectedAppointmentIds!: string[];
+}
 class CopyShiftWeekBodyDto {
   @ApiProperty({ format: 'date', description: 'Monday of the source week.' })
   sourceWeekStart!: string;
@@ -122,6 +139,29 @@ export class ShiftController {
   async list(@Req() req: Request, @Param('branchId') branchId: string): Promise<ShiftListDto> {
     scopeAccessOf(req, 'shift.view');
     return guarded(this.svc.list(actorOf(req), branchId, req.query));
+  }
+
+  @Put('bulk')
+  @HttpCode(200)
+  @RequirePermission('shift.manage')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'bulkPutShifts',
+    summary:
+      'Replace the shifts of selected (user x date) cells with the chosen templates; no body version, serialized with single writes via the staff lock.',
+  })
+  @ApiParam(uuidParam('branchId'))
+  @ApiBody({ type: BulkPutShiftsBodyDto })
+  @ApiOkResponse({ type: ShiftBulkResultDto })
+  @problems()
+  async bulk(
+    @Req() req: Request,
+    @Param('branchId') branchId: string,
+  ): Promise<ShiftBulkResultDto> {
+    scopeAccessOf(req, 'shift.manage');
+    return guarded(
+      this.svc.bulkPut(actorOf(req), branchId, req.body as unknown, auditContextOf(req)),
+    );
   }
 
   @Put(':userId/:workDate')

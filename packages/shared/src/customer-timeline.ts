@@ -3,6 +3,7 @@
 // always masked. Later phases add item variants here (S3-13b: assignee, merge, consent,
 // profile_change; S3-13c: conversation_day, internal_note; S3-13d: clinical; S7-13: campaign).
 import { z } from 'zod';
+import { APPOINTMENT_SOURCES } from './appointment-status.ts';
 import { CUSTOMER_ASSIGNEE_KINDS, CUSTOMER_STAGES, CUSTOMER_TIERS } from './customers.ts';
 
 /** Byte (COLLATE "C") order: the cursor's tie-break. S4 appends 'appointment'. */
@@ -54,6 +55,7 @@ export const appointmentItemSchema = z.strictObject({
   ...itemBase,
   serviceName: upTo(200),
   status: z.string().min(1).max(40),
+  source: z.enum(APPOINTMENT_SOURCES),
 });
 export type AppointmentItem = z.infer<typeof appointmentItemSchema>;
 

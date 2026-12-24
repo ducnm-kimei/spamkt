@@ -52,6 +52,7 @@ export function ConversationRow({
     >
       <Avatar
         decorative
+        src={row.avatarUrl}
         name={avatar.kind === 'initials' ? avatar.name : ''}
         icon={
           avatar.kind === 'group' ? UsersRound : avatar.kind === 'person' ? UserRound : undefined
@@ -61,7 +62,7 @@ export function ConversationRow({
         <span className="flex items-baseline gap-2">
           <span className="min-w-0 flex-1 truncate font-semibold text-ink">
             {row.threadType === 'group' ? <span>{t('group')} </span> : null}
-            {row.name ?? t('unknownName')}
+            {row.name ?? t(row.threadType === 'group' ? 'unnamedGroup' : 'unknownName')}
           </span>
           <time dateTime={row.lastMessageAt} className="shrink-0 text-xs text-ink-muted">
             {when(row.lastMessageAt)}

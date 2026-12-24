@@ -2,6 +2,7 @@
 // S1-19c: tenant and branch settings, for the owner and for a user without tenant.settings.
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { LEGACY_BRAND_COLOR_HEX } from '@spamkt/shared';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BranchesPage, SettingsPage } from '../components/settings/settings-page';
 import {
@@ -28,7 +29,8 @@ const tenant = (over: Record<string, unknown> = {}) => ({
   slug: 'hoamai',
   defaultHostname: 'hoamai.spa.localhost',
   logoUrl: null,
-  settings: { loginOtp: 'off', brandColor: 'teal' },
+  settings: { loginOtp: 'off', brandColor: LEGACY_BRAND_COLOR_HEX.teal },
+  warnings: [],
   ...over,
 });
 const branch = (n: number, over: Record<string, unknown> = {}) => ({
@@ -108,10 +110,73 @@ describe('settings page', () => {
     await waitFor(() =>
       expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
         name: 'Spa Mới',
-        brandColor: 'violet',
+        brandColor: LEGACY_BRAND_COLOR_HEX.violet,
         loginOtp: 'on',
       }),
     );
+  });
+
+  it('omits the brand colour from the PATCH when it was not touched or only retyped in capitals', async () => {
+    const calls = mockApi(
+      routes(ownerMe, (c) =>
+        c.method === 'PATCH' && c.path === '/tenant'
+          ? json(tenant({ name: 'Spa Mới' }))
+          : undefined,
+      ),
+    );
+    renderScreen(<SettingsPage />);
+    const name = await screen.findByLabelText('Tên spa');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Spa Mới');
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true));
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+      name: 'Spa Mới',
+      loginOtp: 'off',
+    });
+
+    const code = screen.getByLabelText('Mã màu');
+    await userEvent.clear(code);
+    await userEvent.type(code, LEGACY_BRAND_COLOR_HEX.teal.toUpperCase());
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(2));
+    expect(calls.filter((c) => c.method === 'PATCH')[1]?.body).toEqual({
+      name: 'Spa Mới',
+      loginOtp: 'off',
+    });
+  });
+
+  it('does not send an invalid colour code', async () => {
+    const calls = mockApi(routes(ownerMe));
+    renderScreen(<SettingsPage />);
+    const code = await screen.findByLabelText('Mã màu');
+    await userEvent.clear(code);
+    await userEvent.type(code, `#${'12345'}`);
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    expect(screen.getByText('Nhập mã màu gồm # và 6 ký tự thập lục phân.')).toBeTruthy();
+  });
+
+  it('tells the owner when the server darkened the colour', async () => {
+    const darkened = `#${'123456'}`;
+    mockApi(
+      routes(ownerMe, (c) =>
+        c.method === 'PATCH' && c.path === '/tenant'
+          ? json(
+              tenant({
+                settings: { loginOtp: 'off', brandColor: darkened },
+                warnings: ['BRAND_COLOR_DARKENED'],
+              }),
+            )
+          : undefined,
+      ),
+    );
+    renderScreen(<SettingsPage />);
+    await userEvent.click(await screen.findByRole('radio', { name: 'Tím' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    expect(
+      await screen.findByText(`Màu đã được làm tối thành ${darkened} để chữ dễ đọc.`),
+    ).toBeTruthy();
   });
 
   it('keeps what was typed and explains when the code cannot be turned on', async () => {

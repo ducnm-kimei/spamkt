@@ -246,7 +246,7 @@ class Recording(unittest.TestCase):
             out.write_text(result_line(is_error=True, api_error_status=429, result="You have hit your usage limit"))
             words = subprocess.run([sys.executable, "-I", script, "classify", "--backend", "claude", "--rc", "1", "--stdout-file", str(out)],
                                    capture_output=True, text=True, timeout=30, cwd=directory)
-            self.assertEqual((words.returncode, words.stdout.split()), (0, ["quota", "usage_limit", "429"]), words.stderr)
+            self.assertEqual((words.returncode, words.stdout.split()), (0, ["quota", "usage_limit", "429", "-"]), words.stderr)
             args = [sys.executable, "-I", script, "record", "--state-dir", str(self.state), "--run-id", "r9", "--attempt", "1",
                     "--provider", "claude", "--backend", "claude", "--model", "sonnet", "--role", "code", "--class", "quota",
                     "--reason", "usage_limit", "--http-status", "429", "--never-downgrade", "0", "--pinned", "0", "--blocked", "0", "--reconcile", "0"]
@@ -255,6 +255,104 @@ class Recording(unittest.TestCase):
             self.assertIn("model-availability:r9:1", self.events())
             broken = subprocess.run(args[:-1] + ["maybe"], capture_output=True, text=True, timeout=30, cwd=directory)
             self.assertNotEqual(broken.returncode, 0)
+
+
+class ProviderReset(unittest.TestCase):
+    """A hold ends at the provider's own reset time, and the owner can clear it (S22-01, 17/12/2026)."""
+    SAIGON_3AM = 1_800_000_000.0   # any instant; the tests below compute the expected epoch with the same zone
+
+    def at(self, hour, minute=0, day_offset=0):
+        import datetime, zoneinfo
+        tz = zoneinfo.ZoneInfo("Asia/Saigon")
+        base = datetime.datetime.fromtimestamp(self.SAIGON_3AM, tz)
+        return (base.replace(hour=hour, minute=minute, second=0, microsecond=0) + datetime.timedelta(days=day_offset)).timestamp()
+
+    def test_parses_the_claude_message_and_picks_the_next_occurrence(self):
+        got = availability.parse_reset("You've hit your 5-hour limit \u00b7 resets 5pm (Asia/Saigon)", self.SAIGON_3AM)
+        self.assertEqual(got, self.at(17))
+        self.assertGreater(got, self.SAIGON_3AM)
+
+    def test_a_time_already_past_today_means_tomorrow(self):
+        import datetime, zoneinfo
+        now = datetime.datetime.fromtimestamp(self.SAIGON_3AM, zoneinfo.ZoneInfo("Asia/Saigon")).replace(hour=18).timestamp()
+        self.assertEqual(availability.parse_reset("resets 5pm (Asia/Saigon)", now), self.at(17, day_offset=1))
+
+    def test_minutes_and_24_hour_clock(self):
+        self.assertEqual(availability.parse_reset("resets 9:30pm (Asia/Saigon)", self.SAIGON_3AM), self.at(21, 30))
+        self.assertEqual(availability.parse_reset("resets 21:30 (Asia/Saigon)", self.SAIGON_3AM), self.at(21, 30))
+
+    def test_unparsable_or_foreign_text_gives_none(self):
+        for text in ("usage limit reached", "resets 13pm (Asia/Saigon)", "resets 5pm (Not/AZone)", "resets 99:00 (Asia/Saigon)", None, 7):
+            self.assertIsNone(availability.parse_reset(text, self.SAIGON_3AM), text)
+
+    def test_claude_failure_carries_reset_at_only_for_quota(self):
+        quota = json.dumps({"type": "result", "is_error": True, "api_error_status": 429,
+                            "result": "You've hit your 5-hour limit \u00b7 resets 5pm (Asia/Saigon)"})
+        got = availability.claude_failure(quota)
+        self.assertEqual(got["failure_class"], "quota")
+        self.assertGreater(got["reset_at"], 0)
+        other = json.dumps({"type": "result", "is_error": True, "api_error_status": 500, "result": "boom resets 5pm (Asia/Saigon)"})
+        self.assertNotIn("reset_at", availability.claude_failure(other))
+
+    def test_classify_cli_prints_the_reset_epoch_as_a_fourth_word(self):
+        with tempfile.TemporaryDirectory() as directory:
+            f = Path(directory) / "out"
+            f.write_text(json.dumps({"type": "result", "is_error": True, "api_error_status": 429,
+                                     "result": "You've hit your 5-hour limit \u00b7 resets 5pm (Asia/Saigon)"}))
+            run = subprocess.run([sys.executable, "-I", str(HERE / "jev" / "availability.py"), "classify", "--backend", "claude",
+                                  "--rc", "1", "--stdout-file", str(f)], capture_output=True, text=True, timeout=30)
+            words = run.stdout.split()
+            self.assertEqual(words[:3], ["quota", "usage_limit", "429"], run.stderr)
+            self.assertTrue(words[3].isdigit())
+            f.write_text(result_line(is_error=True, api_error_status=429, result="You have hit your usage limit"))
+            run = subprocess.run([sys.executable, "-I", str(HERE / "jev" / "availability.py"), "classify", "--backend", "claude",
+                                  "--rc", "1", "--stdout-file", str(f)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.stdout.split(), ["quota", "usage_limit", "429", "-"])
+
+
+class ResetHoldAndClear(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name) / "jev"
+        self.state.mkdir()
+        (self.state / "config.json").write_text(json.dumps({"schema_version": 1, "mode": "active", "scopes": ["model"]}))
+
+    def fact(self, **extra):
+        return {"provider": "claude", "backend": "claude", "model": "sonnet", "role": "brainstorm", "failure_class": "quota",
+                "reason": "usage_limit", "http_status": 429, **extra}
+
+    def payload(self, run="r1"):
+        return Store(self.state).read()["events"]["model-availability:%s:1" % run]["payload"]
+
+    def test_hold_ends_at_the_provider_reset_plus_a_minute(self):
+        availability.record(self.state, "r1", 1, self.fact(reset_at=NOW + 3 * 3600), now=NOW)
+        p = self.payload()
+        self.assertEqual((p["expires_at"], p["expiry_source"]), (NOW + 3 * 3600 + availability.RESET_MARGIN_S, "provider_reset"))
+
+    def test_a_reset_in_the_past_or_beyond_24h_is_ignored(self):
+        for i, reset in enumerate((NOW - 10, NOW + 30 * 3600, float("nan"))):
+            availability.record(self.state, "r%d" % (i + 2), 1, self.fact(reset_at=reset), now=NOW)
+            p = self.payload("r%d" % (i + 2))
+            self.assertEqual((p["expires_at"], p["expiry_source"]), (NOW + availability.HOLD_S, "default_hold"))
+
+    def test_clear_expires_only_that_provider_and_keeps_leader_reserve(self):
+        availability.record(self.state, "a", 1, self.fact(), now=NOW)
+        availability.record(self.state, "b", 1, self.fact(provider="openai", backend="opencode", model="gpt-6.1-sol"), now=NOW)
+        availability.record(self.state, "c", 1, self.fact(provider="claude", model="opus", reason="leader_reserve"), now=NOW)
+        self.assertEqual(availability.clear(self.state, "claude", now=NOW + 10), 1)
+        gone = availability.unavailable(self.state, NOW + 20)
+        self.assertNotIn(("claude", "sonnet"), gone)
+        self.assertIn(("openai", "gpt-6.1-sol"), gone)
+        self.assertEqual(self.payload("a")["expiry_source"], "cleared_by_owner")
+        self.assertEqual(availability.clear(self.state, "claude", now=NOW + 11), 0)   # idempotent
+
+    def test_clear_one_model_and_rejects_bad_names(self):
+        availability.record(self.state, "a", 1, self.fact(), now=NOW)
+        self.assertEqual(availability.clear(self.state, "claude", "opus", now=NOW + 10), 0)
+        self.assertEqual(availability.clear(self.state, "claude", "sonnet", now=NOW + 10), 1)
+        with self.assertRaises(ValueError):
+            availability.clear(self.state, "../x")
 
 
 if __name__ == "__main__":

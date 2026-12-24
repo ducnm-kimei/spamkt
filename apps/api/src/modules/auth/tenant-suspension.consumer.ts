@@ -11,13 +11,16 @@
 // still unrevoked and writes one auth.session_revoked (system actor) per session THIS call revoked,
 // in the same transaction; a full batch says there is more. It touches sessions and their push
 // subscriptions only (S3-14b; no refresh token, user or Zalo listener: the listener keeps receiving
-// and storing messages, invariant 4).
+// and storing messages, invariant 4). A second batch sweeps the customer-portal sessions the cutoff
+// voided (S11-03d, reason `tenant_cutoff`); it too is hygiene only: resolveSession already refuses a
+// customer session created at or before session_cutoff_at, so access never depends on it.
 import { PLATFORM_TENANT_EVENTS, TENANT_SUSPENDED } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import type { EventSubscription } from '../../platform/outbox/subscriber.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { revokeSessions } from '../portal/auth/customer-session.repository.js';
 import { deleteSessionPushSubscriptions } from '../push/push-subscriptions.repository.js';
 
 /** Sessions revoked (and audited) per transaction. */
@@ -36,11 +39,33 @@ export async function revokeCutOffSessions(
      WHERE s.revoked_at IS NULL AND s.idle_expires_at > now() AND s.expires_at > now()
        AND t.session_cutoff_at IS NOT NULL AND s.created_at <= t.session_cutoff_at
      ORDER BY s.id LIMIT ${batch} FOR NO KEY UPDATE OF s`);
-  if (locked.rows.length === 0) return { revoked: 0, more: false };
+  const staff = await revokeStaffBatch(tx, locked.rows, batch);
+  const customers = await tx.execute<{ id: string }>(sql`
+    SELECT s.id FROM customer_sessions AS s JOIN tenants AS t ON t.id = s.tenant_id
+     WHERE s.revoked_at IS NULL AND s.expires_at > now()
+       AND t.session_cutoff_at IS NOT NULL AND s.created_at <= t.session_cutoff_at
+     ORDER BY s.id LIMIT ${batch} FOR NO KEY UPDATE OF s`);
+  const customer = await revokeSessions(tx, {
+    where: { sessionIds: customers.rows.map((r) => r.id) },
+    reason: 'tenant_cutoff',
+    actor: { kind: 'system' },
+  });
+  return {
+    revoked: staff.revoked + customer,
+    more: staff.more || customers.rows.length === batch,
+  };
+}
+
+async function revokeStaffBatch(
+  tx: Tx,
+  lockedRows: readonly { id: string }[],
+  batch: number,
+): Promise<{ revoked: number; more: boolean }> {
+  if (lockedRows.length === 0) return { revoked: 0, more: false };
   const revoked = await tx.execute<{ id: string; user_id: string }>(sql`
     UPDATE user_sessions SET revoked_at = now(), revoke_reason = 'tenant_suspended', updated_at = now()
      WHERE id IN (${sql.join(
-       locked.rows.map((r) => sql`${r.id}::uuid`),
+       lockedRows.map((r) => sql`${r.id}::uuid`),
        sql`, `,
      )}) AND revoked_at IS NULL
      RETURNING id, user_id`);
@@ -54,7 +79,7 @@ export async function revokeCutOffSessions(
       after: { userId: row.user_id, reason: 'tenant_suspended' },
     });
   }
-  return { revoked: rows.length, more: locked.rows.length === batch };
+  return { revoked: rows.length, more: lockedRows.length === batch };
 }
 
 /** The whole sweep of one tenant, one transaction per batch; returns the sessions revoked. */

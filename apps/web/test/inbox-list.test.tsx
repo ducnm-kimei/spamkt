@@ -161,6 +161,7 @@ const conv = (id: string, name: string | null, over: Record<string, unknown> = {
   status: 'new',
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
   awaitingReplySince: null,
+  avatarUrl: null,
   slaOverdue: false,
   lastMessageAt: '2026-11-06T02:41:00.000Z',
   lastMessagePreview: 'Chị ơi còn lịch chiều nay không ạ?',
@@ -264,6 +265,23 @@ describe('Hộp chat list', () => {
     expect(list.getByText('Khách Zalo')).toBeTruthy();
     const links = list.getAllByRole('link');
     expect(links[0]?.getAttribute('href')).toBe(`/hop-chat/${uid(60)}?tab=all`);
+  });
+
+  it('labels unnamed groups neutrally and keeps named groups and 1-1 fallbacks', async () => {
+    mockApi(
+      routes(owner, {
+        items: [
+          conv(uid(61), null, { threadType: 'group' }),
+          conv(uid(62), 'Nhóm Spa', { threadType: 'group' }),
+          conv(uid(63), null),
+        ],
+      }),
+    );
+    renderScreen(<InboxLayout>{page}</InboxLayout>);
+    const list = within(await conversationList());
+    expect(list.getByText('Nhóm chat')).toBeTruthy();
+    expect(list.getByText('Nhóm Spa')).toBeTruthy();
+    expect(list.getAllByText('Khách Zalo')).toHaveLength(1);
   });
 
   it('marks the open conversation as current', async () => {
@@ -382,6 +400,47 @@ describe('Hộp chat list', () => {
     expect(calls.some((c) => c.path.startsWith('/conversations'))).toBe(false);
     expect(calls.some((c) => c.path.startsWith('/channel-accounts'))).toBe(false);
     expect(screen.queryByText('Chọn ở đây')).toBeNull();
+  });
+});
+
+describe('Hộp chat list avatars', () => {
+  const URL1 = 'https://files.example/u1.jpg?sig=1';
+  const imgsOf = async () => Array.from((await conversationList()).querySelectorAll('img'));
+
+  it('shows the signed image for a 1-1 row and a group row', async () => {
+    mockApi(
+      routes(owner, {
+        items: [
+          conv(uid(60), 'Chị Thu Hà', { avatarUrl: URL1 }),
+          conv(uid(61), 'Nhóm VIP', { threadType: 'group', avatarUrl: URL1 }),
+        ],
+      }),
+    );
+    renderScreen(<InboxLayout>{page}</InboxLayout>);
+    const imgs = await imgsOf();
+    expect(imgs).toHaveLength(2);
+    expect(imgs.every((i) => i.getAttribute('src') === URL1)).toBe(true);
+  });
+
+  it('keeps the fallback without an image when avatarUrl is null (no digit initials)', async () => {
+    mockApi(
+      routes(owner, {
+        items: [conv(uid(60), '090 *** 123'), conv(uid(61), 'Nhóm VIP', { threadType: 'group' })],
+      }),
+    );
+    renderScreen(<InboxLayout>{page}</InboxLayout>);
+    const list = await conversationList();
+    expect(await imgsOf()).toHaveLength(0);
+    expect(list.querySelectorAll('svg').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('falls back to the icon when the image fails to load', async () => {
+    mockApi(routes(owner, { items: [conv(uid(60), 'Chị Thu Hà', { avatarUrl: URL1 })] }));
+    renderScreen(<InboxLayout>{page}</InboxLayout>);
+    const [img] = await imgsOf();
+    expect(img).toBeTruthy();
+    fireEvent.error(img as HTMLImageElement);
+    await waitFor(() => expect(document.querySelector('img')).toBeNull());
   });
 });
 

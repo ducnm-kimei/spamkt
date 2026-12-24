@@ -10,6 +10,9 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf, requireAllScope, requireAny } from '../booking/booking-access.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import type { ScopeAccess } from '../rbac/scope-sql.js';
+import { readEffectiveBrandColor } from '../tenant/brand-color.repository.js';
+import { BrandIconService } from '../tenant/brand-icon.service.js';
+import { lockTenantProfile, updateTenantProfile } from '../tenant/tenant.repository.js';
 import { requirePortalPlan } from './portal-gate.js';
 import * as repo from './portal-settings.repository.js';
 
@@ -38,6 +41,7 @@ export class PortalSettingsService {
   constructor(
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(BrandingStorage) private readonly storage: BrandingStorage,
+    @Inject(BrandIconService) private readonly icons: BrandIconService,
   ) {}
 
   private async defaults(tx: Tx): Promise<repo.SettingsRow> {
@@ -54,8 +58,8 @@ export class PortalSettingsService {
       visitReminderText: null,
       consentTextVersion: null,
       termsVersion: null,
-      clinicalDefaultPhotosVisible: true,
-      clinicalDefaultNotesVisible: false,
+      clinicalDefaultPhotosVisible: shared.CLINICAL_DEFAULT_VISIBILITY.photos,
+      clinicalDefaultNotesVisible: shared.CLINICAL_DEFAULT_VISIBILITY.notes,
       logoKey: null,
       coverKey: null,
     };
@@ -75,18 +79,30 @@ export class PortalSettingsService {
         return null;
       }
     };
+    const brand = await readEffectiveBrandColor(tx);
     const settings = shared.portalSettingsSchema.strip().parse({
       ...row,
+      primaryColor: brand ?? row.primaryColor,
       logoUrl: await readUrl(row.logoKey),
       coverUrl: await readUrl(row.coverKey),
     });
     const services = (await repo.listServices(tx)).map((service) =>
       shared.portalServicePublicationSchema.strip().parse(service),
     );
+    const packages = (await repo.listPackages(tx)).map((row) =>
+      shared.portalPackagePublicationSchema.parse(row),
+    );
+    // Without the all scope (read-only panel) only what the public already sees: the rest of the
+    // product list belongs to the inventory permissions.
+    const products = (await repo.listProducts(tx))
+      .filter((row) => access.scope?.all === true || row.published)
+      .map((row) => shared.portalProductPublicationSchema.parse(row));
     return shared.portalSettingsViewSchema.parse({
       settings,
       branches: await repo.listBranches(tx, access),
       services,
+      packages,
+      products,
       warnings,
     });
   }
@@ -94,7 +110,7 @@ export class PortalSettingsService {
   private record(
     tx: Tx,
     actor: Actor,
-    target: 'tenant' | 'branch' | 'service',
+    target: 'tenant' | 'branch' | 'service' | 'package' | 'product',
     targetId: string,
     fields: readonly string[],
     context?: AuditContext,
@@ -117,25 +133,34 @@ export class PortalSettingsService {
     });
   }
 
-  put(actor: Actor, raw: unknown, context?: AuditContext) {
-    return withTenant(actor.tenantId, async (tx) => {
+  async put(actor: Actor, raw: unknown, context?: AuditContext) {
+    let refresh = false;
+    const view = await withTenant(actor.tenantId, async (tx) => {
       const p = await effectiveOf(tx, actor.userId);
       requireAllScope(p, 'portal.settings');
       await requirePortalPlan(tx);
+      // Lock order is always tenants then portal_settings (as PATCH /tenant): no deadlock.
+      await lockTenantProfile(tx, actor.tenantId);
       const body = parse(shared.portalSettingsBodySchema, raw);
       const row = await repo.findSettings(tx, true);
       const current = row ?? (await this.defaults(tx));
       if (body.version !== current.version) throw conflict();
+      // The form shows the effective (shared) colour, so that is what a change is measured against.
+      const effective = await readEffectiveBrandColor(tx);
+      const base = { ...current, primaryColor: effective ?? current.primaryColor };
       const color = shared.darkenForWhiteText(body.primaryColor);
+      const colorChanged = color.color !== base.primaryColor;
       const values = {
         ...body,
-        primaryColor: color.color,
+        primaryColor: colorChanged ? color.color : base.primaryColor,
         logoKey: current.logoKey,
         coverKey: current.coverKey,
       };
-      const fields = shared.PORTAL_SETTINGS_FIELDS.filter((key) => current[key] !== values[key]);
+      const fields = shared.PORTAL_SETTINGS_FIELDS.filter((key) => base[key] !== values[key]);
       if (!p.isOwner && shared.PORTAL_OWNER_ONLY_FIELDS.some((key) => fields.includes(key)))
         throw new AppException(403, PERMISSION_DENIED);
+      // The colour is the spa's one colour: changing it needs tenant.settings `all` too.
+      if (colorChanged) requireAllScope(p, 'tenant.settings');
       if (fields.includes('senderChannelAccountId') && body.senderChannelAccountId !== null) {
         const sender = await repo.findSender(tx, body.senderChannelAccountId);
         if (sender === undefined) throw missing();
@@ -154,8 +179,22 @@ export class PortalSettingsService {
           : await repo.updateSettings(tx, values, body.version, actor.userId);
       if (saved === undefined) throw conflict();
       await this.record(tx, actor, 'tenant', actor.tenantId, fields, context);
+      if (colorChanged) {
+        await updateTenantProfile(tx, actor.tenantId, { brandColor: color.color });
+        await this.audit.record(tx, {
+          action: 'tenant.settings_changed',
+          actor: { kind: 'user', id: actor.userId },
+          objectId: actor.tenantId,
+          after: { settingKeys: ['brand_color'] },
+          ...(context === undefined ? {} : { context }),
+        });
+        refresh = true;
+      }
       return this.view(tx, access, color.darkened ? ['PRIMARY_COLOR_DARKENED'] : []);
     });
+    // The opaque icons sit on the brand colour: a new colour renders a new set (best effort).
+    if (refresh) await this.icons.refresh(actor.tenantId);
+    return view;
   }
 
   putBranch(
@@ -218,6 +257,64 @@ export class PortalSettingsService {
       )
         throw conflict();
       await this.record(tx, actor, 'service', serviceId, fields, context);
+      return this.view(tx, access);
+    });
+  }
+
+  putPackage(actor: Actor, packageId: string, raw: unknown, context?: AuditContext) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const p = await effectiveOf(tx, actor.userId);
+      requireAllScope(p, 'portal.settings');
+      await requirePortalPlan(tx);
+      const current = await repo.findPackage(tx, packageId);
+      if (current === undefined) throw missing();
+      const body = parse(shared.portalPackageBodySchema, raw);
+      if (body.version !== current.version) throw conflict();
+      const values = {
+        published: body.published,
+        sortOrder: body.sortOrder,
+        publicDescription:
+          body.publicDescription === undefined ? current.publicDescription : body.publicDescription,
+      };
+      const fields = (['published', 'publicDescription', 'sortOrder'] as const).filter(
+        (key) => current[key] !== values[key],
+      );
+      const access = accessOf(actor, p);
+      if (fields.length === 0) return this.view(tx, access);
+      if (
+        (await repo.upsertPackage(tx, packageId, values, body.version, actor.userId)) === undefined
+      )
+        throw conflict();
+      await this.record(tx, actor, 'package', packageId, fields, context);
+      return this.view(tx, access);
+    });
+  }
+
+  putProduct(actor: Actor, productId: string, raw: unknown, context?: AuditContext) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const p = await effectiveOf(tx, actor.userId);
+      requireAllScope(p, 'portal.settings');
+      await requirePortalPlan(tx);
+      const current = await repo.findProduct(tx, productId);
+      if (current === undefined) throw missing();
+      const body = parse(shared.portalProductBodySchema, raw);
+      if (body.version !== current.version) throw conflict();
+      const values = {
+        published: body.published,
+        sortOrder: body.sortOrder,
+        publicDescription:
+          body.publicDescription === undefined ? current.publicDescription : body.publicDescription,
+      };
+      const fields = (['published', 'publicDescription', 'sortOrder'] as const).filter(
+        (key) => current[key] !== values[key],
+      );
+      const access = accessOf(actor, p);
+      if (fields.length === 0) return this.view(tx, access);
+      if (
+        (await repo.upsertProduct(tx, productId, values, body.version, actor.userId)) === undefined
+      )
+        throw conflict();
+      await this.record(tx, actor, 'product', productId, fields, context);
       return this.view(tx, access);
     });
   }

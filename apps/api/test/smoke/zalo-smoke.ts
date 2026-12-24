@@ -21,6 +21,14 @@
 //               `lookups.json` scripts a synthetic non-+84 number, which must come back `found` with
 //               the scripted uid and globalId within the client's deadline (else exit 19). Smoke mode
 //               only; the number and ids are never printed, and the file is removed.
+//  11 account   (S11-08c) the customer portal over the real stack: the owner enables the portal with
+//               this account as sender, `POST /portal/auth/start` sends a verification code through
+//               the send queue and the fake SDK, which writes it to the dev-only `portal-codes.jsonl`
+//               (anchor-only, 0600); the driver reads it, verifies, registers, calls `/portal/me`,
+//               logs out, and checks the code never reached `channel_events_raw` or `messages`
+//               (the echo is stored masked). Smoke mode only; phone, code, ticket and cookie are
+//               never printed, and the files are removed. scripts/smoke-zalo.sh then greps the
+//               gateway/worker/api logs for the code (exit 101).
 // then (best effort) DELETE /channel-accounts/:id. Exit code: 0 passed, else SMOKE_EXIT[step]; the
 // failing step and a stable reason go to stderr. Printed: step names, ids, HTTP statuses and error
 // codes only; never the password, tokens, cookies or message text.
@@ -66,7 +74,13 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
   CUSTOMER_IMPORT_HEADERS,
   PLAN_FEATURE_CAMPAIGN,
+  PLAN_FEATURE_CUSTOMER_APP,
   PLAN_FEATURE_INVENTORY,
+  PORTAL_CODE_ANCHOR,
+  PORTAL_CODE_MASK,
+  PORTAL_SESSION_COOKIE,
+  maskPhone,
+  portalSettingsBodySchema,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
@@ -79,6 +93,11 @@ import { CUSTOMER_EXPORT_HEADERS } from '../../src/modules/customer/customer-exp
 import { readXlsx } from '../../src/platform/xlsx/read.js';
 import { writeXlsx } from '../../src/platform/xlsx/write.js';
 import { inventoryE2eFixture } from './inventory-e2e.fixture.js';
+import { s12E2eFixture } from './s12-e2e.fixture.js';
+import { parseS24Handoff, s24E2eFixture } from './s24-e2e.fixture.js';
+import { leakPattern, runS24Verify } from './s24-e2e.isolation.js';
+import { runS24Scenarios } from './s24-e2e.scenarios.js';
+import { parseS25Handoff, runS25Scenarios } from './s25-e2e.scenarios.js';
 import {
   isSmokeMode,
   S3_SETUP_EXIT,
@@ -90,6 +109,12 @@ import {
   S7_ADVANCE_EXIT,
   S7_VERIFY_EXIT,
   S8_SETUP_EXIT,
+  S12_SETUP_EXIT,
+  S24_SETUP_EXIT,
+  S24_VERIFY_EXIT,
+  S24_RUN_EXIT,
+  S25_RUN_EXIT,
+  S25_SETUP_EXIT,
   setupFailureExitCode,
   type SmokeMode,
 } from './smoke-mode.js';
@@ -106,6 +131,7 @@ export const SMOKE_EXIT = Object.freeze({
   sent: 17,
   profile: 18,
   lookup: 19,
+  account: 100,
 });
 type Step =
   | keyof typeof SMOKE_EXIT
@@ -118,7 +144,13 @@ type Step =
   | 's7-setup'
   | 's7-advance'
   | 's7-verify'
-  | 's8-setup';
+  | 's8-setup'
+  | 's12-setup'
+  | 's24-setup'
+  | 's24-run'
+  | 's24-verify'
+  | 's25-setup'
+  | 's25-run';
 
 class StepError extends Error {
   constructor(
@@ -170,6 +202,8 @@ function readSettings(): void {
 interface Reply {
   status: number;
   body: unknown;
+  /** `Set-Cookie` values (S11-08c); a session secret, never printed. */
+  cookies: string[];
 }
 
 /** One request to Caddy as the tenant's own page would send it (Host, same Origin, JSON). */
@@ -205,7 +239,11 @@ function call(
           } catch {
             parsed = null;
           }
-          resolve({ status: res.statusCode ?? 0, body: parsed });
+          resolve({
+            status: res.statusCode ?? 0,
+            body: parsed,
+            cookies: res.headers['set-cookie'] ?? [],
+          });
         });
       },
     );
@@ -274,7 +312,9 @@ function writeHandoff(step: Step, data: object) {
 const newPassword = () => `Smoke-${randomBytes(12).toString('base64url')}!`;
 
 /** 1 setup: a tenant of its own every run (no branch limit, no leftover account in the way). */
-async function setupTenant(options: { campaign?: boolean; inventory?: boolean } = {}) {
+async function setupTenant(
+  options: { campaign?: boolean; inventory?: boolean; customerApp?: boolean } = {},
+) {
   const email = `smoke-${uuidv7()}@example.vn`;
   let tenant: Awaited<ReturnType<typeof createProvisionedTenant>>;
   try {
@@ -282,10 +322,14 @@ async function setupTenant(options: { campaign?: boolean; inventory?: boolean } 
       name: 'Spa smoke',
       ownerEmail: email,
       rootDomain: ROOT_DOMAIN,
-      ...(options.campaign || options.inventory
+      ...(options.campaign || options.inventory || options.customerApp
         ? {
             planId: await createTestPlan(3, 10, {
-              features: [options.inventory ? PLAN_FEATURE_INVENTORY : PLAN_FEATURE_CAMPAIGN],
+              features: [
+                ...(options.inventory ? [PLAN_FEATURE_INVENTORY] : []),
+                ...(options.campaign ? [PLAN_FEATURE_CAMPAIGN] : []),
+                ...(options.customerApp ? [PLAN_FEATURE_CUSTOMER_APP] : []),
+              ],
             }),
           }
         : {}),
@@ -1182,6 +1226,101 @@ async function setupS8(
   writeHandoff('s8-setup', data);
 }
 
+/** e2e-setup-s12: the S4 fixtures plus the customer-app tenant data (branch 2, portal on, customers, a second tenant). */
+async function setupS12(
+  host: string,
+  token: string,
+  ctx: {
+    tenantId: string;
+    branchId: string;
+    accountId: string;
+    owner: { login: string; password: string };
+  },
+) {
+  const S = 's12-setup';
+  let s4: Awaited<ReturnType<typeof setupS4>>;
+  try {
+    s4 = await setupS4(host, token, ctx, false);
+  } catch (err) {
+    if (err instanceof StepError && err.step === 's4-setup') throw new StepError(S, err.reason);
+    throw err;
+  }
+  const other = await setupTenant();
+  const otherLogin = await loginOwner(other.host, other.tenant.activation.token, other.email);
+  const data = await s12E2eFixture(
+    {
+      tenantId: ctx.tenantId,
+      host,
+      accountId: ctx.accountId,
+      branchId: ctx.branchId,
+      controlDir: CONTROL_DIR,
+      other: {
+        tenantId: other.tenant.tenantId,
+        host: other.host,
+        owner: { login: other.email, password: otherLogin.password },
+      },
+    },
+    (method, path, body, status = 200) =>
+      expectStatus(S, call(host, method, path, body, token), status),
+    (assignment, name) => createStaff(host, token, assignment, name, S),
+    s4,
+  );
+  say('e2e setup S12', `branches ${data.branch1.id}, ${data.branch2.id}`);
+  writeHandoff(S, data);
+}
+
+/** e2e-setup-s24: tenant B, a second Zalo account on the branch, then the S24 fixture data. */
+async function setupS24(
+  host: string,
+  token: string,
+  ctx: {
+    tenantId: string;
+    branchId: string;
+    accountId: string;
+    owner: { login: string; password: string };
+  },
+) {
+  const S = 's24-setup';
+  const other = await setupTenant({ customerApp: true });
+  const otherLogin = await loginOwner(other.host, other.tenant.activation.token, other.email);
+  const second = await connectAccount(host, token);
+  // The fake SDK reports one self uid per control dir; a tenant needs a distinct one per active account.
+  await waitQr(host, token, second.accountId);
+  writeFileSync(join(CONTROL_DIR, second.accountId, 'self-uid'), '7100000000000000002');
+  await scanConnected(host, token, second.accountId);
+  const data = await s24E2eFixture(
+    {
+      tenantId: ctx.tenantId,
+      host,
+      branchId: ctx.branchId,
+      accountA1: ctx.accountId,
+      accountA2: second.accountId,
+      controlDir: CONTROL_DIR,
+      owner: ctx.owner,
+      other: {
+        tenantId: other.tenant.tenantId,
+        host: other.host,
+        owner: { login: other.email, password: otherLogin.password },
+      },
+    },
+    {
+      request: (method, path, body, status = 200) =>
+        expectStatus(S, call(host, method, path, body, token), status),
+      requestB: (method, path, body, status = 200) =>
+        expectStatus(S, call(other.host, method, path, body, otherLogin.token), status),
+      as: async (person, method, path, body) => {
+        const personToken = await logIn(S, host, person.login, person.password);
+        const r = await call(host, method, path, body, personToken);
+        return { status: r.status, body: r.body };
+      },
+      staff: (assignment, name) => createStaff(host, token, assignment, name, S),
+      until: (probe, ms) => until(S, probe, ms),
+    },
+  );
+  say('e2e setup S24');
+  writeHandoff(S, data);
+}
+
 /** 10 lookup: the core client asks the gateway for a synthetic number on the run's account. */
 async function checkLookup(dir: string, account: { tenantId: string; channelAccountId: string }) {
   const phone = '+16502530000';
@@ -1212,7 +1351,314 @@ async function checkLookup(dir: string, account: { tenantId: string; channelAcco
   }
 }
 
+/** 11 account: portal registration through the real stack, the code read from the fake SDK's file. */
+async function checkAccount(
+  host: string,
+  token: string,
+  dir: string,
+  account: { tenantId: string; channelAccountId: string },
+) {
+  const step = 'account';
+  const national = '0900000457';
+  const digits = '84900000457';
+  const lookups = join(dir, 'lookups.json');
+  const codes = join(dir, 'portal-codes.jsonl');
+  try {
+    const view = await expectStatus(
+      step,
+      call(host, 'GET', '/portal-settings', undefined, token),
+      200,
+    );
+    const body = portalSettingsBodySchema.strip().parse(view.settings);
+    await expectStatus(
+      step,
+      call(
+        host,
+        'PUT',
+        '/portal-settings',
+        {
+          ...body,
+          enabled: true,
+          senderChannelAccountId: account.channelAccountId,
+          termsVersion: 'smoke-terms-1',
+        },
+        token,
+      ),
+      200,
+    );
+    writeFileSync(
+      `${lookups}.tmp`,
+      JSON.stringify({ [digits]: { uid: 'smoke-account-uid', globalId: 'smoke-account-global' } }),
+    );
+    renameSync(`${lookups}.tmp`, lookups);
+
+    await expectStatus(
+      step,
+      call(host, 'POST', '/portal/auth/start', { phone: national, purpose: 'register' }),
+      202,
+    );
+    const { code } = await until<{ code: string }>(
+      step,
+      async () => {
+        if (!existsSync(codes)) return 'no code sent';
+        const last = readFileSync(codes, 'utf8').trim().split('\n').at(-1);
+        if (!last) return 'no code sent';
+        const text = String((JSON.parse(last) as { text?: unknown }).text ?? '');
+        const at = text.normalize('NFC').indexOf(PORTAL_CODE_ANCHOR);
+        const found = at < 0 ? null : /\b(\d{6})\b/.exec(text.normalize('NFC').slice(at));
+        return found?.[1] ? { code: found[1] } : 'no code sent';
+      },
+      15_000,
+    );
+
+    const verifyBody = { phone: national, purpose: 'register', code };
+    const verified = await expectStatus(
+      step,
+      call(host, 'POST', '/portal/auth/verify', verifyBody),
+      200,
+    );
+    const ticket = String(verified.ticket ?? '');
+    if (ticket.length !== 43) throw new StepError(step, 'unexpected ticket shape');
+    const registerBody = {
+      ticket,
+      fullName: 'Smoke Customer',
+      password: newPassword(),
+      termsVersion: 'smoke-terms-1',
+      acceptTerms: true,
+    };
+    const registered = await call(host, 'POST', '/portal/auth/register', registerBody);
+    if (registered.status !== 204)
+      throw new StepError(step, `register ${why(registered)} (expected 204)`);
+    const session = registered.cookies
+      .map((c) => c.split(';')[0] ?? '')
+      .find((c) => c.startsWith(`${PORTAL_SESSION_COOKIE}=`));
+    if (!session) throw new StepError(step, 'no session cookie after register');
+    const cookie = { cookie: session };
+
+    const me = await expectStatus(
+      step,
+      call(host, 'GET', '/portal/me', undefined, undefined, cookie),
+      200,
+    );
+    if (
+      (me.account as { phoneMasked?: unknown } | undefined)?.phoneMasked !==
+      maskPhone('+84900000457')
+    )
+      throw new StepError(step, 'unexpected masked phone');
+
+    // Negatives: a code and a ticket are single use.
+    const again = await call(host, 'POST', '/portal/auth/verify', verifyBody);
+    if (
+      again.status !== 400 ||
+      (again.body as { code?: unknown } | null)?.code !== 'PORTAL_PROOF_INVALID'
+    )
+      throw new StepError(step, `verify replay ${why(again)} (expected 400 PORTAL_PROOF_INVALID)`);
+    const reuse = await call(host, 'POST', '/portal/auth/register', registerBody);
+    if (
+      reuse.status !== 400 ||
+      (reuse.body as { code?: unknown } | null)?.code !== 'PORTAL_PROOF_INVALID'
+    )
+      throw new StepError(
+        step,
+        `register replay ${why(reuse)} (expected 400 PORTAL_PROOF_INVALID)`,
+      );
+
+    // The echo of the code message is stored masked; the code is in no raw event and no message.
+    await until(
+      step,
+      async () => {
+        const rows = await withTenant(account.tenantId, (tx) =>
+          tx.execute<{ payload: string }>(sql`
+            SELECT payload::text AS payload FROM channel_events_raw
+            WHERE channel_account_id = ${account.channelAccountId}
+              AND payload::text LIKE ${`%${PORTAL_CODE_ANCHOR}%`}`),
+        );
+        if (rows.rows.length === 0) return 'echo not stored';
+        if (!rows.rows.every((r) => r.payload.includes(PORTAL_CODE_MASK)))
+          throw new StepError(step, 'echo stored without the mask');
+        return true;
+      },
+      15_000,
+    );
+    const leaks = await withTenant(account.tenantId, (tx) =>
+      tx.execute<{ n: number }>(sql`
+        SELECT (SELECT count(*) FROM channel_events_raw WHERE payload::text LIKE ${`%${code}%`})::int
+          + (SELECT count(*) FROM messages m WHERE m::text LIKE ${`%${code}%`})::int AS n`),
+    );
+    if ((leaks.rows[0]?.n ?? 1) !== 0)
+      throw new StepError(step, 'code stored in raw events or messages');
+
+    await expectStatus(
+      step,
+      call(host, 'POST', '/portal/auth/logout', undefined, undefined, cookie),
+      204,
+    );
+    const gone = await call(host, 'GET', '/portal/me', undefined, undefined, cookie);
+    if (
+      gone.status !== 401 ||
+      (gone.body as { code?: unknown } | null)?.code !== 'PORTAL_SESSION_INVALID'
+    )
+      throw new StepError(
+        step,
+        `me after logout ${why(gone)} (expected 401 PORTAL_SESSION_INVALID)`,
+      );
+  } finally {
+    rmSync(lookups, { force: true });
+    rmSync(`${lookups}.tmp`, { force: true });
+    rmSync(codes, { force: true });
+  }
+}
+
+/** e2e-verify-s24: K5b, cross-tenant staff calls, the leak scan and the cleanup. */
+async function verifyS24() {
+  const h = parseS24Handoff(JSON.parse(readFileSync(HANDOFF, 'utf8')));
+  try {
+    await runS24Verify(h, {
+      call,
+      codeOfUid: async (tenantId, uid) => {
+        const r = await withTenant(tenantId, (tx) =>
+          tx.execute<{ lookupAt: string | null; sender: string; purpose: string }>(sql`
+            SELECT lookup_at::text AS "lookupAt", sender_channel_account_id::text AS sender, purpose
+            FROM customer_verification_codes WHERE lookup_uid = ${uid}
+            ORDER BY created_at DESC, id DESC LIMIT 1`),
+        );
+        return r.rows[0];
+      },
+      leakCount: async (tenantId, codes) => {
+        let total = 0;
+        for (const code of codes) {
+          const p = leakPattern(code);
+          const r = await withTenant(tenantId, (tx) =>
+            tx.execute<{ n: number }>(sql`
+              SELECT (SELECT count(*) FROM channel_events_raw WHERE payload::text ~ ${p})::int
+                + (SELECT count(*) FROM messages m WHERE m::text ~ ${p})::int
+                + (SELECT count(*) FROM audit_logs a WHERE a::text ~ ${p})::int AS n`),
+          );
+          total += r.rows[0]?.n ?? 0;
+        }
+        return total;
+      },
+      maskedEchoes: async (tenantId) => {
+        const r = await withTenant(tenantId, (tx) =>
+          tx.execute<{ anchored: number; unmasked: number }>(sql`
+            SELECT count(*)::int AS anchored,
+              (count(*) FILTER (WHERE payload::text NOT LIKE ${`%${PORTAL_CODE_MASK}%`}))::int AS unmasked
+            FROM channel_events_raw WHERE payload::text LIKE ${`%${PORTAL_CODE_ANCHOR}%`}`),
+        );
+        return r.rows[0] ?? { anchored: 0, unmasked: 0 };
+      },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      until: (probe, ms) => until('s24-verify', probe, ms),
+      say,
+      controlDir: CONTROL_DIR,
+    });
+  } catch (e) {
+    throw new StepError('s24-verify', e instanceof Error ? e.message : 'error');
+  }
+}
+
 /** Resolves `true` after all the smoke steps, `false` after an e2e setup alone. */
+/** e2e-run-s24: the S24 API scenarios against the stack the setup built (SDK is the fake one). */
+async function runS24() {
+  const h = parseS24Handoff(JSON.parse(readFileSync(HANDOFF, 'utf8')));
+  try {
+    await runS24Scenarios(h, {
+      call,
+      codeRows: async (tenantId) => {
+        const r = await withTenant(tenantId, (tx) =>
+          tx.execute<{ n: number }>(
+            sql`SELECT count(*)::int AS n FROM customer_verification_codes`,
+          ),
+        );
+        return r.rows[0]?.n ?? 0;
+      },
+      codeOfUid: async (tenantId, uid) => {
+        const r = await withTenant(tenantId, (tx) =>
+          tx.execute<{ lookupAt: string | null; sender: string; purpose: string }>(sql`
+            SELECT lookup_at::text AS "lookupAt", sender_channel_account_id::text AS sender, purpose
+            FROM customer_verification_codes WHERE lookup_uid = ${uid}
+            ORDER BY created_at DESC, id DESC LIMIT 1`),
+        );
+        return r.rows[0];
+      },
+      lookup: async (tenantId, channelAccountId, phone) => {
+        const redis = new Redis({
+          host: env('REDIS_HOST', 'redis'),
+          port: Number(env('REDIS_PORT', '6379')),
+          db: Number(env('REDIS_DB', '0')),
+          ...(process.env.REDIS_PASSWORD ? { password: process.env.REDIS_PASSWORD } : {}),
+          lazyConnect: true,
+        });
+        redis.on('error', () => undefined);
+        try {
+          return (await requestPhoneLookup(redis, { tenantId, channelAccountId, phone })).result;
+        } finally {
+          redis.disconnect();
+        }
+      },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      until: (probe, ms) => until('s24-run', probe, ms),
+      say,
+      password: newPassword,
+      controlDir: CONTROL_DIR,
+    });
+  } catch (e) {
+    throw new StepError('s24-run', e instanceof Error ? e.message : 'error');
+  }
+}
+
+/** e2e-setup-s25: two fresh tenants (inventory plan), each with its owner, a branch, a warehouse and a customer. */
+async function setupS25() {
+  const S = 's25-setup';
+  const make = async () => {
+    const t = await setupTenant({ inventory: true });
+    const { token, password } = await loginOwner(t.host, t.tenant.activation.token, t.email);
+    const branches = await expectStatus(S, call(t.host, 'GET', '/branches', undefined, token), 200);
+    const branchId = items(branches)[0]?.id;
+    if (typeof branchId !== 'string') throw new StepError(S, 'no branch');
+    const warehouse = await expectStatus(
+      S,
+      call(
+        t.host,
+        'POST',
+        '/inventory/warehouses',
+        { name: `Kho ${uuidv7().slice(-8)}`, branchId },
+        token,
+      ),
+      201,
+    );
+    const customer = await expectStatus(
+      S,
+      call(t.host, 'POST', '/customers', { fullName: 'Khach S25' }, token),
+      201,
+    );
+    return {
+      host: t.host,
+      tenantId: t.tenant.tenantId,
+      owner: { login: t.email, password },
+      branchId,
+      warehouseId: String(warehouse.id),
+      customerId: String(customer.id),
+    };
+  };
+  const a = await make();
+  const b = await make();
+  say('e2e setup S25');
+  writeHandoff(S, { a, b });
+}
+
+/** e2e-run-s25: the S25 retail scenarios against the stack the setup built; removes the handoff. */
+async function runS25() {
+  try {
+    const h = parseS25Handoff(JSON.parse(readFileSync(HANDOFF, 'utf8')));
+    await runS25Scenarios(h, { call, say });
+  } catch (e) {
+    throw new StepError('s25-run', e instanceof Error ? e.message : 'error');
+  } finally {
+    rmSync(HANDOFF, { force: true });
+  }
+}
+
 async function run(): Promise<boolean> {
   readSettings();
   if (MODE === 'e2e-advance-s7') {
@@ -1223,9 +1669,30 @@ async function run(): Promise<boolean> {
     await verifyS7();
     return false;
   }
+  if (MODE === 'e2e-run-s24') {
+    await runS24();
+    return false;
+  }
+  if (MODE === 'e2e-verify-s24') {
+    await verifyS24();
+    return false;
+  }
+  if (MODE === 'e2e-setup-s25') {
+    await setupS25();
+    return false;
+  }
+  if (MODE === 'e2e-run-s25') {
+    await runS25();
+    return false;
+  }
   const { tenant, email, host } = await setupTenant({
     campaign: MODE === 'e2e-setup-s6' || MODE === 'e2e-setup-s7',
     inventory: MODE === 'e2e-setup-s8',
+    customerApp:
+      MODE === '' ||
+      MODE === 'e2e-setup-s8' ||
+      MODE === 'e2e-setup-s12' ||
+      MODE === 'e2e-setup-s24',
   });
   if (MODE === 'e2e-setup') {
     writeHandoff('setup', {
@@ -1261,6 +1728,28 @@ async function run(): Promise<boolean> {
     say('qr');
     const dir = await scanConnected(host, token, accountId);
     say('connected');
+
+    if (MODE === 'e2e-setup-s24') {
+      await setupS24(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false;
+    }
+
+    if (MODE === 'e2e-setup-s12') {
+      await setupS12(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false;
+    }
 
     if (MODE === 'e2e-setup-s3') {
       await setupS3(host, token, {
@@ -1405,6 +1894,15 @@ async function run(): Promise<boolean> {
     // 10 lookup.
     await checkLookup(dir, { tenantId: tenant.tenantId, channelAccountId: accountId });
     say('lookup');
+
+    // 11 account (customer portal registration), only with the portal plan of the default mode.
+    if (MODE === '') {
+      await checkAccount(host, token, dir, {
+        tenantId: tenant.tenantId,
+        channelAccountId: accountId,
+      });
+      say('account');
+    }
   } finally {
     // Best effort: a removed account is no longer run by the gateway on the next smoke.
     if (!keep)
@@ -1421,7 +1919,26 @@ try {
   process.exitCode = 0;
 } catch (err) {
   const setupExitCode = setupFailureExitCode(MODE);
-  if (setupExitCode === S8_SETUP_EXIT) {
+  if (
+    setupExitCode === S24_SETUP_EXIT ||
+    setupExitCode === S24_RUN_EXIT ||
+    setupExitCode === S24_VERIFY_EXIT
+  ) {
+    process.stderr.write(
+      `smoke-zalo: FAILED at ${setupExitCode === S24_VERIFY_EXIT ? 's24-verify' : setupExitCode === S24_RUN_EXIT ? 's24-run' : 's24-setup'}: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S25_SETUP_EXIT || setupExitCode === S25_RUN_EXIT) {
+    process.stderr.write(
+      `smoke-zalo: FAILED at ${setupExitCode === S25_RUN_EXIT ? 's25-run' : 's25-setup'}: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S12_SETUP_EXIT) {
+    process.stderr.write(
+      `smoke-zalo: FAILED at s12-setup: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S8_SETUP_EXIT) {
     process.stderr.write('smoke-zalo: FAILED at s8-setup: driver error\n');
     process.exitCode = setupExitCode;
   } else if (

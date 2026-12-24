@@ -191,7 +191,7 @@ it('preserves other tenant settings and versions consent without exposing text',
       sql`SELECT settings FROM tenants`,
     );
     expect(rows[0]?.settings).toMatchObject({
-      brandColor: 'teal',
+      brandColor: '#087970',
       inbox: { slaMinutes: 30 },
       booking: { consentTextVersion: 'booking-v1' },
     });

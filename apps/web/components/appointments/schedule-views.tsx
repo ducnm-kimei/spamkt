@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { customerLabel } from '@/lib/appointments/customer-label';
 import { DayPicker, dayLongLabel } from '@/components/shifts/day-picker';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -54,6 +55,7 @@ function AppointmentCard({
         </span>
         <span className="flex flex-wrap items-center gap-1">
           {overlap ? <Badge tone="warning">{t('overlapBadge')}</Badge> : null}
+          {item.source === 'walk_in' ? <Badge tone="neutral">{t('walkInBadge')}</Badge> : null}
           <Badge
             tone={
               item.status === 'pending'
@@ -67,7 +69,9 @@ function AppointmentCard({
           </Badge>
         </span>
       </div>
-      <p className="mt-2 font-medium text-ink">{item.customer.name}</p>
+      <p className="mt-2 font-medium text-ink">
+        {customerLabel(item.customer.name, t('unnamedCustomer'))}
+      </p>
       <p className="text-sm text-ink-muted">
         {item.serviceName} · {item.performerName ?? t('unassigned')}
       </p>
@@ -222,10 +226,16 @@ export function WeekSchedule({
                               <li key={item.id}>
                                 <Link
                                   href={detailHref(item.id, detailQuery)}
-                                  title={item.serviceName}
+                                  title={
+                                    item.source === 'walk_in'
+                                      ? `${t('walkInBadge')} · ${item.serviceName}`
+                                      : item.serviceName
+                                  }
                                   className="block truncate rounded-control px-1 py-0.5 hover:bg-brand-soft focus-visible:outline-2 focus-visible:outline-brand"
                                 >
-                                  {formatTime(item.startsAt)} {item.customer.name}
+                                  {formatTime(item.startsAt)}{' '}
+                                  {item.source === 'walk_in' ? `${t('walkInBadge')} · ` : null}
+                                  {customerLabel(item.customer.name, t('unnamedCustomer'))}
                                 </Link>
                               </li>
                             ))}

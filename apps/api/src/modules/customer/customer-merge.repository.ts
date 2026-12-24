@@ -1,6 +1,7 @@
 // S3-11d; US-CUS-06; erd.md decisions 29, 32 and merge section;
 // brainstorm §4.8-4.10; CLAUDE.md invariants 1, 4, 5, 8.
 // Runs inside the caller's withTenant; caller loads permissions and holds both customer locks.
+import { syncCustomerNickname } from './customer-nickname.js';
 import type { Scope } from '@spamkt/shared';
 import { and, inArray, sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -8,6 +9,7 @@ import { z } from 'zod';
 import { customers } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { mergeAssignees } from '../chat/assignees/assignee-writes.js';
+import { revokeSessions } from '../portal/auth/customer-session.repository.js';
 import { scopePredicate } from '../rbac/scope-sql.js';
 import { CUSTOMER_RESOURCE, type CustomerAccess, customerScopeWhere } from './customer-scope.js';
 
@@ -32,14 +34,22 @@ export const CUSTOMER_LINKS = {
   customer_clinical_profiles: 'lineage',
   customer_clinical_notes: 'lineage',
   customer_clinical_photos: 'lineage',
+  customer_clinical_session_metrics: 'lineage', // S13-03a: rows keep their customer, read through the lineage
+  customer_clinical_visibility: 'lineage', // S13-03a
   appointments: 'lineage', // S4-03: customer_id is immutable (trigger), read through customerLineage
   booking_links: 'lineage', // S4-04
+  appointment_holds: 'lineage', // S12-01a: portal hold keeps original customer_id (temporary row), read through customerLineage
   campaign_recipients: 'lineage', // S6-04: rows keep their profile; feed and send read the lineage
   // S7-03a, ERD 42/43/52: merge preserves original profiles without moving/stopping enrollments.
   // The later S7 feeder checks the whole merge chain and stops duplicate enrollments with merged.
   campaign_enrollments: 'lineage',
   // S15-09a / ADR 0003 M16: conflict rows keep their original customer ids.
   customer_identity_conflicts: 'lineage',
+  // S19-01a: orders and the payment ledger keep the profile they were recorded on.
+  customer_orders: 'lineage',
+  customer_payments: 'lineage',
+  // S13-01a: a package and its usage ledger keep the profile it was sold to.
+  customer_packages: 'lineage',
   customer_merges: 'history',
   customers: 'self',
 } as const satisfies Record<string, 'move' | 'union' | 'lineage' | 'history' | 'self'>;
@@ -160,6 +170,15 @@ export async function applyMerge(
   // channel_contacts (move): preserve the account-scoped friend row and exclusion choice.
   await tx.execute(sql`UPDATE channel_contacts SET customer_id = ${keptId},
     updated_at = now() WHERE customer_id = ${mergedId}`);
+  // A non-friend's alias reaches a customer only through the UID just moved.
+  await syncCustomerNickname(tx, keptId);
+  // The merged profile's app sessions end here: a session must not outlive its profile (the guard
+  // also refuses it through merged_into_id). Not part of `moved`: its shape is fixed.
+  const revokedSessions = await revokeSessions(tx, {
+    where: { customerId: mergedId },
+    reason: 'merged',
+    actor: actor.kind === 'user' ? { kind: 'user', id: actor.userId } : { kind: 'system' },
+  });
   // customer_accounts (move): the app login and its credentials follow the kept profile.
   await tx.execute(sql`UPDATE customer_accounts SET customer_id = ${keptId},
     updated_at = now() WHERE customer_id = ${mergedId}`);
@@ -193,5 +212,5 @@ export async function applyMerge(
     VALUES (${mergeId}, current_setting('app.tenant_id')::uuid, ${keptId}, ${mergedId},
       ${actor.kind}, ${actor.kind === 'user' ? actor.userId : null}::uuid,
       ${JSON.stringify(moved)}::jsonb)`);
-  return { mergeId, moved };
+  return { mergeId, moved, revokedSessions };
 }

@@ -490,7 +490,15 @@ describe('shift roster HTTP', () => {
           ].includes(k),
         ),
       ).toBe(true);
-      expect(['set', 'clear', 'copy_week', 'repeat_weeks', 'swap']).toContain(row.after.mode);
+      expect([
+        'set',
+        'clear',
+        'copy_week',
+        'repeat_weeks',
+        'swap',
+        'bulk_set',
+        'bulk_clear',
+      ]).toContain(row.after.mode);
     }
     expect((await audits()).at(-1)!.after).toMatchObject({
       mode: 'copy_week',

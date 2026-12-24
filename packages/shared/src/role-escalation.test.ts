@@ -271,6 +271,29 @@ describe('canGrantRole: creating or changing a custom role', () => {
     ['owner creates customer.package all', owner, create, [['customer.package', 'all']], ok],
     // S15-06a (ADR 0003 M6 / A12): the manager holds customer.package at all.
     ['manager creates customer.package all', managerA, create, [['customer.package', 'all']], ok],
+    // S19-01 (T5): the manager holds both billing permissions at all.
+    ['manager creates customer.order all', managerA, create, [['customer.order', 'all']], ok],
+    ['manager creates customer.payment all', managerA, create, [['customer.payment', 'all']], ok],
+    [
+      'Sale assigned cannot create customer.payment branch even with role.manage',
+      user([A, custom([...saleGrants, ['role.manage', 'branch']])]),
+      create,
+      [['customer.payment', 'branch']],
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'doctor without customer.order cannot grant it even with role.manage',
+      user([
+        A,
+        custom([
+          ...system('doctor').grants.map((g) => [g.permission, g.scope] as const),
+          ['role.manage', 'branch'],
+        ]),
+      ]),
+      create,
+      [['customer.order', 'assigned']],
+      refused('ROLE_ESCALATION'),
+    ],
     [
       'manager cannot create customer.import all (off for the manager)',
       managerA,

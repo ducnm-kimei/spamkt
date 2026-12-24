@@ -1,12 +1,16 @@
 'use client';
-// Spa name, brand colour (a named palette, never a free colour) and the login-code switch
-// (PATCH /tenant). The API applies the whole request or nothing: if turning the code on fails
-// (OTP_CHANNEL_UNAVAILABLE) the name and colour are not saved either, and the form keeps what was typed.
-import { BRAND_COLORS, type BrandColor } from '@spamkt/shared';
+// Spa name, brand colour (BrandColorField: swatches, picker or any hex) and the login-code switch
+// (PATCH /tenant). The colour is shared with the customer portal, so it is sent only when the user
+// actually picked a different one: a stale form editing just the name must not overwrite a colour
+// changed meanwhile from the portal. The API applies the whole request or nothing: if turning the
+// code on fails (OTP_CHANNEL_UNAVAILABLE) the name and colour are not saved either, and the form
+// keeps what was typed. The server may darken the colour (warning BRAND_COLOR_DARKENED).
+import { BRAND_HEX_PATTERN } from '@spamkt/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
+import { BrandColorField } from '@/components/settings/brand-color-field';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
@@ -23,29 +27,33 @@ export function TenantForm() {
   const session = useAuthSession();
   const client = useQueryClient();
   const { toast } = useToast();
-  const ids = { name: useId(), otp: useId(), otpHint: useId() };
+  const ids = { name: useId(), color: useId(), otp: useId(), otpHint: useId() };
   const tenant = useQuery({
     queryKey: TENANT_KEY,
     queryFn: () => unwrap(session.api().GET('/tenant')),
   });
   const [name, setName] = useState('');
-  const [color, setColor] = useState<BrandColor | null>(null);
+  const [color, setColor] = useState('');
   const [otp, setOtp] = useState(false);
+  const [darkened, setDarkened] = useState<string | null>(null);
 
   const loaded = tenant.data;
   useEffect(() => {
     if (!loaded) return;
     setName(loaded.name);
-    setColor(loaded.settings.brandColor);
+    setColor(loaded.settings.brandColor ?? '');
     setOtp(loaded.settings.loginOtp === 'on');
   }, [loaded]);
+
+  const colorOk = color === '' || BRAND_HEX_PATTERN.test(color);
+  const colorChanged = color !== '' && color.toLowerCase() !== (loaded?.settings.brandColor ?? '');
 
   const save = useMutation({
     mutationFn: async () => {
       const { data, error, response } = await session.api().PATCH('/tenant', {
         body: {
           name: name.trim(),
-          ...(color ? { brandColor: color } : {}),
+          ...(colorChanged ? { brandColor: color } : {}),
           loginOtp: otp ? 'on' : 'off',
         },
       });
@@ -54,6 +62,7 @@ export function TenantForm() {
     },
     onSuccess: (data) => {
       client.setQueryData(TENANT_KEY, data);
+      setDarkened(data.warnings.includes('BRAND_COLOR_DARKENED') ? data.settings.brandColor : null);
       toast({ title: t('tenant.saved') });
     },
   });
@@ -76,7 +85,7 @@ export function TenantForm() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!save.isPending && name.trim()) save.mutate();
+    if (!save.isPending && name.trim() && colorOk) save.mutate();
   };
 
   return (
@@ -93,24 +102,15 @@ export function TenantForm() {
             onChange={(e) => setName(e.target.value)}
           />
         </div>
-        <fieldset className="flex flex-col gap-2">
-          <legend className="text-sm font-medium">{t('tenant.color')}</legend>
-          <div className="flex flex-wrap gap-x-4 gap-y-2">
-            {BRAND_COLORS.map((c) => (
-              <label key={c} className="flex items-center gap-2 text-sm">
-                <input
-                  type="radio"
-                  name="brand-color"
-                  value={c}
-                  checked={color === c}
-                  onChange={() => setColor(c)}
-                  className="size-4 accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
-                />
-                {t(`tenant.colors.${c}`)}
-              </label>
-            ))}
-          </div>
-        </fieldset>
+        <BrandColorField
+          id={ids.color}
+          label={t('tenant.color')}
+          value={color}
+          onChange={setColor}
+          disabled={save.isPending}
+          allowEmpty
+        />
+        {darkened ? <Notice live>{t('tenant.colorDarkened', { color: darkened })}</Notice> : null}
         <div className="flex items-start gap-2">
           <input
             id={ids.otp}

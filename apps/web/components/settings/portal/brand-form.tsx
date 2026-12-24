@@ -1,8 +1,9 @@
 'use client';
 
-import { PORTAL_ASSET_KINDS, type PortalSettings } from '@spamkt/shared';
+import { BRAND_HEX_PATTERN, PORTAL_ASSET_KINDS, type PortalSettings } from '@spamkt/shared';
 import { useId, useState, type ChangeEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import { BrandColorField } from '@/components/settings/brand-color-field';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
@@ -20,6 +21,8 @@ const draftOf = (settings: PortalSettings) => ({
   showPrices: settings.showPrices,
   visitReminderText: settings.visitReminderText ?? '',
   senderChannelAccountId: settings.senderChannelAccountId,
+  clinicalDefaultPhotosVisible: settings.clinicalDefaultPhotosVisible,
+  clinicalDefaultNotesVisible: settings.clinicalDefaultNotesVisible,
 });
 type TextKey = 'displayName' | 'intro' | 'visitReminderText';
 
@@ -33,6 +36,7 @@ export function BrandForm({
   onError: (error: unknown) => void;
 }>) {
   const t = useTranslations('settings.portal');
+  const tc = useTranslations('settings');
   const id = useId();
   const { toast } = useToast();
   const save = useUpdatePortalSettings();
@@ -64,9 +68,16 @@ export function BrandForm({
     senderChannelAccountId: me.isOwner
       ? draft.senderChannelAccountId
       : settings.senderChannelAccountId,
+    clinicalDefaultPhotosVisible: me.isOwner
+      ? draft.clinicalDefaultPhotosVisible
+      : settings.clinicalDefaultPhotosVisible,
+    clinicalDefaultNotesVisible: me.isOwner
+      ? draft.clinicalDefaultNotesVisible
+      : settings.clinicalDefaultNotesVisible,
   };
   const nameValid = draft.displayName.trim().length > 0 && draft.displayName.trim().length <= 80;
-  const colorValid = /^#[0-9a-f]{6}$/i.test(draft.primaryColor);
+  const colorValid = BRAND_HEX_PATTERN.test(draft.primaryColor);
+  const canColor = me.permissions['tenant.settings']?.all === true;
   const valid =
     nameValid && colorValid && draft.intro.length <= 1000 && draft.visitReminderText.length <= 300;
   const changed = hasChanges(settings, patch);
@@ -150,32 +161,14 @@ export function BrandForm({
         <p className="text-sm text-ink-muted">{t('assets.saveFirst')}</p>
       ) : null}
       {textField('intro', t('brand.intro'), 1000)}
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor={`${id}-color`}>{t('brand.color')}</label>
-        <div className="flex items-center gap-3">
-          <input
-            id={`${id}-color`}
-            type="color"
-            className="h-11 w-14 rounded-control border border-line focus-visible:outline-2 focus-visible:outline-brand"
-            value={colorValid ? draft.primaryColor : settings.primaryColor}
-            disabled={locked}
-            onChange={(e) => setDraft({ ...draft, primaryColor: e.target.value })}
-          />
-          <Input
-            aria-label={t('brand.colorCode')}
-            value={draft.primaryColor}
-            disabled={locked}
-            aria-invalid={!colorValid}
-            aria-describedby={!colorValid ? `${id}-color-error` : undefined}
-            onChange={(e) => setDraft({ ...draft, primaryColor: e.target.value })}
-          />
-        </div>
-        {!colorValid ? (
-          <p id={`${id}-color-error`} className="text-sm text-danger">
-            {t('brand.colorInvalid')}
-          </p>
-        ) : null}
-      </div>
+      <BrandColorField
+        id={`${id}-color`}
+        label={t('brand.color')}
+        value={draft.primaryColor}
+        onChange={(value) => setDraft({ ...draft, primaryColor: value })}
+        disabled={locked || !canColor}
+        hint={canColor ? undefined : tc('brandColor.lockedHint')}
+      />
       <label className="flex min-h-11 items-center gap-3">
         <input
           type="checkbox"
@@ -230,6 +223,36 @@ export function BrandForm({
         </div>
       ) : (
         <p className="text-sm text-ink-muted">{t('sender.ownerOnly')}</p>
+      )}
+      {me.isOwner ? (
+        <fieldset className="flex flex-col gap-1">
+          <legend className="font-medium">{t('clinicalDefaults.title')}</legend>
+          <p className="text-sm text-ink-muted">{t('clinicalDefaults.hint')}</p>
+          {(
+            [
+              ['clinicalDefaultPhotosVisible', 'photos'],
+              ['clinicalDefaultNotesVisible', 'notes'],
+            ] as const
+          ).map(([key, name]) => (
+            <label key={key} className="flex min-h-11 items-center gap-3">
+              <input
+                type="checkbox"
+                className="size-5 accent-brand focus-visible:outline-2 focus-visible:outline-brand"
+                checked={draft[key]}
+                disabled={locked}
+                onChange={(e) => setDraft({ ...draft, [key]: e.target.checked })}
+              />
+              {t(`clinicalDefaults.${name}`)}
+            </label>
+          ))}
+        </fieldset>
+      ) : (
+        <p className="text-sm text-ink-muted">
+          {t('clinicalDefaults.ownerOnly', {
+            photos: t(`clinicalDefaults.${settings.clinicalDefaultPhotosVisible ? 'on' : 'off'}`),
+            notes: t(`clinicalDefaults.${settings.clinicalDefaultNotesVisible ? 'on' : 'off'}`),
+          })}
+        </p>
       )}
       <div className="flex flex-wrap gap-3">
         <Button type="submit" disabled={locked || !changed || !valid}>

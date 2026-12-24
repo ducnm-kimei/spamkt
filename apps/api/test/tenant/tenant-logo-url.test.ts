@@ -23,10 +23,17 @@ const profileWith = async (createReadUrl: () => Promise<string>) => {
       available: true,
       createReadUrl: vi.fn(createReadUrl),
     } as unknown as BrandingStorage,
+    {} as never,
   );
   return (
-    service as unknown as { project(r: typeof row): Promise<{ logoUrl: string | null }> }
-  ).project(row);
+    service as unknown as {
+      project(
+        r: typeof row,
+        warnings: [],
+        brand: string | null,
+      ): Promise<{ logoUrl: string | null }>;
+    }
+  ).project(row, [], null);
 };
 
 describe('logoUrl signing', () => {

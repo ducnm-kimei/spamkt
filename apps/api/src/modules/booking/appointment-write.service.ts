@@ -24,6 +24,7 @@ import { recordOverlapOverride, resolveOverlap } from './appointment-overlap.js'
 import * as repo from './appointment-write.repository.js';
 import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { enqueueAppointmentReminder } from './appointment-reminder.job.js';
+import { enqueueCustomerPush } from '../portal/push/customer-push.job.js';
 import { skipPendingReminders } from './appointment-reminder.repository.js';
 type Actor = { tenantId: string; userId: string };
 function parse<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
@@ -33,7 +34,13 @@ function parse<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
 }
 // Restrict the existing branch helper to exactly the requested permission. No settings/view grant
 // may enlarge the scope of create/approve; the helper retains assigned-role branch coverage.
-const covered = (tx: Tx, actor: Actor, p: EffectivePermissions, key: Permission, id: string) => {
+export const covered = (
+  tx: Tx,
+  actor: Actor,
+  p: EffectivePermissions,
+  key: Permission,
+  id: string,
+) => {
   const scope = scopeOf(p, key);
   return scope
     ? branchCovered(
@@ -45,6 +52,36 @@ const covered = (tx: Tx, actor: Actor, p: EffectivePermissions, key: Permission,
       )
     : Promise.resolve(false);
 };
+/** 404/403 unless the caller may create an appointment for this customer at this branch. */
+export async function assertCreateReach(
+  tx: Tx,
+  actor: Actor,
+  p: EffectivePermissions,
+  b: { branchId: string; customerId: string },
+): Promise<void> {
+  if (!(await covered(tx, actor, p, 'appointment.create', b.branchId))) throw scopedNotFound();
+  requireAny(p, ['customer.view']);
+  const customerScope = scopeOf(p, 'customer.view');
+  const createScope = scopeOf(p, 'appointment.create')!;
+  if (!customerScope) throw scopedNotFound();
+  const access = customerAccessOf(p, actor.userId);
+  // ADR 0003 M7: appointment.create reaches customers relative to the appointment's branch.
+  const createReach = appointmentCreateCustomerScope(createScope, b.branchId);
+  if (createReach === undefined) throw scopedNotFound();
+  const found = await tx
+    .select({ id: customers.id })
+    .from(customers)
+    .where(
+      and(
+        eq(customers.id, b.customerId),
+        notMerged,
+        customerScopeWhere(access),
+        customerScopeWhere({ ...access, view: createReach }),
+      ),
+    )
+    .limit(1);
+  if (!found.length) throw scopedNotFound();
+}
 @Injectable()
 export class AppointmentWriteService {
   constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
@@ -54,28 +91,7 @@ export class AppointmentWriteService {
       requireAny(p, ['appointment.create']);
       const b = parse(createAppointmentSchema, raw);
       const key = parse(idempotencySchema, rawKey);
-      if (!(await covered(tx, actor, p, 'appointment.create', b.branchId))) throw scopedNotFound();
-      requireAny(p, ['customer.view']);
-      const customerScope = scopeOf(p, 'customer.view');
-      const createScope = scopeOf(p, 'appointment.create')!;
-      if (!customerScope) throw scopedNotFound();
-      const access = customerAccessOf(p, actor.userId);
-      // ADR 0003 M7: appointment.create reaches customers relative to the appointment's branch.
-      const createReach = appointmentCreateCustomerScope(createScope, b.branchId);
-      if (createReach === undefined) throw scopedNotFound();
-      const found = await tx
-        .select({ id: customers.id })
-        .from(customers)
-        .where(
-          and(
-            eq(customers.id, b.customerId),
-            notMerged,
-            customerScopeWhere(access),
-            customerScopeWhere({ ...access, view: createReach }),
-          ),
-        )
-        .limit(1);
-      if (!found.length) throw scopedNotFound();
+      await assertCreateReach(tx, actor, p, b);
       if (
         b.status === 'confirmed' &&
         !(await covered(tx, actor, p, 'appointment.approve', b.branchId))
@@ -196,8 +212,10 @@ export class AppointmentWriteService {
       if (codes.includes('starts_at')) {
         const startsAt = new Date(row.startsAt).toISOString();
         await skipPendingReminders(tx, row.id, 'rescheduled', startsAt);
-        if (row.status === 'confirmed')
+        if (row.status === 'confirmed') {
           await enqueueAppointmentReminder(tx, row.id, startsAt, row.version);
+          await enqueueCustomerPush(tx, row.id, 'appointment_rescheduled', String(row.version));
+        }
       }
       if (
         row.performerUserId !== null &&

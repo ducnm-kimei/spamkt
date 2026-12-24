@@ -224,6 +224,8 @@ services:
     environment:
       # The Super Admin area (/quan-tri) is served on this host only (apps/web/proxy.ts).
       PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
+      # Where the web server asks the api for the brand of the host (favicon, title, manifest; S23-02d).
+      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://api:3000}
     volumes:
       - ./apps/web:/app/apps/web
       - ./packages:/app/packages
@@ -246,6 +248,10 @@ services:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/customer-web.Dockerfile, target: dev }
     cpus: ${WEB_CPUS:-0} # as web
+    environment:
+      PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
+      # Where the customer app asks the api for the host brand (versioned shortcut icons; S23-03).
+      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://api:3000}
     volumes:
       - ./apps/customer-web:/app/apps/customer-web
       - ./packages:/app/packages

@@ -1,6 +1,6 @@
 import { v7 as uuidv7 } from 'uuid';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
-import { E164_PHONE_PATTERN } from '@spamkt/shared';
+import { E164_PHONE_PATTERN, normalizeZaloDisplayName } from '@spamkt/shared';
 import type { Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
@@ -26,6 +26,7 @@ import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
 import { applySlaMessage } from '../sla/sla.repository.js';
 import { markProfileLookup } from '../../customer/zalo-profile-link.js';
+import { saveProfileAvatarSource } from '../../channel/channel-avatar.js';
 import { promoteZaloSyncSource } from '../../customer/customer-source.js';
 
 export const createProfileLogger = (level: LogLevel, destination?: DestinationStream) =>
@@ -40,9 +41,11 @@ export function createMessageHandler(
   deps: {
     phoneIndex?: (tx: Tx, tenantId: string, e164: string) => Promise<Buffer>;
     profileLogger?: ReturnType<typeof createProfileLogger>;
+    saveAvatar?: typeof saveProfileAvatarSource;
   } = {},
 ): NonNullable<IngestHandlers['message']> {
   const profileLogger = deps.profileLogger ?? createProfileLogger('info');
+  const saveAvatar = deps.saveAvatar ?? saveProfileAvatarSource;
   return async (tx, account, input, _record, hint) => {
     let event = input;
     if (event.origin === 'staff' || event.origin === 'campaign') {
@@ -118,7 +121,9 @@ export function createMessageHandler(
     const lookup = known
       ? (
           await tx.execute<{ retry: boolean }>(sql`
-      SELECT (status = 'failed' OR (status = 'missing' AND updated_at < now() - interval '7 days')) AS retry
+      SELECT (status = 'failed' OR (status = 'missing' AND updated_at < now() - interval '7 days')
+        -- A stranger of the contact sweep waiting for a slot far ahead; a claim lasts 200 s at most.
+        OR (status = 'pending' AND attempts = 0 AND next_attempt_at > now() + interval '5 minutes')) AS retry
       FROM zalo_profile_lookups WHERE channel_account_id = ${account.id} AND uid = ${event.threadId}
       FOR UPDATE`)
         ).rows[0]
@@ -129,7 +134,11 @@ export function createMessageHandler(
       reply?.status === 'found' && reply.phone !== null && !E164_PHONE_PATTERN.test(reply.phone);
     let customerId: string | null = null;
     if (event.threadType === 'user') {
-      const name = event.origin === 'customer' ? event.senderName : null;
+      const profileName =
+        !hintFailed && reply?.status === 'found'
+          ? normalizeZaloDisplayName(reply.displayName)
+          : null;
+      const name = event.origin === 'customer' ? (event.senderName ?? profileName) : null;
       const found = reply?.status === 'found' ? reply : null;
       const phone = found?.phone && deps.phoneIndex ? found.phone : null;
       const globalId = found?.globalId ?? null;
@@ -182,6 +191,25 @@ export function createMessageHandler(
         ...(retryLookup ? { attempts: 0 } : {}),
       });
       profileLogger.info('zalo_profile.link', { outcome: status });
+    }
+    // S26-01c: best-effort avatar source from the inline hint, last lock taken. Uses the original
+    // hint (not `reply`, cleared on hintFailed/retryLookup). It never affects the message.
+    const hintReply = hint?.reply;
+    if (
+      event.threadType === 'user' &&
+      event.origin === 'customer' &&
+      hintReply?.status === 'found' &&
+      hintReply.avatarUrl
+    ) {
+      try {
+        await saveAvatar(tx, {
+          accountId: account.id,
+          uid: event.threadId,
+          avatarUrl: hintReply.avatarUrl,
+        });
+      } catch {
+        // Swallow only: SQL failures are recovered by the helper's own savepoint.
+      }
     }
     const contentKind = contentKindOf(event.msgType);
     const linkUrl = contentKind === 'link' ? linkUrlOf(event.attachment?.href) : null;

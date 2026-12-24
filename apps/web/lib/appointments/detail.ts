@@ -44,6 +44,7 @@ const ORDER: AppointmentAction[] = [
   'complete',
   'no-show',
   'cancel',
+  'delete',
   'edit',
 ];
 export const appointmentActions = (actions: readonly AppointmentAction[], onEdit = false) =>
@@ -55,6 +56,9 @@ export function appointmentReasonKey(code: string) {
     case 'unavailable':
     case 'proposal_expired':
       return code;
+    case 'appointment_expired':
+    case 'appointment_auto_no_show':
+      return 'past_due';
     default:
       return 'other';
   }
@@ -66,6 +70,7 @@ export type AppointmentErrorKey =
   | 'versionConflict'
   | 'invalidTransition'
   | 'performerNotQualified'
+  | 'offShift'
   | 'resourceInUse'
   | 'forbidden'
   | 'notFound'
@@ -79,6 +84,7 @@ export function appointmentErrorKey(error: unknown): AppointmentErrorKey {
   if (error.code === 'VERSION_CONFLICT') return 'versionConflict';
   if (error.code === 'INVALID_TRANSITION') return 'invalidTransition';
   if (error.code === 'PERFORMER_NOT_QUALIFIED') return 'performerNotQualified';
+  if (error.code === 'PERFORMER_OFF_SHIFT') return 'offShift';
   if (error.code === 'RESOURCE_IN_USE') return 'resourceInUse';
   return 'generic';
 }
@@ -120,6 +126,9 @@ export function useAppointmentMutation(id: string) {
                 version,
                 performerUserId: input.performerUserId,
                 resourceId: input.resourceId,
+                ...(input.overrideReasonCode
+                  ? { overrideOverlap: true as const, overrideReasonCode: input.overrideReasonCode }
+                  : {}),
               },
             }),
           );
@@ -141,7 +150,14 @@ export function useAppointmentMutation(id: string) {
           return unwrap(
             session.api().POST('/appointments/{id}/cancel', {
               params,
-              body: { version, reasonCode: input.reasonCode, note: input.note },
+              body: {
+                version,
+                reasonCode: input.reasonCode,
+                note: input.note,
+                ...(input.notifyCustomer === undefined
+                  ? {}
+                  : { notifyCustomer: input.notifyCustomer }),
+              },
             }),
           );
         case 'check-in':

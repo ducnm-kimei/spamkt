@@ -38,7 +38,7 @@ git fetch -q origin "$COOK2_BASE" || { echo "mark-done: fetch failed"; exit 1; }
 git show "origin/$COOK2_BASE:$FILE" 2>/dev/null | grep -qE "^\| $T \| .*\| *done( |\(|\|)" && { echo "mark-done: $T already done in the table"; exit 0; }
 existing=$(gh pr list --state open --head "$BR" --json number --jq '.[0].number // empty' 2>/dev/null)
 if [ -n "$existing" ]; then   # left open by an earlier run (gate refused, conflict): merge it now, or report failure
-  ( cd "$main" && timeout 300 scripts/merge-pr.sh "$existing" --auto R1 --reviewed "$(gh pr view "$existing" --json headRefOid --jq .headRefOid)" 2>&1 | tail -3 ) \
+  ( cd "$main" && cook2_timeout 300 scripts/merge-pr.sh "$existing" --auto R1 --reviewed "$(gh pr view "$existing" --json headRefOid --jq .headRefOid)" 2>&1 | tail -3 ) \
     && { echo "mark-done: $T marked done (PR #$existing)"; exit 0; }
   echo "mark-done: PR #$existing for $T is open and could not be merged (conflict or gate): fix it by hand"; exit 1
 fi
@@ -96,5 +96,5 @@ pr=$(gh pr create --base "$COOK2_BASE" --head "$BR" --title "$title" --body-file
 rm -f "$body"
 [ -n "$pr" ] || { echo "mark-done: gh pr create failed"; exit 1; }
 head=$(git rev-parse HEAD)
-( cd "$main" && timeout 300 scripts/merge-pr.sh "$pr" --auto R1 --reviewed "$head" 2>&1 | tail -3 ) || { echo "mark-done: PR #$pr left open"; exit 1; }
+( cd "$main" && cook2_timeout 300 scripts/merge-pr.sh "$pr" --auto R1 --reviewed "$head" 2>&1 | tail -3 ) || { echo "mark-done: PR #$pr left open"; exit 1; }
 echo "mark-done: $T marked done (PR #$pr)"

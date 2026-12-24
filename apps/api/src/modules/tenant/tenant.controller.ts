@@ -22,9 +22,9 @@ import {
   LOGO_CONTENT_TYPES,
   type LogoUploadResponse,
   logoUploadRequestSchema,
-  BRAND_COLORS,
   LOGIN_OTP_MODES,
   OTP_ERROR_CODES,
+  TENANT_PROFILE_WARNINGS,
   tenantSettingsUpdateRequestSchema,
   type TenantProfileResponse,
   type TenantSubscriptionResponse,
@@ -67,8 +67,8 @@ class TenantSettingsDto {
   @ApiProperty({ enum: LOGIN_OTP_MODES })
   loginOtp!: 'off' | 'on';
 
-  @ApiProperty({ enum: BRAND_COLORS, nullable: true })
-  brandColor!: (typeof BRAND_COLORS)[number] | null;
+  @ApiProperty({ type: String, nullable: true, pattern: '^#[0-9a-fA-F]{6}$' })
+  brandColor!: string | null;
 
   @ApiProperty({ ...CONSENT_TEXT_VERSION_DOC, nullable: true })
   consentTextVersion!: string | null;
@@ -127,8 +127,13 @@ class TenantSettingsUpdateDto {
   })
   name?: string;
 
-  @ApiProperty({ required: false, enum: BRAND_COLORS })
-  brandColor?: (typeof BRAND_COLORS)[number];
+  @ApiProperty({
+    required: false,
+    type: String,
+    description:
+      'Hex #rrggbb or a legacy name; stored as lowercase hex, darkened to 4.5:1 with white text (warning BRAND_COLOR_DARKENED).',
+  })
+  brandColor?: string;
 
   @ApiProperty({ required: false, enum: LOGIN_OTP_MODES })
   loginOtp?: 'off' | 'on';
@@ -168,6 +173,9 @@ class TenantProfileDto implements TenantProfileResponse {
     description: 'Signed private URL of the logo, valid for 5 minutes; null when none.',
   })
   logoUrl!: string | null;
+
+  @ApiProperty({ enum: TENANT_PROFILE_WARNINGS, isArray: true })
+  warnings!: (typeof TENANT_PROFILE_WARNINGS)[number][];
 }
 
 class SubscriptionPlanDto {

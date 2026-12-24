@@ -52,6 +52,7 @@ export const SHIFT_ROUTE_TABLE: Record<string, ShiftRouteRow> = {
   [`GET ${B}/shifts`]: view('shift'),
   [`PUT ${B}/shifts/:userId/:workDate`]: manage('shift'),
   [`POST ${B}/shifts/copy-week`]: manage('shift'),
+  [`PUT ${B}/shifts/bulk`]: manage('shift'),
   ...requestRoutes('time-off'),
   ...requestRoutes('shift-swaps'),
   'GET /me/today': {

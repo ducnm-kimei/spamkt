@@ -164,6 +164,7 @@ const detailOf = (over: Record<string, unknown> = {}) => ({
   status: 'open',
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
   awaitingReplySince: null,
+  avatarUrl: null,
   slaOverdue: false,
   lastMessageAt: at(41),
   lastMessagePreview: 'Chị ơi',
@@ -464,6 +465,23 @@ describe('Conversation: every message kind and state', () => {
     expect(screen.queryByRole('button', { name: 'Thông tin khách hàng' })).toBeNull();
     expect(screen.queryByText('Tên Zalo')).toBeNull();
   });
+
+  it('names an unnamed group neutrally and keeps a named group and a nameless 1-1', async () => {
+    layout.viewport = 5000;
+    const open = async (over: Record<string, unknown>) => {
+      mockApi(routes({ detail: () => json(detailOf({ customer: null, ...over })) }));
+      return renderScreen(<ConversationView id={ID} />);
+    };
+    let view = await open({ threadType: 'group', name: null });
+    expect(await screen.findByRole('heading', { name: /Nhóm chat/ })).toBeTruthy();
+    view.unmount();
+    view = await open({ threadType: 'group', name: 'Nhóm Spa' });
+    expect(await screen.findByRole('heading', { name: /Nhóm Spa/ })).toBeTruthy();
+    expect(screen.queryByText('Nhóm chat')).toBeNull();
+    view.unmount();
+    await open({ name: null });
+    expect(await screen.findByRole('heading', { name: /Khách Zalo/ })).toBeTruthy();
+  });
 });
 
 describe('Conversation: header and customer panel', () => {
@@ -485,6 +503,21 @@ describe('Conversation: header and customer panel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Thông tin khách hàng' }));
     const dialog = await screen.findByRole('dialog', { name: 'Thông tin khách hàng' });
     expect(within(dialog).getByText('09xx xxx 123')).toBeTruthy();
+  });
+
+  it('shows the signed avatar image in the header, and no image when it is null', async () => {
+    const url = 'https://files.example/u1.jpg?sig=1';
+    mockApi(routes({ detail: () => json(detailOf({ avatarUrl: url })) }));
+    renderScreen(<ConversationView id={ID} />);
+    await screen.findByRole('heading', { name: 'Chị Thu Hà' });
+    const imgs = Array.from(document.querySelectorAll('img'));
+    expect(imgs.length).toBeGreaterThanOrEqual(1);
+    expect(imgs.every((i) => i.getAttribute('src') === url)).toBe(true);
+    cleanup();
+    mockApi(routes({}));
+    renderScreen(<ConversationView id={ID} />);
+    await screen.findByRole('heading', { name: 'Chị Thu Hà' });
+    expect(document.querySelector('img')).toBeNull();
   });
 
   it('shows the assignees under the name in the header (S3-17h)', async () => {

@@ -17,7 +17,7 @@ import {
   type SendCommand,
   type SendResult,
   type SessionStatus,
-  type ZaloProfileReply,
+  type ZaloProfileAnswer,
 } from '@spamkt/shared';
 import { type EntryContext, Ingress } from '../channel/ingest.js';
 import { EchoCorrelator } from '../channel/origin.js';
@@ -126,10 +126,13 @@ export class SessionWorker {
     }
     if (m.type === 'start') void this.#start(m);
     else if (m.type === 'send') this.#send(m.requestId, m.command);
+    else if (m.type === 'verify_send') void this.#verify(m);
     else if (m.type === 'profile_request') void this.#profile(m.requestId, m.uid);
     else if (m.type === 'lookup_request') void this.#lookup(m);
     else if (m.type === 'contacts_sync') void this.#contacts(m.requestId);
     else if (m.type === 'group_history') void this.#groupHistory(m.requestId, m.groupId);
+    else if (m.type === 'sync_messages')
+      void this.#syncMessages(m.requestId, m.days, m.ingest, m.skip);
     else if (m.type === 'quota_ack') {
       void Promise.try(() => this.#quota.settle(m)).catch(() => this.#report('quota_uncorrelated'));
     } else if (m.type === 'credentials_saved') {
@@ -304,17 +307,41 @@ export class SessionWorker {
     this.#sends.set(requestId, { command, done });
   }
 
+  /** A portal code (S11-04b): one queued send, no echo correlation; the code never leaves `m`. */
+  async #verify(m: Extract<ipc.SupervisorMessage, { type: 'verify_send' }>): Promise<void> {
+    const id = { ...this.#d.scope, externalMessageId: m.requestId };
+    const channel = this.#channel;
+    if (this.#phase !== 'running' || !channel) {
+      return this.#reply(m.requestId, failed(id, 'not_connected', true)); // unsent
+    }
+    const result = await channel
+      .sendVerification({ ...this.#d.scope, requestId: m.requestId, uid: m.uid, code: m.code })
+      .catch(() => failed(id, 'unknown', false)); // ambiguous: never retried
+    this.#reply(m.requestId, result);
+  }
+
   #reply(requestId: string, result: SendResult): void {
     void this.#post({ type: 'send_result', ...this.#d.scope, requestId, result });
   }
 
-  async #profile(requestId: string, uid: string): Promise<void> {
-    let reply: ZaloProfileReply;
+  async #profile(requestId: string, uid: string | string[]): Promise<void> {
+    let reply: ZaloProfileAnswer;
     try {
       if (this.#phase !== 'running' || !this.#channel)
         throw new LookupRejectedError('not_connected');
-      const profile = await this.#channel.profile(uid);
-      reply = profile ? { status: 'found', ...profile } : { status: 'missing' };
+      if (Array.isArray(uid)) {
+        const found = await this.#channel.profiles(uid);
+        reply = {
+          status: 'batch',
+          profiles: found.map(({ uid: id, profile }) => ({
+            uid: id,
+            reply: { status: 'found', ...profile },
+          })),
+        };
+      } else {
+        const profile = await this.#channel.profile(uid);
+        reply = profile ? { status: 'found', ...profile } : { status: 'missing' };
+      }
     } catch (err) {
       const code = err instanceof LookupRejectedError ? err.code : 'unavailable';
       reply = {
@@ -390,6 +417,45 @@ export class SessionWorker {
       };
     }
     await this.#post({ type: 'group_history_result', ...this.#d.scope, requestId, result }).catch(
+      () => undefined,
+    );
+  }
+
+  async #syncMessages(
+    requestId: string,
+    days: number,
+    ingest: boolean,
+    skip: readonly string[] = [],
+  ): Promise<void> {
+    let result: ipc.SyncMessagesResult;
+    try {
+      if (this.#phase !== 'running' || !this.#channel) throw new ZcaPortError('not_connected');
+      result = {
+        ok: true,
+        ...(await this.#channel.syncMessages(days, ingest, {
+          skip,
+          onProgress: (progress) =>
+            void this.#post({
+              type: 'sync_progress',
+              ...this.#d.scope,
+              requestId,
+              ...progress,
+            }).catch(() => undefined),
+        })),
+      };
+    } catch (err) {
+      const known = err instanceof ZcaPortError ? err : null;
+      const code = known?.code;
+      result = {
+        ok: false,
+        code: (ipc.SYNC_FAILURE_CODES as readonly string[]).includes(code ?? '')
+          ? (code as ipc.SyncFailureCode)
+          : 'sync_messages_failed',
+        ...(known?.sdkCode === undefined ? {} : { sdkCode: known.sdkCode }),
+        ...(known?.diag ? { diag: known.diag } : {}),
+      };
+    }
+    await this.#post({ type: 'sync_messages_result', ...this.#d.scope, requestId, result }).catch(
       () => undefined,
     );
   }

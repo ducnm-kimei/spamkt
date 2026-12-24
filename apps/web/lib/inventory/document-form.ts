@@ -1,4 +1,9 @@
-import { convertToBaseQuantity, STOCK_LINES_MAX, STOCK_TRANSFER_LINES_MAX } from '@spamkt/shared';
+import {
+  convertToBaseQuantity,
+  MAX_UNIT_PRICE_VND,
+  STOCK_LINES_MAX,
+  STOCK_TRANSFER_LINES_MAX,
+} from '@spamkt/shared';
 import type { Me } from '@/lib/auth/use-me';
 import { canManageAll, manageCoversBranch } from './access';
 import type { Product } from './products';
@@ -14,8 +19,9 @@ export type LineDraft = {
   quantity: string;
   lotCode: string;
   expiryDate: string;
+  unitCost: string;
 };
-export type LineError = 'product' | 'quantity' | 'expiryNeedsLot' | 'duplicateLot';
+export type LineError = 'product' | 'quantity' | 'cost' | 'duplicateLot' | 'notInStock';
 export type FormError = 'warehouse' | 'destination' | 'sameWarehouse' | 'noLines' | 'tooManyLines';
 export type DocumentFormResult =
   | { ok: true; body: components['schemas']['StockDocumentBodyDto'] }
@@ -28,6 +34,7 @@ export const newLine = (key: string): LineDraft => ({
   quantity: '',
   lotCode: '',
   expiryDate: '',
+  unitCost: '',
 });
 export const normalizeQuantity = (value: string) => value.trim().replace(',', '.');
 const GROUPED_THOUSANDS = /^\d{1,3}(?:\.\d{3})+$/;
@@ -74,6 +81,11 @@ export function writableWarehouses(
 }
 
 const COUNTED_QUANTITY = /^\d{1,11}(?:\.\d{1,3})?$/;
+const UNIT_COST = /^\d+$/;
+const validUnitCost = (value: string) => {
+  const trimmed = value.trim();
+  return trimmed === '' || (UNIT_COST.test(trimmed) && Number(trimmed) <= MAX_UNIT_PRICE_VND);
+};
 
 export function buildDocumentBody(input: {
   kind: DocumentFormKind;
@@ -81,6 +93,8 @@ export function buildDocumentBody(input: {
   destWarehouseId: string;
   note: string;
   lines: LineDraft[];
+  costAllowed?: boolean;
+  outOfStockProductIds?: ReadonlySet<string>;
 }): DocumentFormResult {
   let formError: FormError | undefined;
   if (!input.warehouseId.trim()) formError = 'warehouse';
@@ -113,8 +127,14 @@ export function buildDocumentBody(input: {
       return;
     }
     if (!linePreview(line)?.ok) lineErrors[line.key] = 'quantity';
-    else if (input.kind === 'receipt' && line.expiryDate && !lotCode)
-      lineErrors[line.key] = 'expiryNeedsLot';
+    else if (input.kind === 'receipt' && input.costAllowed && !validUnitCost(line.unitCost))
+      lineErrors[line.key] = 'cost';
+    if (
+      (input.kind === 'transfer' || input.kind === 'disposal') &&
+      !lineErrors[line.key] &&
+      input.outOfStockProductIds?.has(line.product.id)
+    )
+      lineErrors[line.key] = 'notInStock';
   });
 
   if (formError || Object.keys(lineErrors).length)
@@ -133,8 +153,9 @@ export function buildDocumentBody(input: {
           ...common,
           enteredUnit: line.unit.trim(),
           enteredQuantity: normalizeQuantity(line.quantity),
-          ...(input.kind === 'receipt' && lotCode && line.expiryDate
-            ? { expiryDate: line.expiryDate }
+          ...(input.kind === 'receipt' && line.expiryDate ? { expiryDate: line.expiryDate } : {}),
+          ...(input.kind === 'receipt' && input.costAllowed && line.unitCost.trim()
+            ? { unitCostVnd: Number(line.unitCost.trim()) }
             : {}),
         };
   });

@@ -13,6 +13,7 @@ import {
   CreateAppointmentButton,
   CustomerAppointmentsCard,
 } from '@/components/appointments/customer-appointments-card';
+import { WalkInButton } from '@/components/appointments/walk-in-button';
 import { CustomerTagsEditor } from '@/components/inbox/customer-tags-editor';
 import { DuplicatesCard } from '@/components/customers/duplicates-card';
 import { EditProfileDialog } from '@/components/customers/edit-profile-dialog';
@@ -40,7 +41,10 @@ function Row({ label, children }: Readonly<{ label: string; children: ReactNode 
   );
 }
 
-export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
+export function OverviewTab({
+  profile,
+  onWalkIn,
+}: Readonly<{ profile: Profile; onWalkIn: () => void }>) {
   const t = useTranslations('customers');
   const defs = useCustomerFieldDefs(true);
   const notes = useCustomerNotes(profile.id, true);
@@ -75,6 +79,8 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
         <CardContent className="flex flex-col gap-4">
           <dl className="flex flex-col gap-3">
             <Row label={t('overview.fullName')}>{profile.fullName ?? dash}</Row>
+            <Row label={t('overview.nickname')}>{profile.nickname ?? dash}</Row>
+            <Row label={t('overview.customerCode')}>{profile.customerCode ?? dash}</Row>
             <Row label={t('overview.birthDate')}>
               {profile.birthDate ? formatDate(profile.birthDate) : dash}
             </Row>
@@ -155,8 +161,12 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
           </CardContent>
         </Card>
         <CreateAppointmentButton
-          customer={{ id: profile.id, name: profile.fullName ?? profile.displayName }}
+          customer={{
+            id: profile.id,
+            name: profile.nickname ?? profile.fullName ?? profile.displayName,
+          }}
         />
+        <WalkInButton me={me.data} onOpen={onWalkIn} />
         <CustomerAppointmentsCard customerId={profile.id} />
         <DuplicatesCard profileId={profile.id} canEdit={profile.canEdit} />
       </div>

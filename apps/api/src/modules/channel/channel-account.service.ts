@@ -33,6 +33,7 @@ import { API_CONFIG, type ApiConfig } from '../../platform/config/config.module.
 import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
+import { recomputeNicknamesOfAccount } from './inbound/contact-sweep.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { SESSION_CHECK_RETRY_AFTER_S } from '../auth/auth.guard.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
@@ -173,6 +174,32 @@ export class ChannelAccountService {
     });
   }
 
+  /** "Đồng bộ tin nhắn": asks the gateway for one phone history sync; the phone owner confirms. */
+  async syncMessages(
+    actor: Actor,
+    access: ScopeAccess,
+    id: string,
+    context?: AuditContext,
+  ): Promise<ChannelAccount> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const row = await findConnectableAccount(tx, access, id, 'no_key_update');
+      if (row === undefined) throw scopedNotFound();
+      if (row.sessionState !== 'connected')
+        throw new AppException(409, CHANNEL_ACCOUNT_ERROR_CODES.CHANNEL_SYNC_NOT_CONNECTED);
+      await writeChannelAccountCommand(tx, id, 'sync_messages');
+      await this.audit.record(tx, {
+        action: 'channel.sync_requested',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: id,
+        after: { branchId: row.branchId, channelType: row.kind },
+        ...(context === undefined ? {} : { context }),
+      });
+      const next = await findActiveChannelAccount(tx, id);
+      if (next === undefined) throw scopedNotFound();
+      return channelAccountView(next);
+    });
+  }
+
   async remove(
     actor: Actor,
     access: ScopeAccess,
@@ -189,6 +216,7 @@ export class ChannelAccountService {
       if (!holdsAll(access) && (await accountLinkCount(tx, id)) !== 1) throw denied();
       if ((await markChannelAccountRemoved(tx, id)) !== 1) throw scopedNotFound();
       await writeChannelAccountCommand(tx, id, 'stop');
+      await recomputeNicknamesOfAccount(tx, id);
       await this.audit.record(tx, {
         action: 'channel.removed',
         actor: { kind: 'user', id: actor.userId },

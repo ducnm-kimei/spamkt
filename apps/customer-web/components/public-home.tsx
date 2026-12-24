@@ -6,13 +6,22 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../lib/i18n';
-import { formatVnd, publicErrorKind, usePublicBranches, usePublicHome } from '../lib/portal/public';
+import {
+  formatVnd,
+  publicErrorKind,
+  usePublicBranches,
+  usePublicHome,
+  usePublicPackages,
+} from '../lib/portal/public';
+import { CatalogPackageCard } from './catalog-packages';
 import { ContactSheet } from './contact-sheet';
 import { CustomerShell, UnavailableNotice } from './customer-shell';
 import { InstallBanner } from './install-banner';
 
 /** The home lists at most three branch cards; "Xem ›" opens the full list at /co-so. */
 const BRANCH_CARDS_MAX = 3;
+/** The home shows the first two published packages; "Xem ›" opens /goi-dich-vu when there are more. */
+const PACKAGE_CARDS_MAX = 2;
 /** Marked once when published content first renders; the FCP gate reads it in phase g. */
 const HOME_CONTENT_MARK = 'khach:home-content';
 
@@ -23,6 +32,8 @@ export function PublicHome() {
   // one branch is linked directly, several open the contact sheet to choose one.
   const singleBranch = data !== undefined && data.branches.length === 1 ? data.branches[0]! : null;
   const contacts = usePublicBranches(data !== undefined && data.branches.length > 0);
+  // Loading and failures of the packages view render nothing: the block is optional on the home.
+  const packages = usePublicPackages(data !== undefined);
   const [selected, setSelected] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const marked = useRef(false);
@@ -87,6 +98,7 @@ export function PublicHome() {
   const sheetBranches = singleBranch === null ? (contacts.data?.branches ?? []) : [];
   const sheetHasPhone = sheetBranches.some((branch) => branch.publicPhoneE164 !== null);
   const sheetHasZalo = sheetBranches.some((branch) => branch.zaloUrl !== null);
+  const packageList = packages.data?.packages ?? [];
   const visibleGroups =
     selected === null
       ? serviceGroups
@@ -150,6 +162,9 @@ export function PublicHome() {
           />
         </>
       )}
+      <Link className="khach-action khach-action-block" href="/gioi-thieu">
+        {t('showcase.link')}
+      </Link>
       {branches.length > 0 && (
         <section aria-labelledby="khach-co-so">
           <div className="khach-section-head">
@@ -224,6 +239,27 @@ export function PublicHome() {
                 </li>
               )),
             )}
+          </ul>
+        </section>
+      )}
+      {packageList.length > 0 && (
+        <section aria-labelledby="khach-goi">
+          <div className="khach-section-head">
+            <h2 className="khach-section-title" id="khach-goi">
+              {t('home.packages')}
+            </h2>
+            {packageList.length > PACKAGE_CARDS_MAX && (
+              <Link aria-describedby="khach-goi" href="/goi-dich-vu">
+                {t('home.seeAll')} <span aria-hidden="true">›</span>
+              </Link>
+            )}
+          </div>
+          <ul className="khach-list">
+            {packageList.slice(0, PACKAGE_CARDS_MAX).map((pkg) => (
+              <li key={pkg.id}>
+                <CatalogPackageCard pkg={pkg} />
+              </li>
+            ))}
           </ul>
         </section>
       )}

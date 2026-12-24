@@ -39,12 +39,16 @@ for d in $(cook_account_dirs); do
     [ "$st" = stopped ] || { CLAUDE_CONFIG_DIR=$d claude stop "$id" >>"$LOGF" 2>&1 && log "stopped session $id ($(basename "$d"))"; }
     CLAUDE_CONFIG_DIR=$d claude rm "$id" >>"$LOGF" 2>&1 && log "removed session $id ($(basename "$d"))"
   done < <(CLAUDE_CONFIG_DIR=$d claude agents --json --all 2>/dev/null | python3 -c '
-import json, sys
+import json, os, sys
 try: data = json.load(sys.stdin)
 except Exception: data = []
+here = os.path.realpath(sys.argv[1])
 for s in data:
     c = s.get("cwd") or ""
-    if (c == sys.argv[1] or c.startswith(sys.argv[1] + "/")) and s.get("id"):
+    if not c:
+        continue
+    c2 = os.path.realpath(c)
+    if (c2 == here or c2.startswith(here + "/")) and s.get("id"):
         print(s["id"], s.get("state") or "")' "$WT")
 done
 [ -n "$SHORT" ] && { claude stop "$SHORT" >>"$LOGF" 2>&1 && log "stopped session $SHORT"; claude rm "$SHORT" >>"$LOGF" 2>&1; }

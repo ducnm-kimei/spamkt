@@ -3,8 +3,8 @@
 # workshopman-crm scripts/cook2-helpers/sprint-gate-run.sh and its CPU split, #2901/#2904/#2905).
 #   scripts/workflow-stable/sprint-gate-run.sh <sprint> <parallel|normal> [self-target]
 #
-# normal   : exactly `scripts/workflow-stable/sprint-gate.sh <sprint>` (the default of `make sprint-gate` by hand).
-# parallel : (the default of the automated flow) pause this repo's OTHER cook2 runners (every lane and leader except
+# normal   : exactly `scripts/workflow-stable/sprint-gate.sh <sprint>` (`make sprint-gate S=… MODE=normal`).
+# parallel : (the default of the automated flow and, since 18/12/2026, of `make sprint-gate`) pause this repo's OTHER cook2 runners (every lane and leader except
 #            <self-target> and the caller's worktree), keeping all their work: the runner's TERM trap sets no-close, so no
 #            lane is torn down and its worktree, claim, open PRs and .cook2/<target>/state.json stay. Then run the gate
 #            with COOK_CI_PARALLEL=1: its test step runs two lanes on their own Compose projects and CPU sets

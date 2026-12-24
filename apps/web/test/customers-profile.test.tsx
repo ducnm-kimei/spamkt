@@ -3,7 +3,7 @@
 // the audited phone reveal and the read-only overview. The API is a scripted fetch; no skin/health
 // route is ever called from here and the full phone lives in component state only.
 import { QueryClient } from '@tanstack/react-query';
-import { act, cleanup, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -72,6 +72,7 @@ const profile = (over: Record<string, unknown> = {}) => ({
   ],
   conversations: [],
   canEdit: false,
+  avatarUrl: null,
   canRevealPhone: false,
   optedOut: false,
   optedOutAt: null,
@@ -147,18 +148,71 @@ describe('customer profile shell', () => {
     expect(calls.some((c) => c.path.startsWith('/customers'))).toBe(false);
   });
 
-  it('draws five tabs, mounts one panel, and never calls /clinical or /consents', async () => {
+  it('draws seven tabs, mounts one panel, and never calls /clinical or /consents', async () => {
     const calls = setup();
     render();
     await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
     const names = screen.getAllByRole('tab').map((tab) => tab.textContent);
-    expect(names).toEqual(['Tổng quan', 'Lịch sử', 'Hội thoại', 'Hồ sơ da & sức khỏe', 'Đồng ý']);
+    expect(names).toEqual([
+      'Tổng quan',
+      'Lịch sử',
+      'Hội thoại',
+      'Liệu trình',
+      'Đơn & thu',
+      'Hồ sơ da & sức khỏe',
+      'Đồng ý',
+    ]);
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
     await userEvent.click(screen.getByRole('tab', { name: 'Hồ sơ da & sức khỏe' }));
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
     // S3-18i replaced the placeholder: this viewer lacks customer.clinical.view.
     expect(await screen.findByText('Bạn không có quyền xem dữ liệu da & sức khỏe.')).toBeTruthy();
     expect(calls.some((c) => /\/clinical|\/consents/.test(c.path))).toBe(false);
+  });
+
+  it.each([
+    ['billing', 'Đơn & thu'],
+    ['packages', 'Liệu trình'],
+    ['x', 'Tổng quan'],
+    [undefined, 'Tổng quan'],
+  ])(
+    'initialTab %s selects %s; only the billing and packages tabs read their data',
+    async (initialTab, name) => {
+      const calls = setup();
+      renderScreen(<CustomerProfile id={ID} initialTab={initialTab} />);
+      await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
+      expect(screen.getByRole('tab', { name }).getAttribute('aria-selected')).toBe('true');
+      const reads = () => calls.filter((c) => /\/(billing|orders|payments)$/.test(c.path));
+      const packageReads = () => calls.filter((c) => /\/packages$/.test(c.path));
+      if (initialTab === 'billing') await waitFor(() => expect(reads()).toHaveLength(3));
+      else expect(reads()).toHaveLength(0);
+      if (initialTab === 'packages') await waitFor(() => expect(packageReads()).toHaveLength(1));
+      else expect(packageReads()).toHaveLength(0);
+    },
+  );
+});
+
+describe('profile header avatar', () => {
+  const url = 'https://files.example/p1.jpg?sig=1';
+
+  it('shows the signed image in the header', async () => {
+    setup({ summary: () => json(profile({ avatarUrl: url })) });
+    render();
+    await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
+    expect(document.querySelector('img')?.getAttribute('src')).toBe(url);
+  });
+
+  it('shows no image when null, and falls back when the image fails', async () => {
+    setup();
+    render();
+    await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
+    expect(document.querySelector('img')).toBeNull();
+    cleanup();
+    setup({ summary: () => json(profile({ avatarUrl: url })) });
+    render();
+    await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
+    fireEvent.error(document.querySelector('img') as HTMLImageElement);
+    await waitFor(() => expect(document.querySelector('img')).toBeNull());
   });
 });
 

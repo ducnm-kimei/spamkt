@@ -13,6 +13,7 @@ import { Download, Plus, Upload, UserRound, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { canSeeDebtors, DebtorList } from '@/components/billing/debtor-list';
 import { AddCustomerDialog } from '@/components/customers/add-customer-dialog';
 import { DuplicatesNotice } from '@/components/customers/duplicates-notice';
 import { ImportDialog } from '@/components/customers/import-dialog';
@@ -60,6 +61,8 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [filters, setFilters] = useState<CustomerListFilters>({});
+  const [view, setView] = useState<'all' | 'debtors'>('all');
+  const showDebtors = view === 'debtors' && canSeeDebtors(me);
   const q = useDebounced(search.trim(), SEARCH_DEBOUNCE_MS);
   const query = { ...filters, q };
   const tags = useCustomerTagDefs(true);
@@ -118,124 +121,144 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
           me={me}
         />
       ) : null}
-      <Card>
-        <CardContent className="flex flex-col gap-4">
-          <form
-            role="search"
-            aria-label={t('list.filters')}
-            className="flex flex-wrap gap-2"
-            onSubmit={(event) => event.preventDefault()}
-          >
-            <div className="w-full sm:w-80">
-              <SearchBox
-                label={t('list.searchLabel')}
-                placeholder={t('list.search')}
-                aria-describedby="customer-search-hint"
-                value={search}
-                maxLength={100}
-                onChange={setSearch}
-              />
-              <p id="customer-search-hint" className="mt-1 text-xs text-ink-muted">
-                {t('list.searchHint')}
-              </p>
-            </div>
-            <FilterSelect
-              label={t('list.tag')}
-              all={t('list.allTags')}
-              value={filters.tagId ?? ''}
-              onChange={pick('tagId')}
-              options={(tags.data ?? []).map((tag) => [tag.id, tag.name])}
-            />
-            <FilterSelect
-              label={t('list.sourceFilter')}
-              all={t('list.allSources')}
-              value={filters.source ?? ''}
-              onChange={pick('source')}
-              options={CUSTOMER_SOURCES.map((source) => [source, t(`source.${source}`)])}
-            />
-            <FilterSelect
-              label={t('list.tierFilter')}
-              all={t('list.allTiers')}
-              value={filters.tier ?? ''}
-              onChange={pick('tier')}
-              options={CUSTOMER_TIERS.map((tier) => [tier, t(`tier.${tier}`)])}
-            />
-            <FilterSelect
-              label={t('list.stageFilter')}
-              all={t('list.allStages')}
-              value={filters.stage ?? ''}
-              onChange={pick('stage')}
-              options={CUSTOMER_STAGES.map((stage) => [stage, t(`stage.${stage}`)])}
-            />
-            {can(me, 'user.manage') ? (
-              <FilterSelect
-                label={t('list.assignee')}
-                all={t('list.allAssignees')}
-                value={filters.assigneeUserId ?? ''}
-                onChange={pick('assigneeUserId')}
-                options={(staff.data ?? []).map((user) => [user.id, user.fullName])}
-              />
-            ) : null}
-          </form>
-
-          {list.isPending ? (
-            <div role="status" className="flex flex-col gap-3">
-              <span className="sr-only">{t('list.loading')}</span>
-              {[0, 1, 2].map((key) => (
-                <Skeleton key={key} className="h-12" />
-              ))}
-            </div>
-          ) : null}
-          {list.isError ? (
-            <Notice tone="danger" live>
-              <p className="font-medium">{t('list.loadError')}</p>
-              <Button variant="outline" className="mt-2" onClick={() => void reload()}>
-                {t('list.retry')}
-              </Button>
-            </Notice>
-          ) : null}
-          {list.data && items.length === 0 ? (
-            <EmptyState
-              as="h2"
-              icon={UsersRound}
-              title={filtered ? t('list.noMatchTitle') : t('list.emptyTitle')}
-              description={filtered ? t('list.noMatch') : t('list.empty')}
-            />
-          ) : null}
-          {items.length > 0 ? (
-            <Table aria-label={t('list.aria')} stackOnPhone>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('list.columns.customer')}</TableHead>
-                  <TableHead>{t('list.columns.contact')}</TableHead>
-                  <TableHead>{t('list.columns.tags')}</TableHead>
-                  <TableHead>{t('list.columns.branchSource')}</TableHead>
-                  <TableHead>{t('list.columns.assignee')}</TableHead>
-                  <TableHead>
-                    <span className="sr-only">{t('list.view')}</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {items.map((customer) => (
-                  <CustomerRow key={customer.id} customer={customer} />
-                ))}
-              </TableBody>
-            </Table>
-          ) : null}
-        </CardContent>
-      </Card>
-      {list.hasNextPage ? (
-        <div className="flex justify-center">
-          <Button
-            variant="outline"
-            aria-disabled={list.isFetchingNextPage}
-            onClick={() => void list.fetchNextPage()}
-          >
-            {t('list.loadMore')}
-          </Button>
+      {canSeeDebtors(me) ? (
+        <div role="group" aria-label={t('debtors.viewGroup')} className="flex flex-wrap gap-2">
+          {(['all', 'debtors'] as const).map((value) => (
+            <Button
+              key={value}
+              variant={view === value ? 'default' : 'outline'}
+              aria-pressed={view === value}
+              onClick={() => setView(value)}
+            >
+              {t(`debtors.views.${value}`)}
+            </Button>
+          ))}
         </div>
       ) : null}
+      {showDebtors ? (
+        <DebtorList me={me} />
+      ) : (
+        <>
+          <Card>
+            <CardContent className="flex flex-col gap-4">
+              <form
+                role="search"
+                aria-label={t('list.filters')}
+                className="flex flex-wrap gap-2"
+                onSubmit={(event) => event.preventDefault()}
+              >
+                <div className="w-full sm:w-80">
+                  <SearchBox
+                    label={t('list.searchLabel')}
+                    placeholder={t('list.search')}
+                    aria-describedby="customer-search-hint"
+                    value={search}
+                    maxLength={100}
+                    onChange={setSearch}
+                  />
+                  <p id="customer-search-hint" className="mt-1 text-xs text-ink-muted">
+                    {t('list.searchHint')}
+                  </p>
+                </div>
+                <FilterSelect
+                  label={t('list.tag')}
+                  all={t('list.allTags')}
+                  value={filters.tagId ?? ''}
+                  onChange={pick('tagId')}
+                  options={(tags.data ?? []).map((tag) => [tag.id, tag.name])}
+                />
+                <FilterSelect
+                  label={t('list.sourceFilter')}
+                  all={t('list.allSources')}
+                  value={filters.source ?? ''}
+                  onChange={pick('source')}
+                  options={CUSTOMER_SOURCES.map((source) => [source, t(`source.${source}`)])}
+                />
+                <FilterSelect
+                  label={t('list.tierFilter')}
+                  all={t('list.allTiers')}
+                  value={filters.tier ?? ''}
+                  onChange={pick('tier')}
+                  options={CUSTOMER_TIERS.map((tier) => [tier, t(`tier.${tier}`)])}
+                />
+                <FilterSelect
+                  label={t('list.stageFilter')}
+                  all={t('list.allStages')}
+                  value={filters.stage ?? ''}
+                  onChange={pick('stage')}
+                  options={CUSTOMER_STAGES.map((stage) => [stage, t(`stage.${stage}`)])}
+                />
+                {can(me, 'user.manage') ? (
+                  <FilterSelect
+                    label={t('list.assignee')}
+                    all={t('list.allAssignees')}
+                    value={filters.assigneeUserId ?? ''}
+                    onChange={pick('assigneeUserId')}
+                    options={(staff.data ?? []).map((user) => [user.id, user.fullName])}
+                  />
+                ) : null}
+              </form>
+
+              {list.isPending ? (
+                <div role="status" className="flex flex-col gap-3">
+                  <span className="sr-only">{t('list.loading')}</span>
+                  {[0, 1, 2].map((key) => (
+                    <Skeleton key={key} className="h-12" />
+                  ))}
+                </div>
+              ) : null}
+              {list.isError ? (
+                <Notice tone="danger" live>
+                  <p className="font-medium">{t('list.loadError')}</p>
+                  <Button variant="outline" className="mt-2" onClick={() => void reload()}>
+                    {t('list.retry')}
+                  </Button>
+                </Notice>
+              ) : null}
+              {list.data && items.length === 0 ? (
+                <EmptyState
+                  as="h2"
+                  icon={UsersRound}
+                  title={filtered ? t('list.noMatchTitle') : t('list.emptyTitle')}
+                  description={filtered ? t('list.noMatch') : t('list.empty')}
+                />
+              ) : null}
+              {items.length > 0 ? (
+                <Table aria-label={t('list.aria')} stackOnPhone>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t('list.columns.customer')}</TableHead>
+                      <TableHead>{t('list.columns.contact')}</TableHead>
+                      <TableHead>{t('list.columns.tags')}</TableHead>
+                      <TableHead>{t('list.columns.branchSource')}</TableHead>
+                      <TableHead>{t('list.columns.assignee')}</TableHead>
+                      <TableHead>
+                        <span className="sr-only">{t('list.view')}</span>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {items.map((customer) => (
+                      <CustomerRow key={customer.id} customer={customer} />
+                    ))}
+                  </TableBody>
+                </Table>
+              ) : null}
+            </CardContent>
+          </Card>
+          {list.hasNextPage ? (
+            <div className="flex justify-center">
+              <Button
+                variant="outline"
+                aria-disabled={list.isFetchingNextPage}
+                onClick={() => void list.fetchNextPage()}
+              >
+                {t('list.loadMore')}
+              </Button>
+            </div>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
@@ -281,6 +304,7 @@ function CustomerRow({ customer }: Readonly<{ customer: CustomerListItem }>) {
           <Avatar
             decorative
             size="sm"
+            src={customer.avatarUrl}
             name={name}
             icon={avatar.kind === 'initials' ? undefined : UserRound}
           />

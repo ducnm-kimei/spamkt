@@ -99,6 +99,12 @@ describe('my day page', () => {
     expect(calls.some((c) => c.path === '/me/today')).toBe(false);
   });
 
+  it('counts today appointments on the schedule strip chip', async () => {
+    script(() => json(today()));
+    renderScreen(<MyDayPage />);
+    expect(await screen.findByRole('button', { name: /1 lịch hẹn/ })).toBeTruthy();
+  });
+
   it('without shift.view shows the forbidden page', async () => {
     const who = { ...ownerMe, permissions: { 'appointment.view': ALL } };
     script(() => json(today()), undefined, who);

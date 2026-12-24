@@ -2,9 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   appointmentReportSchema,
+  balanceReportBalanced,
   campaignTotalsReportSchema,
+  customerBalanceReportSchema,
+  customerDebtReportSchema,
   dashboardResponseSchema,
   responseTimeReportSchema,
+  revenueReportSchema,
 } from '@spamkt/shared';
 import {
   OVERVIEW_FIXTURE_PATTERNS,
@@ -19,15 +23,21 @@ const paths = [
   '/api/reports/appointments',
   '/api/reports/response-times',
   '/api/reports/campaigns',
+  '/api/reports/revenue',
+  '/api/reports/customer-balance',
+  '/api/reports/customer-debt',
 ];
 
 describe('overview fixtures', () => {
-  it('lists exactly the five patterns', () => {
+  it('lists exactly the eight patterns', () => {
     expect(OVERVIEW_FIXTURE_PATTERNS).toEqual([
       '**/api/dashboard',
       '**/api/reports/appointments**',
       '**/api/reports/response-times**',
       '**/api/reports/campaigns**',
+      '**/api/reports/revenue**',
+      '**/api/reports/customer-balance**',
+      '**/api/reports/customer-debt**',
       '**/api/appointments**',
     ]);
   });
@@ -43,6 +53,7 @@ describe('overview fixtures', () => {
       bookings: 3,
       completed: 2,
     });
+    expect(dashboardResponseSchema.parse(res.body).cards.revenueToday).toBe(12_500_000);
   });
 
   it('serves four overview appointments with three visible statuses and no phone', () => {
@@ -120,6 +131,38 @@ describe('overview fixtures', () => {
       bookings: 3,
       bookingsCompleted: 2,
     });
+  });
+
+  it('serves valid revenue and debt reports', () => {
+    const revenue = overviewFixture('/api/reports/revenue', 'GET');
+    const debt = overviewFixture('/api/reports/customer-debt?limit=1', 'GET');
+    expect(revenueReportSchema.parse(revenue.body).totalVnd).toBe(12_500_000);
+    expect(customerDebtReportSchema.parse(debt.body)).toMatchObject({
+      items: [],
+      count: 3,
+      totalDebtVnd: 4_200_000,
+    });
+  });
+
+  it('serves a balanced grant balance report whose branches add up', () => {
+    const res = overviewFixture('/api/reports/customer-balance', 'GET');
+    expect(res.status).toBe(200);
+    const report = customerBalanceReportSchema.parse(res.body);
+    expect(balanceReportBalanced(report)).toBe(true);
+    expect(report).toMatchObject({ openingVnd: 12_000_000, closingVnd: 18_000_000 });
+    expect(report.byBranch).toHaveLength(2);
+    for (const row of report.byBranch) expect(balanceReportBalanced(row)).toBe(true);
+    const keys = [
+      'openingVnd',
+      'issuedVnd',
+      'spentVnd',
+      'expiredVnd',
+      'voidedVnd',
+      'closingVnd',
+    ] as const;
+    for (const key of keys) {
+      expect(report.byBranch.reduce((sum, row) => sum + row[key], 0)).toBe(report[key]);
+    }
   });
 
   it.each(paths.flatMap((p) => ['POST', 'PUT', 'DELETE'].map((m) => [p, m] as const)))(

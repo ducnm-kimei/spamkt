@@ -10,6 +10,8 @@ import { useTranslations } from 'use-intl';
 import { ClinicalNoteForm } from '@/components/customers/clinical-note-form';
 import { ClinicalPhotos } from '@/components/customers/clinical-photos';
 import { ClinicalProfileForm } from '@/components/customers/clinical-profile-form';
+import { ClinicalSessionMetrics } from '@/components/customers/clinical-session-metrics';
+import { ClinicalVisibilityToggle } from '@/components/customers/clinical-visibility-toggle';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import { can, useMe } from '@/lib/auth/use-me';
@@ -113,7 +115,7 @@ export function ClinicalRecord({ record }: Readonly<{ record: CustomerClinical }
         ) : (
           <ul className="flex flex-col gap-2">
             {[...notes.values()].map((note) => (
-              <li key={note.id}>
+              <li key={note.id} className="flex flex-col items-start gap-1">
                 <p className="whitespace-pre-wrap text-sm text-ink">
                   {t('noteMeta', {
                     date: clinicalDay(note.createdAt, false),
@@ -122,6 +124,16 @@ export function ClinicalRecord({ record }: Readonly<{ record: CustomerClinical }
                   })}{' '}
                   {note.body}
                 </p>
+                <ClinicalVisibilityToggle
+                  customerId={id}
+                  itemKind="note"
+                  itemId={note.id}
+                  visibility={note.visibility}
+                  label={t('visibility.noteLabel', {
+                    date: clinicalDay(note.createdAt, false),
+                    kind: t(`kind.${note.kind}`),
+                  })}
+                />
               </li>
             ))}
           </ul>
@@ -140,6 +152,7 @@ export function ClinicalRecord({ record }: Readonly<{ record: CustomerClinical }
           </div>
         ) : null}
       </section>
+      <ClinicalSessionMetrics customerId={id} metrics={record.metrics} />
       <section aria-labelledby={`${ids}-photos`} className="flex flex-col gap-2">
         <h2 id={`${ids}-photos`} className="text-base font-semibold">
           {t('photos.title')}

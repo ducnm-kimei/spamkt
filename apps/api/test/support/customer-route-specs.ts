@@ -8,7 +8,14 @@
 
 export type CustomerTarget = 'list' | 'customer' | 'none';
 export type CustomerCheck =
-  'view' | 'consentView' | 'phone' | 'clinicalView' | 'duplicates' | 'definitions';
+  | 'view'
+  | 'consentView'
+  | 'phone'
+  | 'clinicalView'
+  | 'duplicates'
+  | 'definitions'
+  | 'packageTemplates'
+  | 'voucherOptions';
 
 export interface CustomerRouteSpec {
   /** Additional functional permission checked before customer lookup. */
@@ -22,6 +29,8 @@ export interface CustomerRouteSpec {
   readonly followsMerge?: boolean;
   /** The route has a `:photoId` the matrix fills (a real photo of the target when it has one). */
   readonly photoParam?: boolean;
+  /** The route has a `:pid` the matrix fills (a real package of the target when it has one). */
+  readonly packageParam?: boolean;
   /** Each 200 writes one audit row of this action on the customer (invariants 7, 8). */
   readonly audit?: 'customer.clinical_viewed' | 'customer.phone_viewed';
   /** Status of the permitted call when it is not the handler's success status (with `note`). */
@@ -41,6 +50,8 @@ export const CUSTOMER_PERMISSION_OF: Record<CustomerCheck, string> = {
   clinicalView: 'customer.clinical.view',
   duplicates: 'customer.view',
   definitions: 'customer.view',
+  packageTemplates: 'customer.package',
+  voucherOptions: 'customer.order',
 };
 
 /** POST routes that only read (no business data changes; phone reveal and the signed photo URL
@@ -59,6 +70,9 @@ export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
   'GET /customers/duplicates': { target: 'none', check: 'duplicates' },
   'GET /customer-tags': { target: 'none', check: 'definitions' },
   'GET /customer-fields': { target: 'none', check: 'definitions' },
+  'GET /orders': { target: 'none', check: 'view' },
+  'GET /customer-package-templates': { target: 'none', check: 'packageTemplates' },
+  'GET /voucher-options': { target: 'none', check: 'voucherOptions' },
   'GET /customers/:id': { target: 'customer', check: 'view', followsMerge: true },
   // Interpretation (to confirm): the timeline is a section of the profile (US-CUS-07) opened from
   // US-CUS-02, so the merged id goes to the kept customer's timeline as the profile does.
@@ -70,6 +84,35 @@ export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
     requiresAppointmentView: true,
   },
   'GET /customers/:id/consents': { target: 'customer', check: 'consentView' },
+  // S19-03b: the order list joins the customer profile routes; a merged id follows one step.
+  'GET /customers/:id/orders': { target: 'customer', check: 'view', followsMerge: true },
+  // S33-05a: the return history of one order; the matrix has no order to fill :oid with.
+  'GET /customers/:id/orders/:oid/returns': {
+    target: 'customer',
+    check: 'view',
+    followsMerge: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'the literal :oid is no order (404 after the permission and scope gates). Cases: test/customer/customer-order-returns-http.test.ts.',
+  },
+  // S13-01b: one package, read with customer.view coverage only (permissions.md §7.12).
+  'GET /customers/:id/packages/:pid': {
+    target: 'customer',
+    check: 'view',
+    followsMerge: true,
+    packageParam: true,
+  },
+  // S13-01c: the package list and the usage list of one package, read like the single package.
+  'GET /customers/:id/packages': { target: 'customer', check: 'view', followsMerge: true },
+  'GET /customers/:id/packages/:pid/usages': {
+    target: 'customer',
+    check: 'view',
+    followsMerge: true,
+    packageParam: true,
+  },
+  // S20-01a: the payment list and the debt summary, read like the order list.
+  'GET /customers/:id/payments': { target: 'customer', check: 'view', followsMerge: true },
+  'GET /customers/:id/billing': { target: 'customer', check: 'view', followsMerge: true },
   'POST /customers/:id/phone/reveal': {
     target: 'customer',
     check: 'phone',
@@ -111,7 +154,8 @@ export const isCustomerReadRoute = (r: RouteLike): boolean =>
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
   (verbOf(r) === 'GET' || CUSTOMER_READ_POSTS.has(r.route)) &&
   !CUSTOMER_IMPORT_ROUTES.has(r.route) &&
-  !CUSTOMER_EXPORT_ROUTES.has(r.route);
+  !CUSTOMER_EXPORT_ROUTES.has(r.route) &&
+  !CUSTOMER_PORTAL_ROUTES.has(r.route);
 
 /** Mounted customer read routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerSpecs = (
@@ -165,14 +209,33 @@ export const CUSTOMER_EXPORT_ROUTES: ReadonlySet<string> = new Set([
   'GET /customers/exports/:id/download',
 ]);
 
+/** S11-06a: the staff portal routes are checked by the generic permission matrix and
+ * test/portal/portal-staff-http.test.ts, not customer-profile matrix cells. */
+export const CUSTOMER_PORTAL_ROUTES: ReadonlySet<string> = new Set([
+  'GET /customers/:id/portal',
+  'POST /customers/:id/portal/code',
+  'POST /customers/:id/portal/code/:codeId/reveal',
+  'POST /customers/:id/portal/revoke',
+  'POST /conversations/:id/portal-code', // S24-03a3
+]);
+
+/** S30-02a: an appointment write under a customer path (appointment.create, not customer.*). Its
+ * scope cases are in test/booking/appointment-walk-in-http.test.ts; the customer matrix checks it
+ * still declares appointment.create. */
+export const CUSTOMER_APPOINTMENT_WRITE_ROUTES: ReadonlySet<string> = new Set([
+  'POST /customers/:id/walk-in',
+]);
+
 /** A mounted customer route (read or write): permission customer.* or a path under /customer*,
- * the settings, import and export routes aside. */
+ * the settings, import, export, portal and appointment write routes aside. */
 export const isCustomerRoute = (r: RouteLike): boolean =>
   (r.permission?.startsWith('customer.') === true ||
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
   !CUSTOMER_SETTINGS_ROUTES.has(r.route) &&
   !CUSTOMER_IMPORT_ROUTES.has(r.route) &&
-  !CUSTOMER_EXPORT_ROUTES.has(r.route);
+  !CUSTOMER_EXPORT_ROUTES.has(r.route) &&
+  !CUSTOMER_PORTAL_ROUTES.has(r.route) &&
+  !CUSTOMER_APPOINTMENT_WRITE_ROUTES.has(r.route);
 
 /** Mounted customer routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerRoutes = (

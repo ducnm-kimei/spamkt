@@ -42,6 +42,9 @@ export const LOG = {
   storageDegraded: 'storage degraded',
   /** Socket.IO degraded (S2-15): fixed `code` + `count`, rate-limited; never token/Host/payload. */
   realtimeDegraded: 'realtime degraded',
+  /** One remote customer-code dispatch finished (S24-01b): `tenantId`, `outcome` and `reused`
+   * only; never a phone, index, uid, code, code id or error text. */
+  portalCodeDispatch: 'portal.code_dispatch',
   nestLog: 'nest.log', // any other Nest/app Logger text: only its context is kept
   nestBootstrap: 'nest.bootstrap',
   nestStarted: 'nest.started',
@@ -53,6 +56,13 @@ export type LogMessage = (typeof LOG)[keyof typeof LOG];
 export const LOG_EVENTS = ['request.aborted', 'request.failed'] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 const EVENTS = new Set<unknown>(LOG_EVENTS);
+/** Every `outcome` a portal.code_dispatch line can carry. */
+export const LOG_DISPATCH_OUTCOMES = [
+  ...['sent', 'not_sent', 'unknown', 'skipped'],
+  ...['lookup_failed', 'busy', 'error'],
+] as const;
+export type LogDispatchOutcome = (typeof LOG_DISPATCH_OUTCOMES)[number];
+const OUTCOMES = new Set<unknown>(LOG_DISPATCH_OUTCOMES);
 /** Every database pool a `pool` field can name (the API's spa_app pool, the outbox relay's). */
 const DB_POOLS = new Set<unknown>(['app', 'relay'] satisfies LogFields['pool'][]);
 /** Every reason a configuration error may give for one variable (the `reasons` field): fixed text
@@ -198,6 +208,10 @@ export interface LogFields {
   code?: string | number;
   context?: string;
   event?: LogEvent;
+  /** How a remote code dispatch ended (portal.code_dispatch). */
+  outcome?: LogDispatchOutcome;
+  /** Whether that dispatch reused a stored uid instead of a new findUser. */
+  reused?: boolean;
   /** Which database pool a line is about (the outbox relay's idle-client errors say 'relay'). */
   pool?: 'app' | 'relay';
   port?: number;
@@ -223,6 +237,8 @@ const RULES: Record<keyof LogFields, (v: unknown) => unknown> = {
   code,
   context: (v) => (isLogContext(v) ? v : undefined),
   event: (v) => (EVENTS.has(v) ? v : undefined),
+  outcome: (v) => (OUTCOMES.has(v) ? v : undefined),
+  reused: (v) => (typeof v === 'boolean' ? v : undefined),
   pool: (v) => (DB_POOLS.has(v) ? v : undefined),
   port: int(65_535),
   count: int(1_000_000),

@@ -5,6 +5,7 @@ Brief: §8, §9 · Story: US-SHF-12, US-BKG-20 · Vai trò: KTV/Bác sỹ và nh
 **Chuẩn hình ảnh:** danh sách lịch trên mobile theo `appointments.md` “Mobile 390 px”, phần ca theo `shifts.md`; desktop là màn phụ, ưu tiên nội dung và thao tác một chạm. Khung app theo `app-shell.md`.
 
 **Route:** `/lich-cua-toi`; push `appointment_assigned` mở `/lich-cua-toi?appointment=<uuid>` và cuộn/mở đúng lịch sau khi kiểm quyền.
+Bố cục dải tuần + agenda của S21-04: xem [my-schedule.md](my-schedule.md).
 
 ## Lịch hôm nay (PC phụ)
 

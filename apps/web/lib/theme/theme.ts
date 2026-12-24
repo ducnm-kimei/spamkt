@@ -1,18 +1,25 @@
-import { brandShadeByColour } from '../generated/brand-colors';
-
 export type ThemeMode = 'system' | 'light' | 'dark';
 export const THEME_STORAGE_KEY = 'spamkt-theme';
 type ThemeHex = { light: string; dark: string };
-const shadeByBrand: Partial<Record<string, ThemeHex>> = brandShadeByColour;
 
 /**
- * Browser chrome colour for a manual scheme. While <html> carries data-brand, it is the tenant's
- * shade, so a manual Light/Dark choice keeps the tenant colour; otherwise the default `fallback`.
+ * Browser chrome colour for a manual scheme. While <html> carries the tenant's --tenant-brand
+ * variables (lib/theme/brand-colour.ts) it is the tenant's brand shade, so a manual Light/Dark
+ * choice keeps the tenant colour; otherwise the default `fallback`.
  */
 export function brandThemeColour(mode: 'light' | 'dark', fallback: string): string {
-  const brand = document.documentElement.dataset.brand;
-  const shade = brand ? shadeByBrand[brand] : undefined;
-  return shade ? shade[mode] : fallback;
+  const shade = document.documentElement.style
+    .getPropertyValue(mode === 'light' ? '--tenant-brand' : '--tenant-brand-dark')
+    .trim();
+  if (shade) return shade;
+  // The server renders the media-tagged pair per host (generateViewport, S23-02d); prefer it over
+  // the build-time default so a manual Light/Dark choice keeps the host's colour.
+  const rendered = document
+    .querySelector<HTMLMetaElement>(
+      `meta[name="theme-color"][media="(prefers-color-scheme: ${mode})"]`,
+    )
+    ?.getAttribute('content');
+  return rendered || fallback;
 }
 
 export function parseThemeMode(value: unknown): ThemeMode {
@@ -63,6 +70,7 @@ if(mode!=='light'&&mode!=='dark'){root.removeAttribute('data-theme');if(meta)met
 root.setAttribute('data-theme',mode);
 if(!meta)meta=document.createElement('meta');
 meta.id='theme-color-manual';meta.setAttribute('name','theme-color');
-meta.setAttribute('content',${colours}[mode]);meta.removeAttribute('media');document.head.prepend(meta);
+var host=document.querySelector('meta[name="theme-color"][media="(prefers-color-scheme: '+mode+')"]'),hc=host&&host.getAttribute('content');
+meta.setAttribute('content',hc||${colours}[mode]);meta.removeAttribute('media');document.head.prepend(meta);
 }catch(_){}})();`;
 }

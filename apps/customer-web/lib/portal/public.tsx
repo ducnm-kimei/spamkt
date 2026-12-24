@@ -17,6 +17,7 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    readonly retryAfterSeconds?: number,
   ) {
     super(`Portal request failed: ${status} ${code}`);
   }
@@ -36,6 +37,9 @@ export type PublicBranch =
 /** One published branch with its hours, closures of the next 30 days and services there. */
 export type PublicBranchDetail =
   paths['/portal/public/branches/{id}']['get']['responses'][200]['content']['application/json'];
+/** One published service package (the home block and the list; the detail has the same shape). */
+export type PublicPackage =
+  paths['/portal/public/packages']['get']['responses'][200]['content']['application/json']['packages'][number];
 
 /** '+842812345678' -> '02812345678' for display; any other number is shown unchanged. */
 export function nationalPhone(e164: string): string {
@@ -77,24 +81,42 @@ export function portalClient(fetchImpl?: typeof fetch) {
   return client;
 }
 
-/** The data of a successful call, or an ApiError; a problem body is kept only as its code. */
-export async function call<T>(run: () => Promise<FetchResult<T>>): Promise<T> {
+function retryAfterOf(response: Response): number | undefined {
+  if (response.status !== 429 && response.status !== 503) return undefined;
+  const header = response.headers.get('retry-after');
+  if (header === null || !/^\d+$/.test(header)) return undefined;
+  const seconds = Number(header);
+  return seconds >= 1 && seconds <= 3600 ? seconds : undefined;
+}
+
+async function requestResult<T>(run: () => Promise<FetchResult<T>>): Promise<FetchResult<T>> {
   let result: FetchResult<T>;
   try {
     result = await run();
   } catch (error) {
     throw error instanceof ApiError ? error : new ApiError(0, NETWORK_ERROR);
   }
-  const { data, error, response } = result;
-  if (!response.ok) {
-    const parsed = problemSchema.safeParse(error);
+  if (!result.response.ok) {
+    const parsed = problemSchema.safeParse(result.error);
     throw new ApiError(
-      response.status,
-      parsed.success ? parsed.data.code : `HTTP_${response.status}`,
+      result.response.status,
+      parsed.success ? parsed.data.code : `HTTP_${result.response.status}`,
+      retryAfterOf(result.response),
     );
   }
+  return result;
+}
+
+/** The data of a successful call, or an ApiError; a problem body is kept only as its code. */
+export async function call<T>(run: () => Promise<FetchResult<T>>): Promise<T> {
+  const { data, response } = await requestResult(run);
   if (data === undefined) throw new ApiError(response.status, INVALID_RESPONSE);
   return data;
+}
+
+/** A call whose success has no body (204); failures surface the same ApiError as `call`. */
+export async function callVoid(run: () => Promise<FetchResult<unknown>>): Promise<void> {
+  await requestResult(run);
 }
 
 /** Cache keys of the public portal: one per view, none per tenant (the Host already decided it). */
@@ -102,12 +124,17 @@ export const PUBLIC_KEYS = {
   home: ['portal', 'public', 'home'] as const,
   branches: ['portal', 'public', 'branches'] as const,
   branch: (id: string) => ['portal', 'public', 'branch', id] as const,
+  packages: ['portal', 'public', 'packages'] as const,
+  package: (id: string) => ['portal', 'public', 'package', id] as const,
+  products: ['portal', 'public', 'products'] as const,
 };
 
 export function usePublicHome() {
   return useQuery({
     queryKey: PUBLIC_KEYS.home,
     queryFn: () => call(() => portalClient().GET('/portal/public/home')),
+    // The layout never unmounts, so refetch on focus is how a changed colour reaches an open tab or resumed PWA; the 30 s stale window still applies.
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -117,6 +144,32 @@ export function usePublicBranches(enabled: boolean) {
     queryKey: PUBLIC_KEYS.branches,
     enabled,
     queryFn: () => call(() => portalClient().GET('/portal/public/branches')),
+  });
+}
+
+/** The published service packages of the spa, fetched only while `enabled`. */
+export function usePublicPackages(enabled: boolean) {
+  return useQuery({
+    queryKey: PUBLIC_KEYS.packages,
+    enabled,
+    queryFn: () => call(() => portalClient().GET('/portal/public/packages')),
+  });
+}
+
+/** One published package by a lower-case id; the id only travels in the path. */
+export function usePublicPackage(id: string) {
+  return useQuery({
+    queryKey: PUBLIC_KEYS.package(id),
+    queryFn: () =>
+      call(() => portalClient().GET('/portal/public/packages/{id}', { params: { path: { id } } })),
+  });
+}
+
+/** The retail products the spa chose to show. */
+export function usePublicProducts() {
+  return useQuery({
+    queryKey: PUBLIC_KEYS.products,
+    queryFn: () => call(() => portalClient().GET('/portal/public/products')),
   });
 }
 
