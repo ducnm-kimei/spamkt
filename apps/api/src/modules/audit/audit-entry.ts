@@ -828,6 +828,26 @@ export const AUDIT_ACTIONS = Object.freeze({
     kind: z.enum(['manual_use', 'manual_reversal']),
     reversesUsageId: uuid.nullable(),
   }),
+  // S33-01b (Q-102, Q-106): sessions turned into granted balance, and the undo. The reason stays on
+  // the usage row; `grantId` is null when the sessions were worth 0.
+  'customer.package_converted': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid,
+    itemId: uuid,
+    usageId: uuid,
+    sessions: z.int().min(1).max(100),
+    valuePerSessionVnd: z.int().min(0),
+    amountVnd: z.int().min(0),
+    grantId: uuid.nullable(),
+  }),
+  'customer.package_conversion_reversed': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+    itemId: uuid,
+    usageId: uuid,
+    reversesUsageId: uuid,
+    sessions: z.int().min(1).max(100),
+    grantId: uuid.nullable(),
+  }),
   // S31-04: the daily job closed an overdue package; counts only.
   'customer.package_expired': define('customer_package', [systemActor], REQUIRED, {
     customerId: uuid,

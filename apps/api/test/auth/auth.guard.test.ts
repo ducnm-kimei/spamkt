@@ -655,6 +655,9 @@ describe('route access metadata', () => {
           'GET /customers/:id/packages/:pid/usages': 'permission:customer.view', // S13-01c
           'POST /customers/:id/packages/:pid/usages': 'permission:customer.package',
           'POST /customers/:id/packages/:pid/usages/:uid/reverse': 'permission:customer.package',
+          'POST /customers/:id/packages/:pid/convert': 'permission:customer.refund', // S33-01b
+          'POST /customers/:id/packages/:pid/conversions/:uid/reverse':
+            'permission:customer.refund',
           'PATCH /customers/:id/packages/:pid': 'permission:customer.package',
           'POST /customers/:id/packages/:pid/cancel': 'permission:customer.package',
           'GET /customers/:id/payments': 'permission:customer.view', // S20-01a

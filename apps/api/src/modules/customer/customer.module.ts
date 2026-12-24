@@ -23,6 +23,7 @@ import {
   CustomerPackageController,
   CustomerPackageTemplatesController,
 } from './packages/customer-package.controller.js';
+import { CustomerPackageConversionService } from './packages/customer-package-conversion.service.js';
 import { CustomerPackageService } from './packages/customer-package.service.js';
 import { CustomerController } from './customer.controller.js';
 import { CUSTOMER_MEDIA_STORAGE, CustomerService } from './customer.service.js';
@@ -72,6 +73,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerPaymentService, // S19-04b: customer payment routes, injects AuditWriter
     CustomerBalanceLedgerService, // S32-02d: audited grant create/close, injects AuditWriter
     CustomerPackageService, // S13-01b: package routes, injects AuditWriter
+    CustomerPackageConversionService, // S33-01b: sessions to balance and undo, injects AuditWriter
     CustomerPackageSaleService, // S20-03b: atomic package sale
     DefinitionsService,
     ConsentsService, // S3-12d: consents (clinical/), injects AuditWriter

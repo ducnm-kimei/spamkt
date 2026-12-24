@@ -119,6 +119,8 @@ describe('audit action catalogue', () => {
       'customer.package_adjusted', // S13-01a
       'customer.package_auto_used', // S13-01a
       'customer.package_cancelled', // S13-01a
+      'customer.package_conversion_reversed', // S33-01b
+      'customer.package_converted', // S33-01b
       'customer.package_created', // S13-01a
       'customer.package_expired', // S31-04
       'customer.package_updated', // S13-01a
@@ -1759,6 +1761,30 @@ describe('customer package audit actions (S13-01a)', () => {
         other: system,
         after: { customerId, itemId, usageId, kind: 'manual_use', reversesUsageId: null },
       },
+      ...[uuidv7(), null].flatMap((grantId) => [
+        {
+          // S33-01b: no grant when the sessions were worth 0.
+          action: 'customer.package_converted' as const,
+          actor: user(),
+          other: system,
+          after: {
+            customerId,
+            branchId: uuidv7(),
+            itemId,
+            usageId,
+            sessions: 3,
+            valuePerSessionVnd: grantId === null ? 0 : 200_000,
+            amountVnd: grantId === null ? 0 : 600_000,
+            grantId,
+          },
+        },
+        {
+          action: 'customer.package_conversion_reversed' as const,
+          actor: user(),
+          other: system,
+          after: { customerId, itemId, usageId, reversesUsageId: uuidv7(), sessions: 3, grantId },
+        },
+      ]),
       {
         action: 'customer.package_auto_used' as const,
         actor: system,

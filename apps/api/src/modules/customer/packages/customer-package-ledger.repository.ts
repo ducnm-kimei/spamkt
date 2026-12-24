@@ -3,7 +3,12 @@
 // columns (spa_app column grants). Lock order: package row, then its item rows by id, then (S33-01,
 // in the postGrant / closeGrant callbacks of a conversion) lockCustomerBilling. No appointment
 // writes; balance rows and audit entries are the caller's.
-import { CUSTOMER_PACKAGE_ERROR_CODES, type CustomerPackageStatus } from '@spamkt/shared';
+import {
+  APPOINTMENT_STATUSES,
+  CUSTOMER_PACKAGE_ERROR_CODES,
+  type CustomerPackageStatus,
+  isTerminalStatus,
+} from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
@@ -230,9 +235,12 @@ export async function convertSessions(
   if (item.sessionsIncluded === null) {
     return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_CONVERTIBLE);
   }
-  // Sessions owed to completed appointments whose automatic use has not run yet stay on the line.
-  const pending = (await list(tx, recentPendingAutoUseSql(item.id))).length;
-  if (input.sessions > item.sessionsIncluded - item.taken - pending) {
+  // Sessions that appointments still need stay on the line. One statement: an appointment completing
+  // meanwhile (it does not take the package lock) is seen as either open or completed, never neither.
+  const reserved = (
+    await list(tx, sql`(${recentPendingAutoUseSql(item.id)}) UNION (${openPinnedSql(item.id)})`)
+  ).length;
+  if (input.sessions > item.sessionsIncluded - item.taken - reserved) {
     return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_SESSIONS_INSUFFICIENT);
   }
   const grantId = await input.postGrant();
@@ -432,6 +440,19 @@ export function pendingAutoUseSql(today: string, packageId?: string): SQL {
 const recentPendingAutoUseSql = (itemId: string) =>
   sql`${owedAutoUseSql(sql`AND i.id = ${itemId}`)}
     AND done.at >= ${new Date(Date.now() - RECONCILE_WINDOW_MS)}`;
+
+const OPEN_STATUSES = APPOINTMENT_STATUSES.filter((status) => !isTerminalStatus(status));
+
+/** Appointments that chose this line (walk-ins), can still complete and have not used a session. */
+const openPinnedSql = (itemId: string) => sql`SELECT a.id::text AS "appointmentId"
+  FROM appointments a
+  WHERE a.tenant_id = ${tenant} AND a.customer_package_item_id = ${itemId}
+    AND a.status IN (${sql.join(
+      OPEN_STATUSES.map((status) => sql`${status}`),
+      sql`, `,
+    )})
+    AND NOT EXISTS (SELECT 1 FROM customer_package_usages x
+      WHERE x.appointment_id = a.id AND x.kind = 'auto')`;
 
 export type ExpireResult =
   | { status: 'skipped' | 'pending' }

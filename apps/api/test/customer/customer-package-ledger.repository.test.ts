@@ -1,5 +1,6 @@
 // S13-01a: the per-item usage ledger of customer packages (migration 0108) against real spa_app and
 // RLS. Appointments are seeded as the owner so the completion time can be chosen.
+import type { AppointmentStatus } from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -106,7 +107,7 @@ async function appointment(
     branchId?: string;
     serviceId?: string;
     completedAt?: string;
-    status?: 'completed' | 'in_progress';
+    status?: AppointmentStatus;
     /** S30-01b: the package line chosen at the counter; makes the appointment a walk-in. */
     chosenItemId?: string;
   } = {},
@@ -727,6 +728,58 @@ describe('convertSessions and reverseConversion', () => {
       await arrange(w);
       expect(await convert(w, p, left)).toMatchObject({ ok: true });
       expect((await stateOf(w, p.id))?.status).toBe('completed');
+    });
+  });
+
+  describe('with walk-ins that chose the line', () => {
+    const INSUFFICIENT = { ok: false, code: 'PACKAGE_SESSIONS_INSUFFICIENT' };
+
+    it.each(['pending', 'confirmed', 'checked_in', 'in_progress'] as const)(
+      'keeps the last session for a %s walk-in, and frees it once that is cancelled',
+      async (status) => {
+        const w = await world();
+        const p = await pack(w, { sessions: 1 });
+        const a = await appointment(w, { status, chosenItemId: p.itemId });
+        expect(await convert(w, p, 1)).toEqual(INSUFFICIENT);
+        expect(await usageCount(w)).toBe(0);
+        expect(await balanceRows(w)).toEqual([]);
+
+        await rows(w, sql`UPDATE appointments SET status = 'cancelled' WHERE id = ${a}`);
+        expect(await convert(w, p, 1)).toMatchObject({ ok: true });
+      },
+    );
+
+    it('converts the session the walk-in does not need, then the walk-in uses its own', async () => {
+      const w = await world();
+      const p = await pack(w, { sessions: 2 });
+      await appointment(w, { status: 'in_progress', chosenItemId: p.itemId });
+      expect(await convert(w, p, 2)).toEqual(INSUFFICIENT);
+      expect(await convert(w, p, 1)).toMatchObject({ ok: true });
+      expect(await convert(w, p, 1)).toEqual(INSUFFICIENT);
+      expect(await countsOf(w, p)).toEqual({ used: 0, converted: 1 });
+    });
+
+    it('counts a completed walk-in once: owed first, then used', async () => {
+      const w = await world();
+      const p = await pack(w, { sessions: 3 });
+      const a = await appointment(w, { chosenItemId: p.itemId });
+      expect(await convert(w, p, 3)).toEqual(INSUFFICIENT);
+      expect(await convert(w, p, 1)).toMatchObject({ ok: true });
+      expect(await auto(w, a)).toMatchObject({ status: 'used', itemId: p.itemId });
+      expect(await convert(w, p, 1)).toMatchObject({ ok: true });
+      expect(await countsOf(w, p)).toEqual({ used: 1, converted: 2 });
+    });
+
+    it('ignores an open appointment that chose another line or none', async () => {
+      const w = await world();
+      const p = await pack(w, { sessions: 1 });
+      const other = await pack(w, { sessions: 1 });
+      await appointment(w, { status: 'in_progress', chosenItemId: other.itemId });
+      await appointment(w, {
+        status: 'in_progress',
+        completedAt: new Date(Date.now() + 5 * HOUR).toISOString(),
+      });
+      expect(await convert(w, p, 1)).toMatchObject({ ok: true });
     });
   });
 
