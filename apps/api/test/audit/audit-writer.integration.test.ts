@@ -238,11 +238,19 @@ describe('AuditWriter.record (S0-07b)', () => {
     });
 
     it('returns created_at exactly: (tenant_id, created_at, id) finds the audit row', async () => {
-      // Several events so at least one has non-zero microseconds below the millisecond.
-      const events = await withTenant(tenantA, async (tx) => [
-        await writer.record(tx, roleUpdated()),
-        await writer.record(tx, roleUpdated()),
-      ]);
+      const spy = spyClientQueries();
+      const { events, sent, txNow } = await withTenant(tenantA, async (tx) => {
+        const before = spy.calls.length;
+        const events = [
+          await writer.record(tx, roleUpdated()),
+          await writer.record(tx, roleUpdated()),
+        ];
+        const sent = spy.calls.slice(before).map((call) => call.text);
+        const { rows } = await tx.execute<{ at: string }>(sql`
+          SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`);
+        return { events, sent, txNow: rows[0]!.at };
+      });
+      spy.restore();
       const found = await withTenant(tenantA, async (tx) =>
         Promise.all(
           events.map(async (e) => {
@@ -261,8 +269,28 @@ describe('AuditWriter.record (S0-07b)', () => {
         [1, 1],
         [1, 1],
       ]);
-      // A millisecond-truncated timestamp would miss the row unless created_at fell on a whole ms.
-      expect(events.some((e) => !e.createdAt.endsWith('000Z'))).toBe(true);
+      // Both events share the transaction timestamp (DEFAULT now()), so it is the exact expected value.
+      expect(events.map((e) => e.createdAt)).toEqual([txNow, txNow]);
+      // The clock can land on a whole millisecond, so precision is also pinned without depending on
+      // it: the writer returns the column itself with microseconds (US), and both columns keep them.
+      expect(sent).toHaveLength(2);
+      for (const text of sent) {
+        expect(text).toMatch(
+          /to_char\(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS\.US"Z"'\)\s+AS created_at/,
+        );
+      }
+      const { rows: columns } = await withTenant(tenantA, (tx) =>
+        tx.execute<{ table: string; precision: number }>(sql`
+          SELECT table_name AS "table", datetime_precision::int AS precision
+            FROM information_schema.columns
+           WHERE table_schema = 'public' AND column_name = 'created_at'
+             AND table_name IN ('audit_logs', 'outbox_events')
+           ORDER BY table_name`),
+      );
+      expect(columns).toEqual([
+        { table: 'audit_logs', precision: 6 },
+        { table: 'outbox_events', precision: 6 },
+      ]);
     });
 
     it('a failure after record rolls back all three', async () => {
