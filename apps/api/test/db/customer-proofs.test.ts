@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import {
   findReusableLookup,
@@ -492,31 +492,55 @@ describe('S11-02b customer proofs', () => {
 
   it('serializes invalidate-and-reissue transactions through the live unique key', async () => {
     const { w, c } = await proofs();
-    let firstReady!: () => void;
-    let secondReady!: () => void;
-    const firstBarrier = new Promise<void>((r) => {
-      firstReady = r;
-    });
-    const secondBarrier = new Promise<void>((r) => {
-      secondReady = r;
-    });
     const invalidate = (tx: Tx) =>
       tx.execute(sql`UPDATE customer_verification_codes SET invalidated_at=now()
       WHERE phone_bidx=${c.phone_bidx!} AND consumed_at IS NULL AND invalidated_at IS NULL`);
+    let ready!: (pid: number) => void;
+    let release!: () => void;
+    const held = new Promise<number>((r) => {
+      ready = r;
+    });
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
     const first = withTenant(w.tenantId, async (tx) => {
       await invalidate(tx);
-      firstReady();
-      await secondBarrier;
+      ready((await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid);
+      await released;
       await insert(tx, tables[0], code(w, { phone_bidx: c.phone_bidx! }));
     });
+    const pid = await Promise.race([
+      held,
+      first.then(() => {
+        throw new Error('First did not reach barrier');
+      }),
+    ]);
+    // The second UPDATE must be blocked on the first's row lock before the first inserts.
     const second = withTenant(w.tenantId, async (tx) => {
-      await firstBarrier;
-      const pending = invalidate(tx).then((result) => result);
-      secondReady();
-      await pending;
+      await invalidate(tx);
       await insert(tx, tables[0], code(w, { phone_bidx: c.phone_bidx! }));
     });
-    const results = await Promise.allSettled([first, second]);
+    const settled = Promise.allSettled([first, second]);
+    try {
+      await vi.waitFor(
+        async () => {
+          // A new transaction per probe: pg_stat_activity is cached within a transaction.
+          const waiting = await withTenant(w.tenantId, async (tx) => {
+            const { rows } = await tx.execute<{ n: number }>(sql`
+              SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE usename=current_user AND wait_event_type='Lock'
+                AND ${pid}::int = ANY(pg_blocking_pids(pid))`);
+            return rows[0]!.n;
+          });
+          expect(waiting).toBeGreaterThan(0);
+        },
+        { timeout: 5000, interval: 20 },
+      );
+    } finally {
+      release();
+      await settled;
+    }
+    const results = await settled;
     expect(results[0]!.status).toBe('fulfilled');
     expect(results[1]!.status).toBe('rejected');
     if (results[1]!.status === 'rejected')
