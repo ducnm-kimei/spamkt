@@ -19,7 +19,9 @@ import { AppException } from '../../../platform/errors/problem.filter.js';
 import { isUuid } from '../../booking/booking-access.js';
 import { customerLineage } from '../../customer/customer-merge.repository.js';
 import {
+  convertedSessionsSql,
   expiredSessionsSql,
+  takenSessionsSql,
   usedSessionsSql,
 } from '../../customer/packages/customer-package-ledger.repository.js';
 
@@ -47,7 +49,7 @@ const upcomingWhere = (customerId: string) => {
     AND a.service_id IN (SELECT i.service_id FROM customer_package_items i
       WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id
         AND (i.sessions_included IS NULL
-          OR ${usedSessionsSql(sql`i.id`)} < i.sessions_included))`;
+          OR ${takenSessionsSql(sql`i.id`)} < i.sessions_included))`;
 };
 
 type Cursor = { at: string; id: string };
@@ -81,6 +83,7 @@ type PackageRow = {
     sessionsIncluded: number | null;
     used: number;
     expired: number;
+    converted: number;
   }[];
 };
 
@@ -97,7 +100,8 @@ async function selectPackages(
         (SELECT coalesce(json_agg(json_build_object('id', i.id, 'serviceName', s.name,
             'sessionsIncluded', i.sessions_included,
             'used', ${usedSessionsSql(sql`i.id`)},
-            'expired', ${expiredSessionsSql(sql`i.id`)}) ORDER BY i.created_at, i.id), '[]'::json)
+            'expired', ${expiredSessionsSql(sql`i.id`)},
+            'converted', ${convertedSessionsSql(sql`i.id`)}) ORDER BY i.created_at, i.id), '[]'::json)
           FROM customer_package_items i
           JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
           WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id) AS items,
@@ -142,7 +146,9 @@ async function selectPackages(
         sessionsIncluded: item.sessionsIncluded,
         used: item.used,
         remaining:
-          item.sessionsIncluded === null ? null : item.sessionsIncluded - item.used - item.expired,
+          item.sessionsIncluded === null
+            ? null
+            : item.sessionsIncluded - item.used - item.expired - item.converted,
       })),
       cursorAt: row.cursorAt,
     };
@@ -176,14 +182,16 @@ export async function listPackages(
 }
 
 /** Totals over the live packages (not expired, not completed, not cancelled). Time packages count
- * in `activeCount` only: they have no session total to compare the used ones with. */
+ * in `activeCount` only: they have no session total to compare the used ones with. Sessions turned
+ * into balance (S33-01) leave the total. */
 export async function packageSummary(tx: Tx, customerId: string) {
   const rows = await rowsOf<{ activeCount: number; usedSessions: number; totalSessions: number }>(
     tx,
     sql`SELECT count(DISTINCT p.id)::int AS "activeCount",
         coalesce(sum(${usedSessionsSql(sql`i.id`)}) FILTER (WHERE p.kind = 'sessions'), 0)::int
           AS "usedSessions",
-        coalesce(sum(i.sessions_included) FILTER (WHERE p.kind = 'sessions'), 0)::int
+        coalesce(sum(i.sessions_included - ${convertedSessionsSql(sql`i.id`)})
+          FILTER (WHERE p.kind = 'sessions'), 0)::int
           AS "totalSessions"
       FROM customer_packages p
       JOIN customer_package_items i ON i.tenant_id = p.tenant_id AND i.package_id = p.id

@@ -33,6 +33,7 @@ import {
   readCancelRelease,
   spendBalance,
 } from './customer-balance-ledger.repository.js';
+import { orderHasOpenConversion } from './package-conversion-order.repository.js';
 import { planSale, postSale, type PlanSaleResult } from './sale-issue.repository.js';
 
 const uuid = z.uuid();
@@ -386,6 +387,10 @@ export async function cancelOrder(
       WHERE i.order_id = ${input.orderId}::uuid) AS found`,
   );
   if (returned[0]?.found !== false) return { ok: false, code: 'ORDER_NOT_EDITABLE' };
+  // Q-106 (3), the owner's rule, permanent: nor can an order whose package has sessions converted
+  // to balance, until every conversion is undone. A conversion holds the same billing lock.
+  if (await orderHasOpenConversion(tx, input.orderId))
+    return { ok: false, code: 'ORDER_NOT_EDITABLE' };
   // S32-02c: what the cancel gives back is read while the order still counts as active; nothing is
   // written to the ledger (credits count only for active orders).
   const release = await readCancelRelease(tx, kept, input.orderId);
@@ -630,6 +635,10 @@ export async function reversePayment(
         WHERE i.order_id = ${original.orderId}::uuid) AS found`,
     );
     if (returned[0]?.found !== false) return { ok: false, code: 'PAYMENT_NOT_REVERSIBLE' };
+    // Q-106 (2): sessions convert only on a fully paid order; taking the money back afterwards
+    // would get around that.
+    if (await orderHasOpenConversion(tx, original.orderId))
+      return { ok: false, code: 'PAYMENT_NOT_REVERSIBLE' };
   }
   const state = await readBalanceState(tx, kept);
   const amountVnd = shared.vndFromText(original.amountVnd);
