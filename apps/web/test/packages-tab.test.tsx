@@ -3,7 +3,9 @@
 import { summarizeCustomerPackage } from '@spamkt/shared';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CustomerProfile } from '../components/customers/customer-profile';
 import { PackagesTab } from '../components/packages/packages-tab';
 import {
   json,
@@ -15,6 +17,15 @@ import {
   uid,
   type Call,
 } from './helpers/api-harness';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}));
+vi.mock('next/link', () => ({
+  default: ({ href, children }: { href: string; children: ReactNode }) => (
+    <a href={href}>{children}</a>
+  ),
+}));
 
 beforeAll(polyfillDialog);
 afterEach(() => {
@@ -105,7 +116,7 @@ function setup(options: Options = {}) {
     if (/\/packages\/[^/]+\/usages$/.test(c.path)) return options.usages?.(c) ?? page([]);
     return undefined;
   });
-  renderScreen(<PackagesTab customerId={ID} />);
+  renderScreen(<PackagesTab customerId={ID} onWalkIn={() => {}} />);
   return calls;
 }
 const text = () => document.body.textContent ?? '';
@@ -320,7 +331,7 @@ describe('packages tab: list and filters', () => {
           : page([pkg({ title: 'Gói đầu', lines: [['Peel da', 6, 1]] })], 'p2');
       return undefined;
     });
-    renderScreen(<PackagesTab customerId={ID} />);
+    renderScreen(<PackagesTab customerId={ID} onWalkIn={() => {}} />);
     await waitFor(() => expect(calls.some((c) => c.search.includes('cursor=p2'))).toBe(true));
     expect(screen.getByRole('status')).toBeTruthy();
     expect(text()).not.toContain('Gói đầu');
@@ -479,9 +490,29 @@ describe('packages tab: the walk-in button (S30-03c)', () => {
         down = true;
         return problem(500, 'INTERNAL');
       }
+      if (c.path === `/customers/${ID}`)
+        return json({
+          id: ID,
+          fullName: 'Ngọc',
+          displayName: 'Ngọc',
+          nickname: null,
+          phone: null,
+          tier: 'loyal',
+          stage: 'consulting',
+          source: 'zalo',
+          tags: [],
+          assignees: [],
+          identities: [],
+          conversations: [],
+          canEdit: false,
+          canRevealPhone: false,
+          avatarUrl: null,
+          optedOut: false,
+        });
+      if (!c.path.endsWith('/packages')) return undefined;
       return down ? problem(500, 'INTERNAL') : page([bought]);
     });
-    renderScreen(<PackagesTab customerId={ID} customerName="Ngọc" />);
+    renderScreen(<CustomerProfile id={ID} initialTab="packages" />);
     await userEvent.click(await screen.findByRole('button', { name }));
     await userEvent.selectOptions(screen.getByLabelText('Cơ sở'), uid(2));
     await userEvent.click(await screen.findByRole('radio', { name: /Peel da/ }));

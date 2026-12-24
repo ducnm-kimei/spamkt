@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 // S30-03c: "Khách đến, dùng dịch vụ" against a scripted API, opened from its button.
+import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { AppointmentsPage } from '../components/appointments/appointments-page';
 import { WalkInButton } from '../components/appointments/walk-in-button';
+import { WalkInDialog, type WalkInCustomer } from '../components/appointments/walk-in-dialog';
+import { CustomerProfile } from '../components/customers/customer-profile';
 import type { Me } from '../lib/auth/use-me';
+import { CUSTOMER_KEYS } from '../lib/inbox/customer';
 import {
   json,
   managerMe,
@@ -16,6 +22,18 @@ import {
   uid,
   type Call,
 } from './helpers/api-harness';
+
+const nav = vi.hoisted(() => ({ search: '' }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  usePathname: () => '/',
+  useSearchParams: () => new URLSearchParams(nav.search),
+}));
+vi.mock('next/link', () => ({
+  default: ({ href, children }: { href: string; children: ReactNode }) => (
+    <a href={href}>{children}</a>
+  ),
+}));
 
 beforeAll(polyfillDialog);
 afterEach(() => {
@@ -104,11 +122,39 @@ interface Options {
   services?: unknown[];
   /** The answer to the n-th send (from 1). */
   send?: (n: number) => Response;
+  /** Rendered in place of the bare button and dialog. */
+  ui?: ReactNode;
+  client?: QueryClient;
+  /** Answers the requests of `ui`, asked first. */
+  other?: (c: Call) => Response | undefined;
+}
+/** The smallest parent that owns the dialog. */
+function Host({
+  me,
+  customer,
+  onDone,
+}: Readonly<{ me: Me; customer?: WalkInCustomer; onDone?: () => void }>) {
+  const [opened, setOpened] = useState(false);
+  return (
+    <>
+      <WalkInButton me={me} onOpen={() => setOpened(true)} />
+      {opened ? (
+        <WalkInDialog
+          me={me}
+          customer={customer}
+          onDone={onDone}
+          onClose={() => setOpened(false)}
+        />
+      ) : null}
+    </>
+  );
 }
 async function open(options: Options = {}) {
   const onDone = vi.fn();
   let sends = 0;
   const calls = mockApi((c: Call) => {
+    const other = options.other?.(c);
+    if (other) return other;
     if (c.path === `/customers/${CUSTOMER}/packages`) return options.packages?.() ?? page(pkg());
     if (c.path.endsWith('/services'))
       return json({
@@ -132,8 +178,11 @@ async function open(options: Options = {}) {
   });
   const customer =
     options.customer === null ? undefined : (options.customer ?? { id: CUSTOMER, name: 'Ngọc' });
-  renderScreen(<WalkInButton me={options.me ?? seller} customer={customer} onDone={onDone} />);
-  await userEvent.click(screen.getByRole('button', { name: TITLE }));
+  renderScreen(
+    options.ui ?? <Host me={options.me ?? seller} customer={customer} onDone={onDone} />,
+    options.client,
+  );
+  await userEvent.click(await screen.findByRole('button', { name: TITLE }));
   return {
     onDone,
     calls,
@@ -174,7 +223,7 @@ describe('who sees the button', () => {
       } satisfies Me,
     ],
   ])('nobody without %s', (_name, me) => {
-    renderScreen(<WalkInButton me={me} />);
+    renderScreen(<Host me={me} />);
     expect(screen.queryByRole('button', { name: TITLE })).toBeNull();
   });
 });
@@ -432,5 +481,133 @@ describe('a refused send', () => {
     expect(await screen.findByText('Bạn không có quyền thao tác này')).toBeTruthy();
     await closed();
     expect(onDone).not.toHaveBeenCalled();
+  });
+});
+
+describe('an uncertain send outlives the page behind it', () => {
+  const failFirst = (n: number) =>
+    n === 1 ? problem(500, 'INTERNAL') : json({ id: uid(90) }, 201);
+  const summary = (id: string) => ({
+    id,
+    mergedFromId: null,
+    version: 1,
+    fullName: 'Ngọc',
+    displayName: 'Ngọc',
+    phone: null,
+    birthDate: null,
+    gender: 'female',
+    address: null,
+    source: 'zalo',
+    tier: 'loyal',
+    stage: 'consulting',
+    createdAt: '2026-10-01T00:00:00.000Z',
+    updatedAt: '2026-10-02T00:00:00.000Z',
+    assignees: [],
+    tags: [],
+    customFields: {},
+    identities: [],
+    conversations: [],
+    canEdit: false,
+    avatarUrl: null,
+    canRevealPhone: false,
+    optedOut: false,
+    optedOutAt: null,
+    optOutSource: null,
+  });
+  const profileApi = (failed: () => boolean) => (c: Call) => {
+    if (c.path === '/me') return json(seller);
+    if (c.path === '/customer-fields') return json({ items: [] });
+    if (/^\/customers\/[^/]+$/.test(c.path))
+      return failed() ? problem(500, 'INTERNAL') : json(summary(c.path.split('/')[2]!));
+    return undefined;
+  };
+  const expectSameRequest = (posts: Call[]) => {
+    expect(posts).toHaveLength(2);
+    expect(posts[1]!.path).toBe(posts[0]!.path);
+    expect(posts[1]!.body).toEqual(posts[0]!.body);
+    expect(posts[1]!.headers['idempotency-key']).toBe(posts[0]!.headers['idempotency-key']);
+  };
+
+  it.each(['overview', 'packages'])(
+    'resends the same request after the profile (%s tab) fails to refetch',
+    async (tab) => {
+      let failed = false;
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { posts } = await open({
+        ui: <CustomerProfile id={CUSTOMER} initialTab={tab} />,
+        client,
+        other: profileApi(() => failed),
+        send: failFirst,
+      });
+      await pickLine();
+      await press('Bắt đầu làm');
+      await screen.findByRole('button', { name: 'Gửi lại' });
+      failed = true;
+      await act(() => client.refetchQueries({ queryKey: CUSTOMER_KEYS.summary(CUSTOMER) }));
+      await waitFor(() => expect(screen.queryByRole('tabpanel')).toBeNull());
+      await press('Gửi lại');
+      await closed();
+      expectSameRequest(posts());
+    },
+  );
+
+  it('closes for another customer and stays closed on the way back', async () => {
+    const OTHER = uid(71);
+    function Profiles() {
+      const [id, setId] = useState(CUSTOMER);
+      return (
+        <>
+          <button onClick={() => setId(id === CUSTOMER ? OTHER : CUSTOMER)}>Switch customer</button>
+          <CustomerProfile id={id} />
+        </>
+      );
+    }
+    await open({ ui: <Profiles />, other: profileApi(() => false) });
+    expect(screen.getByRole('dialog', { name: TITLE })).toBeTruthy();
+    await press('Switch customer');
+    await closed();
+    await press('Switch customer');
+    await screen.findByRole('button', { name: TITLE });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('resends the same request after the day schedule changes tab', async () => {
+    nav.search = 'tab=ngay&date=2026-12-24';
+    function Schedule() {
+      const [, setSearch] = useState(nav.search);
+      const toWeek = () => {
+        nav.search = 'tab=tuan&date=2026-12-24';
+        setSearch(nav.search);
+      };
+      return (
+        <>
+          <button onClick={toWeek}>Browser back</button>
+          <AppointmentsPage me={seller} />
+        </>
+      );
+    }
+    const { posts } = await open({
+      ui: <Schedule />,
+      other: (c) => {
+        if (c.path === '/appointments') return json({ items: [], truncated: false });
+        if (c.path === '/appointments/pending-count') return json({ count: 0 });
+        if (c.path === '/customers')
+          return json({ items: [{ id: CUSTOMER, name: 'Ngọc', phone: null }], nextCursor: null });
+        return undefined;
+      },
+      send: failFirst,
+    });
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Tìm khách' }), 'Ngọc');
+    await userEvent.click(await screen.findByRole('button', { name: 'Ngọc' }));
+    await pickLine();
+    await press('Bắt đầu làm');
+    await screen.findByRole('button', { name: 'Gửi lại' });
+    await press('Browser back');
+    expect(screen.getByRole('tab', { name: 'Theo tuần' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    await press('Gửi lại');
+    await closed();
+    expectSameRequest(posts());
   });
 });

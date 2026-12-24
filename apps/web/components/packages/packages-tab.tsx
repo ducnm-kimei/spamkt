@@ -3,7 +3,6 @@
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { WalkInButton } from '@/components/appointments/walk-in-button';
-import { WalkInDialog } from '@/components/appointments/walk-in-dialog';
 import {
   CancelPackageDialog,
   ReverseSessionDialog,
@@ -28,29 +27,7 @@ import {
 } from '@/lib/packages/model';
 import { useCustomerPackages } from '@/lib/packages/queries';
 
-/** Holds the walk-in dialog above the list: a failed refetch replaces the list with a notice, and an
- * unmounted dialog would lose the key it needs to resend an uncertain write. */
 export function PackagesTab({
-  customerId,
-  customerName = null,
-}: Readonly<{ customerId: string; customerName?: string | null }>) {
-  const me = useMe();
-  const [walkingIn, setWalkingIn] = useState(false);
-  return (
-    <>
-      <PackageList customerId={customerId} onWalkIn={() => setWalkingIn(true)} />
-      {walkingIn && me.data ? (
-        <WalkInDialog
-          me={me.data}
-          customer={{ id: customerId, name: customerName }}
-          onClose={() => setWalkingIn(false)}
-        />
-      ) : null}
-    </>
-  );
-}
-
-function PackageList({
   customerId,
   onWalkIn,
 }: Readonly<{ customerId: string; onWalkIn: () => void }>) {

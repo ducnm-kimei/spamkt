@@ -114,7 +114,7 @@ function setup(options: Options = {}) {
     }
     return undefined;
   });
-  renderScreen(<PackagesTab customerId={ID} />);
+  renderScreen(<PackagesTab customerId={ID} onWalkIn={() => {}} />);
   return calls;
 }
 type Calls = ReturnType<typeof setup>;

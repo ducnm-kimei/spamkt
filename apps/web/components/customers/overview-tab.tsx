@@ -41,7 +41,10 @@ function Row({ label, children }: Readonly<{ label: string; children: ReactNode 
   );
 }
 
-export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
+export function OverviewTab({
+  profile,
+  onWalkIn,
+}: Readonly<{ profile: Profile; onWalkIn: () => void }>) {
   const t = useTranslations('customers');
   const defs = useCustomerFieldDefs(true);
   const notes = useCustomerNotes(profile.id, true);
@@ -163,13 +166,7 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
             name: profile.nickname ?? profile.fullName ?? profile.displayName,
           }}
         />
-        <WalkInButton
-          me={me.data}
-          customer={{
-            id: profile.id,
-            name: profile.nickname ?? profile.fullName ?? profile.displayName,
-          }}
-        />
+        <WalkInButton me={me.data} onOpen={onWalkIn} />
         <CustomerAppointmentsCard customerId={profile.id} />
         <DuplicatesCard profileId={profile.id} canEdit={profile.canEdit} />
       </div>
