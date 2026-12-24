@@ -964,7 +964,7 @@ describe('Composer: the server refuses because the account dropped meanwhile', (
   });
 
   it('keeps both the refused text and what was typed meanwhile', async () => {
-    let release = (_: Response) => {};
+    let release: (response: Response) => void = () => undefined;
     mockApi(routes({ send: () => new Promise<Response>((done) => (release = done)) }));
     renderScreen(<ConversationView id={ID} />);
     const box = (await field()) as HTMLTextAreaElement;

@@ -186,6 +186,12 @@ beforeAll(async () => {
     );
     return made.id;
   });
+  // Staff may only send from a connected account.
+  await withTenant(T, (tx) =>
+    tx.execute(
+      sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${f.channelAccountId}`,
+    ),
+  );
   outcomes = ingest.consume(f);
 }, 120_000);
 
