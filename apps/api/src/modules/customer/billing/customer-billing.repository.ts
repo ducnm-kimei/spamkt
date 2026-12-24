@@ -624,9 +624,11 @@ export async function reversePayment(
   await requireWritable(tx, access, kept, original.branchId);
   const refusal = shared.reversalRefusal(original.kind, original.reversed);
   if (refusal !== null) return { ok: false, code: refusal };
-  // S33-03b: the money of an order with a returned line stays. The return already gave the customer
-  // balance for it, so reversing the payment too would pay them back twice. A return holds the same
-  // billing lock, so the two run one after the other.
+  // Q-107: an order with a returned line, or with package sessions converted to balance and not
+  // undone, must stay fully paid. The customer already got balance for that money, so a reversal may
+  // only take back what was collected on top (a mistyped payment). A return holds the same billing
+  // lock, so the two run one after the other.
+  let mustStayPaid = false;
   if (original.orderId !== null) {
     // The order row lock comes after the billing lock, as everywhere. A merge that commits between
     // two requests gives them different kept customers, so different billing locks: this row is then
@@ -640,15 +642,16 @@ export async function reversePayment(
         JOIN customer_order_items i ON i.tenant_id = r.tenant_id AND i.id = r.order_item_id
         WHERE i.order_id = ${original.orderId}::uuid) AS found`,
     );
-    if (returned[0]?.found !== false) return { ok: false, code: 'PAYMENT_NOT_REVERSIBLE' };
-    // Q-106 (2): sessions convert only on a fully paid order; taking the money back afterwards
-    // would get around that.
-    if (await orderHasOpenConversion(tx, original.orderId))
-      return { ok: false, code: 'PAYMENT_NOT_REVERSIBLE' };
+    mustStayPaid =
+      returned[0]?.found !== false || (await orderHasOpenConversion(tx, original.orderId));
   }
+  // Read after the order row lock: it must see a reversal that committed while this one waited.
   const state = await readBalanceState(tx, kept);
   const amountVnd = shared.vndFromText(original.amountVnd);
-  if (shared.reversalStrandsCredit(state, original.orderId?.toLowerCase() ?? null, amountVnd))
+  const orderId = original.orderId?.toLowerCase() ?? null;
+  if (mustStayPaid && orderId !== null && shared.reversalUnderpaysOrder(state, orderId, amountVnd))
+    return { ok: false, code: 'PAYMENT_NOT_REVERSIBLE' };
+  if (shared.reversalStrandsCredit(state, orderId, amountVnd))
     return { ok: false, code: 'PAYMENT_CREDIT_IN_USE' };
   const reversalId = uuidv7();
   const inserted = await list<{
