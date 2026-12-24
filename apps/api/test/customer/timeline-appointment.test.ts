@@ -240,8 +240,8 @@ describe('appointment timeline HTTP', () => {
     const walkIn = uuid();
     await withTenant(ta, async (tx) => {
       await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
-          service_id, starts_at, ends_at, blocked_until, status, source, created_by)
-        SELECT ${walkIn}, tenant_id, customer_id, branch_id, service_id,
+          service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
+        SELECT ${walkIn}, tenant_id, customer_id, branch_id, service_id, performer_user_id,
           now() - interval '2 days', now() - interval '2 days' + interval '30 minutes',
           now() - interval '2 days' + interval '30 minutes', 'completed', 'walk_in', created_by
         FROM appointments WHERE id = ${appointmentA}`);
