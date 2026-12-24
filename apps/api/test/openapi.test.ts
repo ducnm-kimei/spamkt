@@ -112,6 +112,7 @@ import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.contr
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
 import { CUSTOMER_PACKAGE_MODELS } from '../src/modules/customer/packages/customer-package.controller.js';
 import { BRANCH_ORDER_MODELS } from '../src/modules/customer/billing/branch-orders.controller.js';
+import { CUSTOMER_BALANCE_ADJUSTMENT_MODELS } from '../src/modules/customer/billing/customer-balance-adjustment.controller.js';
 import { CUSTOMER_BILLING_MODELS } from '../src/modules/customer/billing/customer-billing.controller.js';
 import { BOOKING_SERVICE_MODELS } from '../src/modules/booking/services.controller.js';
 import { APPOINTMENT_MODELS } from '../src/modules/booking/appointments.controller.js';
@@ -350,6 +351,8 @@ describe('OpenAPI generation', () => {
       '/customers/lookup', // S18-07a
       '/customers/{id}', // S3-10b
       '/customers/{id}/appointments', // S4-07c
+      '/customers/{id}/balance-adjustments', // S33-04a
+      '/customers/{id}/balance-adjustments/{gid}/void',
       '/customers/{id}/billing', // S20-01a
       '/customers/{id}/clinical', // S3-12e
       '/customers/{id}/clinical/notes',
@@ -980,6 +983,7 @@ describe('pagination schemas', () => {
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
         ...Object.keys(CUSTOMER_BILLING_MODELS), // S19-03b
+        ...Object.keys(CUSTOMER_BALANCE_ADJUSTMENT_MODELS), // S33-04a
         ...Object.keys(BRANCH_ORDER_MODELS), // S25-05a
         ...Object.keys(CUSTOMER_PACKAGE_MODELS), // S13-01b
         'CustomerImportPreviewDto',
@@ -1904,6 +1908,34 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(text(cancel, '403')).toMatch(/PERMISSION_DENIED/);
   expect(text(cancel, '404')).toMatch(/NOT_FOUND/);
   expect(text(cancel, '409')).toMatch(/ORDER_NOT_EDITABLE/);
+});
+
+it('documents the balance adjustment routes (S33-04a)', async () => {
+  const doc = await createOpenApiDocument();
+  const base = '/customers/{id}/balance-adjustments';
+  for (const [path, operationId, statuses] of [
+    [base, 'adjustCustomerBalance', ['201', '400', '401', '403', '404', '422']],
+    [
+      `${base}/{gid}/void`,
+      'voidCustomerBalanceAdjustment',
+      ['201', '400', '401', '403', '404', '409'],
+    ],
+  ] as const) {
+    expect(Object.keys(doc.paths[path] ?? {})).toEqual(['post']);
+    const op = doc.paths[path]?.post;
+    expect(op?.operationId).toBe(operationId);
+    expect(op).toHaveProperty('x-permission', 'customer.refund');
+    expect(Object.keys(op?.responses ?? {})).toEqual(expect.arrayContaining([...statuses]));
+  }
+  const text = (path: string, status: string) => {
+    const response = doc.paths[path]?.post?.responses?.[status];
+    return response && 'description' in response ? response.description : '';
+  };
+  expect(doc.paths[base]?.post?.description).toMatch(/not idempotent/i);
+  expect(doc.paths[base]?.post?.description).toMatch(/not revenue/i);
+  expect(text(base, '422')).toContain('BRANCH_UNAVAILABLE');
+  for (const code of ['GRANT_IN_USE', 'GRANT_ALREADY_CLOSED', 'GRANT_NOT_ADJUSTMENT'])
+    expect(text(`${base}/{gid}/void`, '409')).toContain(code);
 });
 
 it('documents the customer order return route (S33-03c)', async () => {
