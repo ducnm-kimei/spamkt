@@ -25,11 +25,12 @@ const paths = [
   '/api/reports/campaigns',
   '/api/reports/revenue',
   '/api/reports/customer-balance',
+  '/api/reports/returns-conversions',
   '/api/reports/customer-debt',
 ];
 
 describe('overview fixtures', () => {
-  it('lists exactly the eight patterns', () => {
+  it('lists exactly the nine patterns', () => {
     expect(OVERVIEW_FIXTURE_PATTERNS).toEqual([
       '**/api/dashboard',
       '**/api/reports/appointments**',
@@ -37,6 +38,7 @@ describe('overview fixtures', () => {
       '**/api/reports/campaigns**',
       '**/api/reports/revenue**',
       '**/api/reports/customer-balance**',
+      '**/api/reports/returns-conversions**',
       '**/api/reports/customer-debt**',
       '**/api/appointments**',
     ]);
