@@ -78,7 +78,7 @@ export async function s24E2eFixture(ctx: S24Context, io: S24Io) {
   await enable(io.request, ctx.accountA1);
   await enable(io.requestB);
 
-  // 3. four distinct phones, five distinct uids; two numbers the fake SDK can look up, two profiles.
+  // 3. four distinct phones, five distinct uids; two numbers the fake SDK can look up, one profile.
   const phones = new Set<string>();
   const phone = () => {
     let p: string;
@@ -115,11 +115,13 @@ export async function s24E2eFixture(ctx: S24Context, io: S24Io) {
   });
   writeAtomic(join(d1, 'profiles.json'), {
     [uid3]: { phoneNumber: intl(p3) },
-    [uid4]: { phoneNumber: intl(p4) },
   });
 
   // 4. one inbound message each from uid3 and uid4 until the conversation has a customer with a phone.
-  const inbound = async (from: string) => {
+  // One Zalo profile lookup per account per 10 minutes, so customer 4's phone is entered by the
+  // owner, as staff do at the counter.
+  const inbound = async (from: string, staffPhone?: string) => {
+    let added = false;
     const text = `s24 inbound ${hex()}`;
     const msgId = `8${Date.now()}${String(randomInt(0, 10_000)).padStart(4, '0')}`;
     writeAtomic(join(d1, `inbound-${msgId}.json`), { msgId, uid: from, text });
@@ -133,6 +135,10 @@ export async function s24E2eFixture(ctx: S24Context, io: S24Io) {
       );
       if (!found) return 'conversation not there yet';
       const customerId = found.customerId as string;
+      if (staffPhone && !added) {
+        await io.request('POST', `/customers/${customerId}/phones`, { phone: staffPhone }, 201);
+        added = true;
+      }
       const portal = await io.request('GET', `/customers/${customerId}/portal`);
       const phoneCount = Array.isArray(portal.phones) ? portal.phones.length : -1;
       if (portal.state !== 'available' || phoneCount !== 1) return 'customer portal not ready';
@@ -140,7 +146,7 @@ export async function s24E2eFixture(ctx: S24Context, io: S24Io) {
     });
   };
   const c3 = await inbound(uid3);
-  const c4 = await inbound(uid4);
+  const c4 = await inbound(uid4, p4);
 
   // 5. the sale sees customer 3 (assigned) and not customer 4.
   await io.request(
