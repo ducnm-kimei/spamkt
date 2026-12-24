@@ -5031,6 +5031,7 @@
         "messages": "Hội thoại",
         "appointments": "Lịch hẹn",
         "campaign": "Campaign",
+        "exchanges": "Đổi trả/quy đổi",
         "notes": "Ghi chú",
         "assignees": "Người phụ trách",
         "profile": "Hồ sơ",
@@ -5075,7 +5076,16 @@
           "granted": "Ghi nhận đồng ý dữ liệu da & sức khỏe · phiên bản {version} · {by}",
           "withdrawn": "Ghi nhận rút đồng ý dữ liệu da & sức khỏe · phiên bản {version} · {by}"
         },
-        "clinical": "Cập nhật hồ sơ da"
+        "clinical": "Cập nhật hồ sơ da",
+        "orderReturn": {
+          "restock": "Trả {quantity} {name}, nhập lại kho · {value}",
+          "discard": "Trả {quantity} {name}, hủy hàng · {value}",
+          "service": "Trả dịch vụ {name} × {quantity} · {value}"
+        },
+        "conversion": {
+          "converted": "Quy đổi {sessions} buổi {service} ({title}) thành số dư {value}",
+          "reversed": "Hoàn quy đổi {sessions} buổi {service} ({title}) · {value}"
+        }
       }
     },
     "conversations": {

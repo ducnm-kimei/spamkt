@@ -42,11 +42,13 @@ describe('TIMELINE_GROUPS', () => {
     expect(TIMELINE_GROUPS.messages).toBe('conversation_day');
     expect(TIMELINE_GROUPS.appointments).toBe('appointment');
     expect(TIMELINE_GROUPS.campaign).toBe('campaign');
+    expect(TIMELINE_GROUPS.exchanges).toBe('order_return,package_conversion');
     expect(Object.keys(TIMELINE_GROUPS)).toEqual([
       'all',
       'messages',
       'appointments',
       'campaign',
+      'exchanges',
       'notes',
       'assignees',
       'profile',
