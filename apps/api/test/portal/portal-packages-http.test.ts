@@ -10,6 +10,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyMerge } from '../../src/modules/customer/customer-merge.repository.js';
+import { convertSessions } from '../../src/modules/customer/packages/customer-package-ledger.repository.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import type { Reply } from '../support/http.js';
 import {
@@ -257,6 +258,68 @@ describe('time packages (S31-03)', () => {
     expect(list.items.find((i) => i.id === time.id)?.nextSessionAt).not.toBeNull();
     const detail = portalPackageDetailSchema.parse(json(await get(u, `/${time.id}`)));
     expect(detail.upcoming.map((a) => a.id)).toEqual([visit]);
+  });
+});
+
+describe('sessions converted to balance (S33-01d)', () => {
+  const convert = async (pk: { id: string; itemId: string }, sessions: number) => {
+    const result = await withTenant(w.f.ta, (tx) =>
+      convertSessions(tx, {
+        packageId: pk.id,
+        itemId: pk.itemId,
+        sessions,
+        reason: 'seed',
+        actorUserId: w.f.actors.owner.userId,
+        postGrant: () => Promise.resolve(null),
+      }),
+    );
+    expect(result.ok).toBe(true);
+  };
+
+  it('are neither used nor left, and leave the summary total', async () => {
+    const u = await w.newUser();
+    const pk = await seeds.pack(u.customerId, { included: 10 });
+    await seeds.manualUse(pk, 's1');
+    await seeds.manualUse(pk, 's2');
+    await convert(pk, 3);
+
+    const listReply = await get(u, '');
+    const list = portalPackageListSchema.parse(json(listReply));
+    expect(list.summary).toEqual({ activeCount: 1, usedSessions: 2, totalSessions: 7 });
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]).toMatchObject({
+      usedSessions: 2,
+      remainingSessions: 5,
+      items: [{ sessionsIncluded: 10, used: 2, remaining: 5 }],
+    });
+    const detailReply = await get(u, `/${pk.id}`);
+    expect(portalPackageDetailSchema.parse(json(detailReply))).toMatchObject({
+      remainingSessions: 5,
+      items: [{ used: 2, remaining: 5 }],
+    });
+    const sessionsReply = await get(u, `/${pk.id}/sessions`);
+    expect(portalPackageSessionListSchema.parse(json(sessionsReply)).items).toHaveLength(2);
+    for (const reply of [listReply, detailReply, sessionsReply])
+      expect(reply.text).not.toContain('convert');
+  });
+
+  it('a fully converted line no longer claims an upcoming visit', async () => {
+    const u = await w.newUser();
+    const x = await seeds.extras();
+    const pk = await seeds.pack(u.customerId, { included: 3 });
+    // A second line with sessions left keeps the package active.
+    await withTenant(w.f.ta, (tx) =>
+      tx.execute(sql`INSERT INTO customer_package_items
+          (id, tenant_id, package_id, service_id, sessions_included)
+        VALUES (${uuid()}::uuid, ${w.f.ta}::uuid, ${pk.id}::uuid, ${x.serviceId}::uuid, 2)`),
+    );
+    const visit = await seeds.futureAppointment(u.customerId, { hours: 4000, status: 'confirmed' });
+    const read = async () => portalPackageDetailSchema.parse(json(await get(u, `/${pk.id}`)));
+    expect((await read()).upcoming.map((a) => a.id)).toEqual([visit]);
+
+    await convert(pk, 3);
+    const after = await read();
+    expect(after).toMatchObject({ displayStatus: 'active', nextSessionAt: null, upcoming: [] });
   });
 });
 
