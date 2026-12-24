@@ -38,6 +38,14 @@ const CODES = [
   'VOUCHER_IN_USE',
   'VOUCHER_VOIDED',
   'VOUCHER_EXPIRED',
+  'ORDER_RETURN_UNPAID',
+  'RETURN_ITEM_NOT_FOUND',
+  'RETURN_ITEM_NOT_RETURNABLE',
+  'RETURN_HANDLING_INVALID',
+  'RETURN_QUANTITY_EXCEEDED',
+  'IDEMPOTENCY_KEY_REUSED',
+  'PRODUCT_ARCHIVED',
+  'WAREHOUSE_ARCHIVED',
 ] as const;
 type BillingErrorKey =
   (typeof CODES)[number] | 'forbidden' | 'notFound' | 'invalid' | 'unknown' | 'generic';

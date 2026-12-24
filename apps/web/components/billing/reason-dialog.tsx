@@ -9,6 +9,7 @@ import { BillingDialog } from '@/components/billing/billing-dialog';
 import { Notice } from '@/components/ui/notice';
 import { formatVnd } from '@/lib/booking/services';
 import { useCancelOrder, useReversePayment } from '@/lib/billing/mutations';
+import { useOrderReturns } from '@/lib/billing/queries';
 
 function ReasonDialog<TBody>({
   title,
@@ -16,6 +17,7 @@ function ReasonDialog<TBody>({
   extra,
   confirmLabel,
   savedTitle,
+  disabled = false,
   mutation,
   buildBody,
   onClose,
@@ -27,6 +29,8 @@ function ReasonDialog<TBody>({
   extra?: ReactNode;
   confirmLabel: string;
   savedTitle: string;
+  /** Blocks the confirm button; `extra` says why. */
+  disabled?: boolean;
   mutation: UseMutationResult<unknown, Error, TBody>;
   /** Gets the trimmed, non-empty reason. */
   buildBody: (reason: string) => TBody;
@@ -42,7 +46,7 @@ function ReasonDialog<TBody>({
       submitLabel={confirmLabel}
       savedTitle={savedTitle}
       invalidText={t('invalid')}
-      disabled={false}
+      disabled={disabled}
       mutation={mutation}
       onClose={onClose}
       buildBody={() => (reason.trim() ? buildBody(reason.trim()) : null)}
@@ -90,6 +94,9 @@ export function CancelOrderDialog({
   const canChooseRefund = refundableVnd > 0 && canRefund;
   // Callers pass the full linked total once the ledger is loaded; when shown it defaults to checked.
   const [refund, setRefund] = useState(true);
+  // Display only, the server decides: while loading or after a failed read nothing is blocked.
+  const returns = useOrderReturns(customerId, orderId, true);
+  const blockedBy = returns.isError ? null : (returns.data?.pages[0]?.cancelBlockedBy ?? null);
   const refundChoice = canChooseRefund ? (
     <label
       htmlFor={refundId}
@@ -115,8 +122,9 @@ export function CancelOrderDialog({
   return (
     <ReasonDialog
       title={t('cancelTitle')}
-      warning={hasPackageLine ? t('cancelPackageWarning') : undefined}
-      extra={refundChoice}
+      warning={hasPackageLine && !blockedBy ? t('cancelPackageWarning') : undefined}
+      extra={blockedBy ? <Notice tone="warning">{t(`blocked.${blockedBy}`)}</Notice> : refundChoice}
+      disabled={blockedBy !== null}
       confirmLabel={t('cancelConfirm')}
       savedTitle={canChooseRefund && refund ? t('cancelRefundSaved') : t('cancelSaved')}
       mutation={useCancelOrder(customerId)}

@@ -1,7 +1,7 @@
 'use client';
 // S20-01b: one order with its linked payment history, and the payment list it shares with the
 // general payments. Until every payment page is read no sum is shown, never a 0.
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -17,6 +17,23 @@ import {
   type CustomerOrder,
   type CustomerPayment,
 } from '@/lib/billing/model';
+
+/** The frozen name of an order line, or the label of its kind. */
+export function orderItemName(
+  item: CustomerOrder['items'][number],
+  t: ReturnType<typeof useTranslations<'customers.billing.order'>>,
+): string {
+  switch (item.kind) {
+    case 'package':
+      return item.packageTitle ?? t('package');
+    case 'voucher':
+      return item.voucherName ?? t('voucher');
+    case 'product':
+      return item.productName ?? t('product');
+    default:
+      return item.serviceName ?? t('service');
+  }
+}
 
 export function PaymentList({
   payments,
@@ -80,6 +97,7 @@ export function OrderCard({
   onPay,
   onCancel,
   onReverse,
+  history,
 }: Readonly<{
   order: CustomerOrder;
   linked: readonly CustomerPayment[];
@@ -89,6 +107,8 @@ export function OrderCard({
   /** Absent without `customer.order`. */
   onCancel?: () => void;
   onReverse?: (payment: CustomerPayment) => void;
+  /** The return history, last in the card. Gets the id of the card title. */
+  history?: (titleId: string) => ReactNode;
 }>) {
   const t = useTranslations('customers.billing.order');
   const terms = useTranslations('customers.billing.voucherTerms');
@@ -118,11 +138,12 @@ export function OrderCard({
             <li key={item.id} className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="flex min-w-0 flex-wrap items-center gap-2 break-words">
-                  {item.kind === 'package'
-                    ? (item.packageTitle ?? t('package'))
-                    : item.kind === 'voucher'
-                      ? (item.voucherName ?? t('voucher'))
-                      : (item.serviceName ?? t('service'))}
+                  <span className="min-w-0 break-words">{orderItemName(item, t)}</span>
+                  {item.quantity > 1 ? (
+                    <span className="text-ink-muted">
+                      {t('quantity', { count: item.quantity })}
+                    </span>
+                  ) : null}
                   {item.kind === 'package' ? <Badge tone="brand">{t('package')}</Badge> : null}
                   {item.kind === 'voucher' ? <Badge tone="brand">{t('voucher')}</Badge> : null}
                 </span>
@@ -136,7 +157,11 @@ export function OrderCard({
                   </span>
                 ) : null}
               </div>
-              <span className="shrink-0">{formatVnd(item.unitPriceVnd)}</span>
+              <span className="shrink-0">
+                {formatVnd(
+                  item.quantity > 1 ? item.unitPriceVnd * item.quantity : item.unitPriceVnd,
+                )}
+              </span>
             </li>
           ))}
         </ul>
@@ -180,6 +205,7 @@ export function OrderCard({
             ) : null}
           </div>
         ) : null}
+        {history?.(titleId)}
       </CardContent>
     </Card>
   );

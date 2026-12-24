@@ -17,7 +17,9 @@ export function canReverseDocument(
   doc: Pick<StockDocument, 'kind' | 'source' | 'warehouseId' | 'destWarehouseId'>,
   warehouses: ReadonlyMap<string, Warehouse>,
 ): boolean {
-  if (!can(me, 'inventory.manage') || doc.kind === 'reversal' || doc.source === 'purchase_receipt')
+  if (!can(me, 'inventory.manage') || doc.source === 'purchase_receipt') return false;
+  // The server always refuses these; a sale is undone by cancelling or returning its order.
+  if (doc.kind === 'reversal' || doc.kind === 'sale_issue' || doc.kind === 'sale_return')
     return false;
   return [doc.warehouseId, doc.destWarehouseId].every((id) => {
     if (id === null) return true;

@@ -132,6 +132,8 @@ describe('document permissions and creators', () => {
     ['central warehouse', manager, { ...receipt, warehouseId: uid(22) }, false],
     ['view only', viewer, receipt, false],
     ['reversal', owner, reversal, false],
+    ['sale issue', owner, { ...receipt, kind: 'sale_issue' }, false],
+    ['sale return', owner, { ...receipt, kind: 'sale_return' }, false],
     ['purchase receipt', owner, { ...receipt, source: 'purchase_receipt' }, false],
     ['unknown warehouse', owner, { ...receipt, warehouseId: uid(99) }, false],
     ['uppercase ids', manager, { ...receipt, warehouseId: uid(20).toUpperCase() }, true],
