@@ -56,7 +56,8 @@ export function SalePanel({
   me,
   branchId,
   onShowRecent,
-}: Readonly<{ me: Me; branchId: string; onShowRecent?: () => void }>) {
+  active = true,
+}: Readonly<{ me: Me; branchId: string; onShowRecent?: () => void; active?: boolean }>) {
   const t = useTranslations('retail');
   const availability = useInventoryAvailability(me);
 
@@ -64,7 +65,7 @@ export function SalePanel({
     return <Skeleton role="status" aria-label={t('catalog.loading')} className="h-14 w-full" />;
   }
   if (availability === 'enabled') {
-    return <WithStock me={me} branchId={branchId} onShowRecent={onShowRecent} />;
+    return <WithStock me={me} branchId={branchId} onShowRecent={onShowRecent} active={active} />;
   }
 
   let noticeText: string;
@@ -85,6 +86,7 @@ export function SalePanel({
         me={me}
         branchId={branchId}
         onShowRecent={onShowRecent}
+        active={active}
         productsEnabled={false}
         sellableOf={NO_STOCK}
         defaultWarehouseId={null}
@@ -97,13 +99,15 @@ function WithStock({
   me,
   branchId,
   onShowRecent,
-}: Readonly<{ me: Me; branchId: string; onShowRecent?: () => void }>) {
+  active,
+}: Readonly<{ me: Me; branchId: string; onShowRecent?: () => void; active: boolean }>) {
   const catalog = useRetailCatalog({ branchId, q: '' });
   return (
     <SaleBody
       me={me}
       branchId={branchId}
       onShowRecent={onShowRecent}
+      active={active}
       productsEnabled
       sellableOf={catalog.sellableOf}
       defaultWarehouseId={catalog.defaultWarehouse?.id ?? null}
@@ -115,6 +119,7 @@ function SaleBody({
   me,
   branchId,
   onShowRecent,
+  active,
   productsEnabled,
   sellableOf,
   defaultWarehouseId,
@@ -122,6 +127,7 @@ function SaleBody({
   me: Me;
   branchId: string;
   onShowRecent?: () => void;
+  active: boolean;
   productsEnabled: boolean;
   sellableOf: SellableOf;
   defaultWarehouseId: string | null;
@@ -284,6 +290,7 @@ function SaleBody({
         canUseAfterSale(me, branchId, packageSale.sold.branchId) ? (
           <FirstUse
             me={me}
+            active={active}
             customer={{ id: customer.id, name: customer.name }}
             preset={{ branchId, itemIds: packageSale.sold.items.map((item) => item.id) }}
           />

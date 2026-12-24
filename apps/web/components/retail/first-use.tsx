@@ -13,15 +13,26 @@ export function FirstUse({
   me,
   customer,
   preset,
-}: Readonly<{ me: Me; customer: WalkInCustomer; preset: WalkInPreset }>) {
+  active,
+}: Readonly<{
+  me: Me;
+  customer: WalkInCustomer;
+  preset: WalkInPreset;
+  /** False while the sale tab is hidden: a modal inside it would block the page unseen. */
+  active: boolean;
+}>) {
   const t = useTranslations('retail.firstUse');
   const [open, setOpen] = useState(true);
   const [used, setUsed] = useState(false);
+  // Sticks: a later refusal of the resend does not prove the first send was not stored.
+  const [unknown, setUnknown] = useState(false);
 
   return (
     <>
       {used ? (
         <Notice tone="success">{t('done')}</Notice>
+      ) : unknown && !open ? (
+        <Notice tone="warning">{t('unknown')}</Notice>
       ) : (
         <Notice tone="info">
           <div className="flex flex-col gap-2">
@@ -32,12 +43,13 @@ export function FirstUse({
           </div>
         </Notice>
       )}
-      {open ? (
+      {open && active ? (
         <WalkInDialog
           me={me}
           customer={customer}
           preset={preset}
           onDone={() => setUsed(true)}
+          onUnknown={() => setUnknown(true)}
           onClose={() => setOpen(false)}
         />
       ) : null}

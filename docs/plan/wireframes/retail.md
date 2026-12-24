@@ -103,6 +103,7 @@ Nguồn: `docs/plan/tasks/S25.md` mục S25-05; `docs/plan/open-questions.md` Q-
 15. "Bán tiếp" xóa giỏ, giữ cơ sở và kho đã chọn, đưa focus về ô tìm sản phẩm (không giữ khách cũ); "Xem đơn gần đây" mở tab đơn gần đây của cơ sở.
 
 S30 "Dùng buổi đầu ngay": giỏ là gói thì có ô này (mặc định tắt), chỉ hiện khi đủ quyền walk-in ở cơ sở bán. Bán xong, hiện biên nhận và mở hộp thoại "Khách đến, dùng dịch vụ" chọn sẵn cơ sở và dòng gói vừa bán. Đóng hay lỗi ở hộp thoại thì đơn giữ nguyên, có nút mở lại. Dịch vụ lẻ chưa có ô.
+Kết quả ghi buổi chưa rõ (mạng/5xx) mà đóng hộp thoại: cảnh báo "Chưa rõ buổi dùng đã ghi chưa. Kiểm tra Lịch hôm nay trước khi ghi lại.", không còn nút mở lại.
 
 ## Dòng khóa tồn và kho khác
 

@@ -5989,7 +5989,8 @@
       "option": "Dùng buổi đầu ngay",
       "pending": "Đơn đã tạo, chưa ghi buổi dùng nào.",
       "open": "Dùng buổi đầu ngay",
-      "done": "Đã ghi lịch dùng buổi đầu."
+      "done": "Đã ghi lịch dùng buổi đầu.",
+      "unknown": "Chưa rõ buổi dùng đã ghi chưa. Kiểm tra Lịch hôm nay trước khi ghi lại."
     },
     "screen": {
       "title": "Bán lẻ",

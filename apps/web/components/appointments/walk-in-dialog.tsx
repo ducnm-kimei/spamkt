@@ -65,6 +65,7 @@ export function WalkInDialog({
   customer: given,
   preset,
   onDone,
+  onUnknown,
   onClose,
 }: Readonly<{
   me: Me;
@@ -72,6 +73,8 @@ export function WalkInDialog({
   /** Opened right after a sale: the sale branch and the lines just sold. */
   preset?: WalkInPreset;
   onDone?: () => void;
+  /** A send with no usable answer: it may have been stored under this dialog's key. */
+  onUnknown?: () => void;
   onClose: () => void;
 }>) {
   const t = useTranslations('appointments.walkIn');
@@ -184,6 +187,7 @@ export function WalkInDialog({
 
   const fail = (code: WalkInErrorKey, body: WalkInBody) => {
     setFrozen(code === 'unknown' ? body : null);
+    if (code === 'unknown') onUnknown?.();
     if (code === 'forbidden') {
       toast({ title: t('errors.forbidden'), kind: 'error' });
       onClose();

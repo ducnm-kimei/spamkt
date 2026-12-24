@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // S30-04b; invariant 2: "Dùng buổi đầu ngay" on the retail screen. The package sale and the walk-in
 // are two separate writes, against a scripted API. No real service is reached.
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SalePanel } from '../components/retail/sale-panel';
 import type { Me } from '../lib/auth/use-me';
@@ -33,6 +34,7 @@ const WALK_IN = 'Khách đến, dùng dịch vụ';
 const USE_NOW = 'Dùng buổi đầu ngay';
 const PENDING = 'Đơn đã tạo, chưa ghi buổi dùng nào.';
 const DONE = 'Đã ghi lịch dùng buổi đầu.';
+const UNKNOWN = 'Chưa rõ buổi dùng đã ghi chưa. Kiểm tra Lịch hôm nay trước khi ghi lại.';
 
 const all = { all: true, branchIds: [], assigned: false, own: false };
 const at = (branchId: string) => ({ ...all, all: false, branchIds: [branchId] });
@@ -159,7 +161,7 @@ const voucher = {
 };
 
 interface Routes {
-  sale?: () => Response;
+  sale?: () => Response | Promise<Response>;
   walkIn?: () => Response;
 }
 
@@ -199,10 +201,17 @@ function setup(me: Me = actor(base), routes: Routes = {}) {
       });
     return problem(500, 'UNEXPECTED');
   });
-  renderScreen(<SalePanel me={me} branchId={BRANCH} />);
+  // Stands in for the retail tabs: the sale panel stays mounted while another tab is shown.
+  let showSaleTab!: (active: boolean) => void;
+  function Tabs() {
+    const [active, setActive] = useState(true);
+    showSaleTab = (next) => act(() => setActive(next));
+    return <SalePanel me={me} branchId={BRANCH} active={active} />;
+  }
+  renderScreen(<Tabs />);
   const posts = (suffix: string): Call[] =>
     calls.filter((c) => c.method === 'POST' && c.path.endsWith(suffix));
-  return { calls, posts };
+  return { calls, posts, showSaleTab: (active: boolean) => showSaleTab(active) };
 }
 
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
@@ -286,6 +295,38 @@ describe('SalePanel first use', () => {
     expect(screen.getByRole('heading', { name: 'Đã tạo đơn', hidden: true })).toBeTruthy();
     expect(screen.queryByText(DONE)).toBeNull();
     expect(posts('/package-sales')).toHaveLength(1);
+  });
+
+  it('warns and offers no second walk-in after an unknown result', async () => {
+    const { posts } = setup(actor(base), { walkIn: () => problem(500, 'INTERNAL_ERROR') });
+    await sell(true);
+    const dialog = await walkInDialog();
+    const complete = dialog.getByRole<HTMLButtonElement>('button', { name: 'Hoàn thành luôn' });
+    await waitFor(() => expect(complete.disabled).toBe(false));
+    await userEvent.click(complete);
+    await dialog.findByRole('button', { name: 'Gửi lại' });
+    await userEvent.click(dialog.getByRole('button', { name: 'Hủy' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText(UNKNOWN)).toBeTruthy();
+    expect(screen.queryByText(PENDING)).toBeNull();
+    expect(screen.queryByRole('button', { name: USE_NOW })).toBeNull();
+    expect(posts('/walk-in')).toHaveLength(1);
+  });
+
+  it('waits for the sale tab before opening the walk-in', async () => {
+    let answer!: (response: Response) => void;
+    const sale = new Promise<Response>((resolve) => (answer = resolve));
+    const { posts, showSaleTab } = setup(actor(base), {
+      sale: () => sale,
+    });
+    await sell(true);
+    await waitFor(() => expect(posts('/package-sales')).toHaveLength(1));
+    showSaleTab(false);
+    answer(json({ order, package: soldPackage, payment: null }, 201));
+    await screen.findByText(PENDING);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    showSaleTab(true);
+    await walkInDialog();
   });
 
   it('opens nothing after an unknown sale failure', async () => {
