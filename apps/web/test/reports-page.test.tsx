@@ -42,6 +42,13 @@ const metrics = (patch: Record<string, unknown> = {}) => ({
   noShowRate: null,
   ...patch,
 });
+const sources = (patch: Record<string, number> = {}) => ({
+  booking_link: 0,
+  staff: 0,
+  customer_app: 0,
+  walk_in: 0,
+  ...patch,
+});
 const report = (patch: Record<string, unknown> = {}) => ({
   from: '2026-11-01',
   to: '2026-11-07',
@@ -49,6 +56,7 @@ const report = (patch: Record<string, unknown> = {}) => ({
   totals: { ...metrics(), unassignedCount: 0 },
   byBranch: [],
   byPerformer: [],
+  bySource: sources(),
   ...patch,
 });
 const full = () =>
@@ -144,6 +152,23 @@ describe('ReportPage', () => {
     renderScreen(<ReportPage me={meOf({ 'report.view': scope({ all: true }) })} />);
     await screen.findByText('Không có dữ liệu trong khoảng ngày này.');
     expect((screen.getByLabelText('Từ ngày') as HTMLInputElement).value).toBe('2026-11-01');
+  });
+
+  it('lists only the sources that have appointments', async () => {
+    mockApi(() => json({ ...full(), bySource: sources({ walk_in: 4, staff: 6 }) }));
+    renderScreen(<ReportPage me={meOf({ 'report.view': scope({ all: true }) })} />);
+    await screen.findByText('Lịch theo nguồn');
+    expect(screen.getByText('Tại quầy')).toBeTruthy();
+    expect(screen.getByText('Nhân viên tạo')).toBeTruthy();
+    expect(screen.queryByText('Trang đặt lịch')).toBeNull();
+    expect(screen.queryByText('App khách')).toBeNull();
+  });
+
+  it('hides the source card when every source is 0', async () => {
+    mockApi(() => json(full()));
+    renderScreen(<ReportPage me={meOf({ 'report.view': scope({ all: true }) })} />);
+    await screen.findByText('Giờ làm thực tế');
+    expect(screen.queryByText('Lịch theo nguồn')).toBeNull();
   });
 
   it('shows the numbers, nothing else', async () => {

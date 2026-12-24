@@ -29,6 +29,7 @@ const report = (patch: Partial<AppointmentReport['totals']> = {}): AppointmentRe
   },
   byBranch: [],
   byPerformer: [],
+  bySource: { booking_link: 0, staff: 0, customer_app: 0, walk_in: 0 },
 });
 
 describe('report model', () => {

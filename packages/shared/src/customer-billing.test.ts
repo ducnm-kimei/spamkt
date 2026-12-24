@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BILLING_REASON_MAX,
+  CUSTOMER_BALANCE_ERROR_CODES,
   CUSTOMER_ORDER_ERROR_CODES,
   CUSTOMER_ORDER_ITEM_KINDS,
   CUSTOMER_PAYMENT_ERROR_CODES,
@@ -19,6 +20,8 @@ import {
   ORDER_IDEMPOTENCY_KEY_PATTERN,
   ORDER_PAGE_MAX,
   ORDER_RETURN_LINES_MAX,
+  adjustCustomerBalanceBodySchema,
+  balanceAdjustmentSchema,
   billingReasonSchema,
   branchOrderListQuerySchema,
   branchOrderSchema,
@@ -50,6 +53,7 @@ import {
   reversalRefusal,
   reverseCustomerPaymentBodySchema,
   vndFromText,
+  voidBalanceAdjustmentBodySchema,
 } from './customer-billing.ts';
 
 const SERVICE_ID = 'a1111111-1111-4111-8111-111111111111';
@@ -1274,5 +1278,68 @@ describe('voucher order lines (S32-04)', () => {
     const withoutId: Record<string, unknown> = { ...base };
     delete withoutId.voucherId;
     expect(customerOrderItemSchema.safeParse(withoutId).success).toBe(false);
+  });
+});
+
+describe('balance adjustments (S33-04)', () => {
+  const body = { branchId: BRANCH_ID, amountVnd: 200_000, reason: 'Bù do lỗi dịch vụ' };
+
+  it('accepts a branch, an amount and a reason; ids are lower-cased and the reason trimmed', () => {
+    expect(
+      adjustCustomerBalanceBodySchema.parse({
+        ...body,
+        branchId: BRANCH_ID.toUpperCase(),
+        reason: `  ${body.reason} `,
+      }),
+    ).toEqual(body);
+    expect(
+      adjustCustomerBalanceBodySchema.safeParse({ ...body, amountVnd: MAX_PAYMENT_VND }).success,
+    ).toBe(true);
+    expect(voidBalanceAdjustmentBodySchema.parse({ reason: ' Nhầm khách ' })).toEqual({
+      reason: 'Nhầm khách',
+    });
+  });
+
+  it.each([0, -1, 1.5, '200000', MAX_PAYMENT_VND + 1])('rejects amountVnd %s', (amountVnd) => {
+    expect(adjustCustomerBalanceBodySchema.safeParse({ ...body, amountVnd }).success).toBe(false);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['blank', '   '],
+    ['301 characters', 'a'.repeat(BILLING_REASON_MAX + 1)],
+    ['missing', undefined],
+  ])('rejects a reason that is %s on both bodies', (_name, reason) => {
+    expect(adjustCustomerBalanceBodySchema.safeParse({ ...body, reason }).success).toBe(false);
+    expect(voidBalanceAdjustmentBodySchema.safeParse({ reason }).success).toBe(false);
+  });
+
+  it('rejects an extra key: an adjustment has no expiry', () => {
+    expect(
+      adjustCustomerBalanceBodySchema.safeParse({ ...body, expiresOn: '2027-01-01' }).success,
+    ).toBe(false);
+    expect(
+      voidBalanceAdjustmentBodySchema.safeParse({ reason: 'Nhầm', amountVnd: 1 }).success,
+    ).toBe(false);
+  });
+
+  it('the reply has no room for the reason', () => {
+    const reply = {
+      grantId: SERVICE_ID,
+      branchId: BRANCH_ID,
+      amountVnd: 200_000,
+      status: 'open' as const,
+    };
+    expect(balanceAdjustmentSchema.parse(reply)).toEqual(reply);
+    expect(balanceAdjustmentSchema.safeParse({ ...reply, reason: 'x' }).success).toBe(false);
+    expect(balanceAdjustmentSchema.safeParse({ ...reply, status: 'closed' }).success).toBe(false);
+  });
+
+  it('has exactly three error codes', () => {
+    expect(CUSTOMER_BALANCE_ERROR_CODES).toEqual({
+      GRANT_IN_USE: 'GRANT_IN_USE',
+      GRANT_ALREADY_CLOSED: 'GRANT_ALREADY_CLOSED',
+      GRANT_NOT_ADJUSTMENT: 'GRANT_NOT_ADJUSTMENT',
+    });
   });
 });

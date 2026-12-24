@@ -496,7 +496,7 @@ type WriteCheck =
  * US-CUS-03, 05, 06, 08, 10; S19-03b): profile, phones, tags, merge and creation with customer.edit;
  * skin/health writes and consent records with customer.clinical.note; orders with customer.order;
  * packages with customer.package (S13-01b); payments with customer.payment (S19-04b); order returns
- * with customer.refund (S33-03c). */
+ * and balance adjustments with customer.refund (S33-03c, S33-04a). */
 const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   create: 'customer.edit',
   edit: 'customer.edit',
@@ -523,7 +523,8 @@ interface Prepared {
 interface CustomerWriteSpec {
   readonly check: WriteCheck;
   /** The second path parameter the matrix fills. */
-  readonly param?: ':identityId' | ':tagId' | ':photoId' | ':oid' | ':pid' | ':appointmentId';
+  readonly param?:
+    ':identityId' | ':tagId' | ':photoId' | ':oid' | ':pid' | ':gid' | ':appointmentId';
   readonly prepare?: (w: CustomerWorld, target: CustomerFixture) => Promise<Prepared>;
   /** Status of the permitted call when it is not the handler's success status (with `note`). */
   readonly ok?: number;
@@ -693,6 +694,21 @@ async function addPayment(w: CustomerWorld, c: CustomerFixture): Promise<string>
         'payment', ${w.cw.senders[c.tenant]})`,
   );
   return paymentId;
+}
+
+/** S33-04a: one unspent adjustment grant on `c` (SQL as spa_app). */
+async function addAdjustment(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const grantId = uuidv7();
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_payments
+        (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, grant_source, reason,
+          actor_user_id)
+      VALUES (${grantId}, ${tenantId}, ${c.id}, ${orderBranchOf(w, c)}, 1000, 'grant', 'grant',
+        'adjustment', 'Ma tran', ${w.cw.senders[c.tenant]})`,
+  );
+  return grantId;
 }
 
 /** A JPEG in the Compose MinIO (bucket spamkt-test) through the real slot route, as the owner of
@@ -920,6 +936,22 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
     check: 'payment',
     param: ':pid',
     prepare: async (w, c) => ({ param: await addPayment(w, c), body: { reason: 'Ma tran' } }),
+  },
+  // S33-04a: customer.refund within customer.view (permissions.md §7.14); a merged copy follows
+  // merged_into_id one hop and uses the kept fixture's branch.
+  'POST /customers/:id/balance-adjustments': {
+    check: 'refund',
+    prepare: async (w, c) => ({
+      body: { branchId: orderBranchOf(w, c), amountVnd: 1000, reason: 'Ma tran' },
+    }),
+  },
+  'POST /customers/:id/balance-adjustments/:gid/void': {
+    check: 'refund',
+    param: ':gid',
+    prepare: async (w, c) => ({
+      param: await addAdjustment(w, c),
+      body: { reason: 'Ma tran' },
+    }),
   },
   'POST /customers/:id/phones': {
     check: 'edit',
@@ -1195,13 +1227,15 @@ const groupOf = (route: string) =>
         ? 'phone'
         : route.includes('/tags')
           ? 'tag'
-          : route.includes('/payments')
-            ? 'payment'
-            : route.includes('/packages')
-              ? 'package'
-              : route.includes('/orders')
-                ? 'order'
-                : 'profile';
+          : route.includes('/balance-adjustments')
+            ? 'adjustment'
+            : route.includes('/payments')
+              ? 'payment'
+              : route.includes('/packages')
+                ? 'package'
+                : route.includes('/orders')
+                  ? 'order'
+                  : 'profile';
 
 /** Every actor x every fixed customer on a write route, each call on a fresh copy; a refused call
  * (any non-2xx: 403, 404, 409) leaves the copy (and the merge's second side) unchanged. A user
@@ -1655,6 +1689,7 @@ describe('customer and skin/health writes (S3-20d)', () => {
       'order',
       'package',
       'payment',
+      'adjustment',
     ])
       expect(refusedChecked.get(group) ?? 0, group).toBeGreaterThan(0);
   });

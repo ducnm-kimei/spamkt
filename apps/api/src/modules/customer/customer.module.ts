@@ -13,6 +13,8 @@ import { ClinicalService } from './clinical/clinical.service.js';
 import { ConsentsService } from './clinical/consents.service.js';
 import { BranchOrderService } from './billing/branch-order.service.js';
 import { BranchOrdersController } from './billing/branch-orders.controller.js';
+import { CustomerBalanceAdjustmentController } from './billing/customer-balance-adjustment.controller.js';
+import { CustomerBalanceAdjustmentService } from './billing/customer-balance-adjustment.service.js';
 import { CustomerBalanceLedgerService } from './billing/customer-balance-ledger.service.js';
 import { CustomerBillingController } from './billing/customer-billing.controller.js';
 import { CustomerOrderReturnService } from './billing/customer-order-return.service.js';
@@ -47,6 +49,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     ImportController,
     CustomerController,
     CustomerBillingController,
+    CustomerBalanceAdjustmentController, // S33-04a
     BranchOrdersController, // S25-05a: GET /orders
     CustomerPackageController, // S13-01b
     CustomerPackageTemplatesController, // S25-07
@@ -72,6 +75,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     BranchOrderService, // S25-05a: recent branch orders (read only)
     CustomerPaymentService, // S19-04b: customer payment routes, injects AuditWriter
     CustomerBalanceLedgerService, // S32-02d: audited grant create/close, injects AuditWriter
+    CustomerBalanceAdjustmentService, // S33-04a: adjustments with a reason, through the ledger service
     CustomerPackageService, // S13-01b: package routes, injects AuditWriter
     CustomerPackageConversionService, // S33-01b: sessions to balance and undo, injects AuditWriter
     CustomerPackageSaleService, // S20-03b: atomic package sale
