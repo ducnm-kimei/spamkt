@@ -334,73 +334,93 @@ const ANYWHERE = 8;
 /**
  * Who holds each of the `wanted` names (folded, no spaces), whatever the spaces, case, marks and
  * digits: `NGUYỄNTHỊ NGA`, `Nguyễn Thị Ngavip`. At most two holders of each: one is never enough to
- * know, more change nothing. One pass over all names per length of name (Rabin-Karp), so the time
- * does not grow with the number of rows.
+ * know, more change nothing. All names are looked for at once (Aho-Corasick) and a name with two
+ * holders is no longer looked for, so the time follows the length of the input, whatever is in it.
  */
 function holdersOfNames<K>(
   entries: Iterable<readonly [K, string]>,
   wanted: ReadonlySet<string>,
 ): Map<string, K[]> {
-  const parts: string[] = [];
-  const keys: K[] = [];
-  const ends: number[] = [];
-  const marks: number[] = [];
-  let size = 0;
-  for (const [key, name] of entries) {
-    for (const word of fold(name.slice(0, SEARCH_MAX))) {
-      marks.push(size);
-      parts.push(word);
-      size += word.length;
-    }
-    marks.push(size);
-    parts.push('\n');
-    size += 1;
-    keys.push(key);
-    ends.push(size);
-  }
-  const all = parts.join('');
-  const chars = Uint16Array.from({ length: size }, (_, i) => all.charCodeAt(i));
-  const wordStart = new Uint8Array(size + 1);
-  for (const mark of marks) wordStart[mark] = 1;
-
-  const BASE = 0x01000193;
-  const byLength = new Map<number, Set<number>>();
+  // The names as a tree of letters; node 0 is the empty beginning.
+  const edges = new Map<number, number>();
+  const edge = (node: number, char: number) => node * 0x10000 + char;
+  const parent = [0];
+  const char = [0];
+  const nameAt: (string | undefined)[] = [undefined];
+  const byDepth: number[][] = [];
   for (const name of wanted) {
     if (name.length < 2 || name.length > SEARCH_MAX) continue;
-    let hash = 0;
-    for (let i = 0; i < name.length; i += 1)
-      hash = (Math.imul(hash, BASE) + name.charCodeAt(i)) | 0;
-    const hashes = byLength.get(name.length);
-    if (hashes) hashes.add(hash);
-    else byLength.set(name.length, new Set([hash]));
+    let node = 0;
+    for (let i = 0; i < name.length; i += 1) {
+      const c = name.charCodeAt(i);
+      let next = edges.get(edge(node, c));
+      if (next === undefined) {
+        next = parent.length;
+        edges.set(edge(node, c), next);
+        parent.push(node);
+        char.push(c);
+        nameAt.push(undefined);
+        (byDepth[i] ??= []).push(next);
+      }
+      node = next;
+    }
+    nameAt[node] = name;
   }
+  // `shorter`: the longest other beginning of a name that ends the same way.
+  const shorter = new Int32Array(parent.length);
+  const step = (from: number, c: number) => {
+    let node = from;
+    for (;;) {
+      const next = edges.get(edge(node, c));
+      if (next !== undefined) return next;
+      if (node === 0) return 0;
+      node = shorter[node]!;
+    }
+  };
+  for (const node of byDepth.slice(1).flat())
+    shorter[node] = step(shorter[parent[node]!]!, char[node]!);
+  // The longest name still looked for that ends at `node`. Paths are shortened as they are walked.
+  const jump = shorter.slice();
+  const nameEndingAt = (node: number) => {
+    let to = node;
+    while (to !== 0 && nameAt[to] === undefined) to = jump[to]!;
+    for (let at = node; at !== to;) {
+      const next = jump[at]!;
+      jump[at] = to;
+      at = next;
+    }
+    return to;
+  };
 
   const found = new Map<string, K[]>();
-  for (const [length, hashes] of byLength) {
-    // A cheap first test: nearly every position ends here.
-    const maybe = new Uint8Array(1 << 16);
-    for (const hash of hashes) maybe[hash & 0xffff] = 1;
-    let power = 1;
-    for (let i = 0; i < length; i += 1) power = Math.imul(power, BASE);
-    let hash = 0;
-    let entry = 0;
+  for (const [key, typed] of entries) {
+    const words = fold(typed.slice(0, SEARCH_MAX));
+    const text = words.join('');
+    const wordStart = new Uint8Array(text.length + 1);
+    let size = 0;
+    for (const word of words) {
+      wordStart[size] = 1;
+      size += word.length;
+    }
+    wordStart[size] = 1;
+    let node = 0;
     for (let end = 1; end <= size; end += 1) {
-      hash = (Math.imul(hash, BASE) + chars[end - 1]!) | 0;
-      const at = end - length;
-      if (at > 0) hash = (hash - Math.imul(chars[at - 1]!, power)) | 0;
-      if (at < 0 || maybe[hash & 0xffff] === 0) continue;
-      if (length < ANYWHERE && wordStart[at] === 0) continue;
-      if (!hashes.has(hash)) continue;
+      node = step(node, text.charCodeAt(end - 1));
+      let match = nameEndingAt(node);
+      if (match === 0) continue;
       let next = end;
       while (wordStart[next] === 0 && next < end + 3) next += 1;
-      if (next < end + 3 && NAME_ENDINGS.has(all.slice(end, next))) continue;
-      while (ends[entry]! <= at) entry += 1;
-      // One look-up whatever shares the hash: names can be chosen to collide.
-      const name = all.slice(at, end);
-      if (!wanted.has(name)) continue;
-      const holders = found.get(name) ?? [];
-      if (holders.length < 2 && holders[0] !== keys[entry])
-        found.set(name, [...holders, keys[entry]!]);
+      if (next < end + 3 && NAME_ENDINGS.has(text.slice(end, next))) continue;
+      for (; match !== 0; match = nameEndingAt(shorter[match]!)) {
+        const name = nameAt[match]!;
+        if (name.length < ANYWHERE && wordStart[end - name.length] === 0) continue;
+        const holders = found.get(name);
+        if (holders === undefined) found.set(name, [key]);
+        else if (holders[0] !== key) {
+          holders.push(key);
+          nameAt[match] = undefined;
+        }
+      }
     }
   }
   return found;

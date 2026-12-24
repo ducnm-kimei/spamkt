@@ -789,6 +789,11 @@ describe('matchRows: never the wrong person', () => {
       (i) => [`${'ab'.repeat(20)}${letters(i)}n`, `${'ab'.repeat(45)}n`],
     ],
     [
+      'names inside one another',
+      (i) => row(i + 2, `KH${i}`, i < 92 ? `bb ${'b'.repeat(i + 6)}` : 'b'.repeat(100)),
+      () => ['b'.repeat(100), `${'b'.repeat(99)}a`],
+    ],
+    [
       'many letters before one number',
       (i) => row(i + 2, `${letters(i)}1`, `Le ${letters(i)}`, `+8483${5_000_000 + i}`),
       (i) => [
