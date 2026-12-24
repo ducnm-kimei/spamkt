@@ -3028,7 +3028,8 @@ export interface components {
       /** Format: uuid */
       itemId: string;
       /** @enum {string} */
-      kind: 'auto' | 'manual_use' | 'manual_reversal' | 'expiry';
+      kind:
+        'auto' | 'manual_use' | 'manual_reversal' | 'expiry' | 'conversion' | 'conversion_reversal';
       /** @description Raw reason stored; phones masked in the answer. */
       reason: string | null;
       /** @description A reversal row gives this session back. */

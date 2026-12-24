@@ -22,6 +22,7 @@ import {
 import { customerLineage } from '../customer-merge.repository.js';
 import type { CustomerAccess } from '../customer-scope.js';
 import {
+  convertedSessionsSql,
   expiredSessionsSql,
   lockItems,
   reverseUsage,
@@ -243,7 +244,7 @@ type LockedRow = {
 };
 
 /** The package of this customer (or of a profile merged into it), locked; else the scoped 404. */
-async function lockOwnPackage(tx: Tx, kept: string, packageId: string): Promise<LockedRow> {
+export async function lockOwnPackage(tx: Tx, kept: string, packageId: string): Promise<LockedRow> {
   if (!uuid.safeParse(packageId).success) throw scopedNotFound();
   return foundInScope(
     await list<LockedRow>(
@@ -402,7 +403,7 @@ type ReadRow = Omit<LockedRow, 'referencePriceVnd' | 'catalogPackageId'> & {
   createdByName: string | null;
   createdAt: string;
   vnToday: string;
-  items: (Omit<shared.CustomerPackageItem, 'remaining'> & { expired: number })[];
+  items: (Omit<shared.CustomerPackageItem, 'remaining'> & { expired: number; converted: number })[];
 };
 
 export type ManualUsageResult =
@@ -431,7 +432,7 @@ async function selectPackages(
         (SELECT coalesce(json_agg(json_build_object('id', i.id, 'serviceId', i.service_id,
             'serviceName', s.name, 'sessionsIncluded', i.sessions_included,
             'used', ${usedSessionsSql(sql`i.id`)}, 'expired', ${expiredSessionsSql(sql`i.id`)},
-            'priceVnd', i.price_vnd) ORDER BY i.created_at, i.id), '[]'::json)
+            'converted', ${convertedSessionsSql(sql`i.id`)}, 'priceVnd', i.price_vnd) ORDER BY i.created_at, i.id), '[]'::json)
           FROM customer_package_items i
           JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
           WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id) AS items
@@ -455,10 +456,12 @@ async function selectPackages(
         vnToday,
         items,
       }),
-      items: items.map(({ expired, ...item }) => ({
+      items: items.map(({ expired, converted, ...item }) => ({
         ...item,
         remaining:
-          item.sessionsIncluded === null ? null : item.sessionsIncluded - item.used - expired,
+          item.sessionsIncluded === null
+            ? null
+            : item.sessionsIncluded - item.used - expired - converted,
       })),
     };
   });
@@ -511,7 +514,7 @@ export async function listPackages(
 
 type UsageRow = Omit<shared.CustomerPackageUsage, 'reversed'> & { reversed: boolean };
 
-/** Usages of one package of the customer, newest first (uses, reversals and expiry rows). */
+/** Usages of one package of the customer, newest first (uses, reversals, expiry and conversion rows). */
 export async function listUsages(
   tx: Tx,
   access: CustomerAccess,

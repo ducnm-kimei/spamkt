@@ -12,12 +12,15 @@ export const CUSTOMER_PACKAGE_DISPLAY_STATUSES = [
   'completed',
   'cancelled',
 ] as const;
-/** S31-04: 'expiry' is the closing row of a line: what was forfeited, not a use. */
+/** S31-04: 'expiry' is the closing row of a line: what was forfeited, not a use. S33-01: 'conversion'
+ * turns sessions into balance and 'conversion_reversal' gives them back; neither is a use. */
 export const CUSTOMER_PACKAGE_USAGE_KINDS = [
   'auto',
   'manual_use',
   'manual_reversal',
   'expiry',
+  'conversion',
+  'conversion_reversal',
 ] as const;
 
 export type CustomerPackageStatus = (typeof CUSTOMER_PACKAGE_STATUSES)[number];
@@ -42,6 +45,10 @@ export const CUSTOMER_PACKAGE_ERROR_CODES = {
   PACKAGE_NOT_ACTIVE: 'PACKAGE_NOT_ACTIVE',
   PACKAGE_USAGE_ALREADY_REVERSED: 'PACKAGE_USAGE_ALREADY_REVERSED',
   PACKAGE_USAGE_NOT_REVERSIBLE: 'PACKAGE_USAGE_NOT_REVERSIBLE',
+  PACKAGE_NOT_CONVERTIBLE: 'PACKAGE_NOT_CONVERTIBLE',
+  PACKAGE_SESSIONS_INSUFFICIENT: 'PACKAGE_SESSIONS_INSUFFICIENT',
+  PACKAGE_CONVERSION_BALANCE_USED: 'PACKAGE_CONVERSION_BALANCE_USED',
+  PACKAGE_ORDER_UNPAID: 'PACKAGE_ORDER_UNPAID',
   PACKAGE_SERVICE_UNAVAILABLE: 'PACKAGE_SERVICE_UNAVAILABLE',
   BRANCH_UNAVAILABLE: 'BRANCH_UNAVAILABLE',
   VERSION_CONFLICT: 'VERSION_CONFLICT',
@@ -155,6 +162,23 @@ export const useCustomerPackageBodySchema = z.strictObject({
 export const reverseCustomerPackageUsageBodySchema = z.strictObject({
   reason: billingReasonSchema,
 });
+/** S33-01: sessions of one line turned into balance, at a value per session the spa types (V10). */
+export const convertCustomerPackageBodySchema = z
+  .strictObject({
+    branchId: uuid,
+    itemId: uuid,
+    sessions: z.int().min(1).max(PACKAGE_SESSIONS_MAX),
+    valuePerSessionVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND),
+    reason: billingReasonSchema,
+    version,
+  })
+  .refine(
+    (body) => body.sessions * body.valuePerSessionVnd <= MAX_PAYMENT_VND,
+    'the converted value is too large',
+  );
+export const reverseCustomerPackageConversionBodySchema = z.strictObject({
+  reason: billingReasonSchema,
+});
 export const customerPackageListQuerySchema = z.strictObject({
   cursor: z.string().max(200).optional(),
   limit: z.coerce
@@ -222,7 +246,8 @@ export const customerPackageUsageSchema = z.strictObject({
   itemId: z.uuid(),
   serviceName: z.string(),
   kind: z.enum(CUSTOMER_PACKAGE_USAGE_KINDS),
-  /** Sessions forfeited by an 'expiry' row; null on every other kind. */
+  /** Sessions forfeited by an 'expiry' row, converted by a 'conversion' row or given back by a
+   * 'conversion_reversal' row; null on every other kind. */
   sessions: z.int().min(0).max(PACKAGE_SESSIONS_MAX).nullable(),
   appointmentId: z.uuid().nullable(),
   reversesUsageId: z.uuid().nullable(),
@@ -239,6 +264,10 @@ export const customerPackageUsageListSchema = z.strictObject({
 
 export type CreateCustomerPackageBody = z.infer<typeof createCustomerPackageBodySchema>;
 export type UpdateCustomerPackageBody = z.infer<typeof updateCustomerPackageBodySchema>;
+export type ConvertCustomerPackageBody = z.infer<typeof convertCustomerPackageBodySchema>;
+export type ReverseCustomerPackageConversionBody = z.infer<
+  typeof reverseCustomerPackageConversionBodySchema
+>;
 export type CustomerPackageItem = z.infer<typeof customerPackageItemSchema>;
 export type CustomerPackage = z.infer<typeof customerPackageSchema>;
 export type CustomerPackageTemplate = z.infer<typeof customerPackageTemplateSchema>;
@@ -258,25 +287,33 @@ export interface CustomerPackageSummary {
 /** Totals over the item lines; `expiresOn` and `vnToday` are Vietnam calendar days (YYYY-MM-DD).
  * Display precedence: cancelled > completed > expired > near_empty (total remaining <= 1) > active.
  * A 'time' package has no total or remaining sessions and is never near empty. `expired` is what
- * the expiry of a line forfeited (S31-04): neither used nor remaining. */
+ * the expiry of a line forfeited (S31-04) and `converted` what was turned into balance (S33-01):
+ * neither used nor remaining. */
 export function summarizeCustomerPackage(input: {
   kind: PackageKind;
   status: CustomerPackageStatus;
   expiresOn: string | null;
   vnToday: string;
-  items: readonly { sessionsIncluded: number | null; used: number; expired?: number }[];
+  items: readonly {
+    sessionsIncluded: number | null;
+    used: number;
+    expired?: number;
+    converted?: number;
+  }[];
 }): CustomerPackageSummary {
   let included = 0;
   let usedSessions = 0;
   let forfeited = 0;
+  let converted = 0;
   for (const item of input.items) {
     included += item.sessionsIncluded ?? 0;
     usedSessions += item.used;
     forfeited += item.expired ?? 0;
+    converted += item.converted ?? 0;
   }
   const totalSessions = input.kind === 'time' ? null : included;
   const remainingSessions =
-    totalSessions === null ? null : totalSessions - usedSessions - forfeited;
+    totalSessions === null ? null : totalSessions - usedSessions - forfeited - converted;
   const expired = input.expiresOn !== null && input.expiresOn < input.vnToday;
   const nearEmpty =
     input.status === 'active' && !expired && remainingSessions !== null && remainingSessions <= 1;
