@@ -182,9 +182,15 @@ describe('returns and conversions block on ReportPage', () => {
   });
 
   it('hides the reversed lines when they are zero', async () => {
-    mockReturns(() => json(report({ reversedSessions: 0, reversedValueVnd: 0 })));
+    const byBranch = report().byBranch.map((row) => ({
+      ...row,
+      reversedSessions: 0,
+      reversedValueVnd: 0,
+    }));
+    mockReturns(() => json(report({ reversedSessions: 0, reversedValueVnd: 0, byBranch })));
     renderScreen(<ReportPage me={full()} />);
     await findContent();
+    expect(within(block()).getByRole('table')).toBeTruthy();
     expect(within(block()).queryByText('Buổi đã hoàn')).toBeNull();
     expect(within(block()).queryByText('Giá trị hoàn')).toBeNull();
   });
