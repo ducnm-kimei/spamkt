@@ -396,7 +396,7 @@ describe('matchRows: never the wrong person', () => {
 
   it('confirms a name of one letter', () => {
     const a = profile('a', ['KH0592 Như Ý']);
-    expect(decide([row(2, 'KH0592', 'Nguyễn Thị Ý')], [a])).toEqual(['code_name:a']);
+    expect(decide([row(2, 'KH0592', 'Nguyễn Như Ý')], [a])).toEqual(['code_name:a']);
   });
 
   it('counts a namesake typed with a stray capital', () => {
@@ -605,6 +605,117 @@ describe('matchRows: never the wrong person', () => {
       ['code_name:a'],
     );
   });
+
+  it.each([
+    ['Lê Thị Hoa', 'ox Hoa'],
+    ['Lê Thị Hoa', 'bx Hoa'],
+    ['Lê Thị Hoa', 'ông xã Hoa'],
+    ['Lê Thị Hoa', 'ong xa Hoa'],
+    ['Lê Thị Hoa', 'em gái Hoa'],
+    ['Lê Thị Hoa', 'em trai Hoa'],
+    ['Lê Thị Hoa', 'em chị Hoa'],
+    ['Lê Thị Hoa', 'chị dâu Hoa'],
+    ['Lê Thị Hoa', 'ny Hoa'],
+    ['Lê Thị Hoa', 'người yêu Hoa'],
+    ['Lê Thị Hoa', 'dì Hoa'],
+    ['Lê Thị Hoa', 'cậu Hoa'],
+    ['Lê Thị Hoa', 'người nhà Hoa'],
+    ['Lê Thị Hoa', 'ba Hoa'],
+    ['Lê Thị Hoa', 'bo Hoa'],
+    ['Lê Thị Hoa', 'ban Hoa'],
+    ['Lê Thị Hoa', 'cháu Hoa'],
+    ['Võ Thị Hoa', 'vo chi Hoa'],
+    ['Võ Thị Hoa', 'vo Hoa'],
+    ['Trần Thị Lan', 'Hoa gt Lan'],
+    ['Trần Thị Lan', 'Hoa (Lan giới thiệu)'],
+    ['Trần Thị Lan', 'Hoa gioi thieu Lan'],
+    ['Hoa vợ Tuấn', 'Tuấn'],
+    ['Hoa vo Tuan', 'Tuan'],
+    ['Hoa em Tuấn', 'Tuấn'],
+    ['Lê Hoa, bx Tuấn', 'Tuấn'],
+  ])('never takes %s for "%s"', (name, alias) => {
+    for (const typed of [`KH0592 ${alias}`, `${alias} KH0592`, `${alias} 0835550001`])
+      expect(decide([row(2, 'KH0592', name, P1)], [profile('a', [typed])]), typed).toEqual([
+        'name_mismatch:a',
+      ]);
+  });
+
+  it.each([
+    'KH0592 chị Hoa',
+    'KH0592 Hoa vip',
+    'khách Hoa KH0592',
+    'KH0592 Thị Hoa 1985',
+    'KH0592 Hoa em Lan',
+    'c.Hoa KH0592',
+  ])('still confirms Hoa with %s', (alias) => {
+    expect(decide([row(2, 'KH0592', 'Lê Thị Hoa')], [profile('a', [alias])])).toEqual([
+      'code_name:a',
+    ]);
+  });
+
+  it.each(['cháu Nguyễn Thị Nga', 'ba Nguyễn Thị Nga', 'vợ Nguyễn Thị Nga'])(
+    'does not match a whole name with %s',
+    (alias) => {
+      const [result] = decide([row(2, 'KH0592', 'Nguyễn Thị Nga')], [profile('a', [alias])]);
+      expect(result).toBe('name_only:a');
+    },
+  );
+
+  it('does not take another name for a namesake', () => {
+    const others = ['Lê Văn Anh', 'Nguyễn Văn Khoan'].map((n, i) => profile(`o${i}`, [n]));
+    const file = [row(2, 'KH0592', 'Lê Văn An'), row(3, 'KH0593', 'Hồ An')];
+    const mine = [profile('a', ['Lê Văn An']), profile('b', ['Hồ An'])];
+    expect(decide(file, [...others, ...mine])).toEqual(['unique_name:a', 'unique_name:b']);
+  });
+
+  it('reads no code inside a phone typed with spaces', () => {
+    const people = [profile('a', ['Lê Thị Vy']), profile('b', ['Mai 0835 550 001'])];
+    expect(decide([row(2, 'KH0550', 'Lê Thị Vy')], people)).toEqual(['unique_name:a']);
+  });
+
+  it('tells codes with a shared part apart', () => {
+    const code = (i: number) => `KH-2026-${String(i + 1).padStart(6, '0')}`;
+    const people = Array.from({ length: 300 }, (_, i) =>
+      profile(`p${i}`, [], { customerCode: code(i), fullName: 'Lê Hoa' }),
+    );
+    const file = people.map((_, i) => row(i + 2, code(i), 'Lê Hoa'));
+    expect(decide(file, people)).toEqual(people.map((p) => `code_name:${p.id}`));
+  });
+
+  const letters = (i: number) =>
+    [...String(i).padStart(4, '0')].map((d) => 'bcdghklmnp'[Number(d)]).join('a');
+  it.each<[string, (i: number) => MatchRow, (i: number) => string[]]>([
+    [
+      'numbers everyone has',
+      (i) => row(i + 2, `${letters(i)}-123-x`, letters(i)),
+      (i) => [`${letters(i)} ${'123 '.repeat(45)}`],
+    ],
+    [
+      'a year everyone has',
+      (i) => row(i + 2, `KH${i}-1985`, `Le ${letters(i)}`),
+      (i) => [`Le ${letters(i)} 1985`],
+    ],
+    [
+      'long names that begin alike',
+      (i) => row(i + 2, `KH${i + 1000}`, `${'tranthi '.repeat(6)}${letters(i)}`),
+      (i) => [`${'tranthi '.repeat(6)}${letters(i)}`, `${'tranthi '.repeat(9)}${letters(i)}`],
+    ],
+    [
+      'names one letter off',
+      (i) => row(i + 2, `KH${i + 1000}`, `${'ab'.repeat(20)} ${letters(i)}`),
+      (i) => [`${'ab'.repeat(20)}${letters(i)}n`, `${'ab'.repeat(45)}n`],
+    ],
+  ])(
+    'stays fast with %s',
+    (_, asRow, aliases) => {
+      const people = Array.from({ length: 10_000 }, (_, i) => profile(String(i), aliases(i)));
+      const file = Array.from({ length: 5000 }, (_, i) => asRow(i));
+      const started = process.cpuUsage();
+      matchRows(file, people, new Map());
+      expect(process.cpuUsage(started).user / 1000).toBeLessThan(8000); // the first two never ended
+    },
+    60_000,
+  );
 
   it.each(['0835/550/001', '0835,550,001', '0084835550001'])('reads phone %s', (phone) => {
     const file = [row(2, 'KH0592', 'Lê Thị Vy', P1)];

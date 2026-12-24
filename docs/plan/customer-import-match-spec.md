@@ -115,7 +115,8 @@ Mọi cách ghép đều bị từ chối khi mã hoặc SĐT của dòng **có 
 
 - **Mã:** so theo **phần số** (bỏ số 0 đầu, nối số viết tách như `KH05 92`) đứng sau cùng chữ cái, bất kể dấu ngăn: `KH - 0592`, `KH0592-2`, `ngakh0592`. Riêng ghép theo tên thì chặn cả khi số đứng một mình hoặc sau chữ bất kỳ (`mã 0592`), trừ khi chữ đó là tiền tố của nhóm mã khác trong file (`LB0592` so với `KH0592`).
 - **Trùng tên:** so chuỗi chữ cái đã bỏ dấu và khoảng trắng, cả trong hệ thống lẫn trong file: `NGUYỄNTHỊ NGA`, `Nguyễn Thị Ngavip`. Chữ dính thêm mà tạo thành tên khác (`Nga` và `Ngân`) thì không tính.
-- **Người thân:** tên gợi nhớ có từ chỉ người thân ("mẹ KH0592 Hoa", "ck Hoa") không xác nhận tên.
+- **Người thân, người giới thiệu:** tên khớp chỉ khi mọi từ đứng **trước** tên gọi là ghi chú, một từ xưng hô, rồi phần còn lại của họ tên trong file. "ox Hoa", "em chị Hoa", "Hoa gt KH0592 Lan" vì vậy không xác nhận ai. Tên trong file có hai người ("Hoa vợ Tuấn") cũng không.
+- **Thời gian:** mỗi mã và mỗi tên chỉ cần biết tối đa hai người đang giữ; tìm trùng tên bằng một lượt quét cho mỗi độ dài tên, không nhân với số dòng.
 
 ## 5. Ghi vào hồ sơ
 
