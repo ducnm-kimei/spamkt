@@ -9,6 +9,7 @@ import {
   revenueKindsBalanced,
   revenueReportQuerySchema,
   revenueReportSchema,
+  returnsConversionsReportSchema,
   summarizeRevenue,
 } from './billing-report.ts';
 
@@ -254,6 +255,7 @@ describe('revenueReportSchema by kind', () => {
   const profit = {
     revenueWithCostVnd: 2_000,
     costVnd: 1_200,
+    returnedCostVnd: 0,
     grossProfitVnd: 800,
     revenueWithoutCostVnd: 0,
     linesWithoutCost: 0,
@@ -360,5 +362,47 @@ describe('customer balance report', () => {
   it('is balanced when opening + issued - spent - expired - voided is closing', () => {
     expect(balanceReportBalanced(numbers)).toBe(true);
     expect(balanceReportBalanced({ ...numbers, closingVnd: 9 })).toBe(false);
+  });
+});
+
+describe('returns and conversions report', () => {
+  const numbers = {
+    restockedQuantity: 1,
+    discardedQuantity: 2,
+    serviceQuantity: 1,
+    returnValueVnd: 350_000,
+    convertedSessions: 2,
+    conversionValueVnd: 200_000,
+    reversedSessions: 0,
+    reversedValueVnd: 0,
+  };
+  const branch = { branchId: branchA, branchName: 'Branch 1', ...numbers };
+  const sample = {
+    from: '2026-12-10',
+    to: '2026-12-12',
+    timeZone: 'Asia/Ho_Chi_Minh',
+    ...numbers,
+    byBranch: [branch],
+  };
+
+  it('accepts a report', () => {
+    expect(returnsConversionsReportSchema.parse(sample)).toEqual(sample);
+  });
+
+  it.each(Object.keys(numbers))('refuses a negative %s, in the total and per branch', (key) => {
+    expect(returnsConversionsReportSchema.safeParse({ ...sample, [key]: -1 }).success).toBe(false);
+    expect(
+      returnsConversionsReportSchema.safeParse({ ...sample, byBranch: [{ ...branch, [key]: -1 }] })
+        .success,
+    ).toBe(false);
+  });
+
+  it.each([
+    ['an extra field', { ...sample, customerName: 'x' }],
+    ['an extra branch field', { ...sample, byBranch: [{ ...branch, netVnd: 1 }] }],
+    ['a fraction', { ...sample, returnValueVnd: 1.5 }],
+    ['too many branches', { ...sample, byBranch: Array(REVENUE_REPORT_MAX_ROWS + 1).fill(branch) }],
+  ])('refuses %s', (_name, value) => {
+    expect(returnsConversionsReportSchema.safeParse(value).success).toBe(false);
   });
 });

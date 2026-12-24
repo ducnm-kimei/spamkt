@@ -11505,6 +11505,138 @@
         ],
         "type": "object"
       },
+      "ReturnsConversionsReportBranchDto": {
+        "properties": {
+          "branchId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "branchName": {
+            "type": "string"
+          },
+          "conversionValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "convertedSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "discardedQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restockedQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "returnValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reversedSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reversedValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "serviceQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "branchId",
+          "branchName",
+          "restockedQuantity",
+          "discardedQuantity",
+          "serviceQuantity",
+          "returnValueVnd",
+          "convertedSessions",
+          "conversionValueVnd",
+          "reversedSessions",
+          "reversedValueVnd"
+        ],
+        "type": "object"
+      },
+      "ReturnsConversionsReportDto": {
+        "properties": {
+          "byBranch": {
+            "items": {
+              "$ref": "#/components/schemas/ReturnsConversionsReportBranchDto"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "conversionValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "convertedSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "discardedQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "restockedQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "returnValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reversedSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reversedValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "serviceQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "timeZone": {
+            "enum": ["Asia/Ho_Chi_Minh"],
+            "type": "string"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "timeZone",
+          "restockedQuantity",
+          "discardedQuantity",
+          "serviceQuantity",
+          "returnValueVnd",
+          "convertedSessions",
+          "conversionValueVnd",
+          "reversedSessions",
+          "reversedValueVnd",
+          "byBranch"
+        ],
+        "type": "object"
+      },
       "RevenueReportBestSellerDto": {
         "properties": {
           "collectedVnd": {
@@ -11645,6 +11777,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "returnedCostVnd": {
+            "description": "VND; may be negative (reversals).",
+            "type": "integer"
+          },
           "revenueWithCostVnd": {
             "description": "VND; may be negative (reversals).",
             "type": "integer"
@@ -11657,6 +11793,7 @@
         "required": [
           "revenueWithCostVnd",
           "costVnd",
+          "returnedCostVnd",
           "grossProfitVnd",
           "revenueWithoutCostVnd",
           "linesWithoutCost"
@@ -64847,6 +64984,129 @@
           }
         ],
         "summary": "First response times by Zalo account and responder, by Vietnam day.",
+        "tags": ["reports"],
+        "x-permission": "report.view",
+        "x-route-access": "permission"
+      }
+    },
+    "/reports/returns-conversions": {
+      "get": {
+        "description": "Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Each return, conversion and reversal counts in the period it was made. A return is counted at its branch; a conversion and its reversal at the branch of the granted balance, or of the order that sold the package when it granted none. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.",
+        "operationId": "getReturnsConversionsReport",
+        "parameters": [
+          {
+            "description": "Comma-separated branch ids (or repeated); only narrows the scope.",
+            "in": "query",
+            "name": "branchIds",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnsConversionsReportDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing report.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Goods returned and package sessions converted to balance, by Vietnam day.",
         "tags": ["reports"],
         "x-permission": "report.view",
         "x-route-access": "permission"

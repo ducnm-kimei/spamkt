@@ -8,6 +8,7 @@ import { useAuthSession } from '@/lib/auth/auth-provider';
 
 const ORDERS_PAGE = 30;
 const PAYMENTS_PAGE = 50;
+const RETURNS_PAGE = 50;
 
 const all = (id: string) => ['customers', 'billing', id] as const;
 export const BILLING_KEYS = {
@@ -15,6 +16,7 @@ export const BILLING_KEYS = {
   summary: (id: string) => [...all(id), 'summary'] as const,
   orders: (id: string) => [...all(id), 'orders'] as const,
   payments: (id: string) => [...all(id), 'payments'] as const,
+  returns: (id: string, orderId: string) => [...all(id), 'returns', orderId] as const,
 };
 
 export function useCustomerBilling(id: string) {
@@ -69,6 +71,27 @@ export function useCustomerPayments(id: string) {
     if (hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage();
   }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
   return { ...query, complete: query.isSuccess && !hasNextPage };
+}
+
+/** S33-05c: `returned` and `cancelBlockedBy` cover the whole order on every page. */
+export function useOrderReturns(id: string, orderId: string, enabled: boolean) {
+  const session = useAuthSession();
+  return useInfiniteQuery({
+    queryKey: BILLING_KEYS.returns(id, orderId),
+    enabled,
+    retry: false,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) =>
+      unwrap(
+        session.api().GET('/customers/{id}/orders/{oid}/returns', {
+          params: {
+            path: { id, oid: orderId },
+            query: { limit: RETURNS_PAGE, ...(pageParam ? { cursor: pageParam } : {}) },
+          },
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor,
+  });
 }
 
 const DEBTORS_PAGE = 30;

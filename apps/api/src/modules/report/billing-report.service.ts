@@ -15,6 +15,8 @@ import {
   REVENUE_REPORT_MAX_DAYS,
   REVENUE_REPORT_MAX_ROWS,
   REVENUE_REPORT_TIME_ZONE as TZ,
+  type ReturnsConversionsReport,
+  returnsConversionsReportSchema,
   type RevenueReport,
   type RevenueReportQuery,
   revenueReportSchema,
@@ -37,6 +39,7 @@ import { permissionsOf } from '../customer/customer.service.js';
 import { type Coverage, costCoverage } from '../inventory/inventory-access.js';
 import type { ScopeAccess } from '../rbac/scope-sql.js';
 import { debtorNames } from './debtor-names.repository.js';
+import { returnsConversionsByBranch } from './returns-conversions-report.repository.js';
 
 const DAY_MS = 86_400_000;
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY_MS;
@@ -140,6 +143,37 @@ export class BillingReportService {
         expiredVnd: total('expiredVnd'),
         voidedVnd: total('voidedVnd'),
         closingVnd: total('closingVnd'),
+        byBranch: rows.slice(0, REVENUE_REPORT_MAX_ROWS),
+      });
+    });
+  }
+
+  /** Returns and conversions of the days: totals are the sum of every branch row. */
+  async returnsConversions(
+    actor: { tenantId: string; userId: string },
+    access: ScopeAccess,
+    query: RevenueReportQuery,
+  ): Promise<ReturnsConversionsReport> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const { from, to } = await reportRange(tx, query);
+      const rows = await returnsConversionsByBranch(tx, access, {
+        startMs: localDayUtcRange(from)[0],
+        endMs: localDayUtcRange(to)[1],
+      });
+      const total = (key: Exclude<keyof (typeof rows)[number], 'branchId' | 'branchName'>) =>
+        rows.reduce((sum, row) => sum + row[key], 0);
+      return returnsConversionsReportSchema.parse({
+        from,
+        to,
+        timeZone: TZ,
+        restockedQuantity: total('restockedQuantity'),
+        discardedQuantity: total('discardedQuantity'),
+        serviceQuantity: total('serviceQuantity'),
+        returnValueVnd: total('returnValueVnd'),
+        convertedSessions: total('convertedSessions'),
+        conversionValueVnd: total('conversionValueVnd'),
+        reversedSessions: total('reversedSessions'),
+        reversedValueVnd: total('reversedValueVnd'),
         byBranch: rows.slice(0, REVENUE_REPORT_MAX_ROWS),
       });
     });

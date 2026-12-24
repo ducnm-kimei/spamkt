@@ -1226,6 +1226,7 @@
       "profitRevenue": "Doanh thu dòng có giá vốn",
       "profitCost": "Giá vốn",
       "profitGross": "Lãi gộp",
+      "profitReturned": "Đã trừ hàng nhập lại",
       "profitMissing": "Dòng thiếu giá vốn",
       "profitMissingValue": "{lines} dòng · {amount} chưa tính lãi",
       "profitNote": "Lãi gộp tính theo tỷ lệ tiền đã thu của từng dòng; dòng thiếu giá vốn không tính là giá vốn 0."
@@ -5473,6 +5474,8 @@
         "service": "Dịch vụ",
         "package": "Gói liệu trình",
         "voucher": "Voucher",
+        "product": "Sản phẩm",
+        "quantity": "× {count}",
         "cancelReason": "Lý do hủy: {reason}",
         "collected": "Đã thu {amount}",
         "paidLabel": "Đã thanh toán {amount}",
@@ -5488,6 +5491,20 @@
         "paymentsLoading": "Đang tải khoản thu",
         "pay": "Thu tiền",
         "cancel": "Hủy đơn"
+      },
+      "returns": {
+        "toggle": "Lịch sử đổi trả",
+        "loading": "Đang tải lịch sử đổi trả",
+        "loadError": "Không tải được lịch sử đổi trả.",
+        "retry": "Thử lại",
+        "empty": "Chưa đổi trả lần nào.",
+        "more": "Xem thêm",
+        "summary": "{name}: đã trả {returned}/{quantity}",
+        "reason": "Lý do: {reason}",
+        "handling": {
+          "restock": "Nhập kho lại",
+          "discard": "Huỷ hàng"
+        }
       },
       "payments": {
         "general": "Thu trả chung",
@@ -5570,7 +5587,11 @@
         "reverseTitle": "Đảo khoản thu",
         "reverseConfirm": "Xác nhận đảo",
         "reverseSaved": "Đã đảo khoản thu",
-        "invalid": "Nhập lý do trước khi tiếp tục."
+        "invalid": "Nhập lý do trước khi tiếp tục.",
+        "blocked": {
+          "returned": "Đơn đã có đổi trả nên không hủy được.",
+          "converted": "Gói của đơn có buổi đã quy đổi. Hoàn quy đổi ở tab Liệu trình trước khi hủy đơn."
+        }
       },
       "errors": {
         "ORDER_VOUCHER_UNAVAILABLE": "Có voucher không còn bán.",
@@ -5583,9 +5604,9 @@
         "ORDER_PACKAGE_UNAVAILABLE": "Gói này đã hủy, không bán được.",
         "ORDER_PACKAGE_ALREADY_SOLD": "Gói này đã nằm trong một đơn đang hiệu lực.",
         "ORDER_CUSTOMER_MISMATCH": "Đơn không thuộc khách này.",
-        "ORDER_NOT_EDITABLE": "Đơn này không còn sửa được.",
+        "ORDER_NOT_EDITABLE": "Đơn này không còn sửa được (đã hủy, đổi trả hoặc quy đổi buổi).",
         "PAYMENT_ALREADY_REVERSED": "Khoản thu này đã được đảo.",
-        "PAYMENT_NOT_REVERSIBLE": "Khoản thu này không đảo được.",
+        "PAYMENT_NOT_REVERSIBLE": "Khoản thu này không đảo được (đơn đã đổi trả hoặc quy đổi buổi).",
         "PAYMENT_CREDIT_IN_USE": "Không đảo được vì số dư từ khoản thu này đã được dùng cho đơn khác.",
         "CREDIT_INSUFFICIENT": "Số dư khách không đủ để trừ.",
         "CREDIT_EXCEEDS_REMAINING": "Số tiền vượt quá phần còn nợ của đơn.",
@@ -5593,6 +5614,14 @@
         "VOUCHER_IN_USE": "Số dư từ voucher này đã được dùng, không đảo hay hủy được.",
         "VOUCHER_VOIDED": "Voucher của đơn này đã bị hủy. Hãy hủy đơn và bán đơn mới.",
         "VOUCHER_EXPIRED": "Voucher đã quá hạn, không cấp số dư được.",
+        "ORDER_RETURN_UNPAID": "Đơn chưa thu đủ tiền nên chưa đổi trả được.",
+        "RETURN_ITEM_NOT_FOUND": "Dòng này không thuộc đơn. Tải lại trang.",
+        "RETURN_ITEM_NOT_RETURNABLE": "Chỉ đổi trả được sản phẩm và dịch vụ lẻ.",
+        "RETURN_HANDLING_INVALID": "Chọn nhập kho lại hoặc huỷ hàng cho sản phẩm.",
+        "RETURN_QUANTITY_EXCEEDED": "Số lượng trả nhiều hơn số còn trả được.",
+        "IDEMPOTENCY_KEY_REUSED": "Yêu cầu đã gửi với nội dung khác. Đóng hộp thoại, làm lại.",
+        "PRODUCT_ARCHIVED": "Sản phẩm đã ngừng dùng, không nhập kho lại được.",
+        "WAREHOUSE_ARCHIVED": "Kho đã ngừng dùng, không nhập kho lại được.",
         "unknown": "Chưa rõ đã lưu hay chưa. Kiểm tra danh sách trước khi gửi lại.",
         "generic": "Không lưu được. Thử lại."
       }

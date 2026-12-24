@@ -357,10 +357,12 @@ describe('permissions and scope', () => {
   it('another tenant, malformed ids and balance of another customer give the same 404 body', async () => {
     const ofB = await granted(w.k.kB);
     const ofC = await granted(w.k.kC, { branchId: w.C });
-    const calls = [
+    const createCalls = [
       () => adjust('ownerT2', w.k.kB),
       () => adjust('owner', w.k.kForeign),
       () => adjust('owner', 'not-a-uuid'),
+    ];
+    const voidCalls = [
       () => voidIt('ownerT2', w.k.kB, ofB),
       () => voidIt('ownerT2', w.k.kForeign, ofB),
       () => voidIt('owner', w.k.kForeign, ofB),
@@ -369,9 +371,16 @@ describe('permissions and scope', () => {
       () => voidIt('owner', w.k.kB, uuidv7()),
       () => voidIt('owner', w.k.kB, ofC),
     ];
-    const bodies: unknown[] = [];
-    for (const call of calls) bodies.push(problemOf((await refused('404 NOT_FOUND', call)).text));
-    for (const body of bodies.slice(1)) expect(body).toEqual(bodies[0]);
+    const bodiesOf = async (calls: (() => Promise<Reply>)[]) => {
+      const bodies = [];
+      for (const call of calls) bodies.push(problemOf((await refused('404 NOT_FOUND', call)).text));
+      for (const body of bodies.slice(1)) expect(body).toEqual(bodies[0]);
+      return bodies[0]!;
+    };
+    const created = await bodiesOf(createCalls);
+    const voided = await bodiesOf(voidCalls);
+    // `instance` is the route pattern, the only field allowed to differ between the two routes.
+    expect({ ...voided, instance: created.instance }).toEqual(created);
   });
 });
 

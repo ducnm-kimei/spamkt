@@ -4651,6 +4651,42 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
+    ReturnsConversionsReportBranchDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description VND. */
+      conversionValueVnd: number;
+      convertedSessions: number;
+      discardedQuantity: number;
+      restockedQuantity: number;
+      /** @description VND. */
+      returnValueVnd: number;
+      reversedSessions: number;
+      /** @description VND. */
+      reversedValueVnd: number;
+      serviceQuantity: number;
+    };
+    ReturnsConversionsReportDto: {
+      byBranch: components['schemas']['ReturnsConversionsReportBranchDto'][];
+      /** @description VND. */
+      conversionValueVnd: number;
+      convertedSessions: number;
+      discardedQuantity: number;
+      /** Format: date */
+      from: string;
+      restockedQuantity: number;
+      /** @description VND. */
+      returnValueVnd: number;
+      reversedSessions: number;
+      /** @description VND. */
+      reversedValueVnd: number;
+      serviceQuantity: number;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
+    };
     RevenueReportBestSellerDto: {
       /** @description VND; may be negative (reversals). */
       collectedVnd: number;
@@ -4697,6 +4733,8 @@ export interface components {
       /** @description VND; may be negative (reversals). */
       grossProfitVnd: number;
       linesWithoutCost: number;
+      /** @description VND; may be negative (reversals). */
+      returnedCostVnd: number;
       /** @description VND; may be negative (reversals). */
       revenueWithCostVnd: number;
       /** @description VND; may be negative (reversals). */

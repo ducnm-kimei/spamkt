@@ -527,6 +527,7 @@ describe('OpenAPI generation', () => {
       '/reports/customer-balance', // S32-08b
       '/reports/customer-debt', // S19-05b
       '/reports/response-times', // S3-16e
+      '/reports/returns-conversions', // S33-06b
       '/reports/revenue', // S19-05a
       '/roles', // S1-14b
       '/roles/{id}',

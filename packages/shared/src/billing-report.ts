@@ -68,6 +68,8 @@ export const revenueReportSchema = z.strictObject({
     .strictObject({
       revenueWithCostVnd: z.int(),
       costVnd: z.int(),
+      /** costVnd is net of returnedCostVnd (the cost of restocked customer returns). */
+      returnedCostVnd: z.int(),
       grossProfitVnd: z.int(),
       revenueWithoutCostVnd: z.int(),
       linesWithoutCost: z.int().min(0),
@@ -113,6 +115,30 @@ export function balanceReportBalanced(
 ): boolean {
   return r.openingVnd + r.issuedVnd - r.spentVnd - r.expiredVnd - r.voidedVnd === r.closingVnd;
 }
+
+const exchangeAmounts = {
+  restockedQuantity: z.int().min(0),
+  discardedQuantity: z.int().min(0),
+  serviceQuantity: z.int().min(0),
+  returnValueVnd: z.int().min(0),
+  convertedSessions: z.int().min(0),
+  conversionValueVnd: z.int().min(0),
+  reversedSessions: z.int().min(0),
+  reversedValueVnd: z.int().min(0),
+};
+
+/** GET /reports/returns-conversions: goods and sessions given back over Vietnam days; not revenue.
+ * The query is revenueReportQuerySchema. */
+export const returnsConversionsReportSchema = z.strictObject({
+  from: isoDate,
+  to: isoDate,
+  timeZone: z.literal(REVENUE_REPORT_TIME_ZONE),
+  ...exchangeAmounts,
+  byBranch: z
+    .array(z.strictObject({ branchId: z.uuid(), branchName: z.string(), ...exchangeAmounts }))
+    .max(REVENUE_REPORT_MAX_ROWS),
+});
+export type ReturnsConversionsReport = z.infer<typeof returnsConversionsReportSchema>;
 
 /** GET /reports/customer-debt query, without `branchIds` (parseBranchFilter checks that key). */
 export const customerDebtReportQuerySchema = z.strictObject({
