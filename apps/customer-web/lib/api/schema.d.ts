@@ -591,6 +591,8 @@ export interface components {
     };
     AppointmentAvailabilityDto: {
       exactStartAllowed: boolean;
+      /** @description Only with includeNow=true and today's date in Vietnam: the state at the current minute. */
+      now?: components['schemas']['AppointmentAvailabilityNowDto'];
       overlapOverrideAllowed: boolean;
       performers: components['schemas']['AppointmentAvailabilityStaffDto'][];
       /** @enum {string|null} */
@@ -609,6 +611,22 @@ export interface components {
       slots: components['schemas']['AppointmentAvailabilitySlotDto'][];
       /** @enum {string} */
       startMode: 'step' | 'exact';
+    };
+    AppointmentAvailabilityNowDto: {
+      freeResourceIds: string[];
+      performers: components['schemas']['AppointmentAvailabilityPerformerDto'][];
+      /**
+       * @description Why a walk-in with any performer and any room is refused now; null when possible.
+       * @enum {string|null}
+       */
+      refusal:
+        | 'PERFORMER_NOT_QUALIFIED'
+        | 'OUTSIDE_OPENING_HOURS'
+        | 'PERFORMER_OFF_SHIFT'
+        | 'SLOT_TAKEN'
+        | null;
+      /** Format: date-time */
+      startsAt: string;
     };
     AppointmentAvailabilityPerformerDto: {
       free: boolean;

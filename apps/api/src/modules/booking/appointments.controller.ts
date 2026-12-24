@@ -36,6 +36,7 @@ import {
   AppointmentDetailDto,
   AppointmentDto,
   AppointmentAvailabilityDto,
+  AppointmentAvailabilityNowDto,
   AppointmentAvailabilityPerformerDto,
   AppointmentAvailabilitySlotDto,
   AppointmentAvailabilityStaffDto,
@@ -168,6 +169,7 @@ export class AppointmentsController {
   @ApiQuery({ name: 'date', type: String, format: 'date' })
   @ApiQuery({ name: 'performerUserId', format: 'uuid', required: false })
   @ApiQuery({ name: 'excludeAppointmentId', format: 'uuid', required: false })
+  @ApiQuery({ name: 'includeNow', enum: ['true'], required: false })
   @ApiOkResponse({ type: AppointmentAvailabilityDto })
   @ApiProblemResponse(403, 'Missing appointment.create or appointment.approve.')
   @ApiProblemResponse(404, 'Branch outside the caller scope.')
@@ -192,6 +194,7 @@ export const APPOINTMENT_MODELS = {
   AppointmentWriteResultDto,
   AppointmentDto,
   AppointmentAvailabilityDto,
+  AppointmentAvailabilityNowDto,
   AppointmentAvailabilityPerformerDto,
   AppointmentAvailabilitySlotDto,
   AppointmentAvailabilityStaffDto,

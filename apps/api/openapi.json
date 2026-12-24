@@ -136,6 +136,14 @@
           "exactStartAllowed": {
             "type": "boolean"
           },
+          "now": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AppointmentAvailabilityNowDto"
+              }
+            ],
+            "description": "Only with includeNow=true and today's date in Vietnam: the state at the current minute."
+          },
           "overlapOverrideAllowed": {
             "type": "boolean"
           },
@@ -184,6 +192,40 @@
           "exactStartAllowed",
           "slotStepMinutes"
         ],
+        "type": "object"
+      },
+      "AppointmentAvailabilityNowDto": {
+        "properties": {
+          "freeResourceIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "performers": {
+            "items": {
+              "$ref": "#/components/schemas/AppointmentAvailabilityPerformerDto"
+            },
+            "type": "array"
+          },
+          "refusal": {
+            "description": "Why a walk-in with any performer and any room is refused now; null when possible.",
+            "enum": [
+              "PERFORMER_NOT_QUALIFIED",
+              "OUTSIDE_OPENING_HOURS",
+              "PERFORMER_OFF_SHIFT",
+              "SLOT_TAKEN"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
+          "startsAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": ["startsAt", "refusal", "performers", "freeResourceIds"],
         "type": "object"
       },
       "AppointmentAvailabilityPerformerDto": {
@@ -14137,6 +14179,15 @@
       "get": {
         "operationId": "listAppointmentAvailability",
         "parameters": [
+          {
+            "in": "query",
+            "name": "includeNow",
+            "required": false,
+            "schema": {
+              "enum": ["true"],
+              "type": "string"
+            }
+          },
           {
             "in": "query",
             "name": "excludeAppointmentId",
