@@ -4470,7 +4470,8 @@
         "disposal": "Hủy hàng",
         "consumption": "Xuất tiêu hao",
         "reversal": "Phiếu đảo",
-        "sale_issue": "Phiếu khác"
+        "sale_issue": "Phiếu khác",
+        "sale_return": "Khách trả hàng"
       },
       "form": {
         "title": "Lập phiếu kho",

@@ -62,6 +62,7 @@ describe('document kinds and movement signs', () => {
     expect([...STOCK_DOCUMENT_KINDS]).toEqual([
       'receipt',
       'sale_issue',
+      'sale_return',
       'consumption',
       'transfer',
       'stocktake',
@@ -76,10 +77,12 @@ describe('document kinds and movement signs', () => {
       disposal: 'HU',
       reversal: 'DP',
       sale_issue: 'XB',
+      sale_return: 'TH',
     });
     expect([...STOCK_MOVEMENT_KINDS]).toEqual([
       'receipt',
       'sale_issue',
+      'sale_return',
       'consumption',
       'transfer_out',
       'transfer_in',
@@ -89,6 +92,7 @@ describe('document kinds and movement signs', () => {
     ]);
     expect(movementKindsOf('transfer')).toEqual(['transfer_out', 'transfer_in']);
     expect(movementKindsOf('receipt')).toEqual(['receipt']);
+    expect(movementKindsOf('sale_return')).toEqual(['sale_return']);
   });
   it('generates kind-prefixed codes using Ho Chi Minh dates and the first 20 random bits', () => {
     expect(
@@ -116,6 +120,9 @@ describe('document kinds and movement signs', () => {
     ['transfer_out', '2', false],
     ['sale_issue', '-2', true],
     ['sale_issue', '2', false],
+    ['sale_return', '2', true],
+    ['sale_return', '-2', false],
+    ['sale_return', '0', false],
     ['stocktake', '-3', true],
     ['stocktake', '3', true],
     ['stocktake', '0', false],

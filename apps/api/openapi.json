@@ -12288,6 +12288,7 @@
             "enum": [
               "receipt",
               "sale_issue",
+              "sale_return",
               "consumption",
               "transfer",
               "stocktake",
@@ -12402,6 +12403,7 @@
             "enum": [
               "receipt",
               "sale_issue",
+              "sale_return",
               "consumption",
               "transfer_out",
               "transfer_in",
@@ -36585,6 +36587,7 @@
                       "enum": [
                         "receipt",
                         "sale_issue",
+                        "sale_return",
                         "consumption",
                         "transfer",
                         "stocktake",
@@ -36622,6 +36625,7 @@
                             "enum": [
                               "receipt",
                               "sale_issue",
+                              "sale_return",
                               "consumption",
                               "transfer_out",
                               "transfer_in",
@@ -36778,6 +36782,7 @@
                       "enum": [
                         "receipt",
                         "sale_issue",
+                        "sale_return",
                         "consumption",
                         "transfer",
                         "stocktake",
@@ -36815,6 +36820,7 @@
                             "enum": [
                               "receipt",
                               "sale_issue",
+                              "sale_return",
                               "consumption",
                               "transfer_out",
                               "transfer_in",
@@ -37710,6 +37716,7 @@
               "enum": [
                 "receipt",
                 "sale_issue",
+                "sale_return",
                 "consumption",
                 "transfer",
                 "stocktake",
@@ -37814,6 +37821,7 @@
                             "enum": [
                               "receipt",
                               "sale_issue",
+                              "sale_return",
                               "consumption",
                               "transfer",
                               "stocktake",
@@ -38169,6 +38177,7 @@
                       "enum": [
                         "receipt",
                         "sale_issue",
+                        "sale_return",
                         "consumption",
                         "transfer",
                         "stocktake",
@@ -38206,6 +38215,7 @@
                             "enum": [
                               "receipt",
                               "sale_issue",
+                              "sale_return",
                               "consumption",
                               "transfer_out",
                               "transfer_in",
@@ -38947,6 +38957,7 @@
               "enum": [
                 "receipt",
                 "sale_issue",
+                "sale_return",
                 "consumption",
                 "transfer_out",
                 "transfer_in",
@@ -39076,6 +39087,7 @@
                             "enum": [
                               "receipt",
                               "sale_issue",
+                              "sale_return",
                               "consumption",
                               "transfer_out",
                               "transfer_in",
@@ -44520,6 +44532,7 @@
                           "enum": [
                             "receipt",
                             "sale_issue",
+                            "sale_return",
                             "consumption",
                             "transfer",
                             "stocktake",
@@ -44557,6 +44570,7 @@
                                 "enum": [
                                   "receipt",
                                   "sale_issue",
+                                  "sale_return",
                                   "consumption",
                                   "transfer_out",
                                   "transfer_in",
@@ -44901,6 +44915,7 @@
                           "enum": [
                             "receipt",
                             "sale_issue",
+                            "sale_return",
                             "consumption",
                             "transfer",
                             "stocktake",
@@ -44938,6 +44953,7 @@
                                 "enum": [
                                   "receipt",
                                   "sale_issue",
+                                  "sale_return",
                                   "consumption",
                                   "transfer_out",
                                   "transfer_in",

@@ -10,6 +10,7 @@ import { MAX_UNIT_PRICE_VND } from './customer-billing.ts';
 export const STOCK_DOCUMENT_KINDS = [
   'receipt',
   'sale_issue',
+  'sale_return',
   'consumption',
   'transfer',
   'stocktake',
@@ -20,6 +21,7 @@ export type StockDocumentKind = (typeof STOCK_DOCUMENT_KINDS)[number];
 export const STOCK_MOVEMENT_KINDS = [
   'receipt',
   'sale_issue',
+  'sale_return',
   'consumption',
   'transfer_out',
   'transfer_in',
@@ -60,6 +62,7 @@ export const STOCK_DOCUMENT_CODE_PREFIX: Record<StockDocumentKind, string> = {
   disposal: 'HU',
   reversal: 'DP',
   sale_issue: 'XB',
+  sale_return: 'TH',
 };
 
 export const STOCK_LINES_MAX = 200; // stock_movements.line_no BETWEEN 1 AND 200
@@ -397,7 +400,7 @@ export function isMovementSignValid(kind: StockMovementKind, quantity: string): 
   const p = parseScaled(quantity, QUANTITY_SCALE, true);
   if (!p.ok || p.scaled === 0n || p.scaled > QUANTITY_MAX_SCALED || p.scaled < -QUANTITY_MAX_SCALED)
     return false;
-  if (kind === 'receipt' || kind === 'transfer_in') return p.scaled > 0n;
+  if (kind === 'receipt' || kind === 'transfer_in' || kind === 'sale_return') return p.scaled > 0n;
   if (kind === 'stocktake' || kind === 'reversal') return true;
   return p.scaled < 0n;
 }

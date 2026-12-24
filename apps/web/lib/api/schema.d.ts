@@ -9752,6 +9752,7 @@ export interface components {
       kind:
         | 'receipt'
         | 'sale_issue'
+        | 'sale_return'
         | 'consumption'
         | 'transfer'
         | 'stocktake'
@@ -9794,6 +9795,7 @@ export interface components {
       kind:
         | 'receipt'
         | 'sale_issue'
+        | 'sale_return'
         | 'consumption'
         | 'transfer_out'
         | 'transfer_in'
@@ -25281,6 +25283,7 @@ export interface operations {
             kind:
               | 'receipt'
               | 'sale_issue'
+              | 'sale_return'
               | 'consumption'
               | 'transfer'
               | 'stocktake'
@@ -25298,6 +25301,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer_out'
                 | 'transfer_in'
@@ -25349,6 +25353,7 @@ export interface operations {
             kind:
               | 'receipt'
               | 'sale_issue'
+              | 'sale_return'
               | 'consumption'
               | 'transfer'
               | 'stocktake'
@@ -25366,6 +25371,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer_out'
                 | 'transfer_in'
@@ -25780,6 +25786,7 @@ export interface operations {
         kind?:
           | 'receipt'
           | 'sale_issue'
+          | 'sale_return'
           | 'consumption'
           | 'transfer'
           | 'stocktake'
@@ -25821,6 +25828,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer'
                 | 'stocktake'
@@ -26033,6 +26041,7 @@ export interface operations {
             kind:
               | 'receipt'
               | 'sale_issue'
+              | 'sale_return'
               | 'consumption'
               | 'transfer'
               | 'stocktake'
@@ -26050,6 +26059,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer_out'
                 | 'transfer_in'
@@ -26435,6 +26445,7 @@ export interface operations {
         kind?:
           | 'receipt'
           | 'sale_issue'
+          | 'sale_return'
           | 'consumption'
           | 'transfer_out'
           | 'transfer_in'
@@ -26483,6 +26494,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer_out'
                 | 'transfer_in'
@@ -29244,6 +29256,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer'
                 | 'stocktake'
@@ -29261,6 +29274,7 @@ export interface operations {
                 kind:
                   | 'receipt'
                   | 'sale_issue'
+                  | 'sale_return'
                   | 'consumption'
                   | 'transfer_out'
                   | 'transfer_in'
@@ -29361,6 +29375,7 @@ export interface operations {
               kind:
                 | 'receipt'
                 | 'sale_issue'
+                | 'sale_return'
                 | 'consumption'
                 | 'transfer'
                 | 'stocktake'
@@ -29378,6 +29393,7 @@ export interface operations {
                 kind:
                   | 'receipt'
                   | 'sale_issue'
+                  | 'sale_return'
                   | 'consumption'
                   | 'transfer_out'
                   | 'transfer_in'
