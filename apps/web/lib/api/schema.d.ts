@@ -2497,6 +2497,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers/{id}/walk-in': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['createCustomerWalkIn'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/dashboard': {
     parameters: {
       query?: never;
@@ -7279,6 +7295,25 @@ export interface components {
       toDate?: string;
       /** Format: uuid */
       userId?: string;
+    };
+    CreateWalkInDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      customerPackageItemId?: string;
+      /** @enum {string} */
+      finish: 'start' | 'complete';
+      internalNote?: string | null;
+      /** @enum {boolean} */
+      overrideOverlap?: true;
+      /** @enum {string} */
+      overrideReasonCode?: 'customer_request' | 'parallel_service' | 'staff_arrangement' | 'other';
+      /** Format: uuid */
+      performerUserId?: string;
+      /** Format: uuid */
+      resourceId?: string;
+      /** Format: uuid */
+      serviceId: string;
     };
     CreateWarehouseBodyDto: {
       /**
@@ -24975,6 +25010,100 @@ export interface operations {
       };
       /** @description Another tenant's, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createCustomerWalkIn: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateWalkInDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AppointmentWriteResultDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing appointment.create, customer.view or branch appointment.approve; a package line also needs customer.package and a plan with the customer app. Not a same-origin request (FORBIDDEN). The user lacks the functional permission appointment.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Customer, branch or package line outside scope, or malformed id. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description SLOT_TAKEN, OUTSIDE_OPENING_HOURS, PERFORMER_OFF_SHIFT, PACKAGE_NOT_ACTIVE or PACKAGE_EXHAUSTED. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid body or key, OVERLAP_OVERRIDE_DISABLED, IDEMPOTENCY_KEY_REUSED, PERFORMER_NOT_QUALIFIED, RESOURCE_REQUIRED or BRANCH_UNAVAILABLE. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

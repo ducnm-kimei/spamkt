@@ -63,6 +63,7 @@ describe('audit action catalogue', () => {
       'appointment.requested', // S12-01b
       'appointment.status_changed', // S4-08a
       'appointment.updated',
+      'appointment.walk_in_created', // S30-02a
       'appointment_reminder.queued',
       'appointment_reminder.skipped',
       'auth.lockout_cleared',
@@ -804,6 +805,36 @@ describe('sanitizeAuditEntry', () => {
     });
     rejection({ ...entry, after: { ...after, conflictAppointmentIds: ['not-a-uuid'] } });
     rejection({ ...entry, actor: { kind: 'system' } });
+  });
+
+  it('accepts only finish and the package line id for appointment.walk_in_created (S30-02a)', () => {
+    const entry = {
+      action: 'appointment.walk_in_created',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { finish: 'start' },
+    };
+    for (const after of [
+      { finish: 'start' },
+      { finish: 'complete', customerPackageItemId: uuidv7() },
+    ])
+      expect(sanitizeAuditEntry({ ...entry, after })).toMatchObject({
+        objectType: 'appointment',
+        after,
+      });
+    rejection({ ...entry, after: { finish: 'cancel' } });
+    rejection({ ...entry, after: { finish: 'start', source: 'walk_in' } });
+    rejection({ ...entry, after: { finish: 'start', internalNote: SENTINELS.message } });
+    rejection({ ...entry, after: { finish: 'start', customerPackageItemId: 'not-a-uuid' } });
+    rejection({ ...entry, actor: { kind: 'system' } });
+  });
+
+  it('appointment.created no longer takes the walk_in source (S30-02a)', () => {
+    const entry = { action: 'appointment.created', actor: user(), objectId: uuidv7() };
+    expect(sanitizeAuditEntry({ ...entry, after: { source: 'staff' } }).after).toEqual({
+      source: 'staff',
+    });
+    rejection({ ...entry, after: { source: 'walk_in' } });
   });
 
   it.each(['appointment_reminder.queued', 'appointment_reminder.skipped'] as const)(

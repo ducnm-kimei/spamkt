@@ -167,7 +167,7 @@ Nguồn: brief §8, §9; `BKG-booking.md`; `erd.md` mục 14; quyết định Q-
 
 Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi; thiếu quyền chức năng → 403 (§5). Lịch của khách đã gộp xử lý theo `customers.merged_into_id` như mục 2h.
 
-**2. Tạo lịch (`appointment.create`).** Ở phạm vi S, người tạo phải thấy khách qua `customer.view` và `appointment.create` phải phủ **cơ sở của lịch** (S15-06, ADR 0003 M7): `all`, hoặc `branch` chứa cơ sở của lịch, tới mọi khách người tạo thấy qua `customer.view` (kể cả khách chưa có lịch sử tại cơ sở đó); `assigned` chỉ tới khách được gán cho người tạo; không phủ cơ sở của lịch → 404. Không xét thành viên cơ sở (M6) của khách khi tạo lịch. Trước S15-06 (cook chọn 14/11/2026) `branch` xét theo cơ sở chính của khách; lý do giữ nguyên: không rộng hơn `customer.view`, giống quy tắc `chat.send` (§3 quy tắc 7). Tạo thẳng `confirmed` khi người tạo có `appointment.approve` phủ cơ sở (Q-39 (b)): bắt buộc người làm có kỹ năng, tài nguyên khi dịch vụ cần, kiểm khả dụng; lịch sử ghi hai bước (`pending` rồi `confirmed`). Người khác tạo `pending`; gửi `confirmed` mà thiếu `appointment.approve` → 403. Lịch tại quầy (`walk_in`, S30-01) cần thêm `appointment.approve` phủ cơ sở (thiếu → 403), và `customer.package` khi chọn dòng gói để trừ (thiếu → 403; dòng gói ngoài phạm vi hoặc của khách khác → 404).
+**2. Tạo lịch (`appointment.create`).** Ở phạm vi S, người tạo phải thấy khách qua `customer.view` và `appointment.create` phải phủ **cơ sở của lịch** (S15-06, ADR 0003 M7): `all`, hoặc `branch` chứa cơ sở của lịch, tới mọi khách người tạo thấy qua `customer.view` (kể cả khách chưa có lịch sử tại cơ sở đó); `assigned` chỉ tới khách được gán cho người tạo; không phủ cơ sở của lịch → 404. Không xét thành viên cơ sở (M6) của khách khi tạo lịch. Trước S15-06 (cook chọn 14/11/2026) `branch` xét theo cơ sở chính của khách; lý do giữ nguyên: không rộng hơn `customer.view`, giống quy tắc `chat.send` (§3 quy tắc 7). Tạo thẳng `confirmed` khi người tạo có `appointment.approve` phủ cơ sở (Q-39 (b)): bắt buộc người làm có kỹ năng, tài nguyên khi dịch vụ cần, kiểm khả dụng; lịch sử ghi hai bước (`pending` rồi `confirmed`). Người khác tạo `pending`; gửi `confirmed` mà thiếu `appointment.approve` → 403. Lịch tại quầy (`walk_in`, S30-01) cần thêm `appointment.approve` phủ cơ sở (thiếu → 403), và `customer.package` khi chọn dòng gói để trừ (thiếu → 403; dòng gói ngoài phạm vi hoặc của khách khác → 404). API (S30-02): `POST /customers/:id/walk-in` (`appointment.create`, header `Idempotency-Key` bắt buộc), body `branchId`, `serviceId`, `finish` (`start` | `complete`), tùy chọn `performerUserId`, `resourceId`, `customerPackageItemId`, `internalNote`, `overrideOverlap` + `overrideReasonCode` (đi cùng nhau); khách lấy từ đường dẫn, body có `customerId` → 422; giờ bắt đầu do server lấy. Trùng lịch theo `overlapPolicy` (Q-105 (a), mặc định, chưa xác nhận bởi chủ dự án).
 
 **3. Quyền cấu hình (Q-40 (1a)).** Quyền mới `booking.settings`, phạm vi `branch` hoặc `all` (Chủ sở hữu `all`, Quản lý `branch`); không phải `ownerOnly`; chống leo thang theo §6. Danh mục dịch vụ toàn spa, mẫu tin tự động, cờ `booking.publicEnabled` cần phạm vi `all`; phòng/giường, giờ mở cửa, ngày đóng, kỹ năng nhân viên, bật dịch vụ của cơ sở cần phủ đúng cơ sở. Bảng §2/§3 và `SYSTEM_ROLE_TEMPLATES` đã thêm `booking.settings` ở S4-05a (migration 0058).
 
@@ -216,7 +216,8 @@ Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → ch�
 | `staff_skill.changed` | đổi kỹ năng/cờ bác sỹ của nhân viên theo cơ sở |
 | `booking_link.created` | tạo link (id link, khách, cơ sở) |
 | `booking_link.revoked` | thu hồi link |
-| `appointment.created` | tạo lịch (nguồn `staff`, `booking_link` hoặc `walk_in`) |
+| `appointment.created` | tạo lịch (nguồn `staff` hoặc `booking_link`) |
+| `appointment.walk_in_created` | tạo lịch tại quầy (`finish`, id dòng gói đã chọn nếu có) |
 | `appointment.updated` | sửa/dời lịch (mã trường đổi) |
 | `appointment.overlap_override` | nhân viên đặt trùng lịch (mã lý do, id lịch bị chồng) |
 | `appointment.acknowledged` | người làm bấm "Đã nhận" lịch (chỉ id) |
@@ -235,6 +236,7 @@ Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → ch�
 | Mã | HTTP | Câu hiển thị |
 | --- | --- | --- |
 | `SLOT_TAKEN` | 409 | "Giờ này vừa có người đặt, chọn giờ khác." |
+| `OUTSIDE_OPENING_HOURS` | 409 | "Cơ sở không mở cửa đủ thời gian cho dịch vụ này." |
 | `HOLD_EXPIRED` | 409 (story US-BKG-07) | "Đã hết thời gian giữ chỗ. Quay lại để chọn giờ." |
 | `BOOKING_ALREADY_OPEN` | 409 | "Spa đã nhận yêu cầu của bạn." |
 | `INVALID_TRANSITION` | 409 | "Không thể chuyển lịch hẹn sang trạng thái này." |

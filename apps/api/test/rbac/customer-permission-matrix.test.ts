@@ -56,6 +56,7 @@ import {
   phoneFullVisible,
 } from '../support/customer-access.js';
 import {
+  CUSTOMER_APPOINTMENT_WRITE_ROUTES,
   CUSTOMER_PERMISSION_OF,
   CUSTOMER_IMPORT_ROUTES,
   CUSTOMER_PORTAL_ROUTES,
@@ -1403,6 +1404,18 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
     expect(
       isCustomerRoute({ route: 'GET /customers/:id/portal', permission: 'customer.view' }),
     ).toBe(false);
+  });
+
+  it('the appointment write outside the matrix is mounted and declares appointment.create (S30-02a)', () => {
+    const writes = tenantRows.filter((r) => CUSTOMER_APPOINTMENT_WRITE_ROUTES.has(r.route));
+    expect(writes.map((r) => r.route).sort()).toEqual(
+      [...CUSTOMER_APPOINTMENT_WRITE_ROUTES].sort(),
+    );
+    for (const r of writes) {
+      expect(r.permission).toBe('appointment.create');
+      expect(r.access).toBe('permission');
+      expect(isCustomerRoute(r)).toBe(false);
+    }
   });
 
   it('a mounted customer route without an entry, or an entry without a route, is reported (negative proof)', () => {

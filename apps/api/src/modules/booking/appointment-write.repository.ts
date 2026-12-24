@@ -148,7 +148,15 @@ export async function frameFor(
       overlapIds = overlapConflictIds(base, target(performerUserId, resourceId));
     }
   }
-  if (!frame || taken(frame)) throw fail(409, 'SLOT_TAKEN');
+  // S30-02a: a walk-in cannot pick another time, so it is told why now is refused: the same rules
+  // without any appointment or hold, then also without shifts.
+  const refusalCode = () => {
+    const empty = { ...base, appointments: [], holds: [] };
+    if (!evaluateSlot({ ...empty, useShifts: false }, startsAt)) return 'OUTSIDE_OPENING_HOURS';
+    if (!evaluateSlot(empty, startsAt)) return SHIFT_ERROR_CODES.PERFORMER_OFF_SHIFT;
+    return 'SLOT_TAKEN';
+  };
+  if (!frame || taken(frame)) throw fail(409, immediate ? refusalCode() : 'SLOT_TAKEN');
   if (resourceRequired && !frame.suggestedResourceId) throw fail(422, 'RESOURCE_REQUIRED');
   return {
     ...frame,
