@@ -386,3 +386,6 @@ Các điểm dưới đây là **giả định, chưa được chủ dự án x�
 
 ## S33-02a (PR #2730): trả hàng của đơn chưa trả đủ tiền
 Q-106 chưa nói tới trả hàng. Đã chọn phương án an toàn: S33-03 từ chối cấp số dư khi đơn chưa trả đủ. Cần chủ dự án xác nhận trước khi làm S33-03.
+
+## S33-02b (PR #2732): đảo thanh toán sau khi đã trả hàng
+Hiện vẫn đảo được khoản thu của đơn đã có dòng trả, nên khách có thể lấy lại tiền mà vẫn giữ số dư được cấp do trả hàng (chưa xảy ra được: chưa có màn hình/endpoint trả hàng). Đã chọn phương án an toàn: S33-03 phải từ chối đảo thanh toán khi đơn đã có dòng trả, và từ chối trả hàng lấy số dư khi đơn chưa trả đủ. Cần chủ dự án xác nhận trước khi làm S33-03.
