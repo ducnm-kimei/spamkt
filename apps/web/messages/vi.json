@@ -5316,6 +5316,7 @@
         "reason": "Lý do: {reason}",
         "forfeited": "Hủy {count} buổi",
         "converted": "Đổi {count} buổi",
+        "balance": "Cộng số dư {amount}",
         "conversionReturned": "Trả lại {count} buổi",
         "kind": {
           "auto": "Tự động",
@@ -5330,6 +5331,7 @@
         "use": "Trừ 1 buổi",
         "reverse": "Hoàn 1 buổi",
         "convert": "Quy đổi buổi",
+        "undoConversion": "Hoàn quy đổi",
         "cancel": "Hủy gói"
       },
       "reason": {
@@ -5372,6 +5374,15 @@
         "unsold": "Gói không thuộc đơn nào đang hiệu lực nên không quy đổi được.",
         "confirm": "Xác nhận quy đổi",
         "saved": "Đã quy đổi buổi"
+      },
+      "undoConversion": {
+        "title": "Hoàn quy đổi",
+        "pick": "Chọn lượt quy đổi cần hoàn",
+        "row": "{date} · {service} · {count} buổi · {amount}",
+        "none": "Không có lượt quy đổi nào để hoàn.",
+        "hint": "Chỉ hoàn được khi khách chưa dùng số dư này.",
+        "confirm": "Xác nhận hoàn quy đổi",
+        "saved": "Đã hoàn quy đổi"
       },
       "form": {
         "create": "Tạo gói",
@@ -5439,7 +5450,8 @@
         "PACKAGE_USAGE_NOT_REVERSIBLE": "Lượt này không hoàn được.",
         "PACKAGE_ORDER_UNPAID": "Chỉ quy đổi được gói thuộc đơn đã trả đủ tiền.",
         "PACKAGE_NOT_CONVERTIBLE": "Gói này không quy đổi được.",
-        "PACKAGE_SESSIONS_INSUFFICIENT": "Không đủ buổi để quy đổi (đã trừ buổi giữ cho lịch hẹn)."
+        "PACKAGE_SESSIONS_INSUFFICIENT": "Không đủ buổi để quy đổi (đã trừ buổi giữ cho lịch hẹn).",
+        "PACKAGE_CONVERSION_BALANCE_USED": "Khách đã dùng số dư từ lượt quy đổi này nên không hoàn được."
       }
     },
     "billing": {
