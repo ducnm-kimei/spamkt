@@ -957,6 +957,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'reason',
           'actor_user_id',
           'sessions',
+          'grant_id',
         ],
       },
     },

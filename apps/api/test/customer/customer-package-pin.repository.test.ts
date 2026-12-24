@@ -9,12 +9,16 @@ import { billingWriteAccessOf } from '../../src/modules/customer/billing/custome
 import { permissionsOf } from '../../src/modules/customer/customer.service.js';
 import {
   applyAutoUsage,
+  convertSessions,
   expirePackage,
   reverseUsage,
   useSession,
 } from '../../src/modules/customer/packages/customer-package-ledger.repository.js';
 import { pinPackageItem } from '../../src/modules/customer/packages/customer-package-pin.repository.js';
-import { updatePackage } from '../../src/modules/customer/packages/customer-package.repository.js';
+import {
+  readPackage,
+  updatePackage,
+} from '../../src/modules/customer/packages/customer-package.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
@@ -221,6 +225,43 @@ describe('pinPackageItem', () => {
     });
     await use(w, p);
     expect(await pin(w, p.itemId)).toEqual({ ok: false, code: 'PACKAGE_EXHAUSTED' });
+  });
+
+  it('refuses a line converted into balance, which shows nothing used and nothing left', async () => {
+    const w = await world();
+    const p = await pack(w, {
+      lines: [
+        [w.s1, 2],
+        [w.s2, 3],
+      ],
+    });
+    const result = await withTenant(w.tenantId, (tx) =>
+      convertSessions(tx, {
+        packageId: p.id,
+        itemId: p.itemId,
+        sessions: 2,
+        reason: 'Convert',
+        actorUserId: w.userId,
+        postGrant: () => Promise.resolve(null),
+      }),
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(await pin(w, p.itemId)).toEqual({ ok: false, code: 'PACKAGE_EXHAUSTED' });
+
+    const read = await withTenant(w.tenantId, async (tx) => {
+      const access = billingWriteAccessOf(
+        await permissionsOf(tx, w.userId),
+        w.userId,
+        'customer.package',
+      );
+      return readPackage(tx, access.customer, w.customerId, p.id);
+    });
+    expect(read).toMatchObject({ totalSessions: 5, usedSessions: 0, remainingSessions: 3 });
+    expect(read.items.map(({ used, remaining }) => [used, remaining])).toEqual([
+      [0, 0],
+      [0, 3],
+    ]);
+    expect(Object.keys(read.items[0]!)).not.toContain('converted');
   });
 
   it('refuses another service and a package of another branch', async () => {

@@ -16,10 +16,10 @@ import {
   applyAutoUsage,
   type AutoUsageResult,
   packageMatchSql,
+  RECONCILE_WINDOW_MS,
 } from './customer-package-ledger.repository.js';
 
 const audit = new AuditWriter();
-const RECONCILE_WINDOW_MS = 48 * 3_600_000;
 const RECONCILE_BATCH = 200;
 
 /** Auto-use of one completed appointment; the system audit entry only when a session was taken. */

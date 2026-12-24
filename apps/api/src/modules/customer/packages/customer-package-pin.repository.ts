@@ -53,7 +53,7 @@ export async function pinPackageItem(
   if (pkg.branchId !== null && pkg.branchId !== branchId) return refuse(CODES.BRANCH_UNAVAILABLE);
   if (pkg.status === 'cancelled' || pkg.status === 'expired' || pkg.expired)
     return refuse(CODES.PACKAGE_NOT_ACTIVE);
-  if (item.sessionsIncluded !== null && item.used >= item.sessionsIncluded)
+  if (item.sessionsIncluded !== null && item.taken >= item.sessionsIncluded)
     return refuse(CODES.PACKAGE_EXHAUSTED);
   if (pkg.status !== 'active') return refuse(CODES.PACKAGE_NOT_ACTIVE);
   return { ok: true, itemId: item.id };

@@ -1,13 +1,17 @@
 // S13-01a: core of the per-item usage ledger of customer packages (migration 0108, erd.md §18).
 // Runs in the caller's withTenant; the caller checks permission and scope. Raw SQL with explicit
-// columns (spa_app column grants). Lock order: package row, then its item rows by id. No
-// appointment writes; audit entries are the caller's.
+// columns (spa_app column grants). Lock order: package row, then its item rows by id, then (S33-01,
+// in the postGrant / closeGrant callbacks of a conversion) lockCustomerBilling. No appointment
+// writes; balance rows and audit entries are the caller's.
 import { CUSTOMER_PACKAGE_ERROR_CODES, type CustomerPackageStatus } from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
 import type { Tx } from '../../../platform/db/index.js';
 import { customerLineage } from '../customer-merge.repository.js';
+
+/** How far back the hourly catch-up looks for completions whose automatic use was missed. */
+export const RECONCILE_WINDOW_MS = 48 * 3_600_000;
 
 const uuid = z.uuid();
 const tenant = sql`current_setting('app.tenant_id')::uuid`;
@@ -28,6 +32,18 @@ export const usedSessionsSql = (itemId: SQL) => sql`(SELECT (
 export const expiredSessionsSql = (itemId: SQL) => sql`(SELECT coalesce(sum(u.sessions), 0)::int
   FROM customer_package_usages u
   WHERE u.tenant_id = ${tenant} AND u.package_item_id = ${itemId} AND u.kind = 'expiry')`;
+
+/** Sessions of one item turned into balance (S33-01): conversions minus their reversals. `itemId`
+ * must not reference an alias `u`. */
+export const convertedSessionsSql = (itemId: SQL) => sql`(SELECT (
+    coalesce(sum(u.sessions) FILTER (WHERE u.kind = 'conversion'), 0)
+    - coalesce(sum(u.sessions) FILTER (WHERE u.kind = 'conversion_reversal'), 0))::int
+  FROM customer_package_usages u
+  WHERE u.tenant_id = ${tenant} AND u.package_item_id = ${itemId})`;
+
+/** Sessions of one item no longer available for a use: used plus converted. */
+export const takenSessionsSql = (itemId: SQL) =>
+  sql`(${usedSessionsSql(itemId)} + ${convertedSessionsSql(itemId)})`;
 
 export type LockedPackage = {
   id: string;
@@ -55,7 +71,8 @@ export type LockedItem = {
   serviceId: string;
   /** null: a line of a time package, no cap. */
   sessionsIncluded: number | null;
-  used: number;
+  /** Used plus converted into balance. */
+  taken: number;
 };
 
 /** Item rows locked by id, then counted in a second statement: its snapshot sees the usages that
@@ -66,16 +83,16 @@ export async function lockItems(tx: Tx, packageId: string): Promise<LockedItem[]
   return list<LockedItem>(
     tx,
     sql`SELECT i.id, i.service_id AS "serviceId", i.sessions_included AS "sessionsIncluded",
-        ${usedSessionsSql(sql`i.id`)} AS used
+        ${takenSessionsSql(sql`i.id`)} AS taken
       FROM customer_package_items i WHERE i.package_id = ${packageId} ORDER BY i.id`,
   );
 }
 
-/** An item that can still take a session: no cap (time package), or fewer used than included. */
+/** An item that can still take a session: no cap (time package), or fewer taken than included. */
 const hasSessionSql = sql`(i.sessions_included IS NULL
-  OR ${usedSessionsSql(sql`i.id`)} < i.sessions_included)`;
+  OR ${takenSessionsSql(sql`i.id`)} < i.sessions_included)`;
 
-/** completed when every item is used up, else active; version + 1. A cancelled or expired package
+/** completed when every item is used up or converted, else active; version + 1. A cancelled or expired package
  * is left. */
 export async function settleStatus(
   tx: Tx,
@@ -101,6 +118,12 @@ export type ReverseRefusal =
   | 'PACKAGE_NOT_ACTIVE'
   | 'PACKAGE_USAGE_NOT_REVERSIBLE'
   | 'PACKAGE_USAGE_ALREADY_REVERSED';
+export type ConvertRefusal =
+  | 'PACKAGE_NOT_FOUND'
+  | 'ITEM_NOT_FOUND'
+  | 'PACKAGE_NOT_ACTIVE'
+  | 'PACKAGE_NOT_CONVERTIBLE'
+  | 'PACKAGE_SESSIONS_INSUFFICIENT';
 export type LedgerResult<Code> =
   { ok: true; usageId: string; itemId: string } | { ok: false; code: Code };
 
@@ -118,7 +141,7 @@ export async function useSession(
   const wanted = input.itemId.toLowerCase();
   const item = (await lockItems(tx, pkg.id)).find((i) => i.id === wanted);
   if (!item) return refuse('ITEM_NOT_FOUND');
-  if (item.sessionsIncluded !== null && item.used >= item.sessionsIncluded) {
+  if (item.sessionsIncluded !== null && item.taken >= item.sessionsIncluded) {
     return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_EXHAUSTED);
   }
   if (pkg.expired) return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
@@ -131,6 +154,31 @@ export async function useSession(
   return { ok: true, usageId, itemId: item.id };
 }
 
+type OriginalUsage = {
+  itemId: string;
+  kind: string;
+  sessions: number | null;
+  grantId: string | null;
+  reversed: boolean;
+};
+
+/** One ledger row of a locked package, read after its item rows are locked. */
+async function lockUsage(
+  tx: Tx,
+  packageId: string,
+  usageId: string,
+): Promise<OriginalUsage | undefined> {
+  if (!uuid.safeParse(usageId).success) return undefined;
+  await lockItems(tx, packageId);
+  const [row] = await list<OriginalUsage>(
+    tx,
+    sql`SELECT o.package_item_id AS "itemId", o.kind, o.sessions, o.grant_id AS "grantId",
+        EXISTS (SELECT 1 FROM customer_package_usages r WHERE r.reverses_usage_id = o.id) AS reversed
+      FROM customer_package_usages o WHERE o.id = ${usageId} AND o.package_id = ${packageId}`,
+  );
+  return row;
+}
+
 /** Allowed on a completed package, and on an overdue one the expiry job has not closed yet: it only
  * gives a session back. */
 export async function reverseUsage(
@@ -140,16 +188,9 @@ export async function reverseUsage(
   const pkg = await lockPackage(tx, input.packageId);
   if (!pkg) return refuse('PACKAGE_NOT_FOUND');
   if (isClosed(pkg.status)) return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
-  if (!uuid.safeParse(input.usageId).success) return refuse('USAGE_NOT_FOUND');
-  await lockItems(tx, pkg.id);
-  const [original] = await list<{ itemId: string; kind: string; reversed: boolean }>(
-    tx,
-    sql`SELECT o.package_item_id AS "itemId", o.kind, EXISTS (
-        SELECT 1 FROM customer_package_usages r WHERE r.reverses_usage_id = o.id) AS reversed
-      FROM customer_package_usages o WHERE o.id = ${input.usageId} AND o.package_id = ${pkg.id}`,
-  );
+  const original = await lockUsage(tx, pkg.id, input.usageId);
   if (!original) return refuse('USAGE_NOT_FOUND');
-  if (original.kind === 'manual_reversal' || original.kind === 'expiry') {
+  if (original.kind !== 'auto' && original.kind !== 'manual_use') {
     return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_USAGE_NOT_REVERSIBLE);
   }
   if (original.reversed) {
@@ -162,6 +203,89 @@ export async function reverseUsage(
       ${input.usageId}, ${input.reason}, ${input.actorUserId})`);
   await settleStatus(tx, pkg.id);
   return { ok: true, usageId, itemId: original.itemId };
+}
+
+/** Turns `sessions` of one line into balance (V10). `postGrant` writes the balance grant and returns
+ * its id, or null when the value is 0. It runs once, after every check and before the ledger row; it
+ * may throw to roll the caller's transaction back. */
+export async function convertSessions(
+  tx: Tx,
+  input: {
+    packageId: string;
+    itemId: string;
+    sessions: number;
+    reason: string;
+    actorUserId: string;
+    postGrant: () => Promise<string | null>;
+  },
+): Promise<LedgerResult<ConvertRefusal>> {
+  const pkg = await lockPackage(tx, input.packageId);
+  if (!pkg) return refuse('PACKAGE_NOT_FOUND');
+  if (isClosed(pkg.status) || pkg.expired) {
+    return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
+  }
+  const wanted = input.itemId.toLowerCase();
+  const item = (await lockItems(tx, pkg.id)).find((i) => i.id === wanted);
+  if (!item) return refuse('ITEM_NOT_FOUND');
+  if (item.sessionsIncluded === null) {
+    return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_CONVERTIBLE);
+  }
+  // Sessions owed to completed appointments whose automatic use has not run yet stay on the line.
+  const pending = (await list(tx, recentPendingAutoUseSql(item.id))).length;
+  if (input.sessions > item.sessionsIncluded - item.taken - pending) {
+    return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_SESSIONS_INSUFFICIENT);
+  }
+  const grantId = await input.postGrant();
+  const usageId = uuidv7();
+  await tx.execute(sql`INSERT INTO customer_package_usages
+    (id, tenant_id, package_id, package_item_id, kind, sessions, grant_id, reason, actor_user_id)
+    VALUES (${usageId}, ${tenant}, ${pkg.id}, ${item.id}, 'conversion', ${input.sessions},
+      ${grantId}::uuid, ${input.reason}, ${input.actorUserId})`);
+  await settleStatus(tx, pkg.id);
+  return { ok: true, usageId, itemId: item.id };
+}
+
+export type ReverseConversionResult =
+  | { ok: true; usageId: string; itemId: string; sessions: number; grantId: string | null }
+  | { ok: false; code: ReverseRefusal };
+
+/** Gives every session of one conversion back, once. `closeGrant` voids the balance grant of the
+ * conversion (skipped when it had none) and throws when the balance was spent: the database refuses
+ * the reversal while the grant is open. */
+export async function reverseConversion(
+  tx: Tx,
+  input: {
+    packageId: string;
+    usageId: string;
+    reason: string;
+    actorUserId: string;
+    closeGrant: (grantId: string) => Promise<void>;
+  },
+): Promise<ReverseConversionResult> {
+  const pkg = await lockPackage(tx, input.packageId);
+  if (!pkg) return refuse('PACKAGE_NOT_FOUND');
+  if (isClosed(pkg.status) || pkg.expired) {
+    return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
+  }
+  const original = await lockUsage(tx, pkg.id, input.usageId);
+  if (!original) return refuse('USAGE_NOT_FOUND');
+  // The table's CHECK gives every conversion its sessions.
+  if (original.kind !== 'conversion' || original.sessions === null) {
+    return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_USAGE_NOT_REVERSIBLE);
+  }
+  if (original.reversed) {
+    return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_USAGE_ALREADY_REVERSED);
+  }
+  const { itemId, sessions, grantId } = original;
+  if (grantId !== null) await input.closeGrant(grantId);
+  const usageId = uuidv7();
+  await tx.execute(sql`INSERT INTO customer_package_usages
+    (id, tenant_id, package_id, package_item_id, kind, reverses_usage_id, sessions, reason,
+      actor_user_id)
+    VALUES (${usageId}, ${tenant}, ${pkg.id}, ${itemId}, 'conversion_reversal', ${input.usageId},
+      ${sessions}, ${input.reason}, ${input.actorUserId})`);
+  await settleStatus(tx, pkg.id);
+  return { ok: true, usageId, itemId, sessions, grantId };
 }
 
 /** `FROM … WHERE` of the (package p, item i) pairs that can take a session of this service. The
@@ -275,17 +399,16 @@ export async function applyAutoUsage(tx: Tx, appointmentId: string): Promise<Aut
   return { status: (await alreadyUsed()) ? 'already' : 'no_match' };
 }
 
-/** Completed appointments that still owe their automatic use to a package overdue on `today`
- * (of `packageId` only, when given). Any age, unlike the 48 h catch-up: the expiry waits for them.
- * Returns a SELECT of `appointmentId`, with appointments as `a`, its completion as `done.at`. */
-export function pendingAutoUseSql(today: string, packageId?: string): SQL {
+/** Completed appointments without an automatic use that a (package p, item i) pair narrowed by
+ * `onlyPair` can serve. Returns a SELECT of `appointmentId`, with appointments as `a`, its
+ * completion as `done.at`; more `AND` conditions on those can follow. */
+function owedAutoUseSql(onlyPair: SQL): SQL {
   const match = packageMatchSql({
     customerId: sql`coalesce(cu.merged_into_id, cu.id)`,
     serviceId: sql`a.service_id`,
     branchId: sql`a.branch_id`,
     completedAt: sql`done.at`,
   });
-  const only = packageId === undefined ? sql`` : sql`AND p.id = ${packageId}`;
   return sql`SELECT a.id::text AS "appointmentId"
     FROM appointments a
     JOIN customers cu ON cu.tenant_id = a.tenant_id AND cu.id = a.customer_id
@@ -294,8 +417,21 @@ export function pendingAutoUseSql(today: string, packageId?: string): SQL {
     WHERE a.status = 'completed'
       AND NOT EXISTS (SELECT 1 FROM customer_package_usages x
         WHERE x.appointment_id = a.id AND x.kind = 'auto')
-      AND EXISTS (SELECT 1 ${match} AND p.expires_on < ${today}::date ${only})`;
+      AND EXISTS (SELECT 1 ${match} ${onlyPair})`;
 }
+
+/** Completed appointments that still owe their automatic use to a package overdue on `today`
+ * (of `packageId` only, when given). Any age, unlike the 48 h catch-up: the expiry waits for them.
+ * Same shape as `owedAutoUseSql`. */
+export function pendingAutoUseSql(today: string, packageId?: string): SQL {
+  const only = packageId === undefined ? sql`` : sql`AND p.id = ${packageId}`;
+  return owedAutoUseSql(sql`AND p.expires_on < ${today}::date ${only}`);
+}
+
+/** Completed appointments the catch-up can still charge to this line. */
+const recentPendingAutoUseSql = (itemId: string) =>
+  sql`${owedAutoUseSql(sql`AND i.id = ${itemId}`)}
+    AND done.at >= ${new Date(Date.now() - RECONCILE_WINDOW_MS)}`;
 
 export type ExpireResult =
   | { status: 'skipped' | 'pending' }
@@ -321,7 +457,7 @@ export async function expirePackage(
 
   let expiredSessions = 0;
   for (const item of items) {
-    const sessions = item.sessionsIncluded === null ? 0 : item.sessionsIncluded - item.used;
+    const sessions = item.sessionsIncluded === null ? 0 : item.sessionsIncluded - item.taken;
     await tx.execute(sql`INSERT INTO customer_package_usages
       (id, tenant_id, package_id, package_item_id, kind, sessions)
       VALUES (${uuidv7()}, ${tenant}, ${pkg.id}, ${item.id}, 'expiry', ${sessions})

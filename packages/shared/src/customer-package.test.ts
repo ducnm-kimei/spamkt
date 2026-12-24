@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   cancelCustomerPackageBodySchema,
+  convertCustomerPackageBodySchema,
   createCustomerPackageBodySchema,
   customerPackageListQuerySchema,
   customerPackageTemplateListSchema,
@@ -12,13 +13,14 @@ import {
   PACKAGE_EXPIRING_SOON_DAYS,
   PACKAGE_EXPIRING_WINDOWS,
   priceCustomPackage,
+  reverseCustomerPackageConversionBodySchema,
   summarizeCustomerPackage,
   updateCustomerPackageBodySchema,
   type CustomerPackageDisplayStatus,
   type CustomerPackageStatus,
 } from './customer-package.ts';
 import { customerPackageSaleBodySchema } from './customer-package-sale.ts';
-import { MAX_UNIT_PRICE_VND } from './customer-billing.ts';
+import { MAX_PAYMENT_VND, MAX_UNIT_PRICE_VND } from './customer-billing.ts';
 
 const A = '01900000-0000-7000-8000-00000000000a';
 const B = '01900000-0000-7000-8000-00000000000b';
@@ -338,6 +340,96 @@ describe('an expired package (S31-04)', () => {
       createdAt: '2026-12-17T00:00:00.000Z',
     };
     expect(customerPackageUsageSchema.safeParse(usage).success).toBe(ok);
+  });
+});
+
+describe('converting sessions to balance (S33-01a)', () => {
+  const summary = (items: { sessionsIncluded: number; used: number; converted?: number }[]) =>
+    summarizeCustomerPackage({
+      kind: 'sessions',
+      status: 'active',
+      expiresOn: null,
+      vnToday: TODAY,
+      items,
+    });
+
+  it('converted sessions are no longer left and are not used', () => {
+    expect(summary([{ sessionsIncluded: 10, used: 2, converted: 5 }])).toEqual({
+      totalSessions: 10,
+      usedSessions: 2,
+      remainingSessions: 3,
+      nearEmpty: false,
+      displayStatus: 'active',
+    });
+    expect(summary([{ sessionsIncluded: 4, used: 0, converted: 3 }])).toMatchObject({
+      usedSessions: 0,
+      remainingSessions: 1,
+      displayStatus: 'near_empty',
+    });
+  });
+
+  const body = {
+    branchId: A,
+    itemId: B,
+    sessions: 3,
+    valuePerSessionVnd: 200_000,
+    reason: 'Khách đổi ý',
+    version: 1,
+  };
+  const ok = (over: object) =>
+    convertCustomerPackageBodySchema.safeParse({ ...body, ...over }).success;
+  // The largest whole value per session whose product with 100 sessions still fits.
+  const top = Math.min(MAX_UNIT_PRICE_VND, Math.floor(MAX_PAYMENT_VND / 100));
+
+  it('lowercases the ids', () => {
+    expect(convertCustomerPackageBodySchema.parse({ ...body, branchId: A.toUpperCase() })).toEqual(
+      body,
+    );
+  });
+
+  it.each<[string, object, boolean]>([
+    ['a plain body', {}, true],
+    ['a zero value', { valuePerSessionVnd: 0 }, true],
+    ['100 sessions', { sessions: 100 }, true],
+    ['0 sessions', { sessions: 0 }, false],
+    ['101 sessions', { sessions: 101 }, false],
+    ['1.5 sessions', { sessions: 1.5 }, false],
+    ['a negative value', { valuePerSessionVnd: -1 }, false],
+    ['a value above the cap', { sessions: 1, valuePerSessionVnd: MAX_UNIT_PRICE_VND + 1 }, false],
+    ['the largest total', { sessions: 100, valuePerSessionVnd: top }, true],
+    ['a total above the cap', { sessions: 100, valuePerSessionVnd: top + 1 }, false],
+    ['a blank reason', { reason: ' ' }, false],
+    ['no version', { version: undefined }, false],
+    ['no branch', { branchId: undefined }, false],
+    ['an unknown key', { grantId: A }, false],
+  ])('%s', (_name, over, expected) => {
+    expect(ok(over)).toBe(expected);
+  });
+
+  it('a reversal takes a reason only', () => {
+    const reverse = (value: object) =>
+      reverseCustomerPackageConversionBodySchema.safeParse(value).success;
+    expect(reverse({ reason: 'Nhầm' })).toBe(true);
+    expect(reverse({})).toBe(false);
+    expect(reverse({ reason: 'Nhầm', version: 1 })).toBe(false);
+  });
+
+  it.each(['conversion', 'conversion_reversal'])('the usage list takes %s rows', (kind) => {
+    const usage = {
+      id: A,
+      itemId: B,
+      serviceName: 'Massage',
+      kind,
+      sessions: 3,
+      appointmentId: null,
+      reversesUsageId: kind === 'conversion' ? null : B,
+      reversed: false,
+      reason: 'Khách đổi ý',
+      actorUserId: A,
+      actorName: null,
+      createdAt: '2026-12-17T00:00:00.000Z',
+    };
+    expect(customerPackageUsageSchema.safeParse(usage).success).toBe(true);
   });
 });
 

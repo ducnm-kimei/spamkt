@@ -7008,7 +7008,14 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["auto", "manual_use", "manual_reversal", "expiry"],
+            "enum": [
+              "auto",
+              "manual_use",
+              "manual_reversal",
+              "expiry",
+              "conversion",
+              "conversion_reversal"
+            ],
             "type": "string"
           },
           "reason": {

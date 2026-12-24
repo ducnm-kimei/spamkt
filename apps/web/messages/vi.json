@@ -5239,7 +5239,9 @@
           "auto": "Tự động",
           "manual_use": "Trừ tay",
           "manual_reversal": "Hoàn",
-          "expiry": "Hết hạn"
+          "expiry": "Hết hạn",
+          "conversion": "Đổi thành số dư",
+          "conversion_reversal": "Hoàn quy đổi"
         }
       },
       "actions": {
