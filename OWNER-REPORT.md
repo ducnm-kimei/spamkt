@@ -383,3 +383,6 @@ Các điểm dưới đây là **giả định, chưa được chủ dự án x�
 - Cần quyết: có bỏ hai override được kế thừa rồi chạy lại reviewer bằng route Opus theo policy không, hay giữ PR chờ nếu override là chủ ý. Khuyến nghị: dùng route Opus; nếu Opus không khả dụng thì giữ chờ, không hạ model.
 - Lane đã dừng ở `needs_owner`; chưa merge PR #2690, chưa chạy task gate. Báo cáo kỹ thuật: `.cook2/lanes/S31-10-state/OWNER-REPORT.md`.
 - **Chủ dự án chốt:** chấp nhận hạ xuống Sonnet cho review này. Chấp nhận báo cáo không phát hiện của `zalo-reviewer` Sonnet trên đúng SHA `b126f84d2f6a6a1b479025c1fc32781b2beed00c` như ngoại lệ một lần; chưa coi đây là cổng task xanh. Mở lại lane để hoàn tất cổng task PR #2690. Lần review sau không tự suy rộng ngoại lệ này.
+
+## S33-02a (PR #2730): trả hàng của đơn chưa trả đủ tiền
+Q-106 chưa nói tới trả hàng. Đã chọn phương án an toàn: S33-03 từ chối cấp số dư khi đơn chưa trả đủ. Cần chủ dự án xác nhận trước khi làm S33-03.
