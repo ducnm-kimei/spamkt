@@ -3815,6 +3815,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
     'campaign_recipients_campaign_fk',
     'campaign_recipients_campaign_account_fk',
   ],
+  // S30-01a: FK of the new nullable appointments.customer_package_item_id (NULL on every row) to
+  // customer_package_items; SELECT revoked/restored around validation, as in 0108.
+  '0139_s30_walk_in_source.sql': ['appointments_package_item_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
