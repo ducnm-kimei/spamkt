@@ -102,6 +102,8 @@ Nguồn: `docs/plan/tasks/S25.md` mục S25-05; `docs/plan/open-questions.md` Q-
 14. Trạng thái thu: "Đã thu" kèm phương thức khi ghi khoản thu thành công; "Chưa thu" kèm nút "Thu tiền" khi đơn đã tạo nhưng bước thu thất bại (không tạo lại đơn, không gửi lặp); bấm "Thu tiền" gọi đúng đường ghi khoản thu, thành công thì chuyển sang "Đã thu". Nếu kết quả tạo đơn không rõ, không hiện biên nhận thành công mà hiện thông báo kèm nút tới "Đơn gần đây" để kiểm tra trước khi thao tác lại.
 15. "Bán tiếp" xóa giỏ, giữ cơ sở và kho đã chọn, đưa focus về ô tìm sản phẩm (không giữ khách cũ); "Xem đơn gần đây" mở tab đơn gần đây của cơ sở.
 
+S30 "Dùng buổi đầu ngay": giỏ là gói thì có ô này (mặc định tắt), chỉ hiện khi đủ quyền walk-in ở cơ sở bán. Bán xong, hiện biên nhận và mở hộp thoại "Khách đến, dùng dịch vụ" chọn sẵn cơ sở và dòng gói vừa bán. Đóng hay lỗi ở hộp thoại thì đơn giữ nguyên, có nút mở lại. Dịch vụ lẻ chưa có ô.
+
 ## Dòng khóa tồn và kho khác
 
 ```

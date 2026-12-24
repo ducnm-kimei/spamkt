@@ -35,10 +35,12 @@ import { saleBlockReason } from '@/lib/retail/sale-view';
 import type { ShortageHint } from '@/lib/retail/stock';
 import { cn } from '@/lib/utils';
 import { useVoucherOptions } from '@/lib/vouchers/queries';
+import { canUseAfterSale } from '@/lib/appointments/walk-in';
 import { CartPanel, lockedKeysOf } from './cart-panel';
 import { CheckoutBar, type PaymentMethod } from './checkout-bar';
 import { CustomPackageForm, EMPTY_CUSTOM_DRAFT } from './custom-package-form';
 import { CustomerPicker, type PickedCustomer } from './customer-picker';
+import { FirstUse } from './first-use';
 import { PackageBrowser } from './package-list';
 import { ProductBrowser } from './product-grid';
 import { Receipt } from './receipt';
@@ -143,6 +145,7 @@ function SaleBody({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [focusTick, setFocusTick] = useState(0);
   const [mode, setMode] = useState<'order' | 'package'>('order');
+  const [useNow, setUseNow] = useState(false);
   const sale = useRetailSale(me);
   const packageSale = useRetailPackageSale(me);
   const { clearError: clearOrderError } = sale;
@@ -249,6 +252,7 @@ function SaleBody({
     setCustomDraft(EMPTY_CUSTOM_DRAFT);
     setCustomer(null);
     setSheetOpen(false);
+    setUseNow(false);
     setTab(productsEnabled ? 'products' : 'services');
     setFocusTick((n) => n + 1);
   };
@@ -272,6 +276,18 @@ function SaleBody({
           onRetryPay={(m, confirmed) => void sale.retryPayment(m, confirmed)}
           onAgain={again}
         />
+        {/* After the receipt, so the dialog takes the focus last. */}
+        {useNow &&
+        mode === 'package' &&
+        packageSale.sold &&
+        customer &&
+        canUseAfterSale(me, branchId, packageSale.sold.branchId) ? (
+          <FirstUse
+            me={me}
+            customer={{ id: customer.id, name: customer.name }}
+            preset={{ branchId, itemIds: packageSale.sold.items.map((item) => item.id) }}
+          />
+        ) : null}
       </div>
     );
   }
@@ -457,6 +473,18 @@ function SaleBody({
             canManageTransfer={canManageTransfer}
             onAnnounce={setAnnounce}
           />
+          {hasPackage(cart) && canUseAfterSale(me, branchId, null) ? (
+            <label className="inline-flex min-h-11 w-fit cursor-pointer items-center gap-2 text-sm text-ink">
+              <input
+                type="checkbox"
+                className="size-4 accent-brand"
+                checked={useNow}
+                disabled={pending}
+                onChange={(event) => setUseNow(event.target.checked)}
+              />
+              {t('firstUse.option')}
+            </label>
+          ) : null}
           <CheckoutBar
             total={total}
             count={cart.length}

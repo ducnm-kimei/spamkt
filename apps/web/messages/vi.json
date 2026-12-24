@@ -5985,6 +5985,12 @@
     }
   },
   "retail": {
+    "firstUse": {
+      "option": "Dùng buổi đầu ngay",
+      "pending": "Đơn đã tạo, chưa ghi buổi dùng nào.",
+      "open": "Dùng buổi đầu ngay",
+      "done": "Đã ghi lịch dùng buổi đầu."
+    },
     "screen": {
       "title": "Bán lẻ",
       "tabs": "Bán lẻ",
