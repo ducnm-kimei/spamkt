@@ -39,7 +39,8 @@ export const canUseSession = (pkg: Pick<CustomerPackage, 'displayStatus'>) =>
 export const canReversePackage = (pkg: Pick<CustomerPackage, 'status' | 'usedSessions'>) =>
   pkg.status !== 'cancelled' && pkg.status !== 'expired' && pkg.usedSessions > 0;
 
-/** Usages that can still be reversed: a use (not a reversal or expiry row) not yet reversed. */
+/** Usages that "Hoàn 1 buổi" can still reverse: only a use, not yet reversed. The server refuses
+ * every other kind (409 PACKAGE_USAGE_NOT_REVERSIBLE). */
 export const reversibleUsages = <
   T extends Pick<PackageUsage, 'kind' | 'reversed' | 'reversesUsageId'>,
 >(
@@ -47,8 +48,7 @@ export const reversibleUsages = <
 ): T[] =>
   list.filter(
     (u) =>
-      u.kind !== 'manual_reversal' &&
-      u.kind !== 'expiry' &&
+      (u.kind === 'auto' || u.kind === 'manual_use') &&
       !u.reversed &&
       (u.reversesUsageId ?? null) === null,
   );

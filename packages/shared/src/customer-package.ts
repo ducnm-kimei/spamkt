@@ -370,3 +370,18 @@ export function priceCustomPackage(
   if (subtotalVnd > MAX_UNIT_PRICE_VND || discountVnd > subtotalVnd) return null;
   return { subtotalVnd, totalVnd: subtotalVnd - discountVnd };
 }
+
+/** S33-01: the value per session to suggest when a line is turned into balance: the line's own
+ * price per session, else the reference price over every session of the package, rounded down.
+ * Null without a price or a session count. Only a suggestion: the server does not enforce it. */
+export function suggestedSessionValueVnd(
+  pkg: Pick<CustomerPackage, 'referencePriceVnd' | 'totalSessions' | 'items'>,
+  itemId: string,
+): number | null {
+  const item = pkg.items.find((line) => line.id === itemId);
+  if (!item || item.sessionsIncluded === null) return null;
+  const price = item.priceVnd ?? pkg.referencePriceVnd;
+  const sessions = item.priceVnd === null ? pkg.totalSessions : item.sessionsIncluded;
+  if (price === null || !sessions) return null;
+  return Math.min(Math.floor(price / sessions), MAX_UNIT_PRICE_VND);
+}

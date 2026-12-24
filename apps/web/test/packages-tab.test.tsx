@@ -395,6 +395,41 @@ describe('packages tab: usage history', () => {
     await userEvent.click(await screen.findByRole('button', { name: /Lượt dùng/ }));
     expect(await screen.findByText('Không tải được lượt dùng.')).toBeTruthy();
   });
+
+  const openHistory = async (...rows: ReturnType<typeof usage>[]) => {
+    setup({
+      list: () => page([pkg({ lines: [['Peel da', 6, 1]] })]),
+      usages: () => page(rows),
+    });
+    await userEvent.click(await screen.findByRole('button', { name: /Lượt dùng/ }));
+  };
+
+  it.each([
+    ['conversion', 'Đổi thành số dư', 'Đổi 3 buổi'],
+    ['conversion_reversal', 'Hoàn quy đổi', 'Trả lại 3 buổi'],
+  ])('a %s row names its kind and its sessions (S33-01c)', async (kind, label, sessions) => {
+    await openHistory(usage(45, { kind, sessions: 3 }));
+    expect(await screen.findByText(label)).toBeTruthy();
+    expect(screen.getByText(sessions)).toBeTruthy();
+    expect(screen.queryByText('Đã hoàn')).toBeNull();
+  });
+
+  it('marks a reversed conversion "Đã hoàn"', async () => {
+    await openHistory(usage(46, { kind: 'conversion', sessions: 3, reversed: true }));
+    expect(await screen.findByText('Đã hoàn')).toBeTruthy();
+    expect(screen.getByText('Đổi 3 buổi')).toBeTruthy();
+  });
+
+  it('shows no converted sessions on a plain use', async () => {
+    await openHistory(usage(47));
+    expect(await screen.findByText('Tự động')).toBeTruthy();
+    expect(text()).not.toMatch(/(Đổi|Trả lại) .*buổi/);
+  });
+
+  it('says so when the package has no usage', async () => {
+    await openHistory();
+    expect(await screen.findByText('Chưa có lượt nào.')).toBeTruthy();
+  });
 });
 
 describe('packages tab: a time package (S31-03)', () => {

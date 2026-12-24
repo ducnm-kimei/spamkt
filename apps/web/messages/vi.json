@@ -5285,6 +5285,8 @@
         "reversed": "Đã hoàn",
         "reason": "Lý do: {reason}",
         "forfeited": "Hủy {count} buổi",
+        "converted": "Đổi {count} buổi",
+        "conversionReturned": "Trả lại {count} buổi",
         "kind": {
           "auto": "Tự động",
           "manual_use": "Trừ tay",
