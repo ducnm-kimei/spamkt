@@ -188,6 +188,7 @@ export class ContactSync {
         groups: groups.length,
         dropped,
         aliases: users.filter((u) => u.aliasName != null).length,
+        withNumber: users.filter((u) => u.phone !== undefined).length,
         aliasesIncomplete: result.snapshot.aliasesIncomplete === true,
         usersComplete,
         groupsComplete,

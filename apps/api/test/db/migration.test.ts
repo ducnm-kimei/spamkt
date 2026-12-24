@@ -514,6 +514,8 @@ describe('migrations 0000-0003: tenant tables', () => {
                       'global_id',
                       'is_friend',
                       'last_synced_at',
+                      'phone',
+                      'phone_changed_at',
                     ].map((col) => ({
                       grantee: 'spa_gateway',
                       col,
@@ -763,6 +765,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'channel_contacts.customer_id',
           'channel_contacts.excluded_at',
           'channel_contacts.excluded_by_user_id',
+          'channel_contacts.phone_synced_at',
           'channel_contacts.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S26-01a, migration 0118: the API owns the fetch state; INSERT mirrors the gateway's six columns.

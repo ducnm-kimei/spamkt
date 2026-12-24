@@ -251,6 +251,90 @@ it('a uid already on another customer of Z1: no identity added, flag true', asyn
   expect(await flagOf(a)).toBe(true);
 });
 
+/** What the contact sweep creates for a named non-friend: provisional, zalo_sync, one UID. */
+async function stranger(uid: string, acc = Z1) {
+  const id = uuid();
+  await inTenant((tx) =>
+    tx.execute(sql`INSERT INTO customers(id,tenant_id,source,provisional)
+      VALUES (${id},${f.tenant},'zalo_sync',true)`),
+  );
+  await uidIdentity(acc, id, uid);
+  return id;
+}
+const mergedInto = async (id: string) =>
+  (
+    await rows<{ m: string | null }>(sql`SELECT merged_into_id::text AS m FROM customers
+    WHERE id=${id}`)
+  )[0]!.m;
+
+it('a uid on an untouched zalo_sync stranger: the stranger joins the phone customer, notice sent', async () => {
+  const s = await stranger('uid-stranger');
+  // The profile sweep already found its globalId: still nobody touched it.
+  await inTenant((tx) =>
+    tx.execute(sql`INSERT INTO customer_global_ids(tenant_id,global_id,customer_id,source_channel_account_id)
+      VALUES (${f.tenant},'g-stranger',${s},${Z1})`),
+  );
+  const k = await customer();
+  const a = await appointment(k, B1);
+  expect(await run(stub(found('uid-stranger', 'g-stranger')).fn, data(a))).toBe('done');
+  expect(await uidsOf(k)).toEqual([{ acc: Z1, value: 'uid-stranger' }]);
+  expect(await mergedInto(s)).toBe(k);
+  expect(await messagesOf(a)).toHaveLength(1);
+});
+
+const holdsG = (cust: string, g: string) =>
+  inTenant((tx) =>
+    tx.execute(sql`INSERT INTO customer_global_ids(tenant_id,global_id,customer_id,source_channel_account_id)
+      VALUES (${f.tenant},${g},${cust},${Z1})`),
+  );
+
+it('a phone that changed hands: the stranger never joins a customer with another globalId', async () => {
+  const s = await stranger('uid-new-holder');
+  const k = await customer();
+  await holdsG(k, 'g-old-holder');
+  const a = await appointment(k, B1);
+  expect(await run(stub(found('uid-new-holder', 'g-new-holder')).fn, data(a))).toBe('not_notified');
+  expect(await mergedInto(s)).toBeNull();
+  expect(await messagesOf(a)).toHaveLength(0);
+});
+
+it('a globalId owned by a third customer: nothing is merged', async () => {
+  const s = await stranger('uid-third');
+  const third = await customer();
+  await holdsG(third, 'g-third');
+  const k = await customer();
+  const a = await appointment(k, B1);
+  expect(await run(stub(found('uid-third', 'g-third')).fn, data(a))).toBe('not_notified');
+  expect(await mergedInto(s)).toBeNull();
+});
+
+it('a stranger staff edited, or one of a customer with another uid on Z1, is never merged', async () => {
+  const edited = await stranger('uid-edited');
+  await inTenant((tx) =>
+    tx.execute(sql`UPDATE customers SET provisional=false WHERE id=${edited}`),
+  );
+  const k = await customer();
+  expect(await run(stub(found('uid-edited')).fn, data(await appointment(k, B1)))).toBe(
+    'not_notified',
+  );
+  expect(await mergedInto(edited)).toBeNull();
+  const second = await stranger('uid-second');
+  const busy = await customer();
+  await uidIdentity(Z1, busy, 'uid-first');
+  const { absorbSyncedStranger } = await import('../../src/modules/customer/customer-global-id.js');
+  expect(
+    await inTenant((tx) =>
+      absorbSyncedStranger(tx, {
+        keptId: busy,
+        strangerId: second,
+        accountId: Z1,
+        globalId: null,
+      }),
+    ),
+  ).toBe(false);
+  expect(await mergedInto(second)).toBeNull();
+});
+
 it('a uid only on Z2 (listed, not default): lookup still on Z1, identity on Z1, Z2 untouched', async () => {
   const k = await customer();
   await uidIdentity(Z2, k, 'uid-z2');

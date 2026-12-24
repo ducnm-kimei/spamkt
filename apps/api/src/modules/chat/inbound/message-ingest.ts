@@ -121,7 +121,9 @@ export function createMessageHandler(
     const lookup = known
       ? (
           await tx.execute<{ retry: boolean }>(sql`
-      SELECT (status = 'failed' OR (status = 'missing' AND updated_at < now() - interval '7 days')) AS retry
+      SELECT (status = 'failed' OR (status = 'missing' AND updated_at < now() - interval '7 days')
+        -- A stranger of the contact sweep waiting for a slot far ahead; a claim lasts 200 s at most.
+        OR (status = 'pending' AND attempts = 0 AND next_attempt_at > now() + interval '5 minutes')) AS retry
       FROM zalo_profile_lookups WHERE channel_account_id = ${account.id} AND uid = ${event.threadId}
       FOR UPDATE`)
         ).rows[0]

@@ -66,7 +66,7 @@ function setup(pages: unknown[] = [], aliasPages?: unknown[]) {
 }
 
 describe('parseFriends', () => {
-  it('copies only approved fields and drops the phone from serialized output', () => {
+  it('copies only approved fields and the phone as E.164', () => {
     const parsed = parseFriends([
       {
         userId: 'u-1',
@@ -84,6 +84,7 @@ describe('parseFriends', () => {
           displayName: 'User',
           globalId: 'G_1',
           isFriend: true,
+          phone: '+84912345678',
           avatarUrl: null,
         },
       ],
@@ -92,10 +93,13 @@ describe('parseFriends', () => {
       count: 1,
     });
     expect(parsed.users[0]).not.toHaveProperty('phoneNumber');
-    expect(JSON.stringify(parsed)).not.toContain('84912345678');
   });
 
-  it('never reads phoneNumber, even when it is an enumerable throwing getter', () => {
+  it.each([undefined, null, '', '123', 84912345678, 'abc'])('omits an unusable phone %j', (v) => {
+    expect(parseFriends([{ userId: 'u-1', phoneNumber: v }]).users[0]).not.toHaveProperty('phone');
+  });
+
+  it('loses only the phone to a throwing phoneNumber getter', () => {
     const phone = vi.fn(() => {
       throw new Error('84912345678');
     });
@@ -103,8 +107,11 @@ describe('parseFriends', () => {
       get: phone,
       enumerable: true,
     });
-    expect(parseFriends([entry]).users).toHaveLength(1);
-    expect(phone).not.toHaveBeenCalled();
+    const parsed = parseFriends([entry]);
+    expect(parsed).toMatchObject({ dropped: 0, invalidEntries: 0 });
+    expect(parsed.users).toHaveLength(1);
+    expect(parsed.users[0]).not.toHaveProperty('phone');
+    expect(JSON.stringify(parsed)).not.toContain('84912345678');
   });
 
   it.each([
@@ -490,7 +497,7 @@ describe('collectContacts', () => {
     expect(s.source.groupIds).toHaveBeenCalledOnce();
   });
 
-  it('uses raw page lengths and accumulates bad ids without copying phones', async () => {
+  it('uses raw page lengths and accumulates bad ids', async () => {
     const first = friends(199);
     const s = setup([
       [...first, { userId: 'bad/id' }],
@@ -501,7 +508,6 @@ describe('collectContacts', () => {
     expect(result.usersComplete).toBe(false);
     expect(result.dropped).toBe(2);
     expect(s.source.friendsPage).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify(result)).not.toContain('84912345678');
   });
 
   it.each([

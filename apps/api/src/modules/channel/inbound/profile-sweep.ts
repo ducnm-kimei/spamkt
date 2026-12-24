@@ -4,18 +4,24 @@ import {
   E164_PHONE_PATTERN,
   ZALO_PROFILE_BATCH_MAX,
   ZALO_PROFILE_WAIT_MS,
+  ZALO_SEND_LIMITS,
   type ZaloProfileReply,
 } from '@spamkt/shared';
 import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { withTenant } from '../../../platform/db/index.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
-import { applyGlobalId, lockGlobalId } from '../../customer/customer-global-id.js';
+import {
+  absorbSyncedStranger,
+  applyGlobalId,
+  lockGlobalId,
+} from '../../customer/customer-global-id.js';
 import { phoneBlindIndex } from '../../customer/customer-write.service.js';
 import {
   applyZaloDisplayName,
   linkZaloPhone,
   lockProfilePhone,
   markProfileLookup,
+  phoneOwner,
 } from '../../customer/zalo-profile-link.js';
 import { saveProfileAvatarSource } from '../channel-avatar.js';
 import { requestZaloProfile, requestZaloProfiles } from './profile-client.js';
@@ -23,6 +29,10 @@ import { requestZaloProfile, requestZaloProfiles } from './profile-client.js';
 const BACKOFF_MS = [60_000, 300_000, 1_800_000, 7_200_000, 21_600_000];
 const PROFILE_SWEEP_BATCH = ZALO_PROFILE_BATCH_MAX;
 const RATE_LIMITED_WAIT_MS = 600_000;
+const NOT_CONNECTED_WAIT_MS = 1_800_000;
+/** The slots of the contact sweep's stranger lookups (due times are multiples of this): a little
+ * longer than the gateway's gap between two profile calls, so that no call is refused. */
+export const STRANGER_SLOT_S = ZALO_SEND_LIMITS.profileGapMs / 1000 + 60;
 export async function processDueProfileLookups(
   tenantId: string,
   deps: {
@@ -80,6 +90,22 @@ export async function processDueProfileLookups(
   );
   if (rows.length === 0) return;
   const replyFor = await askProfiles(deps, tenantId, rows);
+  // One retry time for the whole batch, so that it stays one call: the account's next stranger slot
+  // (it has room for them) when that is near, else after the gateway's gap.
+  const retry = await withTenant(
+    tenantId,
+    async (tx) =>
+      (
+        await tx.execute<{ limited: string; offline: string }>(sql`SELECT
+          COALESCE((SELECT min(next_attempt_at) FROM zalo_profile_lookups
+              WHERE channel_account_id = ${rows[0]!.accountId} AND status = 'pending'
+                AND next_attempt_at > now()
+                AND next_attempt_at <= now() + make_interval(secs => ${STRANGER_SLOT_S})
+                AND extract(epoch FROM next_attempt_at) % ${STRANGER_SLOT_S}::int = 0),
+            now() + make_interval(secs => ${RATE_LIMITED_WAIT_MS / 1000}))::text AS limited,
+          (now() + make_interval(secs => ${NOT_CONNECTED_WAIT_MS / 1000}))::text AS offline`)
+      ).rows[0]!,
+  );
   let failure: unknown;
   for (const row of rows) {
     const reply = replyFor(row.uid);
@@ -149,6 +175,18 @@ export async function processDueProfileLookups(
           } else {
             await tx.execute(sql`SAVEPOINT profile_hint`);
             try {
+              const holder = await phoneOwner(tx, phoneBidx);
+              if (
+                holder !== null &&
+                (await absorbSyncedStranger(tx, {
+                  keptId: holder,
+                  strangerId: owner.id,
+                  accountId: row.accountId,
+                  globalId: reply.globalId,
+                  audit,
+                }))
+              )
+                owner.id = holder;
               await linkZaloPhone(tx, {
                 accountId: row.accountId,
                 phone: reply.phone,
@@ -193,18 +231,19 @@ export async function processDueProfileLookups(
           return;
         }
       }
-      // Our own hourly window refused the call: nothing reached Zalo, so it is not a failed try.
+      // Our own window refused the call, or the account has no session: nothing reached Zalo, so it is
+      // not a failed try (an account offline for days must not lose its lookups).
       const limited = lastError === 'rate_limited';
-      const attempts = limited ? Math.max(1, row.attempts) : row.attempts + 1;
+      const unsent = limited || lastError === 'not_connected';
+      const attempts = unsent ? Math.max(1, row.attempts) : row.attempts + 1;
       const now = (await tx.execute<{ at: string }>(sql`SELECT now()::text AS at`)).rows[0]!.at;
       await markProfileLookup(tx, {
         ...row,
         attempts,
-        status: !limited && attempts >= 10 ? 'failed' : 'pending',
-        nextAttemptAt: new Date(
-          Date.parse(now) +
-            (limited ? RATE_LIMITED_WAIT_MS : BACKOFF_MS[Math.min(attempts - 1, 4)]!),
-        ),
+        status: !unsent && attempts >= 10 ? 'failed' : 'pending',
+        nextAttemptAt: unsent
+          ? new Date(limited ? retry.limited : retry.offline)
+          : new Date(Date.parse(now) + BACKOFF_MS[Math.min(attempts - 1, 4)]!),
         // Without an answer (our refusal, a timeout, a dead session) a suspect row stays suspect.
         lastError:
           row.lastError?.startsWith('failed') && (!reply || reply.status === 'error')

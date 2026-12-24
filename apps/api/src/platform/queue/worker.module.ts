@@ -438,6 +438,7 @@ export class WorkerRuntime implements OnModuleDestroy {
           run: async (_data, job) => {
             const result = await processContactCustomers(job.tenantId, {
               logger: contactSweepLogger,
+              crypto: this.crypto,
             });
             if (result.more) await job.delay(CONTACT_SWEEP_MORE_MS);
           },
