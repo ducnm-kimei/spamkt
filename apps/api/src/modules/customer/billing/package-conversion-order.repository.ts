@@ -4,8 +4,9 @@
 // Runs in the caller's withTenant, raw SQL with an explicit tenant_id predicate; no writes. The
 // caller checks permission and scope.
 // LOCK ORDER of a conversion: package row, its item rows, lockCustomerBilling, customer_orders.
-// Cancelling an order, recording a payment and reversing one take only the last two, in the same
-// order, and never lock a package afterwards, so they cannot deadlock with a conversion.
+// Cancelling an order, recording a payment and reversing one all hold lockCustomerBilling and never
+// lock a package. Cancelling, and recording a payment for an order, also lock the order row, after
+// the billing lock; reversing a payment does not. So none can deadlock with a conversion.
 import * as shared from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
