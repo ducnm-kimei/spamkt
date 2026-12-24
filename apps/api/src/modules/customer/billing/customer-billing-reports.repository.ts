@@ -46,10 +46,23 @@ function coveredSql(coverage: CostCoverage | null): SQL {
   return sql`(o.branch_id = ANY(${sql.param(coverage.branchIds.map((id) => id.toLowerCase()))}::uuid[]))`;
 }
 
+/** Cumulative weights of an order line `i`, ordered by line id within its order. */
+const LINE_WEIGHTS = sql`
+             (i.unit_price_vnd * i.quantity)::bigint AS "w",
+             sum((i.unit_price_vnd * i.quantity)::bigint) OVER (PARTITION BY i.order_id) AS "tw",
+             sum((i.unit_price_vnd * i.quantity)::bigint)
+               OVER (PARTITION BY i.order_id ORDER BY i.id) AS "cw"`;
+
+/** The share of the signed amount `amt` that falls on line `l`, by cumulative rounding. */
+const lineShare = (amt: SQL): SQL =>
+  sql`round(${amt}::numeric * l.cw / l.tw)
+               - round(${amt}::numeric * (l.cw - l.w) / l.tw)`;
+
 /**
  * S33-06a: cost of the goods customers gave back and the spa restocked, to take out of the product
- * cost. Cash basis like the cost itself: each payment (or reversal) of the order carries its share
- * `cash / order total` of a return's lot cost, booked at the later of the return and the payment.
+ * cost. Cash basis like the cost itself: each payment (or reversal) of the order carries the share
+ * of a return's lot cost that it put on the returned product's lines (same rounding as
+ * `allocationCtes`), booked at the later of the return and the payment.
  * Only when every product line of that order and product has a cost and a price.
  */
 async function returnedCost(
@@ -62,7 +75,7 @@ async function returnedCost(
   const at = sql`greatest(b.created_at, p.created_at)`;
   const { rows } = await tx.execute<{ returned: string }>(sql`
     WITH back AS (
-      SELECT d.customer_order_id AS order_id, d.created_at,
+      SELECT d.customer_order_id AS order_id, d.created_at, m.product_id,
              sum(m.quantity * l.unit_cost_vnd) AS "c"
         FROM stock_documents d
         JOIN stock_movements m
@@ -80,22 +93,26 @@ async function returnedCost(
               AND n.product_id = m.product_id
               AND (n.cost_total_vnd IS NULL OR n.unit_price_vnd <= 0))
        GROUP BY d.id, d.customer_order_id, d.created_at, m.product_id),
-    total AS (
-      SELECT i.order_id, sum((i.unit_price_vnd * i.quantity)::bigint) AS "tw"
+    lines AS (
+      SELECT i.order_id, i.kind, i.product_id,${LINE_WEIGHTS}
         FROM customer_order_items i
        WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
-         AND i.order_id IN (SELECT order_id FROM back)
-       GROUP BY i.order_id)
-    SELECT coalesce(round(sum(
-             b.c * CASE WHEN p.kind = 'payment' THEN p.amount_vnd ELSE -p.amount_vnd END / t.tw
-           )), 0)::text AS "returned"
+         AND i.order_id IN (SELECT order_id FROM back))
+    SELECT coalesce(round(sum(b.c * s."a" / s."w")), 0)::text AS "returned"
       FROM back b
-      JOIN total t ON t.order_id = b.order_id AND t.tw > 0
       JOIN customer_payments p
         ON p.tenant_id = current_setting('app.tenant_id')::uuid AND p.order_id = b.order_id
        AND p.kind IN ('payment', 'reversal')
       JOIN customer_orders o
         ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = b.order_id
+     CROSS JOIN LATERAL (
+       SELECT sum(${lineShare(
+         sql`CASE WHEN p.kind = 'payment' THEN p.amount_vnd ELSE -p.amount_vnd END`,
+       )}) AS "a",
+              sum(l.w) AS "w"
+         FROM lines l
+        WHERE l.order_id = b.order_id AND l.kind = 'product' AND l.product_id = b.product_id
+          AND l.tw > 0) s
      WHERE ${at} >= to_timestamp((${startMs}::double precision) / 1000)
        AND ${at} < to_timestamp((${endMs}::double precision) / 1000)
        AND ${scopePredicate({ branchId: sql`p.branch_id` }, access)}
@@ -125,10 +142,7 @@ function allocationCtes(
     lines AS (
       SELECT i.id, i.order_id, i.kind, i.product_id,
              CASE WHEN ${covered} THEN i.cost_total_vnd END AS "cost_total_vnd",
-             (i.unit_price_vnd * i.quantity)::bigint AS "w",
-             sum((i.unit_price_vnd * i.quantity)::bigint) OVER (PARTITION BY i.order_id) AS "tw",
-             sum((i.unit_price_vnd * i.quantity)::bigint)
-               OVER (PARTITION BY i.order_id ORDER BY i.id) AS "cw"
+${LINE_WEIGHTS}
         FROM customer_order_items i
         JOIN customer_orders o
           ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = i.order_id
@@ -136,8 +150,7 @@ function allocationCtes(
          AND i.order_id IN (SELECT order_id FROM pay WHERE order_id IS NOT NULL)),
     alloc AS (
       SELECT l.id AS "lineId", l.kind, l.product_id, l.w, l.cost_total_vnd,
-             round(pay.amt::numeric * l.cw / l.tw)
-               - round(pay.amt::numeric * (l.cw - l.w) / l.tw) AS "a"
+             ${lineShare(sql`pay.amt`)} AS "a"
         FROM pay JOIN lines l ON l.order_id = pay.order_id
        WHERE l.tw > 0)`;
 }

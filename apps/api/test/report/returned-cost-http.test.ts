@@ -251,6 +251,39 @@ describe('cost of restocked returns', () => {
     expect(delta(before, await report())).toEqual({ total: 0, cost: 0, returned: 0, gross: 0 });
   });
 
+  it('never takes out more than the rounded payment shares counted', async () => {
+    const serviceId = uuidv7();
+    await inTenant(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+      VALUES (${serviceId}, ${w.ta}, 'Treatment', 30, 0)`);
+    const customerId = uuidv7();
+    await inTenant(
+      sql`INSERT INTO customers (id, tenant_id, source) VALUES (${customerId}, ${w.ta}, 'manual')`,
+    );
+    const productId = await seedProduct(w.ta, ownerId);
+    await seedStock(w.ta, ownerId, {
+      warehouseId,
+      productId,
+      lots: [{ lotCode: 'L1', quantity: '10', unitCostVnd: 100_000 }],
+    });
+    const reply = await request(w, 'owner', 'POST', `/customers/${customerId}/orders`, {
+      branchId: w.B,
+      warehouseId,
+      items: [
+        { kind: 'product', productId, quantity: 1, unitPriceVnd: 1 },
+        { kind: 'service', serviceId, unitPriceVnd: 1_000_000 },
+      ],
+    });
+    expect(reply.status, reply.text).toBe(201);
+    const order = customerOrderSchema.parse(json(reply.text));
+    const itemId = order.items.find((item) => item.kind === 'product')!.id;
+    const o = { customerId, orderId: order.id, productId, itemId };
+    const before = await report();
+    // Each share of the 1đ line rounds to 0, so no cost is ever counted.
+    for (const amount of [333_334, 333_334, 333_333]) await pay(o, amount);
+    await returned(o);
+    expect(delta(before, await report())).toMatchObject({ cost: 0, returned: 0 });
+  });
+
   it('books a later return in its own period as a negative cost', async () => {
     const o = await sell();
     await payOn(o, -1);

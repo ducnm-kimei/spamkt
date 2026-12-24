@@ -509,4 +509,34 @@ describe('revenue by line kind, best sellers and product profit', () => {
     expect(screen.queryByRole('table', { name: 'Theo loại dòng' })).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Lãi gộp sản phẩm' })).toBeNull();
   });
+
+  it.each([
+    [10_000, true],
+    [0, false],
+  ])('without payments, returnedCostVnd %i shows the profit summary: %s', async (cost, shown) => {
+    mockAll(() =>
+      json(
+        revenue({
+          totalVnd: 0,
+          byBranch: [],
+          byStaff: [],
+          // The schema requires the four kind rows, all zero without payments.
+          byKind: ['service', 'package', 'product', 'voucher'].map((kind) => ({ kind, netVnd: 0 })),
+          bestSellers: [],
+          productProfit: profit({
+            revenueWithCostVnd: 0,
+            costVnd: 0 - cost,
+            returnedCostVnd: cost,
+            grossProfitVnd: cost,
+            revenueWithoutCostVnd: 0,
+            linesWithoutCost: 0,
+          }),
+        }),
+      ),
+    );
+    renderScreen(<ReportPage me={meOf({ 'report.view': ALL })} />);
+    await screen.findByText('Chưa có khoản thu trong khoảng ngày này.');
+    expect(screen.queryByRole('heading', { name: 'Lãi gộp sản phẩm' }) !== null).toBe(shown);
+    expect(screen.queryByText('Đã trừ hàng nhập lại') !== null).toBe(shown);
+  });
 });

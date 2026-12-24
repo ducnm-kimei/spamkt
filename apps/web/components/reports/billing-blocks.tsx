@@ -156,7 +156,12 @@ function RevenueContent({ me, filters, data }: BlockProps & Readonly<{ data: Rev
       </p>
       {filters.performer ? <p className="text-sm text-ink-muted">{t('performerNote')}</p> : null}
       {data.byBranch.length === 0 ? (
-        <p className="text-sm text-ink-muted">{t('empty')}</p>
+        <>
+          <p className="text-sm text-ink-muted">{t('empty')}</p>
+          {data.productProfit !== undefined && data.productProfit.returnedCostVnd !== 0 ? (
+            <ProfitSummary profit={data.productProfit} />
+          ) : null}
+        </>
       ) : (
         <>
           <AmountTable
