@@ -1478,7 +1478,9 @@ describe('standalone inventory norm editor', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Thêm vật tư' }));
     const row2 = screen.getByRole('combobox', { name: 'Chọn vật tư cho dòng 2' });
-    fireEvent.focus(row2);
+    await waitFor(() => expect(document.activeElement).toBe(row2));
+    expect(row2.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('listbox')).toBeTruthy();
     fireEvent.change(row2, { target: { value: 'mặt nạ' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Xem thêm vật tư' }));
     fireEvent.click(await screen.findByRole('option', { name: /Mặt nạ dưỡng ẩm/ }));
@@ -1543,6 +1545,39 @@ describe('standalone inventory norm editor', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
     expect((combo as HTMLInputElement).value).toBe('Serum phục hồi · ml');
     expect(screen.getByRole('combobox', { name: 'Vật tư dòng 1: Serum phục hồi' })).toBeTruthy();
+  });
+
+  it('focuses and opens the product picker of each newly added line only', async () => {
+    api((call) => {
+      if (call.path === '/inventory/products')
+        return json({ items: [serum, mask], nextCursor: null });
+      if (call.path === normPath(a.id)) return json(oneLineNormSet());
+      return undefined;
+    });
+    renderEditor(<DialogHarness initialNorms={oneLineNormSet()} />);
+    const combo = await screen.findByRole('combobox', { name: 'Vật tư dòng 1: Serum phục hồi' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(document.activeElement).not.toBe(combo);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Thêm vật tư' }));
+    const row2 = screen.getByRole('combobox', { name: 'Chọn vật tư cho dòng 2' });
+    await waitFor(() => expect(document.activeElement).toBe(row2));
+    expect(screen.getAllByRole('listbox')).toHaveLength(1);
+    expect(row2.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(row2, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(row2.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Thêm vật tư' }));
+    const row3 = screen.getByRole('combobox', { name: 'Chọn vật tư cho dòng 3' });
+    await waitFor(() => expect(document.activeElement).toBe(row3));
+    expect(screen.getAllByRole('listbox')).toHaveLength(1);
+    expect(row3.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(row3, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa dòng vật tư 3' }));
+    expect(screen.queryByRole('listbox')).toBeNull();
   });
 
   it('requires an explicit confirmation before saving an empty whole-set clear', async () => {

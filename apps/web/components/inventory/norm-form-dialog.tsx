@@ -116,6 +116,7 @@ export function NormFormDialog({
   const submitLock = useRef(false);
   const closingFromProp = useRef(false);
   const pendingService = useRef<InventoryService | null>(null);
+  const focusRowKey = useRef<string | null>(null);
   const [mountedSnapshot] = useState(() => ({
     rows: rowsFromSnapshot(initialNorms),
     version: initialNorms.version,
@@ -127,7 +128,6 @@ export function NormFormDialog({
   const [formError, setFormError] = useState<FormError | null>(null);
   const [serverError, setServerError] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
-  const [activeRowKey, setActiveRowKey] = useState<string | null>(null);
   const [discardPrompt, setDiscardPrompt] = useState(false);
   const [clearPrompt, setClearPrompt] = useState(false);
   const [comparing, setComparing] = useState(false);
@@ -162,6 +162,13 @@ export function NormFormDialog({
     );
     (first ?? alertRef.current)?.focus();
   }, [lineErrors, formError, serverError]);
+
+  useEffect(() => {
+    const key = focusRowKey.current;
+    if (!key) return;
+    focusRowKey.current = null;
+    document.getElementById(`${id}-${key}-product`)?.focus();
+  }, [rows, id]);
 
   const finishClose = () => {
     if (submitLock.current || !originGuard.isCurrent()) return;
@@ -210,20 +217,18 @@ export function NormFormDialog({
     if (pending || rows.length >= NORM_LINES_MAX) return;
     const row = { key: `draft-${++nextDraftKey}`, product: null, quantity: '' };
     changeRows([...rows, row]);
-    setActiveRowKey(row.key);
+    focusRowKey.current = row.key;
     setSearch('');
   };
 
   const removeRow = (key: string) => {
     if (pending) return;
     changeRows(rows.filter((row) => row.key !== key));
-    if (activeRowKey === key) setActiveRowKey(null);
   };
 
   const selectProduct = (rowKey: string, product: NormProduct) => {
     if (pending) return;
     changeRows(rows.map((row) => (row.key === rowKey ? { ...row, product } : row)));
-    setActiveRowKey(null);
     setSearch('');
   };
 
@@ -577,7 +582,6 @@ export function NormFormDialog({
                         clearable={false}
                         invalid={rowError === 'product' || rowError === 'productArchived'}
                         describedBy={rowError ? `${id}-${row.key}-error` : undefined}
-                        onFocus={() => setActiveRowKey(row.key)}
                         footer={
                           productsQuery.hasNextPage ? (
                             <Button
