@@ -452,7 +452,7 @@
     "balanceSpend": "Dùng số dư",
     "balanceExpired": "Số dư hết hạn",
     "balanceVoided": "Số dư bị hủy",
-    "balanceReturned": "Đã hoàn lại do hủy đơn",
+    "balanceOrderCancelled": "Đơn đã hủy",
     "balanceExpiresOn": "Hạn dùng {date}",
     "balanceCashNote": "Tiền trả dư xem ở Lịch sử thu tiền.",
     "balanceSource": {

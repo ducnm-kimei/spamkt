@@ -865,7 +865,7 @@ it('titles balance entries by kind and source, signs amounts and shows the grant
   expect(screen.getByText('Tiền trả dư xem ở Lịch sử thu tiền.')).toBeTruthy();
 });
 
-it('marks a spend of a cancelled order as returned and not negative', async () => {
+it('marks a spend of a cancelled order without claiming a refund', async () => {
   stub({
     balanceHistory: () =>
       json({
@@ -875,7 +875,8 @@ it('marks a spend of a cancelled order as returned and not negative', async () =
   });
   view();
   await openBalanceHistory();
-  expect(await screen.findByText('Đã hoàn lại do hủy đơn')).toBeTruthy();
+  expect(await screen.findByText('Đơn đã hủy')).toBeTruthy();
+  expect(screen.queryByText(/hoàn lại/i)).toBeNull();
   expect(screen.getByText(formatVnd(16000)).className).toBe('khach-money');
   expect(screen.queryByText(formatVnd(-16000))).toBeNull();
 });

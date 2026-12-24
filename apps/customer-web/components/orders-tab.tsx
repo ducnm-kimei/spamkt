@@ -345,7 +345,8 @@ function BalanceRows({ query }: Readonly<{ query: ReturnType<typeof useMyBalance
     <ListState count={items.length} empty={t('orders.balanceEmpty')} query={query}>
       <ul className="khach-list">
         {items.map((entry) => {
-          // A spend of a cancelled order was given back, so it is not shown as money taken.
+          // The API says the order was cancelled, not whether the spend was given back (a spend from
+          // an expired or closed grant is not), so the amount is shown without a sign.
           const negative = entry.kind !== 'grant' && !entry.orderCancelled;
           return (
             <li className="khach-row" key={entry.id}>
@@ -368,7 +369,9 @@ function BalanceRows({ query }: Readonly<{ query: ReturnType<typeof useMyBalance
                 </p>
               </div>
               {entry.orderCancelled ? (
-                <span className="khach-badge khach-tone-done">{t('orders.balanceReturned')}</span>
+                <span className="khach-badge khach-tone-done">
+                  {t('orders.balanceOrderCancelled')}
+                </span>
               ) : null}
             </li>
           );
