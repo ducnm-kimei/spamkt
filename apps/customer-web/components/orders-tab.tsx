@@ -1,17 +1,19 @@
 'use client';
 // The "Đơn hàng" tab of Phase 2: the customer's own treatment history (purchased packages and done
-// single services), retail product orders, payment tree per order and payment history. With the
-// flag off or loading no orders, history or payments endpoint is called. Points, tier and saved
-// stay empty ("—") until those exist.
+// single services), retail product orders, payment tree per order, payment history and balance
+// history. With the flag off or loading no orders, history, payments or balance endpoint is called.
+// Points, tier and saved stay empty ("—") until those exist.
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { t } from '../lib/i18n';
 import {
   orderDate,
+  useMyBalanceHistory,
   useMyOrders,
   useMyPayments,
   useMyTreatmentHistory,
+  type MyBalanceEntry,
   type MyOrder,
   type OrderTab,
 } from '../lib/portal/billing';
@@ -330,7 +332,54 @@ function PaymentRows({ query }: Readonly<{ query: ReturnType<typeof useMyPayment
   );
 }
 
-type OrdersPane = OrderTab | 'payment' | 'paymentHistory';
+function balanceTitle(entry: MyBalanceEntry): string {
+  if (entry.kind === 'spend') return t('orders.balanceSpend');
+  if (entry.kind === 'expired') return t('orders.balanceExpired');
+  if (entry.kind === 'voided') return t('orders.balanceVoided');
+  return t(`orders.balanceSource.${entry.source ?? 'adjustment'}`);
+}
+
+function BalanceRows({ query }: Readonly<{ query: ReturnType<typeof useMyBalanceHistory> }>) {
+  const items = (query.data?.pages ?? []).flatMap((page) => page.items);
+  return (
+    <ListState count={items.length} empty={t('orders.balanceEmpty')} query={query}>
+      <ul className="khach-list">
+        {items.map((entry) => {
+          // A spend of a cancelled order was given back, so it is not shown as money taken.
+          const negative = entry.kind !== 'grant' && !entry.orderCancelled;
+          return (
+            <li className="khach-row" key={entry.id}>
+              <div className="khach-row-head">
+                <div>
+                  <p>{balanceTitle(entry)}</p>
+                  <p>
+                    {orderDate(entry.at)} · {entry.branchName}
+                  </p>
+                  {entry.kind === 'grant' && entry.expiresOn !== null ? (
+                    <p>
+                      {t('orders.balanceExpiresOn', {
+                        date: orderDate(`${entry.expiresOn}T00:00:00+07:00`),
+                      })}
+                    </p>
+                  ) : null}
+                </div>
+                <p className={negative ? 'khach-money khach-money-neg' : 'khach-money'}>
+                  {formatVnd(negative ? -entry.amountVnd : entry.amountVnd)}
+                </p>
+              </div>
+              {entry.orderCancelled ? (
+                <span className="khach-badge khach-tone-done">{t('orders.balanceReturned')}</span>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      <p>{t('orders.balanceCashNote')}</p>
+    </ListState>
+  );
+}
+
+type OrdersPane = OrderTab | 'payment' | 'paymentHistory' | 'balanceHistory';
 
 function OrdersLedger() {
   const queryClient = useQueryClient();
@@ -339,6 +388,7 @@ function OrdersLedger() {
   const productOrders = useMyOrders('product', tab === 'product');
   const paymentOrders = useMyOrders(undefined, tab === 'payment');
   const payments = useMyPayments(tab === 'paymentHistory');
+  const balanceHistory = useMyBalanceHistory(tab === 'balanceHistory');
   const activeQuery =
     tab === 'treatment'
       ? treatment
@@ -346,7 +396,9 @@ function OrdersLedger() {
         ? productOrders
         : tab === 'payment'
           ? paymentOrders
-          : payments;
+          : tab === 'paymentHistory'
+            ? payments
+            : balanceHistory;
   const failure = activeQuery.error;
   const unauthenticated = isUnauthenticated(failure);
   const errorKind = failure ? publicErrorKind(failure) : null;
@@ -414,6 +466,7 @@ function OrdersLedger() {
             ['product', 'phase2.ordersProducts'],
             ['payment', 'phase2.ordersPayments'],
             ['paymentHistory', 'phase2.ordersPaymentHistory'],
+            ['balanceHistory', 'phase2.ordersBalanceHistory'],
           ] as const
         ).map(([value, label]) => (
           <button
@@ -433,8 +486,10 @@ function OrdersLedger() {
         <ProductRows query={productOrders} />
       ) : tab === 'payment' ? (
         <PaymentTree query={paymentOrders} />
-      ) : (
+      ) : tab === 'paymentHistory' ? (
         <PaymentRows query={payments} />
+      ) : (
+        <BalanceRows query={balanceHistory} />
       )}
     </>
   );
