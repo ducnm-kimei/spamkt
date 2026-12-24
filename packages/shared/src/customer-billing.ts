@@ -35,6 +35,8 @@ export const ORDER_ITEMS_MIN = 1;
 export const ORDER_ITEMS_MAX = 20;
 export const MAX_UNIT_PRICE_VND = 2_147_483_647;
 export const ORDER_ITEM_QUANTITY_MAX = 999;
+/** Every order line can be split once: part restocked, part discarded. */
+export const ORDER_RETURN_LINES_MAX = 2 * ORDER_ITEMS_MAX;
 export const MAX_PAYMENT_VND = ORDER_ITEMS_MAX * MAX_UNIT_PRICE_VND;
 export const BILLING_REASON_MAX = 300;
 export const ORDER_PAGE_DEFAULT = 30;
@@ -58,6 +60,11 @@ export const CUSTOMER_ORDER_ERROR_CODES = {
   VOUCHER_IN_USE: 'VOUCHER_IN_USE',
   VOUCHER_VOIDED: 'VOUCHER_VOIDED',
   VOUCHER_EXPIRED: 'VOUCHER_EXPIRED',
+  ORDER_RETURN_UNPAID: 'ORDER_RETURN_UNPAID',
+  RETURN_ITEM_NOT_FOUND: 'RETURN_ITEM_NOT_FOUND',
+  RETURN_ITEM_NOT_RETURNABLE: 'RETURN_ITEM_NOT_RETURNABLE',
+  RETURN_HANDLING_INVALID: 'RETURN_HANDLING_INVALID',
+  RETURN_QUANTITY_EXCEEDED: 'RETURN_QUANTITY_EXCEEDED',
 } as const;
 
 /** Idempotency-Key header of order creation: 1..100 printable ASCII characters, no space
@@ -181,6 +188,26 @@ export const cancelCustomerOrderBodySchema = z.strictObject({
   reason: billingReasonSchema,
   reversePayments: z.boolean().optional(),
 });
+/** S33-03: returns part of an order. `valueVnd` is the balance given for the whole line, not per
+ * unit. `handling` is required for a product line and must be absent or null for a service line (the
+ * server checks it against the order: 422 RETURN_HANDLING_INVALID). */
+export const createOrderReturnBodySchema = z.strictObject({
+  reason: billingReasonSchema,
+  lines: z
+    .array(
+      z.strictObject({
+        orderItemId: uuid,
+        quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+        valueVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND),
+        handling: z
+          .enum(CUSTOMER_RETURN_HANDLINGS)
+          .nullish()
+          .transform((handling) => handling ?? null),
+      }),
+    )
+    .min(1)
+    .max(ORDER_RETURN_LINES_MAX),
+});
 export const recordCustomerPaymentBodySchema = z
   .strictObject({
     branchId: uuid,
@@ -255,6 +282,25 @@ export const customerOrderSchema = z.strictObject({
   totalVnd: z.int().min(0),
   items: z.array(customerOrderItemSchema),
 });
+/** S33-03: one recorded return. No reason and no cost. */
+export const orderReturnSchema = z.strictObject({
+  orderId: z.uuid(),
+  totalValueVnd: z.int().min(0),
+  lines: z
+    .array(
+      z.strictObject({
+        id: z.uuid(),
+        lineNo: z.int().min(1),
+        orderItemId: z.uuid(),
+        quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+        valueVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND),
+        handling: z.enum(CUSTOMER_RETURN_HANDLINGS).nullable(),
+        grantId: z.uuid().nullable(),
+      }),
+    )
+    .min(1)
+    .max(ORDER_RETURN_LINES_MAX),
+});
 export const customerOrderListSchema = z.strictObject({
   items: z.array(customerOrderSchema).max(ORDER_PAGE_MAX),
   nextCursor: z.string().nullable(),
@@ -328,6 +374,7 @@ export const recordedCustomerPaymentSchema = customerPaymentSchema.extend({
 export type CustomerOrderItem = z.infer<typeof customerOrderItemSchema>;
 export type CustomerOrder = z.infer<typeof customerOrderSchema>;
 export type CustomerOrderList = z.infer<typeof customerOrderListSchema>;
+export type OrderReturn = z.infer<typeof orderReturnSchema>;
 export type BranchOrder = z.infer<typeof branchOrderSchema>;
 export type BranchOrderList = z.infer<typeof branchOrderListSchema>;
 export type CustomerPayment = z.infer<typeof customerPaymentSchema>;

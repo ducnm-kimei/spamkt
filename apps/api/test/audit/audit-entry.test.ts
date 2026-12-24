@@ -2,7 +2,7 @@
 // catalogue of actions, strict per-action field allowlists, CHANGED fields stored only as the fixed
 // marker, and fixed errors that never carry the rejected input.
 import { inspect } from 'node:util';
-import { MAX_PAYMENT_VND } from '@spamkt/shared';
+import { MAX_PAYMENT_VND, ORDER_RETURN_LINES_MAX } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { describe, expect, it } from 'vitest';
 import {
@@ -114,6 +114,7 @@ describe('audit action catalogue', () => {
       'customer.opt_out_changed',
       'customer.order_cancelled', // S19-03a
       'customer.order_created', // S19-03a
+      'customer.order_returned', // S33-03c
       'customer.package_adjusted', // S13-01a
       'customer.package_auto_used', // S13-01a
       'customer.package_cancelled', // S13-01a
@@ -1534,6 +1535,70 @@ describe('customer order audit actions (S19-03a)', () => {
       objectId: uuidv7(),
       after: { status: 'refunded', customerId, itemCount: 1, totalVnd: 0 },
     });
+  });
+});
+
+describe('customer order return audit action (S33-03c)', () => {
+  const line = (over: Record<string, unknown> = {}) => ({
+    orderItemId: uuidv7(),
+    quantity: 1,
+    valueVnd: 120_000,
+    handling: 'restock',
+    grantId: uuidv7(),
+    ...over,
+  });
+  const entryOf = (after: Record<string, unknown>) => ({
+    action: 'customer.order_returned' as const,
+    actor: user(),
+    objectId: uuidv7(),
+    after,
+  });
+  const base = () => ({
+    customerId: uuidv7(),
+    branchId: uuidv7(),
+    totalValueVnd: 120_000,
+    stockDocumentId: uuidv7(),
+    lines: [line(), line({ valueVnd: 0, handling: null, grantId: null })],
+  });
+
+  it('records ids, quantities, VND and the handling', () => {
+    const after = base();
+    expect(sanitizeAuditEntry(entryOf(after))).toMatchObject({
+      objectType: 'customer_order',
+      after,
+    });
+    const withoutStock = {
+      customerId: after.customerId,
+      branchId: after.branchId,
+      totalValueVnd: after.totalValueVnd,
+      lines: after.lines,
+    };
+    expect(sanitizeAuditEntry(entryOf(withoutStock))).toMatchObject({ after: withoutStock });
+    const full = { ...after, lines: Array.from({ length: ORDER_RETURN_LINES_MAX }, () => line()) };
+    expect(sanitizeAuditEntry(entryOf(full))).toMatchObject({ after: full });
+  });
+
+  it('rejects a reason, a cost, a system actor and values out of range', () => {
+    const after = base();
+    rejection(entryOf({ ...after, reason: 'Goi 0912345678' }));
+    rejection(entryOf({ ...after, totalValueVnd: -1 }));
+    rejection(entryOf({ ...after, lines: [] }));
+    rejection(
+      entryOf({
+        ...after,
+        lines: Array.from({ length: ORDER_RETURN_LINES_MAX + 1 }, () => line()),
+      }),
+    );
+    for (const over of [
+      { reason: 'x' },
+      { costTotalVnd: 1 },
+      { quantity: 0 },
+      { valueVnd: -1 },
+      { handling: 'resell' },
+      { grantId: 'nope' },
+    ])
+      rejection(entryOf({ ...after, lines: [line(over)] }));
+    rejection({ ...entryOf(after), actor: { kind: 'system' } });
   });
 });
 

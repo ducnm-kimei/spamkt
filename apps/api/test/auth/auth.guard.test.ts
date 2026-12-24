@@ -645,6 +645,7 @@ describe('route access metadata', () => {
           'GET /customers/:id/orders': 'permission:customer.view', // S19-03b
           'POST /customers/:id/orders': 'permission:customer.order',
           'POST /customers/:id/orders/:oid/cancel': 'permission:customer.order',
+          'POST /customers/:id/orders/:oid/returns': 'permission:customer.refund', // S33-03c
           'GET /customers/:id/packages': 'permission:customer.view', // S13-01c
           'POST /customers/:id/packages': 'permission:customer.package', // S13-01b
           'POST /customers/:id/package-sales': 'permission:customer.package', // S20-03b

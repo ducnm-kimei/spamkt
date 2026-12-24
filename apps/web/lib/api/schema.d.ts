@@ -2190,6 +2190,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers/{id}/orders/{oid}/returns': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Returns part of a fully paid active order in one transaction. valueVnd is the total of each line, not per unit, and is added to the customer's balance: it never expires and is never paid out in cash. Restocked goods go back to the lots they were sold from; discarded goods and services do not touch stock. The order, the money collected and the revenue do not change. Idempotent per user through the required Idempotency-Key. Afterwards the order cannot be cancelled and its payments cannot be reversed. */
+    post: operations['createCustomerOrderReturn'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}/package-sales': {
     parameters: {
       query?: never;
@@ -7174,6 +7191,27 @@ export interface components {
        */
       mentionUserIds: string[];
     };
+    CreateOrderReturnBodyDto: {
+      lines: components['schemas']['CreateOrderReturnLineDto'][];
+      /** @description Trimmed; 1-300 characters. Stored, never returned by this route. */
+      reason: string;
+    };
+    CreateOrderReturnLineDto: {
+      /**
+       * @description Required for a product line: restock (back to the lots it was sold from) or discard (no stock movement). Absent or null for a service line.
+       * @enum {string|null}
+       */
+      handling?: 'restock' | 'discard' | null;
+      /**
+       * Format: uuid
+       * @description A product or service line of this order.
+       */
+      orderItemId: string;
+      /** @description How many units come back. Lines naming the same order line add up; with earlier returns the total cannot exceed the quantity bought. */
+      quantity: number;
+      /** @description Total value of the whole line in VND, not per unit; granted as balance that never expires and is not paid out in cash. 0: no balance. */
+      valueVnd: number;
+    };
     CreateProductBodyDto: {
       baseUnit: string;
       category?: string;
@@ -8453,6 +8491,34 @@ export interface components {
       opensAt: string;
       /** @description ISO, 1 = Monday. */
       weekday: number;
+    };
+    OrderReturnDto: {
+      lines: components['schemas']['OrderReturnLineDto'][];
+      /** Format: uuid */
+      orderId: string;
+      /** @description Balance granted by this return; not a cash refund. */
+      totalValueVnd: number;
+    };
+    OrderReturnLineDto: {
+      /**
+       * Format: uuid
+       * @description The balance grant of this line; null when valueVnd is 0.
+       */
+      grantId: string | null;
+      /**
+       * @description null for a service line.
+       * @enum {string|null}
+       */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Position in the request, from 1. */
+      lineNo: number;
+      /** Format: uuid */
+      orderItemId: string;
+      quantity: number;
+      /** @description Total value of the whole line, not per unit. */
+      valueVnd: number;
     };
     OtpResendRequestDto: {
       /** Format: uuid */
@@ -22837,6 +22903,119 @@ export interface operations {
         };
       };
       /** @description WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: the sold product or warehouse is archived; unarchive it first, the order stays active. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createCustomerOrderReturn: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path: {
+        id: string;
+        oid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateOrderReturnBodyDto'];
+      };
+    };
+    responses: {
+      /** @description Idempotent replay: same Idempotency-Key, order and body as an earlier return by the same user; nothing is written. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['OrderReturnDto'];
+        };
+      };
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['OrderReturnDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). Also 0 or more than 40 lines, a quantity outside 1..999, a value outside 0..2147483647, or an Idempotency-Key that is missing or outside 1..100 printable ASCII. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.refund or customer.view (PERMISSION_DENIED); a restock line also needs inventory.view or inventory.manage (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also a restock line when the caller's inventory coverage lacks the order branch. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description ORDER_NOT_EDITABLE: the order is cancelled. ORDER_RETURN_UNPAID: the order is not fully paid. RETURN_QUANTITY_EXCEEDED: more than was bought, counting earlier returns. IDEMPOTENCY_KEY_REUSED: the key was used for another return. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RETURN_ITEM_NOT_FOUND: not a line of this order. RETURN_ITEM_NOT_RETURNABLE: a package or voucher line. RETURN_HANDLING_INVALID: a product line without handling or a service line with one. WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: unarchive it first, or discard the goods. */
       422: {
         headers: {
           [name: string]: unknown;
