@@ -38,6 +38,9 @@ export async function mbWorld(label: string): Promise<MbWorld> {
         5,
       );
       if (!created.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+      await tx.execute(
+        sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${created.id}`,
+      );
       return created.id;
     };
     const accountS = await account(t.q1);

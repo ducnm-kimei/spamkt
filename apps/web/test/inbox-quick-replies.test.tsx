@@ -69,7 +69,7 @@ const detailOf = (canSend: boolean) => ({
   unreadCount: 0,
   statusAt: '2026-11-02T02:30:00.000Z',
   canSend,
-  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false },
+  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false, needsReconnect: false },
   customer: {
     id: uid(70),
     displayName: 'Thu Hà',

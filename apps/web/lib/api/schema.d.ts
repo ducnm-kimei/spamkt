@@ -7100,6 +7100,8 @@ export interface components {
       displayName: string | null;
       /** Format: uuid */
       id: string;
+      /** @description The Zalo session needs a new QR scan: sending answers 409 CHANNEL_ACCOUNT_DISCONNECTED. */
+      needsReconnect: boolean;
       /** @description The Zalo account was removed: sending answers 409 CHANNEL_ACCOUNT_REMOVED. */
       removed: boolean;
     };
@@ -19086,7 +19088,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BOOKING_DISABLED or CHANNEL_ACCOUNT_REMOVED. */
+      /** @description BOOKING_DISABLED, CHANNEL_ACCOUNT_REMOVED or CHANNEL_ACCOUNT_DISCONNECTED. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -19346,7 +19348,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or key used for another message (IDEMPOTENCY_KEY_REUSED). */
+      /** @description Zalo account removed (CHANNEL_ACCOUNT_REMOVED), disconnected (CHANNEL_ACCOUNT_DISCONNECTED) or key used for another message (IDEMPOTENCY_KEY_REUSED). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -19592,7 +19594,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or key used for another message (IDEMPOTENCY_KEY_REUSED). */
+      /** @description Zalo account removed (CHANNEL_ACCOUNT_REMOVED), disconnected (CHANNEL_ACCOUNT_DISCONNECTED) or key used for another message (IDEMPOTENCY_KEY_REUSED). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -33249,7 +33251,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Not retryable (MESSAGE_NOT_RETRYABLE) or Zalo account removed (CHANNEL_ACCOUNT_REMOVED). */
+      /** @description Not retryable (MESSAGE_NOT_RETRYABLE), Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or disconnected (CHANNEL_ACCOUNT_DISCONNECTED). */
       409: {
         headers: {
           [name: string]: unknown;

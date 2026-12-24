@@ -54,6 +54,13 @@ function putMessage(client: QueryClient, id: string, message: InboxMessage) {
   });
 }
 
+/** `disconnected`: the server refused because the Zalo account needs a new QR scan. */
+export type SendOutcome = boolean | 'disconnected';
+const isDisconnected = (error: unknown) =>
+  error instanceof ApiError &&
+  error.status === 409 &&
+  error.code === CHAT_SEND_ERROR_CODES.CHANNEL_ACCOUNT_DISCONNECTED;
+
 /** Retryable by the same key: no answer at all, a 5xx, or a 429. */
 const retryable = (error: unknown) =>
   !(error instanceof ApiError) || error.status >= 500 || error.status === 429;
@@ -65,6 +72,8 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
   // through withPendingSends until a loaded page holds the server copy.
   const [sends, setSends] = useState<ReadonlyMap<string, PendingSend>>(() => new Map());
   const [lockedByConflict, setLockedByConflict] = useState(false);
+  const { toast } = useToast();
+  const t = useTranslations('inbox.send');
   // Event-handler state, not for render: the temporary message of each send that may still be
   // retried by the same key, its image file (images only), and the keys whose POST is running
   // (a second click must not post).
@@ -98,13 +107,30 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
     });
   }, []);
 
-  /** Shared failure handling of one POST of one key; true when it should be retried locally. */
+  /** Shared failure handling of one POST of one key: nothing was stored on `disconnected`. */
   const failed = useCallback(
-    (key: string, temp: InboxMessage, error: unknown): boolean => {
+    (key: string, temp: InboxMessage, error: unknown, again: boolean): SendOutcome => {
       const status = error instanceof ApiError ? error.status : null;
       if (retryable(error)) {
         mark(key, { state: 'failed_local', message: temp });
-        return true;
+        return false;
+      }
+      // Never queued. A first try leaves no failed bubble (the composer takes the draft back);
+      // a [Gửi lại] keeps its bubble, the only place that still holds the content.
+      if (isDisconnected(error)) {
+        if (again) mark(key, { state: 'failed_local', message: temp });
+        else {
+          temps.current.delete(key);
+          files.current.delete(key);
+          revokePreview(key);
+          mark(key, null);
+        }
+        toast({ title: t('disconnected'), kind: 'error' });
+        void client.invalidateQueries({
+          queryKey: INBOX_KEYS.conversation(conversationId),
+          exact: true,
+        });
+        return 'disconnected';
       }
       temps.current.delete(key);
       files.current.delete(key);
@@ -124,12 +150,12 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
       mark(key, { state: null, message: { ...temp, sendStatus: 'failed', sendError: null } });
       return false;
     },
-    [client, conversationId, mark],
+    [client, conversationId, mark, revokePreview, toast, t],
   );
 
   /** One POST of one key; true once the API took the message (202). */
   const post = useCallback(
-    async (key: string): Promise<boolean> => {
+    async (key: string, again = false): Promise<SendOutcome> => {
       const temp = temps.current.get(key);
       if (!temp || inFlight.current.has(key)) return false;
       inFlight.current.add(key);
@@ -146,8 +172,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
         mark(key, null);
         return true;
       } catch (error) {
-        failed(key, temp, error);
-        return false;
+        return failed(key, temp, error, again);
       } finally {
         inFlight.current.delete(key);
         // Only the previews and the order of the list change.
@@ -159,7 +184,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
 
   /** One image POST of one key (same idempotency key on a network retry). */
   const postImage = useCallback(
-    async (key: string): Promise<boolean> => {
+    async (key: string, again = false): Promise<SendOutcome> => {
       const temp = temps.current.get(key);
       const file = files.current.get(key);
       if (!temp || !file || inFlight.current.has(key)) return false;
@@ -181,8 +206,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
         mark(key, null);
         return true;
       } catch (error) {
-        failed(key, temp, error);
-        return false;
+        return failed(key, temp, error, again);
       } finally {
         inFlight.current.delete(key);
         void client.invalidateQueries({ queryKey: LIST_KEY });
@@ -193,7 +217,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
 
   /** A new message: a new key, shown at once as a temporary message, then POSTed. */
   const send = useCallback(
-    (text: string): Promise<boolean> => {
+    (text: string): Promise<SendOutcome> => {
       const key = crypto.randomUUID();
       temps.current.set(key, {
         id: key,
@@ -217,7 +241,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
 
   /** A new image: a new key, an optimistic preview, then the image POST. */
   const sendImage = useCallback(
-    (file: File): Promise<boolean> => {
+    (file: File): Promise<SendOutcome> => {
       const key = crypto.randomUUID();
       const preview = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
       if (preview !== null) previews.current.set(key, preview);
@@ -258,7 +282,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
 
   /** [Gửi lại] after a network failure: the same key, so the server keeps one message. */
   const retryLocal = useCallback(
-    (key: string) => void (files.current.has(key) ? postImage(key) : post(key)),
+    (key: string) => void (files.current.has(key) ? postImage(key, true) : post(key, true)),
     [post, postImage],
   );
 
@@ -277,6 +301,11 @@ export function useRetryMessage(conversationId: string) {
       unwrap(session.api().POST('/messages/{id}/retry', { params: { path: { id: messageId } } })),
     onSuccess: (message) => putMessage(client, conversationId, message),
     onError: (error) => {
+      if (isDisconnected(error)) {
+        toast({ title: t('disconnected'), kind: 'error' });
+        void client.invalidateQueries({ queryKey: INBOX_KEYS.conversation(conversationId) });
+        return;
+      }
       // Not retryable any more (or the account is gone): the newest page tells what it is now.
       if (error instanceof ApiError && error.status === 409) {
         refreshNewestMessages(client, session.api(), conversationId).catch(() => undefined);

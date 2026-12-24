@@ -245,6 +245,10 @@ export async function addConversation(t: TenantWorld): Promise<string> {
     );
     const branchId = rows[0]?.branchId;
     if (branchId === undefined) throw new Error('FIXTURE_ACCOUNT_MISSING');
+    // Staff may only send from a connected account.
+    await tx.execute(
+      sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${accountId}`,
+    );
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
       VALUES (${customerId}, ${t.tenantId}, 'zalo')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,

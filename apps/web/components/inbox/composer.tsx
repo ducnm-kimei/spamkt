@@ -26,6 +26,7 @@ import {
   TriangleAlert,
   X,
 } from 'lucide-react';
+import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
   useEffect,
@@ -40,6 +41,7 @@ import {
 import { useFormatter, useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
+import { useToast } from '@/components/ui/toast';
 import { ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import {
@@ -94,6 +96,10 @@ export function Composer({
   fromQueue,
   conversationId,
   onSend,
+  needsReconnect,
+  onRefused,
+  accountName,
+  canReconnect,
   onSaveNote,
   branchName,
   queueHint,
@@ -104,7 +110,16 @@ export function Composer({
   /** Opened from the "Chưa phân công" tab (wireframe note 17). */
   fromQueue: boolean;
   /** Shows the bubble(s) at once; settles when the POST(s) are over. The image, when present, goes first. */
-  onSend: (text: string, image?: File) => Promise<unknown>;
+  onSend: (
+    text: string,
+    image?: File,
+  ) => Promise<{ restoreText: boolean; restoreImage: boolean } | undefined>;
+  /** The Zalo session needs a new QR scan: a reply is refused with an explanation; notes work. */
+  needsReconnect: boolean;
+  onRefused: () => void;
+  accountName: string | null;
+  /** The viewer holds channel.connect: offer the way to the Kênh Zalo page. */
+  canReconnect: boolean;
   /** The open conversation (the @ suggestions are asked for it). */
   conversationId: string;
   /** Saves an internal note; rejects with the ApiError, so the composer keeps the text. */
@@ -134,6 +149,7 @@ export function Composer({
   const fieldId = useId();
   const counterId = useId();
   const degraded = useAccountDegraded();
+  const { toast } = useToast();
   const listId = useId();
   const [mode, setMode] = useState<'reply' | 'note'>('reply');
   const [caret, setCaret] = useState(0);
@@ -219,6 +235,7 @@ export function Composer({
 
   const locked = state === 'removed';
   const isNote = noting;
+  const refusing = needsReconnect && !isNote && !locked;
   const count = codePoints(text);
   const over = count > SEND_MESSAGE_TEXT_MAX;
   const textValid = text.trim() === '' ? image !== null : canSubmit(text);
@@ -227,14 +244,26 @@ export function Composer({
 
   const submit = async () => {
     if (noting || busyRef.current || locked) return;
-    if (noting ? !canSubmit(text) : !textValid) return;
+    // The draft stays; the toast says why nothing was sent.
+    if (needsReconnect) {
+      toast({ title: t('disconnected', { name: accountName ?? '' }), kind: 'error' });
+      // The flag may be stale (not every viewer gets the status event): ask again.
+      onRefused();
+      return;
+    }
+    if (!textValid) return;
     busyRef.current = true;
     setBusy(true);
+    const body = text;
+    const picture = image;
     const posting = onSend(text, image ?? undefined);
     setText('');
     setImage(null);
     setImageError(null);
-    await posting;
+    const refused = await posting;
+    // Whatever was typed meanwhile stays, after the refused text: neither is lost.
+    if (refused?.restoreText) setReplyText((now) => (now ? `${body}\n${now}` : body));
+    if (refused?.restoreImage) setImage((now) => now ?? picture);
     busyRef.current = false;
     setBusy(false);
   };
@@ -480,7 +509,9 @@ export function Composer({
             type="submit"
             size="icon"
             aria-label={t(isNote ? 'saveNote' : 'send')}
-            disabled={blocked}
+            // Never inert while disconnected: the press is what says why nothing is sent.
+            disabled={refusing ? false : blocked}
+            className={refusing ? 'opacity-50' : undefined}
           >
             {isNote ? (
               <StickyNote aria-hidden="true" className="size-5" />
@@ -515,7 +546,22 @@ export function Composer({
             <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" /> {t('removed')}
           </p>
         ) : null}
-        {degraded && !locked && !isNote ? (
+        {needsReconnect && !locked && !isNote ? (
+          <Notice tone="warning" live>
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="min-w-0 flex-1">
+                {t('disconnected', { name: accountName ?? '' })}{' '}
+                {canReconnect ? null : t('askReconnect')}
+              </span>
+              {canReconnect ? (
+                <Link href="/cai-dat/kenh-zalo" className="font-medium text-brand underline">
+                  {t('openChannel')}
+                </Link>
+              ) : null}
+            </span>
+          </Notice>
+        ) : null}
+        {degraded && !needsReconnect && !locked && !isNote ? (
           <p className="text-xs text-ink-muted">
             <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" />{' '}
             {t('degraded')}

@@ -15,6 +15,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { REALTIME_EVENTS } from '@spamkt/shared';
 import { ForbiddenPage } from '@/components/app/status-page';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -22,9 +23,10 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useToast } from '@/components/ui/toast';
 import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
-import { useMe } from '@/lib/auth/use-me';
+import { can, useMe } from '@/lib/auth/use-me';
 import { inQueue, queueOutcome, useAssignees } from '@/lib/inbox/assignees';
 import {
   composerStateOf,
@@ -34,6 +36,7 @@ import {
   type MessagePage,
 } from '@/lib/inbox/model';
 import {
+  INBOX_KEYS,
   refreshNewestMessages,
   useChannelStatus,
   useConversation,
@@ -43,6 +46,7 @@ import {
 } from '@/lib/inbox/queries';
 import { useCreateNote, useDeleteNote, useNotes } from '@/lib/inbox/notes';
 import { useMarkDone, useRetryMessage, useSendMessage } from '@/lib/inbox/send';
+import { useRealtimeEvent } from '@/lib/realtime/realtime-provider';
 import { cn } from '@/lib/utils';
 import { AssigneeChips } from './assignee-section';
 import { Composer } from './composer';
@@ -85,6 +89,19 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const assigneeItems = assignees.data?.items;
   const queueHint =
     composerState === 'editable' && isUserThread && !!assigneeItems && inQueue(assigneeItems);
+  const needsReconnect = detail.data?.channelAccount.needsReconnect ?? false;
+  const { toast } = useToast();
+  const tSend = useTranslations('inbox.send');
+  // The detail carries the session flag: read it again when an account's state changes (a
+  // reconnect of the socket already reloads the detail: lib/inbox/realtime.ts).
+  // Only this conversation's account: each detail read may be audited (customer.phone_viewed).
+  const accountId = detail.data?.channelAccountId;
+  const reloadDetail = useCallback(() => {
+    void client.invalidateQueries({ queryKey: INBOX_KEYS.conversation(id), exact: true });
+  }, [client, id]);
+  useRealtimeEvent(REALTIME_EVENTS.channelStatusChanged, (event) => {
+    if (event.channelAccountId === accountId) reloadDetail();
+  });
   const [queueNotice, setQueueNotice] = useState<'lost' | null>(null);
   useEffect(() => setQueueNotice(null), [id]);
   const meId = me.data?.user.id;
@@ -95,14 +112,18 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const sendAndWatchQueue = useCallback(
     async (text: string, image?: File) => {
       const before = queueHint ? assigneeItems : undefined;
-      const sentImage = image ? await sendImage(image) : false;
-      const sentText = text.trim() ? await send(text) : false;
-      const sent = sentImage || sentText;
+      const imageResult = image ? await sendImage(image) : false;
+      const textResult = text.trim() ? await send(text) : false;
+      const sent = imageResult === true || textResult === true;
       if (sent && before && meId) {
         const after = (await refetchAssignees()).data?.items;
         if (after && queueOutcome(before, after, meId) === 'lost') setQueueNotice('lost');
       }
-      return sent;
+      // What the server refused goes back into the composer.
+      return {
+        restoreText: textResult === 'disconnected',
+        restoreImage: imageResult === 'disconnected',
+      };
     },
     [send, sendImage, queueHint, assigneeItems, meId, refetchAssignees],
   );
@@ -129,6 +150,10 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   }, [needOlderNotes, fetchingOlderNotes, olderNotesFailed, fetchOlderNotes]);
   const focusRaw = params.get('note');
   const focusNoteId = focusRaw && UUID.test(focusRaw) ? focusRaw.toLowerCase() : undefined;
+  const refuseSend = useCallback(() => {
+    toast({ title: tSend('disconnected'), kind: 'error' });
+    reloadDetail();
+  }, [toast, tSend, reloadDetail]);
   const sendView = useMemo<SendView>(() => {
     // No [Gửi lại] without chat.send here, nor once the Zalo account is gone.
     const recalled = { conversationId: id, canViewRecalled: detail.data?.canViewRecalled ?? false };
@@ -141,9 +166,9 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
           message={message}
           state={state}
           retrying={retryingId === message.id}
-          onRetry={retry.mutate}
-          onRetryLocal={retryLocal}
-          onResendAsNew={(text) => void resendAsNew(text)}
+          onRetry={needsReconnect ? refuseSend : retry.mutate}
+          onRetryLocal={needsReconnect ? refuseSend : retryLocal}
+          onResendAsNew={needsReconnect ? refuseSend : (text) => void resendAsNew(text)}
         />
       ),
     };
@@ -156,6 +181,8 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
     retry.mutate,
     retryLocal,
     resendAsNew,
+    needsReconnect,
+    refuseSend,
   ]);
 
   const failed = [detail, messages].find((q) => q.isError && !q.data);
@@ -337,6 +364,10 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
           state={composerState}
           fromQueue={params.get('tab') === 'unassigned'}
           onSend={sendAndWatchQueue}
+          needsReconnect={needsReconnect}
+          onRefused={reloadDetail}
+          accountName={conversation.channelAccount.displayName}
+          canReconnect={!!me.data && can(me.data, 'channel.connect')}
           conversationId={id}
           branchName={conversation.branchName}
           queueHint={queueHint}

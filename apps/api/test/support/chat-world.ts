@@ -80,6 +80,9 @@ async function account(t: TenantWorld, branchId: string, createdBy: string): Pro
     ),
   );
   if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+  await withTenant(t.tenantId, (tx) =>
+    tx.execute(sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${made.id}`),
+  );
   return made.id;
 }
 

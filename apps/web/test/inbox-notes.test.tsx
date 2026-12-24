@@ -161,7 +161,7 @@ const detail = {
   statusAt: at(30),
   canSend: true,
   canViewRecalled: false,
-  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false },
+  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false, needsReconnect: false },
   customer: null,
 };
 const msg = (n: number) => ({

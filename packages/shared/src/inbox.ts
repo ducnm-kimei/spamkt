@@ -115,7 +115,13 @@ export const conversationDetailSchema = z.strictObject({
   // S2-17a, display only (hide the composer and "Xong"): send, retry and done still check.
   canSend: z.boolean(),
   canViewRecalled: z.boolean(),
-  channelAccount: z.strictObject({ id: z.uuid(), displayName: accountName, removed: z.boolean() }),
+  channelAccount: z.strictObject({
+    id: z.uuid(),
+    displayName: accountName,
+    removed: z.boolean(),
+    // The session needs a new QR scan: sending answers 409 CHANNEL_ACCOUNT_DISCONNECTED.
+    needsReconnect: z.boolean(),
+  }),
   customer: z
     .strictObject({
       id: z.uuid(),
@@ -198,6 +204,7 @@ export const SEND_MESSAGE_TEXT_MAX = 4000;
 /** The 409 codes of send and retry (all map to HTTP 409). */
 export const CHAT_SEND_ERROR_CODES = {
   CHANNEL_ACCOUNT_REMOVED: 'CHANNEL_ACCOUNT_REMOVED',
+  CHANNEL_ACCOUNT_DISCONNECTED: 'CHANNEL_ACCOUNT_DISCONNECTED',
   IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
   MESSAGE_NOT_RETRYABLE: 'MESSAGE_NOT_RETRYABLE',
 } as const;
