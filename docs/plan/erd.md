@@ -357,6 +357,7 @@ RLS + FORCE, policy `tenant_isolation`; `spa_app` có SELECT toàn bảng và IN
 | `customer_orders` | tenant | SELECT; INSERT chỉ `id`, `tenant_id`, `customer_id`, `branch_id`, `created_by`, `idempotency_key`, `request_hash` (S25-03a); UPDATE chỉ `status`, `cancel_reason`, `version`, `updated_at` | không | hủy = `cancelled`, giữ dòng; `no_truncate` |
 | `customer_order_items` | tenant, bất biến | SELECT; INSERT mọi cột trừ `created_at`; không UPDATE | không | `append_only`, `no_truncate` |
 | `customer_payments` | tenant, append-only | SELECT; INSERT mọi cột trừ `created_at`; không UPDATE | không | `append_only`, `no_truncate` |
+| `customer_order_returns` | tenant, append-only | SELECT; INSERT mọi cột trừ `created_at`; không UPDATE | không | S33-02a, migration 0138; `append_only`, `no_truncate`, `return_guard` |
 
 ## 3. Tổ chức
 
@@ -688,6 +689,7 @@ Quyết định S15 (thiết kế S15-01, 11/12/2026; ADR 0003 M1–M23; mục 2
 98. **Số dư cấp (V1–V4, [23/12/2026](decisions/2026-12-23-balance-voucher-walkin.md); migration 0130, S32-01a).** Không làm ví riêng: `customer_payments` thêm `grant` (cấp số dư, **không phải tiền thu**) và `grant_close` (kết thúc khoản cấp: `expired` hoặc `voided`). Số dư tính từ sổ, không cột ghi tay; khoản cấp không vào doanh thu, không hoàn tiền mặt. Công nợ = tổng đơn `active` − net thu − phần đơn trả bằng khoản cấp. Migration 0130 chỉ thêm hình dạng dòng và ràng buộc; **công thức và nghiệp vụ tiêu/đóng do S32-02 áp dụng**, code hiện tại chưa đổi. S32-07: job hằng ngày `customer_balance.expire` đóng `expired` phần còn lại của khoản cấp quá hạn (actor `system`, audit cùng transaction); không đổi schema.
 99. **Danh mục voucher + dòng đơn `voucher` (Q-99, S32-04 P1, migration 0131; bất biến 1, 11).** `vouchers` (mỗi tenant một danh mục: `name` 1–120 ký tự, `face_value_vnd` mệnh giá và `sale_price_vnd` giá bán trong 1..2147483647, `valid_days` null hoặc 1..3650, `active|archived` thay xóa, khuôn `service_packages`: tên duy nhất không phân biệt hoa thường trong các voucher `active`, `archived_guard` chỉ cho khôi phục). Bán voucher = một dòng `customer_order_items` `kind = 'voucher'` (thêm `voucher_id` FK tổng hợp RESTRICT và ba cột snapshot `voucher_name`, `face_value_vnd`, `valid_days`; `unit_price_vnd` ≥ 1, `quantity` = 1), nên sửa giá, đổi tên hay lưu trữ voucher không đổi dòng đã bán. Mệnh giá chỉ thành khoản cấp (`grant_source = 'voucher'`, quyết định 98) khi đơn thu đủ; không phải tiền thu, không vào doanh thu. Migration 0131 chỉ thêm bảng, cột và ràng buộc; **API danh mục voucher và tạo dòng đơn `voucher` do S32-04 (P2–P3) làm; cấp khoản `grant` khi đơn thu đủ do S32-05 làm, hiện chưa có.** S32-07 (migration 0135) thêm quyền `customer.refund`: chỉ dữ liệu quyền (grant cho Chủ sở hữu và Quản lý) và `provision_tenant`, không đổi bảng.
 100. **Trigger nhắc gói sắp hết hạn (S31-06; migration 0137; bất biến 1, 6).** Campaign `event` với `trigger {type:'package_expiring', daysBefore: 7|1}`, đúng một bước `delayDays` 0. Nguồn là mốc `customer_packages.expiring_7_at`/`expiring_1_at` (`anchor_at` = mốc, `due_at` = mốc); consumer `package.expiring` là đường nhanh, `campaign.tick` quét bù mốc trong 24 giờ qua; payload chỉ là gợi ý, mọi điều kiện đọc lại trong `withTenant`, không khóa dòng gói. **Quy tắc cơ sở:** gói có `branch_id` chỉ vào campaign của đúng cơ sở đó; gói không có cơ sở chỉ vào khi chủ gói (hồ sơ giữ lại sau gộp) có hội thoại `user` trên tài khoản gửi của campaign. Chủ sở hữu lượt là hồ sơ giữ lại; mỗi gói mỗi mốc một lượt trong một campaign. Gói không còn `active`, quá ngày cuối hoặc được gia hạn ra ngoài mốc (còn lại > `daysBefore` ngày) thì nạp bước và gửi đều dừng lượt `package_changed`; campaign được sửa rồi duyệt lại với mốc khác (hay loại trigger khác) thì lượt của mốc cũ cũng dừng `package_changed`. **Tần suất (chủ dự án chốt 23/12/2026):** mỗi khách (cả chuỗi gộp) tối đa một tin mỗi campaign mỗi ngày VN, ưu tiên gói hết hạn sớm nhất; vòng nạp kiểm ngay trước khi xếp hàng và bỏ qua recipient còn lại với `frequency_cap`. Gửi qua recipient → vòng nạp → hàng đợi theo tài khoản như mọi campaign (opt-out, khung giờ, tần suất, hội thoại mở, nhắn tay 24h không đổi).
+101. **Sổ trả của đơn (V11, S33-02a, migration 0138; bất biến 1, 8, 11).** `customer_order_returns` append-only, mỗi dòng là một lần trả một dòng đơn `product` hoặc `service`; `value_vnd` là giá trị đổi của **cả dòng trả** (không phải đơn giá), > 0 thì đi kèm đúng một khoản cấp `product_return`/`service_return` cùng số tiền, bằng 0 thì không có khoản cấp. DB tự chặn trả quá số đã mua kể cả khi hai transaction ghi cùng lúc: trigger `return_guard` khóa dòng `customer_orders` (`FOR NO KEY UPDATE`) rồi mới cộng số đã trả. Sổ trả là nguồn sự thật cho "đã trả": không sửa đơn (T2), không đổi doanh thu tiền thu (T4). Migration 0138 chỉ thêm bảng; **endpoint, phiếu kho và việc tạo khoản cấp do S33-03 làm, hiện chưa có.**
 
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_added`, `customer.assignee_removed` (đối tượng `customer`; trường `user_id`, `kind`, `mode` = `auto` \| `manual`, `conversation_id`; S3-06a), `quick_reply.changed` (đối tượng `quick_reply`; trường `action`, `branch_id`; S3-08b), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi), `internal_note.deleted` (đối tượng `internal_note`; trường `conversation_id`; S3-07a), `message.recalled_viewed` (đối tượng `message`; trường `conversation_id`; S3-09b). Đổi `inbox.slaMinutes`, `push.privacyMode`, `clinical.consentTextVersion` dùng mã đã có `tenant.settings_changed`.
 
@@ -2817,6 +2819,8 @@ erDiagram
   customer_payments |o--o| customer_payments : "đảo một lần"
   customer_payments |o--o{ customer_payments : "khoản cấp: tiêu, đóng"
   customer_order_items |o--o| customer_payments : "cấp từ voucher"
+  customer_order_items ||--o{ customer_order_returns : "trả (append-only)"
+  customer_payments |o--o| customer_order_returns : "khoản cấp của dòng trả"
 ```
 
 | Bảng | Loại | `spa_app` | Ghi chú |
@@ -2824,6 +2828,7 @@ erDiagram
 | `customer_orders` | tenant | SELECT, INSERT (kể cả `idempotency_key`, `request_hash`, S25-03a); UPDATE chỉ `status`, `cancel_reason`, `version`, `updated_at`; không DELETE | hủy = `cancelled` giữ dòng |
 | `customer_order_items` | tenant, bất biến | SELECT, INSERT | không UPDATE/DELETE; `refuse_update_delete()` |
 | `customer_payments` | tenant, append-only | SELECT, INSERT (0130: thêm INSERT cột `grant_source`, `expires_on`, `grant_id`, `order_item_id`, `close_reason`) | `refuse_update_delete()`; trigger `ledger_guard` (0130) |
+| `customer_order_returns` | tenant, append-only | SELECT, INSERT (mọi cột trừ `created_at`) | `refuse_update_delete()`; trigger `return_guard` (0138) |
 
 ### `customer_orders` (S19-01)
 
@@ -2918,3 +2923,25 @@ Trigger `ledger_guard` (AFTER INSERT từng dòng, chạy khi mọi dòng của 
 **Báo cáo số dư cấp (`GET /reports/customer-balance`, S32-08b; chỉ đọc, không vào doanh thu):** đầu kỳ tính tại 00:00 ngày `from`, cuối kỳ tại hết ngày `to` (giờ Việt Nam). Tại mốc T, khoản cấp tạo trước T thuộc đúng một nhóm: đã hủy (`grant_close` `voided` trước T), không thì hết hạn (`expires_on` trước ngày của mốc, không quá hôm nay; không đọc dòng `grant_close` `expired`), không thì còn lại; giá trị = mệnh giá − `credit` từ khoản đó của đơn `active` tại T.
 Phát hành = mệnh giá khoản cấp tạo trong kỳ. Đã tiêu, hết hạn, đã hủy = giá trị cuối kỳ − đầu kỳ; đã tiêu là số ròng (hủy đơn trả lại, có thể âm).
 Đã tiêu quy theo cơ sở của đơn, mọi số khác theo cơ sở của dòng `grant`, nên đầu kỳ + phát hành − đã tiêu − hết hạn − đã hủy = còn lại chỉ đúng cho toàn thương hiệu.
+
+### `customer_order_returns` (S33-02a, sổ trả, append-only, migration 0138)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `branch_id` | uuid not null | FK `customer_order_returns_branch_fk` → `branches`; cơ sở nhận trả |
+| `order_item_id` | uuid not null | FK `customer_order_returns_item_fk` `(tenant_id, order_item_id)` → `customer_order_items` |
+| `quantity` | int not null | CHECK `customer_order_returns_quantity_range` 1..999 |
+| `value_vnd` | bigint not null | giá trị đổi của cả dòng; CHECK `customer_order_returns_value_range` 0..2147483647 |
+| `handling` | text null | CHECK `customer_order_returns_handling` `IN ('restock','discard')`; bắt buộc với dòng sản phẩm, NULL với dịch vụ (trigger) |
+| `grant_id` | uuid null | FK `customer_order_returns_grant_fk` `(tenant_id, grant_id)` → `customer_payments`; có khi và chỉ khi `value_vnd > 0` (`customer_order_returns_grant_pair`) |
+| `reason` | text not null | CHECK `customer_order_returns_reason_text`: ≤ 300 ký tự, không rỗng sau `btrim` |
+| `idempotency_key`, `request_hash` | text not null | 1–100 ký tự (`customer_order_returns_idempotency_key_length`, `customer_order_returns_request_hash_length`) |
+| `line_no` | int not null | thứ tự dòng trong một yêu cầu; CHECK `customer_order_returns_line_no_positive` ≥ 1 |
+| `actor_user_id` | uuid not null | FK `customer_order_returns_actor_user_fk` → `users`; nhân viên ghi |
+| `created_at` | timestamptz not null default clock_timestamp() | server đặt, `spa_app` không INSERT được |
+
+Mọi FK `ON DELETE RESTRICT`. Unique `customer_order_returns_request_key` `(tenant_id, actor_user_id, idempotency_key, line_no)` và `customer_order_returns_grant_key` `(tenant_id, grant_id) WHERE grant_id IS NOT NULL` (mỗi khoản cấp thuộc một dòng trả); index `customer_order_returns_item_idx` `(tenant_id, order_item_id)`, `customer_order_returns_branch_idx` `(tenant_id, branch_id, created_at)`.
+
+Trigger `append_only`, `no_truncate` và `return_guard` (AFTER INSERT từng dòng, sau kiểm FK; hàm `customer_order_return_guard()`, `SECURITY INVOKER`). `return_guard` khóa đơn rồi kiểm theo thứ tự, lỗi 23514 mang tên có tiền tố `customer_order_returns_`: `order_active` (đơn phải `active`), `item_kind` (chỉ dòng `product`/`service`), `handling_kind`, `quantity_exceeded` (tổng đã trả của dòng đơn, gồm mọi dòng của câu lệnh, không quá số đã mua), `grant_target` (đích là dòng `grant`, nguồn `product_return`/`service_return` đúng loại dòng, đúng số tiền), `grant_lineage` (khách của khoản cấp và của đơn cùng lineage gộp hồ sơ).
+
+Không có `customer_id`: khách suy từ đơn, nên gộp hồ sơ không chạm bảng này. **DB không chặn (service của S33-03 kiểm):** hủy đơn đã có dòng trả (Q-106).
