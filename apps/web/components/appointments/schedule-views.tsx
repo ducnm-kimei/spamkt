@@ -55,6 +55,7 @@ function AppointmentCard({
         </span>
         <span className="flex flex-wrap items-center gap-1">
           {overlap ? <Badge tone="warning">{t('overlapBadge')}</Badge> : null}
+          {item.source === 'walk_in' ? <Badge tone="neutral">{t('walkInBadge')}</Badge> : null}
           <Badge
             tone={
               item.status === 'pending'
@@ -230,6 +231,7 @@ export function WeekSchedule({
                                 >
                                   {formatTime(item.startsAt)}{' '}
                                   {customerLabel(item.customer.name, t('unnamedCustomer'))}
+                                  {item.source === 'walk_in' ? ` · ${t('walkInBadge')}` : null}
                                 </Link>
                               </li>
                             ))}

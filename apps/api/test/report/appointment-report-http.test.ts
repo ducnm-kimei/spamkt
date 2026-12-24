@@ -389,4 +389,34 @@ describe('appointment report HTTP', () => {
     expect(await count()).toBe(before);
     expect(before).toBe(1);
   });
+
+  it('counts appointments by source within the branch, own and tenant scope', async () => {
+    const f = await fixture();
+    const g = await fixture(); // Another tenant.
+    const day = '2026-02-12';
+    const at = (h: number) => new Date(localDateTimeToUtcMs(day, h * 60, ZONE)).toISOString();
+    const range = `from=${day}&to=${day}`;
+    const none = { booking_link: 0, staff: 0, customer_app: 0, walk_in: 0 };
+    await f.appointment(f.a, f.p1.userId, 'confirmed', f.c3, at(9));
+    await f.appointment(f.b, f.p2.userId, 'confirmed', f.c3, at(10));
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,
+        performer_user_id,status,source,created_by,starts_at,ends_at,blocked_until)
+        VALUES (${uuidv7()},${f.tenantId},${f.c3},${f.a},${f.service},${f.p1.userId},'completed',
+        'walk_in',${f.owner.userId},${at(11)}::timestamptz,
+        ${at(11)}::timestamptz + interval '30 minutes',
+        ${at(11)}::timestamptz + interval '30 minutes')`),
+    );
+    const report = await f.parsed(f.owner.token, range);
+    expect(report.bySource).toEqual({ ...none, staff: 2, walk_in: 1 });
+    const sum = (counts: Record<string, number>) =>
+      Object.values(counts).reduce((total, n) => total + n, 0);
+    expect(sum(report.bySource)).toBe(sum(report.totals.byStatus));
+    const branchB = await f.parsed(f.owner.token, `${range}&branchIds=${f.b}`);
+    expect(branchB.bySource).toEqual({ ...none, staff: 1 });
+    expect((await f.parsed(f.manager.token, `${range}&branchIds=${f.b}`)).bySource).toEqual(none);
+    expect((await f.parsed(f.p1.token, range)).bySource).toEqual({ ...none, staff: 1, walk_in: 1 });
+    expect((await g.parsed(g.owner.token, range)).bySource).toEqual(none);
+    expect((await f.parsed(f.owner.token, 'from=2025-03-01&to=2025-03-02')).bySource).toEqual(none);
+  });
 });

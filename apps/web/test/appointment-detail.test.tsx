@@ -99,6 +99,16 @@ describe('appointment detail', () => {
     expect(within(dialog).queryByRole('button', { name: 'Ghi vật tư đã dùng' })).toBeNull();
   });
 
+  it.each([
+    ['walk_in', 1],
+    ['staff', 0],
+  ] as const)('labels the source %s with %i walk-in badge', async (source, count) => {
+    mockApi(() => json({ ...appointment, source }));
+    renderScreen(<AppointmentSheet id={appointment.id} onClose={vi.fn()} />);
+    await screen.findByRole('dialog', { name: 'Peel da' });
+    expect(screen.queryAllByText('Tại quầy')).toHaveLength(count);
+  });
+
   it('shows a placeholder for a customer with no name at all', async () => {
     mockApi(() => json({ ...appointment, customer: { id: uid(8), name: '' } }));
     renderScreen(<AppointmentSheet id={appointment.id} onClose={vi.fn()} />);

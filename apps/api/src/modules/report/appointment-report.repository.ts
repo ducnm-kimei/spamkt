@@ -4,8 +4,10 @@
 // numbers come out: no customer column, note or phone is selected.
 import {
   APPOINTMENT_REPORT_MAX_ROWS,
+  APPOINTMENT_SOURCES,
   APPOINTMENT_STATUSES,
   type AppointmentMetrics,
+  type AppointmentSource,
   type AppointmentStatus,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
@@ -26,6 +28,7 @@ export interface AppointmentReportRows {
   readonly totals: ReportMetrics & { unassignedCount: number };
   readonly byBranch: (ReportMetrics & { branchId: string; branchName: string })[];
   readonly byPerformer: (ReportMetrics & { userId: string; name: string | null })[];
+  readonly bySource: Record<AppointmentSource, number>;
 }
 
 interface Raw {
@@ -37,6 +40,9 @@ interface Raw {
 
 const zeroStatuses = (): Record<AppointmentStatus, number> =>
   Object.fromEntries(APPOINTMENT_STATUSES.map((s) => [s, 0])) as Record<AppointmentStatus, number>;
+
+const zeroSources = (): Record<AppointmentSource, number> =>
+  Object.fromEntries(APPOINTMENT_SOURCES.map((s) => [s, 0])) as Record<AppointmentSource, number>;
 
 /** Counts to metrics: every status present, no-show rate from the counts. */
 function finish(raw: Raw): ReportMetrics {
@@ -52,7 +58,12 @@ function finish(raw: Raw): ReportMetrics {
 }
 
 export function emptyAppointmentReportRows(): AppointmentReportRows {
-  return { totals: { ...finish({} as Raw), unassignedCount: 0 }, byBranch: [], byPerformer: [] };
+  return {
+    totals: { ...finish({} as Raw), unassignedCount: 0 },
+    byBranch: [],
+    byPerformer: [],
+    bySource: zeroSources(),
+  };
 }
 
 /** The report statement. */
@@ -79,12 +90,16 @@ export function buildAppointmentReportQuery(
     APPOINTMENT_STATUSES.map((s) => sql`${s}::text, count(*) FILTER (WHERE status = ${s})::int`),
     sql`, `,
   );
+  const sourceCounts = sql.join(
+    APPOINTMENT_SOURCES.map((s) => sql`${s}::text, count(*) FILTER (WHERE source = ${s})::int`),
+    sql`, `,
+  );
   const apptMetrics = sql`json_build_object(${statusCounts}) AS "byStatus",
     (count(DISTINCT customer_id) FILTER (WHERE status = 'completed'))::int AS "customerCount",
     round(coalesce(sum(worked_secs), 0) / 60)::int AS "workedMinutes"`;
   const shiftMinutes = sql`round(coalesce(sum(secs), 0) / 60)::int`;
   return sql`WITH appt AS (
-      SELECT a.branch_id, a.performer_user_id, a.status,
+      SELECT a.branch_id, a.performer_user_id, a.status, a.source,
         COALESCE((SELECT merged.merged_into_id FROM customers merged
           WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id), a.customer_id) AS customer_id,
         CASE WHEN a.status = 'completed' AND h.ci IS NOT NULL AND h.co IS NOT NULL AND h.co >= h.ci
@@ -137,7 +152,8 @@ export function buildAppointmentReportQuery(
       coalesce((SELECT json_agg(r ORDER BY r."branchName", r."branchId") FROM branch_rows r),
         '[]'::json) AS "byBranch",
       coalesce((SELECT json_agg(r ORDER BY r."userId") FROM performer_rows r),
-        '[]'::json) AS "byPerformer"`;
+        '[]'::json) AS "byPerformer",
+      (SELECT json_build_object(${sourceCounts}) FROM appt) AS "bySource"`;
 }
 
 /** Totals, by branch and by performer for `access` over the range. */
@@ -152,6 +168,7 @@ export async function appointmentReport(
     totals: Raw & { unassignedCount: number };
     byBranch: (Raw & { branchId: string; branchName: string })[];
     byPerformer: (Raw & { userId: string; name: string | null })[];
+    bySource: Record<AppointmentSource, number>;
   }>(buildAppointmentReportQuery(access, range, performerUserId));
   const row = rows[0]!;
   return {
@@ -162,5 +179,6 @@ export async function appointmentReport(
       ...finish(r),
     })),
     byPerformer: row.byPerformer.map((r) => ({ userId: r.userId, name: r.name, ...finish(r) })),
+    bySource: row.bySource,
   };
 }
