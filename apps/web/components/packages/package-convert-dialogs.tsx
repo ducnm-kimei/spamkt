@@ -1,24 +1,28 @@
 'use client';
-// S33-05b; invariants 2, 11: turn the remaining sessions of a package line into balance. Only a
-// package of a fully paid order converts (Q-106): the dialog says so when it can tell, and the
-// server decides. The suggested value is only a suggestion.
+// S33-05b, S33-05e; invariants 2, 11: turn the remaining sessions of a package line into balance,
+// and undo one conversion. Only a package of a fully paid order converts (Q-106): the dialog says so
+// when it can tell, and the server decides. The suggested value is only a suggestion.
 import {
   convertCustomerPackageBodySchema,
   MAX_UNIT_PRICE_VND,
   suggestedSessionValueVnd,
 } from '@spamkt/shared';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { BranchField, SelectField, useBranchChoice } from '@/components/billing/billing-dialog';
 import { ReasonBase, type DialogProps } from '@/components/packages/package-action-dialogs';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
+import { Skeleton } from '@/components/ui/skeleton';
 import { permissionCovers, type Me } from '@/lib/auth/use-me';
+import { billingDate } from '@/lib/billing/model';
 import { parseVnd } from '@/lib/billing/mutations';
 import { useCustomerOrders, useCustomerPayments } from '@/lib/billing/queries';
 import { formatVnd } from '@/lib/booking/services';
-import { packageOrderState } from '@/lib/packages/model';
-import { useConvertSessions } from '@/lib/packages/mutations';
+import { packageOrderState, undoableConversions } from '@/lib/packages/model';
+import { useConvertSessions, useReverseConversion } from '@/lib/packages/mutations';
+import { usePackageUsages } from '@/lib/packages/queries';
 
 /** The state of the order that sold the package; reads further order pages until it is found. */
 function usePackageOrder(customerId: string, packageId: string) {
@@ -159,6 +163,98 @@ export function ConvertSessionsDialog({
       <div aria-live="polite" className="font-semibold">
         {outcome === null ? null : <p>{outcome}</p>}
       </div>
+    </ReasonBase>
+  );
+}
+
+export function UndoConversionDialog({ customerId, pkg, onClose }: Readonly<DialogProps>) {
+  const t = useTranslations('customers.packages.undoConversion');
+  const tRoot = useTranslations('customers.packages');
+  const name = useId();
+  const usages = usePackageUsages(customerId, pkg.id, true);
+  const [usageId, setUsageId] = useState('');
+  const rows = undoableConversions(usages.data?.pages.flatMap((page) => page.items) ?? []);
+  const pick = rows.some((row) => row.id === usageId) ? usageId : '';
+
+  let body: ReactNode;
+  if (usages.isError) {
+    body = (
+      <Notice tone="danger" live>
+        <p>{tRoot('usages.loadError')}</p>
+        <Button variant="outline" className="mt-2" onClick={() => void usages.refetch()}>
+          {tRoot('retry')}
+        </Button>
+      </Notice>
+    );
+  } else if (!usages.data) {
+    body = (
+      <div role="status">
+        <span className="sr-only">{tRoot('usages.loading')}</span>
+        <Skeleton className="h-16" />
+      </div>
+    );
+  } else {
+    body = (
+      <>
+        {rows.length === 0 ? (
+          <p className="text-sm text-ink-muted">{t('none')}</p>
+        ) : (
+          <fieldset className="flex min-w-0 flex-col gap-2">
+            <legend className="text-sm font-medium">{t('pick')}</legend>
+            {rows.map((row) => (
+              <label key={row.id} className="flex items-start gap-2 text-sm">
+                <input
+                  type="radio"
+                  name={name}
+                  value={row.id}
+                  checked={pick === row.id}
+                  onChange={() => setUsageId(row.id)}
+                  className="mt-1"
+                />
+                <span className="min-w-0 break-words">
+                  {t('row', {
+                    date: billingDate(row.createdAt),
+                    service: row.serviceName,
+                    count: row.sessions ?? 0,
+                    amount: formatVnd(row.balanceVnd),
+                  })}
+                  {row.reason ? (
+                    <span className="block text-ink-muted">
+                      {tRoot('usages.reason', { reason: row.reason })}
+                    </span>
+                  ) : null}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {usages.hasNextPage ? (
+          <Button
+            variant="outline"
+            aria-disabled={usages.isFetchingNextPage}
+            onClick={() => {
+              if (!usages.isFetchingNextPage) void usages.fetchNextPage();
+            }}
+          >
+            {tRoot('usages.more')}
+          </Button>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <ReasonBase
+      title={t('title')}
+      confirmLabel={t('confirm')}
+      savedTitle={t('saved')}
+      disabled={!usages.data || usages.isError}
+      mutation={useReverseConversion(customerId)}
+      buildBody={(reason) => (pick ? { packageId: pkg.id, usageId: pick, reason } : null)}
+      onClose={onClose}
+    >
+      {body}
+      <Notice tone="info">{t('hint')}</Notice>
     </ReasonBase>
   );
 }

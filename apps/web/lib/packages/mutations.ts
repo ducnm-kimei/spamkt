@@ -26,6 +26,7 @@ const CODES = [
   'PACKAGE_ORDER_UNPAID',
   'PACKAGE_NOT_CONVERTIBLE',
   'PACKAGE_SESSIONS_INSUFFICIENT',
+  'PACKAGE_CONVERSION_BALANCE_USED',
   'VERSION_CONFLICT',
   'ORDER_PACKAGE_UNAVAILABLE',
   'ORDER_PACKAGE_ALREADY_SOLD',
@@ -137,19 +138,12 @@ export function useReverseUsage(id: string) {
   );
 }
 
-/** S33-05b: sessions become balance, so the billing reads and the timeline are refetched too, after
- * success and failure alike. */
-export function useConvertSessions(id: string) {
-  const session = useAuthSession();
+/** S33-05b: sessions become balance (or come back), so the billing reads and the timeline are
+ * refetched too, after success and failure alike. */
+function useConversionMutation<TBody>(id: string, send: (body: TBody) => Promise<unknown>) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ packageId, body }: { packageId: string; body: ConvertBody }): Promise<unknown> =>
-      unwrap(
-        session.api().POST('/customers/{id}/packages/{pid}/convert', {
-          params: { path: { id, pid: packageId } },
-          body,
-        }),
-      ),
+    mutationFn: send,
     retry: false,
     onSettled: () => {
       void client.invalidateQueries({ queryKey: PACKAGE_KEYS.all(id) });
@@ -157,4 +151,33 @@ export function useConvertSessions(id: string) {
       void client.invalidateQueries({ queryKey: ['customers', 'timeline', id] });
     },
   });
+}
+
+export function useConvertSessions(id: string) {
+  const session = useAuthSession();
+  return useConversionMutation(
+    id,
+    ({ packageId, body }: { packageId: string; body: ConvertBody }) =>
+      unwrap(
+        session.api().POST('/customers/{id}/packages/{pid}/convert', {
+          params: { path: { id, pid: packageId } },
+          body,
+        }),
+      ),
+  );
+}
+
+/** S33-05e: undoes one conversion, all of its sessions. */
+export function useReverseConversion(id: string) {
+  const session = useAuthSession();
+  return useConversionMutation(
+    id,
+    ({ packageId, usageId, reason }: { packageId: string; usageId: string; reason: string }) =>
+      unwrap(
+        session.api().POST('/customers/{id}/packages/{pid}/conversions/{uid}/reverse', {
+          params: { path: { id, pid: packageId, uid: usageId } },
+          body: { reason },
+        }),
+      ),
+  );
 }

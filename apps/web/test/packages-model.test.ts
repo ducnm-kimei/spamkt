@@ -7,6 +7,7 @@ import {
   canConvertPackage,
   canEditPackage,
   canReversePackage,
+  canUndoConversion,
   canUseSession,
   createBody,
   matchesFilter,
@@ -14,6 +15,7 @@ import {
   packageOrderState,
   progressPercent,
   reversibleUsages,
+  undoableConversions,
   updateBody,
   type CustomerPackage,
   type PackageForm,
@@ -295,6 +297,39 @@ describe('session conversion (S33-05b)', () => {
     ['cancelled', 'sessions', 'cancelled', [item(2)], false],
   ] as const)('canConvertPackage: %s', (_name, kind, displayStatus, items, expected) => {
     expect(canConvertPackage({ kind, displayStatus, items: [...items] })).toBe(expected);
+  });
+
+  it.each([
+    ['sessions converted', 'active', 'active', 8, 1, 4, true],
+    ['completed by converting all', 'completed', 'completed', 8, 1, 0, true],
+    ['cancelled', 'cancelled', 'cancelled', 8, 1, 4, false],
+    ['expired', 'expired', 'expired', 8, 1, 4, false],
+    ['past its last day, not swept yet', 'active', 'expired', 8, 1, 4, false],
+    ['nothing converted', 'active', 'active', 8, 1, 7, false],
+    ['a time package', 'active', 'active', null, 1, null, false],
+  ] as const)(
+    'canUndoConversion: %s',
+    (_name, status, displayStatus, totalSessions, usedSessions, remainingSessions, expected) => {
+      expect(
+        canUndoConversion({
+          status,
+          displayStatus,
+          totalSessions,
+          usedSessions,
+          remainingSessions,
+        }),
+      ).toBe(expected);
+    },
+  );
+
+  it('undoableConversions keeps only conversions not yet reversed', () => {
+    const list = [
+      { kind: 'auto', reversed: false },
+      { kind: 'conversion', reversed: true },
+      { kind: 'conversion', reversed: false },
+      { kind: 'conversion_reversal', reversed: false },
+    ] as const;
+    expect(undoableConversions([...list])).toEqual([list[2]]);
   });
 
   const order = (over: Partial<CustomerOrder> = {}) =>

@@ -93,6 +93,7 @@ const usage = (n: number, over: Record<string, unknown> = {}) => ({
   reversed: false,
   reason: null,
   sessions: null,
+  balanceVnd: null,
   actorUserId: uid(1),
   actorName: 'Lan',
   createdAt: '2026-12-10T03:00:00.000Z',
@@ -435,6 +436,16 @@ describe('packages tab: usage history', () => {
     await openHistory(usage(47));
     expect(await screen.findByText('Tự động')).toBeTruthy();
     expect(text()).not.toMatch(/(Đổi|Trả lại) .*buổi/);
+    expect(text()).not.toContain('Cộng số dư');
+  });
+
+  it.each([
+    [600_000, 'Cộng số dư 600.000đ'],
+    [0, 'Cộng số dư 0đ'],
+  ])('a conversion that granted %i names the balance (S33-05e)', async (balanceVnd, label) => {
+    await openHistory(usage(48, { kind: 'conversion', sessions: 3, balanceVnd }));
+    expect(await screen.findByText(label)).toBeTruthy();
+    expect(screen.getByText('Đổi 3 buổi')).toBeTruthy();
   });
 
   it('says so when the package has no usage', async () => {
