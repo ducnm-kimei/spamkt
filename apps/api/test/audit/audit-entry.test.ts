@@ -110,7 +110,9 @@ describe('audit action catalogue', () => {
       'customer.created',
       'customer.exported',
       'customer.identity_changed',
+      'customer.import_downloaded', // match import
       'customer.imported', // S7-14b
+      'customer.match_imported', // match import
       'customer.merged',
       'customer.opt_out_changed',
       'customer.order_cancelled', // S19-03a

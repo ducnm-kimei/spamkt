@@ -200,6 +200,13 @@ export const CUSTOMER_IMPORT_ROUTES: ReadonlySet<string> = new Set([
   'POST /customers/imports',
   'GET /customers/imports/:id',
   'POST /customers/imports/:id/confirm',
+  // Match import: test/customer-import/match-import.test.ts
+  'GET /customers/match-imports/template',
+  'POST /customers/match-imports',
+  'GET /customers/match-imports/:id',
+  'POST /customers/match-imports/:id/confirm',
+  'GET /customers/match-imports/:id/rows',
+  'GET /customers/match-imports/:id/rows/download',
 ]);
 
 /** S7-15c: export jobs have their own HTTP contract tests, not customer-profile matrix cells. */

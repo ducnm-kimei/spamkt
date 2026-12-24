@@ -102,10 +102,10 @@ class CustomerImportStatusDto implements shared.CustomerImportStatus {
 }
 
 const NO_IMPORT = 'Missing customer.import (PERMISSION_DENIED).';
-const FILE_INVALID =
+export const FILE_INVALID =
   'IMPORT_FILE_INVALID; detail: content_type, file_too_large (over 5 MiB, declared or streamed), not_xlsx, or a reader reason such as formula@R3C3 (row and column only, never cell text).';
 const uuid = z.uuid();
-const importIdParam = (id: string): string => {
+export const importIdParam = (id: string): string => {
   if (!uuid.safeParse(id).success) throw new AppException(404, shared.API_ERROR_CODES.NOT_FOUND);
   return id.toLowerCase();
 };

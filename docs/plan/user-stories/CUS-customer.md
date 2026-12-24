@@ -165,6 +165,8 @@ Tới S15-06 quy tắc 'cơ sở chính' còn hiệu lực; sau S15 khách thu�
 - [ ] Hạn mức: ≤ 3 lần nhập/ngày/tenant; **tạm thời không giới hạn tổng số khách theo gói** (chủ dự án chốt 28/11/2026; thêm trần theo gói sau, chỉ siết).
 - [ ] Audit `customer.imported` (mã lần nhập, số dòng theo kết quả; không tên, SĐT); file gốc lưu `tenants/<tenant_id>/imports/…`, xóa sau 7 ngày; log không chứa nội dung ô.
 
+- [ ] **Ghép với khách có sẵn** (chủ dự án chốt 24/12/2026, [thiết kế](../customer-import-match-spec.md)): ghép theo SĐT, mã KH hoặc tên duy nhất của khách chưa có mã; chỉ điền ô trống, không ghi đè, không tạo khách mới, không tra Zalo; trả hai danh sách đã ghép và chưa ghép kèm lý do, tải được `.xlsx`; audit `customer.match_imported`, `customer.import_downloaded`.
+
 **Ghi chú:** đồng ý xử lý dữ liệu da/sức khỏe (Q-28) và opt-out không nhập từ file; nhân viên ghi trên hồ sơ. **Ưu tiên:** Must · **Ước lượng:** L
 
 ## US-CUS-13: Xuất danh sách khách

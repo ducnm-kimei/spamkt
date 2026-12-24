@@ -37,6 +37,8 @@ import { DefinitionsController } from './definitions.controller.js';
 import { DefinitionsService } from './definitions.service.js';
 import { ImportController } from './import/import.controller.js';
 import { ImportService } from './import/import.service.js';
+import { MatchImportController } from './import/match-import.controller.js';
+import { MatchImportService } from './import/match-import.service.js';
 import { TIMELINE_SOURCES } from './timeline/sources.js';
 import { TIMELINE_SOURCES_TOKEN } from './timeline/timeline-source.js';
 import { CustomerTimelineService } from './timeline/timeline.service.js';
@@ -47,6 +49,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
   // S7-14c: ImportController first, so `customers/:id` never shadows `customers/imports`.
   controllers: [
     ImportController,
+    MatchImportController,
     CustomerController,
     CustomerBillingController,
     CustomerBalanceAdjustmentController, // S33-04a
@@ -86,6 +89,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     ClinicalStorage,
     CustomerTimelineService, // S3-13a: the timeline core and its source registry
     { provide: TIMELINE_SOURCES_TOKEN, useValue: TIMELINE_SOURCES },
+    MatchImportService,
     ImportService, // S7-14c: upload and preview, injects CryptoService and ImportStorage
     ImportStorage,
     ExportStorage,
