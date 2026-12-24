@@ -4234,7 +4234,7 @@ export const APPOINTMENT_STATUSES = [
   'cancelled',
   'no_show',
 ] as const;
-export const APPOINTMENT_SOURCES = ['booking_link', 'staff', 'customer_app'] as const;
+export const APPOINTMENT_SOURCES = ['booking_link', 'staff', 'customer_app', 'walk_in'] as const;
 export const APPOINTMENT_ACTOR_KINDS = ['user', 'customer', 'system'] as const;
 const performerFk = (
   name: string,
@@ -4284,6 +4284,9 @@ export const appointments = pgTable(
     ...timestamps(),
     performerAckAt: timestamp('performer_ack_at', { withTimezone: true }),
     performerAckBy: uuid('performer_ack_by'),
+    // Package line chosen for a walk-in. customer_package_items has no Drizzle schema, so the FK
+    // appointments_package_item_fk (ON DELETE SET NULL of this column) exists only in migration 0139.
+    customerPackageItemId: uuid('customer_package_item_id'),
   },
   (t): PgTableExtraConfigValue[] => [
     unique('appointments_tenant_id_id_key').on(t.tenantId, t.id),
@@ -4325,7 +4328,11 @@ export const appointments = pgTable(
     ),
     check(
       'appointments_source_creator',
-      sql`(${t.source} = 'staff') = (${t.createdBy} IS NOT NULL)`,
+      sql`(${t.source} IN ('staff','walk_in')) = (${t.createdBy} IS NOT NULL)`,
+    ),
+    check(
+      'appointments_package_item_source',
+      sql`${t.customerPackageItemId} IS NULL OR ${t.source} = 'walk_in'`,
     ),
     check('appointments_customer_note_length', sql`char_length(${t.customerNote}) <= 500`),
     check('appointments_internal_note_length', sql`char_length(${t.internalNote}) <= 1000`),
@@ -4386,6 +4393,9 @@ export const appointments = pgTable(
     index('appointments_performer_ack_by_idx')
       .on(t.tenantId, t.performerAckBy)
       .where(sql`${t.performerAckBy} IS NOT NULL`),
+    index('appointments_package_item_idx')
+      .on(t.tenantId, t.customerPackageItemId)
+      .where(sql`${t.customerPackageItemId} IS NOT NULL`),
     index('appointments_resource_idx')
       .on(t.tenantId, t.resourceId, t.startsAt)
       .where(sql`${t.resourceId} IS NOT NULL`),
