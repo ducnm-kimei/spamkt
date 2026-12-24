@@ -35,7 +35,8 @@ afterEach(() => {
 
 async function run(opts: { saleSeesAll?: boolean } = {}) {
   dir = mkdtempSync(join(tmpdir(), 's24-fixture-'));
-  const calls: { who: 'A' | 'B'; method: string; path: string; body?: unknown }[] = [];
+  const calls: { who: 'A' | 'B'; method: string; path: string; body?: unknown; status?: number }[] =
+    [];
   const staffRoles: string[] = [];
   const convs: {
     id: string;
@@ -43,34 +44,46 @@ async function run(opts: { saleSeesAll?: boolean } = {}) {
     channelAccountId: string;
     lastMessagePreview: string;
   }[] = [];
+  // Customer id -> portal reads still empty after the staff added the phone (forces one retry).
+  const staffPhones = new Map<string, number>();
   let seq = 100;
-  const make = (who: 'A' | 'B') => async (method: string, path: string, body?: unknown) => {
-    calls.push({ who, method, path, body });
-    if (path === '/roles')
-      return {
-        items: [
-          { id: MANAGER_ROLE, systemKey: 'manager' },
-          { id: SALE_ROLE, systemKey: 'sale' },
-        ],
-      };
-    if (path === '/portal-settings' && method === 'GET') return { settings };
-    if (path === '/conversations') {
-      // The "customer" appears once the inbound file was written.
-      for (const f of readdirSync(join(dir, A1)).filter((n) => n.startsWith('inbound-'))) {
-        const m = JSON.parse(readFileSync(join(dir, A1, f), 'utf8')) as { text: string };
-        if (!convs.some((c) => c.lastMessagePreview === m.text))
-          convs.push({
-            id: id(seq++),
-            customerId: id(seq++),
-            channelAccountId: A1,
-            lastMessagePreview: m.text,
-          });
+  const make =
+    (who: 'A' | 'B') => async (method: string, path: string, body?: unknown, status?: number) => {
+      calls.push({ who, method, path, body, status });
+      if (path === '/roles')
+        return {
+          items: [
+            { id: MANAGER_ROLE, systemKey: 'manager' },
+            { id: SALE_ROLE, systemKey: 'sale' },
+          ],
+        };
+      if (path === '/portal-settings' && method === 'GET') return { settings };
+      if (path === '/conversations') {
+        // The "customer" appears once the inbound file was written.
+        for (const f of readdirSync(join(dir, A1)).filter((n) => n.startsWith('inbound-'))) {
+          const m = JSON.parse(readFileSync(join(dir, A1, f), 'utf8')) as { text: string };
+          if (!convs.some((c) => c.lastMessagePreview === m.text))
+            convs.push({
+              id: id(seq++),
+              customerId: id(seq++),
+              channelAccountId: A1,
+              lastMessagePreview: m.text,
+            });
+        }
+        return { items: convs };
       }
-      return { items: convs };
-    }
-    if (path.endsWith('/portal')) return { state: 'available', phones: ['x'] };
-    return {};
-  };
+      const [, customerId = '', leaf] = /^\/customers\/([^/]+)\/(phones|portal)$/.exec(path) ?? [];
+      if (leaf === 'phones' && method === 'POST') staffPhones.set(customerId, 1);
+      if (leaf === 'portal') {
+        // Only one Zalo profile lookup per account per 10 minutes: the first conversation gets its
+        // phone from the profile, any later one only after the staff entered it.
+        const fromProfile = convs[0]?.customerId === customerId;
+        const emptyReads = staffPhones.get(customerId);
+        if (emptyReads) staffPhones.set(customerId, emptyReads - 1);
+        return { state: 'available', phones: fromProfile || emptyReads === 0 ? ['x'] : [] };
+      }
+      return {};
+    };
   const out = vi.spyOn(process.stdout, 'write');
   const result = await s24E2eFixture(
     {
@@ -134,10 +147,24 @@ describe('s24E2eFixture', () => {
     const profiles = JSON.parse(readFileSync(join(dir, A1, 'profiles.json'), 'utf8')) as object;
     expect(Object.keys(lookups)).toHaveLength(2);
     expect(Object.keys(lookups).every((k) => k.startsWith('84'))).toBe(true);
-    expect(Object.keys(profiles)).toHaveLength(2);
+    expect(profiles).toEqual({ [result.p3.uid]: { phoneNumber: `84${result.p3.phone.slice(1)}` } });
     expect(readdirSync(join(dir, A1)).some((n) => n.endsWith('.tmp'))).toBe(false);
     expect(existsSync(join(dir, A2))).toBe(false);
     expect(() => parseS24Handoff(JSON.parse(JSON.stringify(result)))).not.toThrow();
+  });
+
+  it('has the owner of tenant A add the phone of customer 4 once, and none for customer 3', async () => {
+    const { result, calls } = await run();
+    const added = calls.filter((c) => c.method === 'POST' && c.path.endsWith('/phones'));
+    expect(added).toEqual([
+      {
+        who: 'A',
+        method: 'POST',
+        path: `/customers/${result.p4.customerId}/phones`,
+        body: { phone: result.p4.phone },
+        status: 201,
+      },
+    ]);
   });
 
   it('throws "sale scope" when the sale also sees the other customer', async () => {
