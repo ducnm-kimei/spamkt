@@ -240,6 +240,56 @@ describe('matchRows: ambiguous aliases', () => {
   });
 });
 
+// Second review: digits after letters may be a code, a phone or a year; every reading counts.
+describe('matchRows: text with more than one reading', () => {
+  const nga = row(2, 'KH0555', 'Nguyễn Thị Nga');
+
+  it.each(['Mai0835.550.001', 'Mai0835 550 001', 'Mai-0835.550.001', 'Mai 0835.550.001'])(
+    'reads the phone typed right after a short name: %s',
+    (alias) => {
+      const a = profile('a', [alias]);
+      expect(decide([row(2, null, 'Lê Mai', P1)], [a])).toEqual(['phone_name:a']);
+      const both = [a, profile('b', ['KH0592 Mai'])];
+      expect(decide([row(2, 'KH0592', 'Lê Mai', P1)], both)).toEqual(['code_phone_conflict']);
+    },
+  );
+
+  it.each(['KH 0592 120590 Nga', 'KH 0592 12.05.90 Nga', 'KH0592 12.05.90 Nga'])(
+    'reads the code before a date: %s',
+    (alias) => {
+      const a = profile('a', [alias]);
+      const r = row(2, 'KH0592', 'Nguyễn Thị Nga');
+      expect(decide([r], [a])).toEqual(['code_name:a']);
+      expect(decide([r], [a, profile('b', ['KH0592 Nga'])])).toEqual(['code_many']);
+    },
+  );
+
+  it('counts namesakes behind a code stored in full_name, or a form of address', () => {
+    const b = profile('b', ['Nguyễn Thị Nga']);
+    for (const a of [
+      profile('a', [], { fullName: 'KH1234 Nguyễn Thị Nga' }),
+      profile('a', ['chị Nguyễn Thị Nga']),
+      profile('a', ['KH0592 Nguyễn Thị Nga 1985']),
+    ])
+      expect(decide([nga], [a, b])).toEqual(['name_many']);
+    expect(decide([nga], [profile('a', ['chị Nguyễn Thị Nga'])])).toEqual(['unique_name:a']);
+  });
+
+  it.each([
+    ['HA0592', 'Nguyễn Thu Hà', 'HA0592 Tuấn'],
+    ['HA0592', 'Nguyễn Thu Hà', 'HA0592'],
+    ['KH0592', 'Nguyễn Linh Chi', 'KH0592 VIP chị Hoa'],
+    ['KH0592', 'Nguyễn Minh Châu', 'KH0592 cháu Hoa'],
+  ])('takes no code prefix or form of address for a name: %s %s / %s', (code, name, alias) => {
+    expect(decide([row(2, code, name)], [profile('a', [alias])])).toEqual(['name_mismatch:a']);
+  });
+
+  it('sees another phone inside full_name', () => {
+    const a = profile('a', [], { fullName: 'Nguyễn Thị Nga 0835550002' });
+    expect(decide([row(2, null, 'Nguyễn Thị Nga', P1)], [a])).toEqual(['name_conflict:a']);
+  });
+});
+
 describe('parseMatchRow', () => {
   const sheet = (...cells: string[]): XlsxRow => ({
     rowNumber: 2,
@@ -256,6 +306,10 @@ describe('parseMatchRow', () => {
       expect(parse('KH0592', 'Trà', text)).toMatchObject({ phone: '+84835592000', warning: null });
     },
   );
+
+  it.each(['1234567', '19001234', '0592'])('accepts the numeric code %s', (code) => {
+    expect(parse(code, 'Trà')).toMatchObject({ code, invalid: false });
+  });
 
   it('reads the other columns', () => {
     expect(parse(' KH0592 ', ' Thu Trà ', '', '12 Bưởi', '01/02/1990', 'nữ')).toMatchObject({

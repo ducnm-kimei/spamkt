@@ -45,7 +45,12 @@ export async function decide(
   tx: Tx,
   rows: readonly MatchRow[],
   indexes: ReadonlyMap<string, Buffer>,
-): Promise<{ results: MatchResult[]; profiles: Map<string, MatchProfile> }> {
+): Promise<{
+  results: MatchResult[];
+  profiles: Map<string, MatchProfile>;
+  /** Blind index (hex) -> customer, as read for these results. */
+  owners: Map<string, string>;
+}> {
   const owners = await repo.phoneOwners(tx, [...indexes.values()]);
   const byPhone = new Map<string, string>();
   for (const [phone, index] of indexes) {
@@ -56,5 +61,6 @@ export async function decide(
   return {
     results: matchRows(rows, profiles, byPhone),
     profiles: new Map(profiles.map((p) => [p.id, p])),
+    owners,
   };
 }

@@ -112,14 +112,15 @@ interface Decision {
   indexes: ReadonlyMap<string, Buffer>;
   results: ReadonlyMap<number, MatchResult>;
   profiles: ReadonlyMap<string, MatchProfile>;
+  owners: ReadonlyMap<string, string>;
 }
 const decideAll = async (
   tx: Tx,
   rows: readonly MatchRow[],
   indexes: ReadonlyMap<string, Buffer>,
 ): Promise<Decision> => {
-  const { results, profiles } = await decide(tx, rows, indexes);
-  return { indexes, results: new Map(results.map((r) => [r.row, r])), profiles };
+  const { results, profiles, owners } = await decide(tx, rows, indexes);
+  return { indexes, results: new Map(results.map((r) => [r.row, r])), profiles, owners };
 };
 
 async function runBatch(
@@ -146,27 +147,22 @@ async function runBatch(
   await repo.lockCustomers(tx, ids);
   // Each customer appears once in a run, so a difference was made by someone else: decide again.
   const fresh = new Map((await repo.loadProfiles(tx, ids)).map((p) => [p.id, p]));
-  const same = ids.every((c) => isDeepStrictEqual(fresh.get(c), start.profiles.get(c)));
+  const owners = await repo.phoneOwners(tx, phones);
+  const same =
+    ids.every((c) => isDeepStrictEqual(fresh.get(c), start.profiles.get(c))) &&
+    phones.every((p) => owners.get(p.toString('hex')) === start.owners.get(p.toString('hex')));
   const { results } = same ? start : await decideAll(tx, rows, indexes);
   for (const row of batch) {
     const customerId = pending.get(row.row);
     if (customerId === undefined) continue;
     const now = results.get(row.row);
-    const bidx = row.phone === null ? undefined : indexes.get(row.phone);
-    // A phone given to someone else since the decision no longer names this customer.
-    const holder = bidx === undefined ? null : await phoneOwner(tx, bidx);
-    const phoneMoved =
-      now?.outcome === 'matched' &&
-      now.matchedBy === 'phone_name' &&
-      holder !== null &&
-      holder !== customerId;
-    if (now?.outcome !== 'matched' || now.customerId !== customerId || phoneMoved)
+    if (now?.outcome !== 'matched' || now.customerId !== customerId)
       await repo.markChanged(tx, id, row.row);
     else
       await applyRow(tx, id, row, {
         customerId,
         userId: current.confirmedBy,
-        bidx,
+        bidx: row.phone === null ? undefined : indexes.get(row.phone),
       });
   }
 }

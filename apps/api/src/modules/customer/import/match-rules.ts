@@ -69,7 +69,7 @@ export function parseMatchRow(row: XlsxRow, today: string): MatchRow {
     [...codeText].length <= CUSTOMER_CODE_MAX &&
     clean(codeText) &&
     !customerCodeHasPhone(codeText) &&
-    phoneCell(codeText) === undefined; // also a number a spreadsheet stripped of its 0
+    !/^[35789]\d{8}$/u.test(codeText.replace(/[\s.,-]/gu, '')); // a phone a sheet stripped of its 0
   const code = codeText !== '' && codeOk ? codeText : null;
   const phone = phoneText === '' ? undefined : phoneCell(phoneText);
   const addressOk = [...addressText].length <= ADDRESS_MAX && clean(addressText);
@@ -99,7 +99,7 @@ const PHONE_IN_NAME = /(?<!\d)(?:\+?84|0)?[\s.]?([35789](?:[\s.-]?\d){8})(?!\d)/
 /** Certainly a phone, in one piece with its prefix: the only digits that are never a code. */
 const PLAIN_PHONE = /(?<![\p{L}\d])(?:\+?84|0)[35789]\d{8}(?!\d)/gu;
 const CODE_IN_NAME = /(?<![\p{L}\d])([A-Za-z]{2,4})[\s._-]?(\d{3,6})(?!\d)/gu;
-/** A code typed in one piece; read before phones, which could otherwise start inside it. */
+/** A code typed in one piece, as someone may put one in the name column of the file. */
 const TIGHT_CODE = /(?<![\p{L}\d])([A-Za-z]{2,4})[._-]?(\d{3,6})(?!\d)/gu;
 const WHOLE_CODE = /^([A-Za-z]{2,4})[\s._-]?(\d{3,6})$/u;
 
@@ -117,73 +117,115 @@ const words = (text: string) =>
     .match(/\p{L}+/gu) ?? [];
 const fold = (text: string) =>
   words(text.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/giu, 'd'));
-/** Forms of address before a name (`anh Tuấn`), not a given name there. Folded. */
-const ADDRESS_WORDS = new Set(['anh', 'chi', 'em', 'co', 'chu', 'bac', 'ba', 'ong', 'be']);
+/** Forms of address (`anh Tuấn`): a given name only as the last word. Folded. */
+const ADDRESS_WORDS = new Set('anh chi em co chu bac ba ong be chau'.split(' '));
 
-interface NameParts {
-  codes: string[];
+const YEAR = /^(?:19[3-9]\d|20[0-2]\d)$/u;
+
+interface CodeReading {
+  key: string;
+  prefix: string;
+  /** Its letters may be a name instead: a year or a phone follows them (`Nga 1985`). */
+  nameLike: boolean;
+  start: number;
+  end: number;
+}
+interface Reading {
+  codes: CodeReading[];
   phones: string[];
-  /** Folded words that may be the given name. */
+  /** Folded words outside every code and phone that may be the given name. */
   given: string[];
-  /** Whole names: without anything code-like, and keeping a short name before digits (`Nga 1985`). */
+  /** Whole names, lower case with diacritics. */
   names: string[];
 }
 
-/** Splits what the spa typed as one Zalo alias, e.g. `KH0592 Thu Trà 0355…`. */
-function readAlias(text: string): NameParts {
-  const codes: string[] = [];
-  const phones: string[] = [];
-  const letters: string[] = [];
-  const takeCode = (_: string, prefix: string, digits: string) => {
-    codes.push(codeKey(`${prefix}${digits}`));
-    letters.push(...fold(prefix));
-    return ' ';
-  };
-  const untight = text.replace(TIGHT_CODE, takeCode).replace(PHONE_IN_NAME, (_, digits: string) => {
-    phones.push(`+84${digits.replace(/\D/gu, '')}`);
-    return ' ';
+/**
+ * Reads what someone typed as one name, e.g. `KH0592 Thu Trà 0355…`. Letters and digits side by
+ * side can be a code (`KH 0592`), a phone (`Mai 0835.550.001`) or a name and a year (`Nga 1985`),
+ * and dates look like phones. Every reading is kept, so an unclear text can only make the import
+ * more careful, never hide a code, a phone or a namesake.
+ */
+function read(text: string): Reading {
+  const found = [...text.matchAll(PHONE_IN_NAME)];
+  const phoneSpans = found.map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  const codes = [...text.matchAll(CODE_IN_NAME)].map((m) => {
+    const [start, end] = [m.index, m.index + m[0].length];
+    return {
+      key: codeKey(`${m[1]}${m[2]}`),
+      prefix: m[1]!,
+      nameLike: YEAR.test(m[2]!) || phoneSpans.some((p) => p.start < end && start < p.end),
+      start,
+      end,
+    };
   });
-  const bare = untight.replace(CODE_IN_NAME, takeCode);
-  const given = fold(bare);
-  while (given.length > 1 && ADDRESS_WORDS.has(given[0]!)) given.shift();
+  const without = (spans: readonly { start: number; end: number }[]) => {
+    const chars = text.split(''); // UTF-16 units, as match indexes
+    for (const { start, end } of spans) chars.fill(' ', start, end);
+    return chars.join('');
+  };
+  const bare = fold(without([...codes, ...phoneSpans]));
+  // No code removed, all removed, or all but one, whose letters are then part of the name.
+  const texts = [
+    without([]),
+    without(codes),
+    ...codes.map((kept) => without(codes.filter((c) => c !== kept))),
+  ];
+  const names = texts.flatMap((t) => {
+    const all = words(t);
+    return all.length > 1 && ADDRESS_WORDS.has(fold(all[0]!)[0]!)
+      ? [all.join(' '), all.slice(1).join(' ')]
+      : [all.join(' ')];
+  });
   return {
     codes,
-    phones,
-    given: [...given, ...letters],
-    names: [words(bare).join(' '), words(untight).join(' ')],
+    phones: found.map((m) => `+84${m[1]!.replace(/\D/gu, '')}`),
+    given: bare.filter((word, i) => i === bare.length - 1 || !ADDRESS_WORDS.has(word)),
+    names,
   };
+}
+
+/** Folded words of `text` that may confirm a given name; `own`: the code of the file's row. The
+ * letters before digits are a name only when nothing else is, and never those of that code. */
+function givenNames({ codes, given }: Reading, own: string | null): string[] {
+  if (given.some((word) => !ADDRESS_WORDS.has(word))) return given;
+  const names = codes.filter((c) => c.nameLike && c.key !== own);
+  return [...given, ...names.flatMap((c) => fold(c.prefix))];
 }
 
 interface Indexed {
   profile: MatchProfile;
   codes: Set<string>;
+  /** Phones the spa typed in an alias: evidence for a row. */
   phones: Set<string>;
+  /** Those and the ones in `full_name`: another phone is a sign of another person. */
+  anyPhones: Set<string>;
   hasCode: boolean;
-  /** Folded words that may confirm a row's given name. */
-  words: Set<string>;
+  /** Where the given name is looked for. */
+  readings: Reading[];
   /** Whole names with their diacritics, lower case. */
   names: Set<string>;
 }
 
 function index(profile: MatchProfile): Indexed {
   const { fullName, displayName, customerCode } = profile;
-  const aliases = profile.aliases.map(readAlias);
-  const other = [fullName, displayName].filter((v) => v !== null);
+  const aliases = profile.aliases.map(read);
+  const full = fullName === null ? [] : [read(fullName)];
+  const other = [...full, ...(displayName === null ? [] : [read(displayName)])];
+  const phones = aliases.flatMap((a) => a.phones);
   return {
     profile,
     codes: new Set([
-      ...aliases.flatMap((a) => a.codes),
+      ...aliases.flatMap((a) => a.codes.map((c) => c.key)),
       ...(customerCode === null ? [] : [codeKey(customerCode)]),
     ]),
-    phones: new Set(aliases.flatMap((a) => a.phones)),
+    phones: new Set(phones),
+    anyPhones: new Set([...phones, ...full.flatMap((f) => f.phones)]),
     // Any other digit the spa typed may be a code in a shape not known here: when in doubt, it is one.
     hasCode:
       customerCode !== null ||
       [...profile.aliases, fullName ?? ''].some((v) => /\d/u.test(v.replace(PLAIN_PHONE, ' '))),
-    words: new Set(
-      aliases.length > 0 ? aliases.flatMap((a) => a.given) : other.flatMap((v) => fold(v)),
-    ),
-    names: new Set([...aliases.flatMap((a) => a.names), ...other.map((v) => words(v).join(' '))]),
+    readings: aliases.length > 0 ? aliases : other,
+    names: new Set([...aliases, ...other].flatMap((r) => r.names)),
   };
 }
 
@@ -245,7 +287,9 @@ export function matchRows(
       return no(row, 'code_phone_conflict');
     if (phoneIds.length === 0 && codeIds.length > 1) return no(row, 'code_many');
     const given = fold(nameOf(row)).at(-1);
-    if (given === undefined || !byId.get(id)!.words.has(given)) return no(row, 'name_mismatch', id);
+    const readings = byId.get(id)!.readings;
+    if (given === undefined || !readings.some((r) => givenNames(r, code).includes(given)))
+      return no(row, 'name_mismatch', id);
     const matchedBy = phoneIds.length === 1 ? 'phone_name' : 'code_name';
     return { row: row.row, outcome: 'matched', matchedBy, customerId: id };
   };
@@ -265,8 +309,10 @@ export function matchRows(
     if (twiceName.has(key)) return no(row, 'name_duplicate_in_file');
     const id = ids[0]!;
     const found = byId.get(id)!;
-    // Any phone found here is another one: the row's own would have matched above.
-    const otherPhone = row.phone !== null && (found.phones.size > 0 || found.profile.hasPhone);
+    // A stored phone is another one: the row's own would have matched above.
+    const otherPhone =
+      row.phone !== null &&
+      (found.profile.hasPhone || [...found.anyPhones].some((p) => p !== row.phone));
     if (found.hasCode || otherPhone) return no(row, 'name_conflict', id);
     if (claimed.has(id) || !found.names.has(words(nameOf(row)).join(' ')))
       return no(row, 'name_only', id);

@@ -18,6 +18,7 @@ import { insertPhoneIdentity } from '../../src/modules/customer/customer-write.r
 import { createFilePurgeHandlers } from '../../src/modules/customer/file-purge.job.js';
 import { isCleanProvisional } from '../../src/modules/customer/customer-global-id.js';
 import { CUSTOMER_IMPORT_HANDLERS } from '../../src/modules/customer/import/import.job.js';
+import { loadProfiles } from '../../src/modules/customer/import/match-import.repository.js';
 import { workbook } from '../../src/modules/customer/import/import-template.js';
 import { PermissionCache } from '../../src/modules/rbac/permission-cache.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
@@ -375,6 +376,54 @@ describe('match import', () => {
     expect(await status(made.id)).toMatchObject({ applied: 0, reasons: { changed: 2 } });
     expect(await customer(renamed)).toMatchObject({ customer_code: 'KH9999', full_name: null });
     expect(await customer(keeper)).toMatchObject({ customer_code: null, full_name: null });
+  });
+
+  const addPhone = (customerId: string, e164: string) =>
+    withTenant(w.ta, async (tx) =>
+      insertPhoneIdentity(tx, { customerId, e164, bidx: await bidxOf(tx, e164) }),
+    );
+
+  it('decides again when a phone changed hands after the run decided', async () => {
+    const left = await zaloCustomer(null, { fullName: 'Vũ Thị Sương', phone: '+84355700601' });
+    const taken = await zaloCustomer('KH7261 Hạnh');
+    const other = await zaloCustomer('Người khác');
+    const made = await preview([
+      ['KH7260', 'Vũ Thị Sương', '0355700601', '1 Đường Thử'],
+      ['KH7261', 'Lê Hạnh', '0355700602', '2 Đường Thử'],
+    ]);
+    expect(made.matched).toBe(2);
+    await confirm(made.id);
+    let calls = 0;
+    await run(made.id, {
+      inTenant: async (fn) => {
+        const out = await withTenant(w.ta, fn);
+        // 1: the job's first look, 2: today, 3: the decision; then staff change both phones.
+        if ((calls += 1) === 3) {
+          await q(
+            sql`DELETE FROM customer_identities WHERE kind = 'phone' AND customer_id = ${left}`,
+          );
+          await addPhone(left, '+84355700603');
+          await addPhone(other, '+84355700602');
+        }
+        return out;
+      },
+    });
+    expect(await status(made.id)).toMatchObject({ applied: 0, reasons: { changed: 2 } });
+    for (const id of [left, taken])
+      expect(await customer(id)).toMatchObject({ customer_code: null, address: null });
+  });
+
+  it('loads the same evidence for some customers as for all', async () => {
+    const kept = await zaloCustomer('KH7271 Cúc', { phone: '+84355709701' });
+    const merged = await zaloCustomer('KH7272 Cúc');
+    await q(
+      sql`UPDATE customers SET merged_into_id = ${kept}, merged_at = now() WHERE id = ${merged}`,
+    );
+    await withTenant(w.ta, async (tx) => {
+      const all = await loadProfiles(tx);
+      expect(await loadProfiles(tx, [kept, merged])).toEqual(all.filter((p) => p.id === kept));
+      expect(all.find((p) => p.id === kept)!.aliases).toEqual(['KH7271 Cúc', 'KH7272 Cúc']);
+    });
   });
 
   it('keeps a provisional customer provisional, and mergeable until something was filled', async () => {

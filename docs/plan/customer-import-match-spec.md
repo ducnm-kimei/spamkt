@@ -45,8 +45,8 @@ File mẫu riêng cho chế độ ghép, tên file `mau-ghep-khach.xlsx`, dòng 
 
 - **Mã:** 2–4 chữ cái + 3–6 chữ số, không phân biệt hoa thường, bỏ dấu cách/chấm/gạch và số 0 đầu khi so (`kh 0592` = `KH592`). Tiền tố phải giống nhau (`KH0592` ≠ `LB0592`). Mã không đúng dạng này chỉ khớp với `customer_code` giống hệt.
 - **SĐT trong tên gợi nhớ:** di động Việt Nam 9 số sau số 0 hoặc 84, cho phép dấu cách, chấm, gạch.
-- Mã viết liền được tách trước SĐT, để `KH0592 12.05.90` không bị đọc thành SĐT.
-- **Từ xưng hô** đứng đầu tên gợi nhớ ("anh Tuấn", "chị Hoa") không được tính là tên khách.
+- Chữ và số đứng cạnh nhau có thể là mã, SĐT, hoặc tên kèm năm sinh. Đoạn mơ hồ được ghi nhận theo **mọi** cách đọc, nên chỉ có thể làm import thận trọng hơn.
+- **Từ xưng hô** ("anh Tuấn", "chị Hoa") không được tính là tên khách, trừ khi là từ cuối. Chữ cái của mã (`HA0592`) cũng không.
 - **Tên khớp:** bỏ dấu, chữ thường; **từ cuối của họ tên** trong file phải là một từ trong tên gợi nhớ sau khi bỏ mã và SĐT. Hồ sơ không có tên gợi nhớ thì so với `full_name`.
 
 ### 4.3 Quyết định cho mỗi dòng
@@ -153,6 +153,7 @@ Bảng mới `customer_import_rows` (RLS `ENABLE` + `FORCE`, policy theo tenant,
 1. **Tải file:** kiểm quyền và file như hiện nay, chạy quy tắc mục 4, ghi các dòng dự kiến. Chưa sửa khách nào.
 2. **Xem trước:** số đã ghép, số chưa ghép theo từng lý do, và xem được cả hai danh sách đầy đủ, tải được trước khi xác nhận.
 3. **Xác nhận:** job `customer.import` chạy theo lô 100 dòng. Mỗi dòng khóa hồ sơ và **kiểm lại** dấu hiệu; hồ sơ đã đổi hoặc bị gộp từ lúc xem trước thì thành chưa ghép, lý do `changed`. Job không ghép thêm dòng nào ngoài bản xem trước.
+   Cả file được quyết định lại một lần khi job bắt đầu; mỗi lô so lại hồ sơ và chủ SĐT của lô dưới khóa, có khác thì quyết định lại cả file. Khách **khác** mới mang cùng tên hoặc mã trong lúc job đang chạy (khoảng một phút) không được xét.
 4. **Kết quả:** hai danh sách ở mục 8.
 
 Chạy lại job không ghi hai lần: tiến độ và `applied_at` nằm trong cùng transaction với phần sửa hồ sơ. Giữ giới hạn hiện có (một import chạy mỗi tenant, 3 lần xác nhận/ngày); file trên 5.000 dòng phải tách.
