@@ -1,8 +1,8 @@
 -- S4-03a, migration 0055: exact catalog and owner-side data contract of appointments and the
 -- append-only appointment_status_history; always rolled back. Rows are inserted with
--- source = 'staff' only: source = 'booking_link' appears in negative cases stopped by a CHECK
--- (CHECKs run before the booking_links FK that 0056 adds; its positive cases live in
--- booking-links-holds.test.sql).
+-- source = 'staff' or 'walk_in' (S30-01a) only: source = 'booking_link' appears in negative cases
+-- stopped by a CHECK (CHECKs run before the booking_links FK that 0056 adds; its positive cases
+-- live in booking-links-holds.test.sql).
 \set ON_ERROR_STOP 1
 BEGIN;
 DO $suite$
