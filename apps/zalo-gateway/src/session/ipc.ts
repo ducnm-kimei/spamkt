@@ -9,6 +9,7 @@
 // runs it once, `unknown` is non-retryable); a late result still completes the row (`late`).
 import { randomUUID } from 'node:crypto';
 import {
+  E164_PHONE_PATTERN,
   accountScopeSchema,
   externalIdSchema,
   phoneLookupRequestSchema,
@@ -85,6 +86,7 @@ const contactUser = z.strictObject({
   aliasName: contactName.optional(),
   globalId: z.string().regex(CONTACT_GLOBAL_ID).nullable(),
   isFriend: z.boolean(),
+  phone: z.string().regex(E164_PHONE_PATTERN).optional(),
   avatarUrl: z.string().max(2000).nullable(),
 });
 const contactGroup = z.strictObject({

@@ -1964,6 +1964,11 @@ export const channelContacts = pgTable(
     aliasSyncedAt: timestamp('alias_synced_at', { withTimezone: true }),
     // When the gateway last saw the alias change: the most recent one names the customer.
     aliasChangedAt: timestamp('alias_changed_at', { withTimezone: true }),
+    // Migration 0141: E.164 phone from the friend list (gateway); the API stamps phone_synced_at
+    // equal to phone_changed_at once it offered the phone to the linked customer.
+    phone: text('phone'),
+    phoneChangedAt: timestamp('phone_changed_at', { withTimezone: true }),
+    phoneSyncedAt: timestamp('phone_synced_at', { withTimezone: true }),
     globalId: text('global_id'),
     isFriend: boolean('is_friend'),
     memberCount: integer('member_count'),
@@ -1999,6 +2004,10 @@ export const channelContacts = pgTable(
     check(
       'channel_contacts_alias_name_length',
       sql`${t.aliasName} IS NULL OR (char_length(${t.aliasName}) BETWEEN 1 AND 200 AND btrim(${t.aliasName}) <> '')`,
+    ),
+    check(
+      'channel_contacts_phone',
+      sql`${t.phone} IS NULL OR (${t.kind} = 'user' AND ${t.phone} ~ '^\\+[1-9][0-9]{6,14}$')`,
     ),
     check('channel_contacts_global_id', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
     check('channel_contacts_member_count', sql`${t.memberCount} >= 0`),

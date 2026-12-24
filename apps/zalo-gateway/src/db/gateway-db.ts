@@ -92,12 +92,13 @@ const touchContactsSql = `UPDATE channel_contacts c SET updated_at = now()
 FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::text[], $7::boolean[]) AS r(kind, external_id, global_id, is_friend, alias_name, alias_known)
 WHERE c.channel_account_id = $1 AND c.kind = r.kind AND c.external_id = r.external_id AND c.tenant_id = current_setting('app.tenant_id')::uuid
 AND (c.gone_at IS NOT NULL OR (r.alias_known AND r.alias_name IS DISTINCT FROM c.alias_name) OR COALESCE(r.global_id, c.global_id) IS DISTINCT FROM c.global_id OR r.is_friend IS DISTINCT FROM c.is_friend)`;
+// A sync without a phone keeps the stored one; phone_changed_at tells the API's sweep it is new.
 const upsertContactsSql = `WITH contacts AS (
-SELECT * FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[], $8::boolean[], $9::integer[], $10::text[], $11::boolean[]) AS r(id, kind, external_id, display_name, global_id, is_friend, member_count, alias_name, alias_known)
-) INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id, display_name, alias_name, global_id, is_friend, member_count, last_synced_at, alias_changed_at)
-SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.external_id, r.display_name, r.alias_name, r.global_id, r.is_friend, r.member_count, $2::timestamptz, CASE WHEN r.alias_name IS NOT NULL THEN $2::timestamptz END
+SELECT * FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[], $8::boolean[], $9::integer[], $10::text[], $11::boolean[], $12::text[]) AS r(id, kind, external_id, display_name, global_id, is_friend, member_count, alias_name, alias_known, phone)
+) INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id, display_name, alias_name, global_id, is_friend, member_count, last_synced_at, alias_changed_at, phone, phone_changed_at)
+SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.external_id, r.display_name, r.alias_name, r.global_id, r.is_friend, r.member_count, $2::timestamptz, CASE WHEN r.alias_name IS NOT NULL THEN $2::timestamptz END, r.phone, CASE WHEN r.phone IS NOT NULL THEN $2::timestamptz END
 FROM contacts r WHERE true
-ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET display_name = (SELECT display_name FROM contacts WHERE id = EXCLUDED.id), alias_name = CASE WHEN (SELECT alias_known FROM contacts WHERE id = EXCLUDED.id) THEN EXCLUDED.alias_name ELSE channel_contacts.alias_name END, alias_changed_at = CASE WHEN (SELECT alias_known FROM contacts WHERE id = EXCLUDED.id) AND EXCLUDED.alias_name IS DISTINCT FROM channel_contacts.alias_name THEN EXCLUDED.last_synced_at ELSE channel_contacts.alias_changed_at END, global_id = COALESCE(EXCLUDED.global_id, channel_contacts.global_id), is_friend = EXCLUDED.is_friend, member_count = (SELECT member_count FROM contacts WHERE id = EXCLUDED.id), last_synced_at = EXCLUDED.last_synced_at, gone_at = NULL`;
+ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET display_name = (SELECT display_name FROM contacts WHERE id = EXCLUDED.id), alias_name = CASE WHEN (SELECT alias_known FROM contacts WHERE id = EXCLUDED.id) THEN EXCLUDED.alias_name ELSE channel_contacts.alias_name END, alias_changed_at = CASE WHEN (SELECT alias_known FROM contacts WHERE id = EXCLUDED.id) AND EXCLUDED.alias_name IS DISTINCT FROM channel_contacts.alias_name THEN EXCLUDED.last_synced_at ELSE channel_contacts.alias_changed_at END, global_id = COALESCE(EXCLUDED.global_id, channel_contacts.global_id), is_friend = EXCLUDED.is_friend, member_count = (SELECT member_count FROM contacts WHERE id = EXCLUDED.id), phone = COALESCE(EXCLUDED.phone, channel_contacts.phone), phone_changed_at = CASE WHEN EXCLUDED.phone IS NOT NULL AND EXCLUDED.phone IS DISTINCT FROM channel_contacts.phone THEN EXCLUDED.last_synced_at ELSE channel_contacts.phone_changed_at END, last_synced_at = EXCLUDED.last_synced_at, gone_at = NULL`;
 const markContactsGoneSql = `UPDATE channel_contacts SET gone_at = $3, is_friend = CASE WHEN kind = 'user' THEN false END, updated_at = now() WHERE channel_account_id = $1 AND kind = $2 AND last_synced_at < $3 AND gone_at IS NULL AND (NOT $4::boolean OR is_friend) AND ${tenantFilter}`;
 // S15-15d: once per group; excluded, gone and already pulled groups are never pulled. A random pick
 // per run: every resync rewrites updated_at/last_synced_at of all groups (no stored order can
@@ -223,6 +224,7 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
                 r.kind === 'user' && r.aliasName !== undefined ? r.aliasName : null,
               ),
               rows.map((r) => r.kind === 'user' && r.aliasName !== undefined),
+              rows.map((r) => (r.kind === 'user' ? (r.phone ?? null) : null)),
             ];
             const [account, , , kinds, externalIds, , globalIds, friends, , aliases, known] =
               params;

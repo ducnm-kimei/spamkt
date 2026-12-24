@@ -432,6 +432,36 @@ describe('channel_contacts as spa_gateway (DB)', () => {
     expect((await rows(tenantId))[0]?.alias_name).toBeNull();
   });
 
+  it('stores a phone, keeps it when a sync has none, and moves phone_changed_at only on a change', async () => {
+    const { tenantId, account } = await fixture();
+    const at = (h: number) => new Date(`2026-12-12T0${h}:00:00Z`);
+    const sync = async (h: number, phone?: string) => {
+      const row = { ...user('1001', 'G1001'), ...(phone === undefined ? {} : { phone }) };
+      await db.withTenant(tenantId, (q) => q.upsertContacts(account, at(h), [row, group('2001')]));
+      return asOwner(tenantId, async (c) => {
+        const r = await c.query<{ phone: string | null; phone_changed_at: Date | null }>(
+          "SELECT phone, phone_changed_at FROM channel_contacts WHERE tenant_id = $1 AND kind = 'user'",
+          [tenantId],
+        );
+        return r.rows[0];
+      });
+    };
+    expect(await sync(1)).toEqual({ phone: null, phone_changed_at: null });
+    expect(await sync(2, '+84912345678')).toEqual({
+      phone: '+84912345678',
+      phone_changed_at: at(2),
+    });
+    expect(await sync(3)).toEqual({ phone: '+84912345678', phone_changed_at: at(2) });
+    expect(await sync(4, '+84912345678')).toEqual({
+      phone: '+84912345678',
+      phone_changed_at: at(2),
+    });
+    expect(await sync(5, '+84912345679')).toEqual({
+      phone: '+84912345679',
+      phone_changed_at: at(5),
+    });
+  });
+
   it('marks gone only the older rows of that kind, and clears gone when seen again', async () => {
     const { tenantId, account } = await fixture();
     const t1 = new Date('2026-12-12T01:00:00Z');

@@ -481,6 +481,9 @@ describe('contacts IPC (S15-15c)', () => {
   it('validates both directions: scope, strict snapshot, failure codes', () => {
     expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
     expect(parseChildMessage(ok, SCOPE)).toEqual(ok);
+    const user = { ...snapshot.users[0], phone: '+84912345678' };
+    const withPhone = { ...ok, result: { ok: true, snapshot: { ...snapshot, users: [user] } } };
+    expect(parseChildMessage(withPhone, SCOPE)).toEqual(withPhone);
     for (const code of ['not_connected', 'busy', 'contacts_failed']) {
       const failed = { ...result, result: { ok: false, code } };
       expect(parseChildMessage(failed, SCOPE)).toEqual(failed);
@@ -496,7 +499,14 @@ describe('contacts IPC (S15-15c)', () => {
         ...ok,
         result: {
           ok: true,
-          snapshot: { ...snapshot, users: [{ ...snapshot.users[0], phone: '+84912345678' }] },
+          snapshot: { ...snapshot, users: [{ ...snapshot.users[0], phone: '84912345678' }] },
+        },
+      },
+      {
+        ...ok,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, users: [{ ...snapshot.users[0], phoneNumber: '+84912345678' }] },
         },
       },
       {
@@ -833,9 +843,11 @@ describe('IPC module graph', () => {
       }
     };
     walk(join(src, 'session/ipc.ts'));
-    // contacts.ts: ipc.ts validates the contact snapshot with its bounds (S15-15c); it imports nothing.
+    // contacts.ts: ipc.ts validates the contact snapshot with its bounds (S15-15c); profile.ts
+    // (phone to E.164) is pure too.
     expect([...seen].map((f) => f.slice(src.length + 1)).sort()).toEqual([
       'channel/contacts.ts',
+      'channel/profile.ts',
       'channel/send-limits.ts',
       'channel/sync-convert.ts',
       'channel/sync-diag.ts',

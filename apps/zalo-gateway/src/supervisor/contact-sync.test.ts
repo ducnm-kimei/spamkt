@@ -232,6 +232,7 @@ describe('ContactSync', () => {
           groups: 1,
           dropped: 0,
           aliases: 0,
+          withNumber: 0,
           aliasesIncomplete: false,
           usersComplete: true,
           groupsComplete: true,
