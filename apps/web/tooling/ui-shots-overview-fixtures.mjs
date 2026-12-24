@@ -115,6 +115,7 @@ function overviewAppointment(input) {
     customer: { id: id(`c${input.suffix.slice(1)}`), name: input.customerName },
     contactName: null,
     contactPhoneE164: null,
+    source: 'staff',
     customerNotNotified: false,
     customerNote: null,
     internalNote: null,

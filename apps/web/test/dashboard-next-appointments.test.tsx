@@ -20,6 +20,7 @@ const appointment = (overrides: Record<string, unknown> = {}) => ({
   customer: { id: null, name: 'Khách An' },
   contactName: null,
   contactPhoneE164: null,
+  source: 'staff',
   customerNotNotified: false,
   customerNote: null,
   internalNote: null,

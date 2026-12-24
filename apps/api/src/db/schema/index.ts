@@ -16,6 +16,7 @@
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
 import { sql } from 'drizzle-orm';
 import {
+  APPOINTMENT_SOURCES,
   DEFAULT_MEDIA_MAX_BYTES,
   MESSAGE_ORIGINS,
   sendErrorCodeSchema,
@@ -4243,7 +4244,6 @@ export const APPOINTMENT_STATUSES = [
   'cancelled',
   'no_show',
 ] as const;
-export const APPOINTMENT_SOURCES = ['booking_link', 'staff', 'customer_app', 'walk_in'] as const;
 export const APPOINTMENT_ACTOR_KINDS = ['user', 'customer', 'system'] as const;
 const performerFk = (
   name: string,

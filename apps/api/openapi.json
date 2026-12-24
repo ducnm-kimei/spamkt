@@ -375,6 +375,10 @@
           "serviceName": {
             "type": "string"
           },
+          "source": {
+            "enum": ["booking_link", "staff", "customer_app", "walk_in"],
+            "type": "string"
+          },
           "startsAt": {
             "type": "string"
           },
@@ -396,6 +400,7 @@
           "blockedUntil",
           "version",
           "status",
+          "source",
           "serviceName",
           "performerName",
           "contactName",
@@ -470,6 +475,10 @@
           "serviceName": {
             "type": "string"
           },
+          "source": {
+            "enum": ["booking_link", "staff", "customer_app", "walk_in"],
+            "type": "string"
+          },
           "startsAt": {
             "type": "string"
           },
@@ -491,6 +500,7 @@
           "blockedUntil",
           "version",
           "status",
+          "source",
           "serviceName",
           "performerName",
           "contactName",
@@ -820,13 +830,17 @@
             "maxLength": 200,
             "type": "string"
           },
+          "source": {
+            "enum": ["booking_link", "staff", "customer_app", "walk_in"],
+            "type": "string"
+          },
           "status": {
             "maxLength": 40,
             "minLength": 1,
             "type": "string"
           }
         },
-        "required": ["kind", "id", "at", "serviceName", "status"],
+        "required": ["kind", "id", "at", "serviceName", "status", "source"],
         "type": "object"
       },
       "AppointmentWriteResultDto": {

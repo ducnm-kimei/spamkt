@@ -108,6 +108,7 @@ describe('history tab', () => {
           id: uid(80),
           at: '2026-11-13T02:30:00Z',
           serviceName: 'Chăm sóc da',
+          source: 'staff',
           status: 'pending',
         },
       ],
@@ -154,6 +155,7 @@ describe('history tab', () => {
           id: uid(81),
           at: NOW_ISO,
           serviceName: 'Chăm sóc da',
+          source: 'staff',
           status: 'pending',
         },
       ],
@@ -200,7 +202,14 @@ describe('history tab', () => {
   it('omits an unrecognized appointment status and keeps the detail link', async () => {
     script({
       items: [
-        { kind: 'appointment', id: uid(80), ...base, serviceName: 'Chăm sóc da', status: 'x' },
+        {
+          kind: 'appointment',
+          id: uid(80),
+          ...base,
+          serviceName: 'Chăm sóc da',
+          status: 'x',
+          source: 'staff',
+        },
       ],
     });
     const user = userEvent.setup();
