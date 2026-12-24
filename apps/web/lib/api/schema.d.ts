@@ -5578,6 +5578,8 @@ export interface components {
       /** Format: uuid */
       serviceId: string;
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       startsAt: string;
       status: string;
       version: number;
@@ -5604,6 +5606,8 @@ export interface components {
       /** Format: uuid */
       serviceId: string;
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       startsAt: string;
       status: string;
       version: number;
@@ -5705,6 +5709,8 @@ export interface components {
        */
       kind: 'AppointmentTimelineItemDto';
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       status: string;
     };
     AppointmentWriteResultDto: {

@@ -43,6 +43,7 @@ const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefin
   blockedUntil: a.blockedUntil,
   version: a.version,
   status: a.status,
+  source: a.source,
   contactName: a.contactName,
   contactPhoneE164: a.contactPhoneE164,
   customerNote: a.customerNote,

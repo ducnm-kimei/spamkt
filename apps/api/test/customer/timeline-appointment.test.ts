@@ -192,10 +192,23 @@ describe('appointment timeline HTTP', () => {
     const shown = await call('sale', path);
     expect(shown.status, shown.text).toBe(200);
     expect(json(shown.text).items).toMatchObject([
-      { kind: 'appointment', id: appointmentA, serviceName: 'Treatment', status: 'pending' },
+      {
+        kind: 'appointment',
+        id: appointmentA,
+        serviceName: 'Treatment',
+        source: 'staff',
+        status: 'pending',
+      },
     ]);
     const item = (json(shown.text).items as Record<string, unknown>[])[0]!;
-    expect(Object.keys(item).sort()).toEqual(['at', 'id', 'kind', 'serviceName', 'status']);
+    expect(Object.keys(item).sort()).toEqual([
+      'at',
+      'id',
+      'kind',
+      'serviceName',
+      'source',
+      'status',
+    ]);
     expect(shown.text).not.toContain('0912345678');
     expect(json((await call('approverNoView', path)).text).items).toEqual([]);
     const outsideOwn = await call('staff', `/customers/${customerB}/timeline?kinds=appointment`);
@@ -222,5 +235,22 @@ describe('appointment timeline HTTP', () => {
     expect(second.status, second.text).toBe(200);
     expect(json(second.text).items).toMatchObject([{ kind: 'appointment', id: appointmentA }]);
     expect(json(second.text).nextCursor).toBeNull();
+  });
+  it('names a walk-in by its source', async () => {
+    const walkIn = uuid();
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
+          service_id, starts_at, ends_at, blocked_until, status, source, created_by)
+        SELECT ${walkIn}, tenant_id, customer_id, branch_id, service_id,
+          now() - interval '2 days', now() - interval '2 days' + interval '30 minutes',
+          now() - interval '2 days' + interval '30 minutes', 'completed', 'walk_in', created_by
+        FROM appointments WHERE id = ${appointmentA}`);
+    });
+    const shown = await call('sale', `/customers/${customerA}/timeline?kinds=appointment`);
+    expect(shown.status, shown.text).toBe(200);
+    expect(json(shown.text).items).toMatchObject([
+      { id: appointmentA, source: 'staff' },
+      { id: walkIn, source: 'walk_in' },
+    ]);
   });
 });

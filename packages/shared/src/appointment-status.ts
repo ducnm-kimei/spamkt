@@ -18,6 +18,11 @@ export const APPOINTMENT_STATUSES = [
 
 export type AppointmentStatus = (typeof APPOINTMENT_STATUSES)[number];
 
+/** Who created an appointment; same strings and order as the DB check (apps/api db/schema). */
+export const APPOINTMENT_SOURCES = ['booking_link', 'staff', 'customer_app', 'walk_in'] as const;
+
+export type AppointmentSource = (typeof APPOINTMENT_SOURCES)[number];
+
 /** Reason code written with the system transition proposed -> cancelled when a proposal lapses. */
 export const PROPOSAL_EXPIRED_REASON_CODE = 'proposal_expired';
 export const APPOINTMENT_EXPIRED_REASON_CODE = 'appointment_expired';

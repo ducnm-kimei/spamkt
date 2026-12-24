@@ -2097,7 +2097,7 @@ it('documents customer appointments and the minimal appointment timeline item (S
     Object.keys(schemaOf(doc, 'CustomerAppointmentsPageDto')?.properties ?? {}).sort(),
   ).toEqual(['items', 'nextCursor']);
   expect(Object.keys(schemaOf(doc, 'AppointmentTimelineItemDto')?.properties ?? {}).sort()).toEqual(
-    ['at', 'id', 'kind', 'serviceName', 'status'],
+    ['at', 'id', 'kind', 'serviceName', 'source', 'status'],
   );
 });
 

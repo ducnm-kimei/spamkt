@@ -1,7 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
+  APPOINTMENT_SOURCES,
   APPOINTMENT_STATUSES,
+  type AppointmentSource,
   maskPhone,
   NO_SLOT_REASONS,
   type NoSlotReason,
@@ -25,6 +27,7 @@ export class AppointmentDto {
   @ApiProperty({ format: 'date-time' }) blockedUntil!: string;
   @ApiProperty({ type: 'integer' }) version!: number;
   @ApiProperty() status!: string;
+  @ApiProperty({ enum: APPOINTMENT_SOURCES }) source!: AppointmentSource;
   @ApiProperty() serviceName!: string;
   @ApiProperty({ nullable: true }) performerName!: string | null;
   @ApiProperty({ nullable: true }) contactName!: string | null;
@@ -146,6 +149,7 @@ export type AppointmentProjection = {
   blockedUntil: Date;
   version: number;
   status: string;
+  source: string;
   serviceName: string;
   performerName: string | null;
   customerId: string;
@@ -171,6 +175,7 @@ export const maskAppointment = (row: AppointmentProjection) => {
     blockedUntil: row.blockedUntil.toISOString(),
     version: row.version,
     status: row.status,
+    source: row.source as AppointmentSource,
     serviceName: row.serviceName,
     performerName: row.performerName,
     contactName: nameOf(row.contactName, full),

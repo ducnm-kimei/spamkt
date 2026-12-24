@@ -45,6 +45,7 @@ const appointment: AppointmentDetail = {
   customer: { id: null, name: null },
   contactName: null,
   contactPhoneE164: '09xx xxx 123',
+  source: 'staff',
   customerNotNotified: false,
   customerNote: null,
   internalNote: null,
