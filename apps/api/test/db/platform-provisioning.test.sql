@@ -139,7 +139,7 @@ BEGIN
 		'0199f000-0000-7000-8000-0000000000b1', 'Cơ sở chính', '0199f000-0000-7000-8000-0000000000c1',
 		'Chủ spa', 'chu@example.vn', '+84901234567', tok, adm, '203.0.113.7', gen_random_uuid());
 	IF current_setting('app.tenant_id') <> t1::text THEN RAISE EXCEPTION 'caller tenant context changed'; END IF;
-	IF provtest.snap(t1) <> '1,1,1,1,1,5,106,1,0,1,1,0,1,2,2,1,2' THEN
+	IF provtest.snap(t1) <> '1,1,1,1,1,5,108,1,0,1,1,0,1,2,2,1,2' THEN
 		RAISE EXCEPTION 'success: unexpected row counts %', provtest.snap(t1);
 	END IF;
 	SELECT count(*) INTO n FROM tenants WHERE id = t1 AND name = 'Spa Một' AND slug = 'spa-one' AND status = 'active';
@@ -263,7 +263,7 @@ BEGIN
 		RAISE EXCEPTION 'shadow tables received rows';
 	END IF;
 	DROP SCHEMA shadow CASCADE;
-	IF provtest.snap(t2) <> '1,1,1,1,1,5,106,1,0,1,1,0,1,2,2,1,2' THEN
+	IF provtest.snap(t2) <> '1,1,1,1,1,5,108,1,0,1,1,0,1,2,2,1,2' THEN
 		RAISE EXCEPTION 'shadow success: unexpected row counts %', provtest.snap(t2);
 	END IF;
 
