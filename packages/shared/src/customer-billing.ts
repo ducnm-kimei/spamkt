@@ -82,6 +82,13 @@ export const CUSTOMER_PAYMENT_ERROR_CODES = {
   VOUCHER_EXPIRED: 'VOUCHER_EXPIRED',
 } as const;
 
+/** S33-04: refusals of voiding a balance adjustment. */
+export const CUSTOMER_BALANCE_ERROR_CODES = {
+  GRANT_IN_USE: 'GRANT_IN_USE',
+  GRANT_ALREADY_CLOSED: 'GRANT_ALREADY_CLOSED',
+  GRANT_NOT_ADJUSTMENT: 'GRANT_NOT_ADJUSTMENT',
+} as const;
+
 const uuid = z.uuid().transform((id) => id.toLowerCase());
 const unitPriceVnd = z.int().min(0).max(MAX_UNIT_PRICE_VND);
 
@@ -222,6 +229,23 @@ export const recordCustomerPaymentBodySchema = z
 export const reverseCustomerPaymentBodySchema = z.strictObject({
   reason: billingReasonSchema,
 });
+/** S33-04: adds balance by hand. No expiry: an adjustment never expires. */
+export const adjustCustomerBalanceBodySchema = z.strictObject({
+  branchId: uuid,
+  amountVnd: paymentAmountSchema,
+  reason: billingReasonSchema,
+});
+export const voidBalanceAdjustmentBodySchema = z.strictObject({
+  reason: billingReasonSchema,
+});
+/** Reply of both adjustment routes. No reason. */
+export const balanceAdjustmentSchema = z.strictObject({
+  grantId: z.uuid(),
+  branchId: z.uuid(),
+  amountVnd: z.int().min(1),
+  status: z.enum(['open', 'voided']),
+});
+export type BalanceAdjustment = z.infer<typeof balanceAdjustmentSchema>;
 export const customerOrderListQuerySchema = z.strictObject({
   cursor: z.string().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(ORDER_PAGE_MAX).default(ORDER_PAGE_DEFAULT),

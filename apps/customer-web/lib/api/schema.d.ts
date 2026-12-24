@@ -549,6 +549,16 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
+    AdjustCustomerBalanceBodyDto: {
+      amountVnd: number;
+      /**
+       * Format: uuid
+       * @description The active branch the balance is given at.
+       */
+      branchId: string;
+      /** @description Trimmed; 1-300 characters. Kept in the ledger, never returned. */
+      reason: string;
+    };
     AffectedAppointmentItemDto: {
       /** Format: uuid */
       appointmentId: string;
@@ -928,6 +938,15 @@ export interface components {
       items: components['schemas']['AuditLogEntryDto'][];
       /** @description Next `cursor`. */
       nextCursor: string | null;
+    };
+    BalanceAdjustmentDto: {
+      amountVnd: number;
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      grantId: string;
+      /** @enum {string} */
+      status: 'open' | 'voided';
     };
     BillingGrantDto: {
       amountVnd: number;
@@ -5442,6 +5461,10 @@ export interface components {
        */
       itemId: string;
       /** @description Trimmed; 1-300 characters. */
+      reason: string;
+    };
+    VoidBalanceAdjustmentBodyDto: {
+      /** @description Trimmed; 1-300 characters. Kept in the ledger, never returned. */
       reason: string;
     };
     WarehouseDto: {

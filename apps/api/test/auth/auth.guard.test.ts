@@ -662,6 +662,8 @@ describe('route access metadata', () => {
           'POST /customers/:id/packages/:pid/cancel': 'permission:customer.package',
           'GET /customers/:id/payments': 'permission:customer.view', // S20-01a
           'GET /customers/:id/billing': 'permission:customer.view',
+          'POST /customers/:id/balance-adjustments': 'permission:customer.refund', // S33-04a
+          'POST /customers/:id/balance-adjustments/:gid/void': 'permission:customer.refund',
           'POST /customers/:id/payments': 'permission:customer.payment', // S19-04b
           'POST /customers/:id/payments/:pid/reverse': 'permission:customer.payment',
           'POST /appointments/:id/confirm': 'authenticated', // service rechecks the appointment permission
