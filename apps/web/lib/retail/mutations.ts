@@ -308,6 +308,7 @@ export function useRetailSale(viewer: Pick<Me, 'permissions'>, makeKey: () => st
 }
 
 export type PackageSaleState = Exclude<SaleState, { phase: 'paying' } | { phase: 'payFailed' }>;
+type SoldPackage = components['schemas']['CustomerPackageSaleDto']['package'];
 
 /**
  * Sells a catalogue package through the atomic package-sale endpoint (package, one-line order and
@@ -321,6 +322,8 @@ export function useRetailPackageSale(viewer: Pick<Me, 'permissions'>) {
   const stateRef = useRef<PackageSaleState>({ phase: 'idle' });
   const [state, setState] = useState<PackageSaleState>({ phase: 'idle' });
   const [pending, setPending] = useState(false);
+  /** The package just sold, kept apart from the state: the receipt does not need it. */
+  const [sold, setSold] = useState<SoldPackage | null>(null);
 
   const applyState = useCallback((next: PackageSaleState) => {
     stateRef.current = next;
@@ -348,6 +351,7 @@ export function useRetailPackageSale(viewer: Pick<Me, 'permissions'>) {
       inFlight.current = true;
       setPending(true);
       applyState({ phase: 'creating' });
+      setSold(null);
       try {
         const result = await unwrap(
           session.api().POST('/customers/{id}/package-sales', {
@@ -360,6 +364,7 @@ export function useRetailPackageSale(viewer: Pick<Me, 'permissions'>) {
           order: result.order,
           paid: result.payment !== null,
         };
+        setSold(result.package);
         applyState(done);
         return done;
       } catch (error) {
@@ -387,8 +392,9 @@ export function useRetailPackageSale(viewer: Pick<Me, 'permissions'>) {
 
   const reset = useCallback(() => {
     if (inFlight.current) return;
+    setSold(null);
     applyState({ phase: 'idle' });
   }, [applyState]);
 
-  return { state, pending, submit, clearError, reset };
+  return { state, pending, sold, submit, clearError, reset };
 }
