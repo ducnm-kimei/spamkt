@@ -6,6 +6,7 @@ import { useTranslations } from 'use-intl';
 import { BalanceCard } from '@/components/billing/balance-card';
 import { CreateOrderDialog } from '@/components/billing/create-order-dialog';
 import { OrderCard, PaymentList } from '@/components/billing/order-card';
+import { OrderReturns } from '@/components/billing/order-returns';
 import { PaymentDialog } from '@/components/billing/payment-dialog';
 import { CancelOrderDialog, ReversePaymentDialog } from '@/components/billing/reason-dialog';
 import { SellVoucherDialog } from '@/components/billing/sell-voucher-dialog';
@@ -172,6 +173,13 @@ export function BillingTab({
               : undefined
           }
           onReverse={reverse}
+          history={
+            order.items.some((item) => item.kind === 'service' || item.kind === 'product')
+              ? (titleId) => (
+                  <OrderReturns customerId={customerId} order={order} titleId={titleId} />
+                )
+              : undefined
+          }
         />
       ))}
       {orders.hasNextPage ? (
