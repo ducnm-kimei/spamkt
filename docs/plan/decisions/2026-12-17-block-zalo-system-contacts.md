@@ -16,7 +16,7 @@
 **Bổ sung (chủ dự án, 24/12/2026): tin quảng cáo và tin hệ thống không hiện trong danh sách.**
 
 5. Danh sách chặn thêm 7 trang (Official Account) thấy ở `demospa`: Báo Mới, Thời Tiết, Golden Gate Rewards, HaoChi Dimsum Taipei, Nhà Thuốc Long Châu, VIB trên Zalo, Highlands Coffee. `globalId` của mỗi trang giống nhau ở mọi tài khoản Zalo của spa.
-6. Hội thoại và khách đã tạo trước khi chặn được giữ trong DB nhưng ẩn khỏi mọi danh sách, chi tiết, số đếm trên dashboard và báo cáo phản hồi, file xuất khách, import ghép khách, đối tượng campaign; mọi thao tác ghi trả 404, kể cả với Chủ sở hữu. Chỉ ẩn hồ sơ do hệ thống tự tạo và chỉ là trang đó: hồ sơ đã được nhân viên sửa hoặc gộp, có SĐT, có lịch hẹn hay có `globalId` của người khác thì không bao giờ bị ẩn và tin của họ vẫn được lưu (bất biến 4). Không xóa dữ liệu: script dọn cũ đã bỏ.
+6. Hội thoại và khách đã tạo trước khi chặn được giữ trong DB nhưng ẩn khỏi mọi danh sách, chi tiết, số đếm trên dashboard và báo cáo phản hồi, file xuất khách, import ghép khách, đối tượng campaign; mọi thao tác ghi trả 404, kể cả với Chủ sở hữu. Chỉ ẩn hồ sơ do hệ thống tự tạo và chỉ là trang đó: hồ sơ đã được nhân viên sửa hoặc gộp, có SĐT hay có `globalId` của người khác thì không bao giờ bị ẩn và tin của họ vẫn được lưu (bất biến 4). Không xóa dữ liệu: script dọn cũ đã bỏ.
 7. Người lạ nhắn tin đầu tiên: nếu hồ sơ Zalo đi kèm đã có `globalId` bị chặn thì chặn ngay, không tạo hồ sơ tạm.
 8. Thẻ do Zalo tự tạo (`chat.ecard` mà mọi hành động là `action.open.sendsticker`: sinh nhật, kết bạn mới) chỉ lưu ở `channel_events_raw`: không mở hội thoại, không tính chưa đọc, không push. Thẻ do người tạo (nhắc hẹn) vẫn vào hội thoại như cũ.
 

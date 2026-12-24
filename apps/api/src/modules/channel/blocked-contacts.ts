@@ -15,13 +15,11 @@ export const contactBlockedSql = (alias: string) =>
   sql`((${sql.raw(alias)}.global_id = ANY(${list()})) IS TRUE)`;
 
 /**
- * The customer is only a blocked account or page: it carries such a globalId, the system made it,
- * and nothing says that a person is behind it. Someone whose profile was merged with a page keeps
- * their profile, their threads and every message (invariant 4). The set is computed once (a hashed
- * SubPlan), so a list pays one probe per row. A null id (a group) is not blocked.
+ * The customers that are only a blocked account or page: they carry such a globalId, the system made
+ * them, and nothing says that a person is behind them. Someone whose profile was merged with a page
+ * keeps their profile, their threads and every message (invariant 4).
  */
-export const customerBlockedSql = (customerId: SQLWrapper) => sql`(((${customerId}) IN (
-  SELECT bg.customer_id FROM customer_global_ids bg
+const blockedCustomers = () => sql`SELECT bg.customer_id FROM customer_global_ids bg
   JOIN customers bk ON bk.tenant_id = bg.tenant_id AND bk.id = bg.customer_id
   WHERE bg.tenant_id = current_setting('app.tenant_id')::uuid AND bg.global_id = ANY(${list()})
     AND bk.provisional
@@ -30,9 +28,11 @@ export const customerBlockedSql = (customerId: SQLWrapper) => sql`(((${customerI
     AND NOT EXISTS (SELECT 1 FROM customer_identities p WHERE p.tenant_id = bg.tenant_id
       AND p.customer_id = bg.customer_id AND p.kind = 'phone')
     AND NOT EXISTS (SELECT 1 FROM customer_merges m WHERE m.tenant_id = bg.tenant_id
-      AND m.kept_customer_id = bg.customer_id AND m.actor_kind = 'user')
-    AND NOT EXISTS (SELECT 1 FROM appointments ap WHERE ap.tenant_id = bg.tenant_id
-      AND ap.customer_id = bg.customer_id))) IS TRUE)`;
+      AND m.kept_customer_id = bg.customer_id AND m.actor_kind = 'user')`;
+/** The set is computed once (a hashed SubPlan), so a list pays one probe per row. A null id (a
+ * group) is not blocked. */
+export const customerBlockedSql = (customerId: SQLWrapper) =>
+  sql`(((${customerId}) IN (${blockedCustomers()})) IS TRUE)`;
 export const customerNotBlockedSql = (customerId: SQLWrapper) =>
   sql`(NOT ${customerBlockedSql(customerId)})`;
 
@@ -42,6 +42,18 @@ export const conversationNotBlockedSql = (): SQL => sql`(${conversations.threadT
   AND NOT EXISTS (SELECT 1 FROM channel_contacts bc WHERE bc.tenant_id = ${conversations.tenantId}
     AND bc.channel_account_id = ${conversations.channelAccountId} AND bc.kind = 'user'
     AND bc.external_id = ${conversations.threadId} AND ${contactBlockedSql('bc')})))`;
+
+/** The same rule for a report over many conversations: every blocked thread is found once, before
+ * the rows are read (an InitPlan), with nothing to evaluate per row but the comparison. */
+export const conversationNotInBlockedSetSql = (): SQL => sql`${conversations.id} <> ALL (ARRAY(
+  SELECT bv.id FROM conversations bv
+    JOIN channel_contacts bc ON bc.tenant_id = bv.tenant_id
+      AND bc.channel_account_id = bv.channel_account_id AND bc.external_id = bv.thread_id
+    WHERE bv.tenant_id = current_setting('app.tenant_id')::uuid AND bv.thread_type = 'user'
+      AND bc.kind = 'user' AND bc.global_id = ANY(${list()})
+  UNION
+  SELECT bv.id FROM conversations bv JOIN (${blockedCustomers()}) bs ON bs.customer_id = bv.customer_id
+    WHERE bv.tenant_id = current_setting('app.tenant_id')::uuid AND bv.thread_type = 'user'))`;
 
 /** The 1-1 thread `uid` of `accountId` belongs to a blocked contact (friend row or its customer). */
 export async function isBlockedThread(tx: Tx, accountId: string, uid: string): Promise<boolean> {

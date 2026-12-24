@@ -7,6 +7,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { branches, users } from '../../src/db/schema/index.js';
 import {
+  conversationNotInBlockedSetSql,
   isBlockedConversation,
   isBlockedCustomer,
   isBlockedThread,
@@ -242,6 +243,12 @@ describe('platform blocked contacts', () => {
     });
     expect(await shown(person.conversationId)).toBe(true);
     expect(await shown(page.conversationId)).toBe(false);
+    const { rows: counted } = await withTenant(tenantId, (tx) =>
+      tx.execute<{ id: string }>(
+        sql`SELECT id FROM conversations WHERE ${conversationNotInBlockedSetSql()}`,
+      ),
+    );
+    expect(counted.map((r) => r.id)).toEqual([person.conversationId]);
   });
 
   it('refuses every write on a hidden conversation as if it did not exist', async () => {
@@ -281,6 +288,10 @@ describe('platform blocked contacts', () => {
       );
       const { rows } = await tx.execute<{ json_build_object: { awaiting: number } }>(card!);
       expect(rows[0]!.json_build_object.awaiting).toBe(1);
+      const { rows: open } = await tx.execute<{ id: string }>(
+        sql`SELECT id FROM conversations WHERE ${conversationNotInBlockedSetSql()}`,
+      );
+      expect(open.map((r) => r.id)).toEqual([plain.conversationId]);
       expect((await loadProfiles(tx)).map((p) => p.id)).toEqual([plain.customerId]);
       const parsed = parseSegmentFilter(1, {});
       if (!parsed.ok) throw new Error('FILTER_FIXTURE');
