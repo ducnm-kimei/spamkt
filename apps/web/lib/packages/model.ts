@@ -2,6 +2,7 @@
 // sends displayStatus.
 import { createCustomerPackageBodySchema, updateCustomerPackageBodySchema } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
+import { todayInVietnam } from '@/lib/appointments/model';
 import {
   orderMoney,
   splitPayments,
@@ -53,6 +54,29 @@ export const canConvertPackage = (
   canUseSession(pkg) &&
   pkg.items.some((item) => item.remaining !== null && item.remaining > 0);
 
+/** "Hoàn quy đổi" (S33-05e): sessions neither used nor remaining were converted. An expired package
+ * also has such sessions (forfeited), but nothing can be undone on it. The last day is checked here
+ * because a completed package keeps displayStatus 'completed' after it. */
+export const canUndoConversion = (
+  pkg: Pick<
+    CustomerPackage,
+    | 'status'
+    | 'displayStatus'
+    | 'totalSessions'
+    | 'usedSessions'
+    | 'remainingSessions'
+    | 'expiresOn'
+  >,
+  today = todayInVietnam(),
+): boolean =>
+  pkg.totalSessions !== null &&
+  pkg.remainingSessions !== null &&
+  pkg.totalSessions - pkg.usedSessions - pkg.remainingSessions > 0 &&
+  pkg.status !== 'cancelled' &&
+  pkg.status !== 'expired' &&
+  pkg.displayStatus !== 'expired' &&
+  (pkg.expiresOn === null || pkg.expiresOn >= today);
+
 export type PackageOrderState = 'paid' | 'unpaid' | 'unsold' | 'unknown';
 
 /** The payment state of the active order that sold a package (at most one). `loaded`: every page
@@ -85,6 +109,11 @@ export const reversibleUsages = <
       !u.reversed &&
       (u.reversesUsageId ?? null) === null,
   );
+
+/** Conversions that "Hoàn quy đổi" can still undo; the server refuses one whose balance is spent. */
+export const undoableConversions = <T extends Pick<PackageUsage, 'kind' | 'reversed'>>(
+  list: T[],
+): T[] => list.filter((u) => u.kind === 'conversion' && !u.reversed);
 
 /** The form as typed: every field is text, `branchId` `''` is every branch. */
 export interface PackageForm {

@@ -17,6 +17,8 @@ export const TIMELINE_KINDS = [
   'customer_note',
   'internal_note',
   'merge',
+  'order_return',
+  'package_conversion',
   'profile_change',
 ] as const;
 export type TimelineKind = (typeof TIMELINE_KINDS)[number];
@@ -162,6 +164,29 @@ export const campaignItemSchema = z.strictObject({
 });
 export type CampaignItem = z.infer<typeof campaignItemSchema>;
 
+// S33-06d: one returned order line, and package sessions turned into balance (or given back); no
+// reason, no actor.
+export const orderReturnItemSchema = z.strictObject({
+  kind: z.literal('order_return'),
+  ...itemBase,
+  itemName: upTo(200),
+  quantity: z.int().min(1),
+  valueVnd: z.int().min(0),
+  /** null: a service line, nothing goes back to stock. */
+  handling: z.enum(['restock', 'discard']).nullable(),
+});
+export type OrderReturnItem = z.infer<typeof orderReturnItemSchema>;
+export const packageConversionItemSchema = z.strictObject({
+  kind: z.literal('package_conversion'),
+  ...itemBase,
+  action: z.enum(['converted', 'reversed']),
+  serviceName: upTo(200),
+  packageTitle: upTo(200),
+  sessions: z.int().min(1),
+  valueVnd: z.int().min(0),
+});
+export type PackageConversionItem = z.infer<typeof packageConversionItemSchema>;
+
 export const timelineItemSchema = z.discriminatedUnion('kind', [
   appointmentItemSchema,
   customerNoteItemSchema,
@@ -173,6 +198,8 @@ export const timelineItemSchema = z.discriminatedUnion('kind', [
   conversationDayItemSchema,
   internalNoteItemSchema,
   clinicalItemSchema,
+  orderReturnItemSchema,
+  packageConversionItemSchema,
 ]);
 export type TimelineItem = z.infer<typeof timelineItemSchema>;
 export const customerTimelinePageSchema = z.strictObject({

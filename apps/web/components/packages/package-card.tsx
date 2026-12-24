@@ -67,6 +67,9 @@ function UsageHistory({
               {row.kind === 'conversion' && row.sessions !== null ? (
                 <span>{t('converted', { count: row.sessions })}</span>
               ) : null}
+              {row.kind === 'conversion' && row.balanceVnd !== null ? (
+                <span>{t('balance', { amount: formatVnd(row.balanceVnd) })}</span>
+              ) : null}
               {row.kind === 'conversion_reversal' && row.sessions !== null ? (
                 <span>{t('conversionReturned', { count: row.sessions })}</span>
               ) : null}

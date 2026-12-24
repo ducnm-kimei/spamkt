@@ -3297,6 +3297,8 @@ export interface components {
         | components['schemas']['ConversationDayTimelineItemDto']
         | components['schemas']['InternalNoteTimelineItemDto']
         | components['schemas']['ClinicalTimelineItemDto']
+        | components['schemas']['OrderReturnTimelineItemDto']
+        | components['schemas']['PackageConversionTimelineItemDto']
       )[];
       /** @description null: last page. */
       nextCursor: string | null;
@@ -3888,6 +3890,23 @@ export interface components {
       /** @description Over every return of the order, whatever the page; lines never returned are absent. */
       returned: components['schemas']['OrderReturnedLineDto'][];
     };
+    OrderReturnTimelineItemDto: {
+      /** Format: date-time */
+      at: string;
+      /** @enum {string|null} */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Phones always masked. */
+      itemName: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'OrderReturnTimelineItemDto';
+      quantity: number;
+      valueVnd: number;
+    };
     OrderReturnedLineDto: {
       /** Format: uuid */
       orderItemId: string;
@@ -3906,6 +3925,25 @@ export interface components {
       challengeId: string;
       /** @description The six-digit code, leading zeroes kept. */
       code: string;
+    };
+    PackageConversionTimelineItemDto: {
+      /** @enum {string} */
+      action: 'converted' | 'reversed';
+      /** Format: date-time */
+      at: string;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'PackageConversionTimelineItemDto';
+      /** @description Phones always masked. */
+      packageTitle: string;
+      /** @description Phones always masked. */
+      serviceName: string;
+      sessions: number;
+      valueVnd: number;
     };
     PageDto: {
       items: unknown[];

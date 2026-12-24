@@ -196,6 +196,40 @@ describe('history tab', () => {
     expect(screen.queryByRole('link', { name: 'Mở hộp chat' })).toBeNull();
   });
 
+  it('renders return and conversion items as sentences, no links', async () => {
+    const returned = { kind: 'order_return', at: NOW_ISO, itemName: 'Serum', quantity: 2 };
+    const conversion = {
+      kind: 'package_conversion',
+      at: NOW_ISO,
+      serviceName: 'Chăm sóc da',
+      packageTitle: 'Gói 10 buổi',
+      sessions: 3,
+      valueVnd: 300_000,
+    };
+    script({
+      items: [
+        { ...returned, id: 'r1', valueVnd: 150_000, handling: 'restock' },
+        { ...returned, id: 'r2', valueVnd: 0, handling: 'discard' },
+        { ...returned, id: 'r3', itemName: 'Massage', valueVnd: 80_000, handling: null },
+        { ...conversion, id: 'q1', action: 'converted' },
+        { ...conversion, id: 'q2', action: 'reversed' },
+      ],
+    });
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await user.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    for (const sentence of [
+      'Trả 2 Serum, nhập lại kho · 150.000đ',
+      'Trả 2 Serum, hủy hàng · 0đ',
+      'Trả dịch vụ Massage × 2 · 80.000đ',
+      'Quy đổi 3 buổi Chăm sóc da (Gói 10 buổi) thành số dư 300.000đ',
+      'Hoàn quy đổi 3 buổi Chăm sóc da (Gói 10 buổi) · 300.000đ',
+    ]) {
+      expect(await screen.findByText(sentence)).toBeTruthy();
+    }
+    expect(screen.queryByRole('link', { name: 'Mở hộp chat' })).toBeNull();
+  });
+
   it('filters by campaign and shows the empty sentence', async () => {
     const calls = mockApi((call: Call) => {
       if (call.path === '/me') return json(meWith(['customer.view', 'chat.view']));

@@ -1,12 +1,13 @@
 // S13-02a: pure helpers of the "Liệu trình" tab.
 import { createCustomerPackageBodySchema } from '@spamkt/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { permissionCovers } from '../lib/auth/use-me';
 import type { CustomerOrder, CustomerPayment } from '../lib/billing/model';
 import {
   canConvertPackage,
   canEditPackage,
   canReversePackage,
+  canUndoConversion,
   canUseSession,
   createBody,
   matchesFilter,
@@ -14,6 +15,7 @@ import {
   packageOrderState,
   progressPercent,
   reversibleUsages,
+  undoableConversions,
   updateBody,
   type CustomerPackage,
   type PackageForm,
@@ -295,6 +297,77 @@ describe('session conversion (S33-05b)', () => {
     ['cancelled', 'sessions', 'cancelled', [item(2)], false],
   ] as const)('canConvertPackage: %s', (_name, kind, displayStatus, items, expected) => {
     expect(canConvertPackage({ kind, displayStatus, items: [...items] })).toBe(expected);
+  });
+
+  it.each([
+    ['sessions converted', 'active', 'active', 8, 1, 4, true],
+    ['completed by converting all', 'completed', 'completed', 8, 1, 0, true],
+    ['cancelled', 'cancelled', 'cancelled', 8, 1, 4, false],
+    ['expired', 'expired', 'expired', 8, 1, 4, false],
+    ['past its last day, not swept yet', 'active', 'expired', 8, 1, 4, false],
+    ['nothing converted', 'active', 'active', 8, 1, 7, false],
+    ['a time package', 'active', 'active', null, 1, null, false],
+  ] as const)(
+    'canUndoConversion: %s',
+    (_name, status, displayStatus, totalSessions, usedSessions, remainingSessions, expected) => {
+      expect(
+        canUndoConversion({
+          status,
+          displayStatus,
+          totalSessions,
+          usedSessions,
+          remainingSessions,
+          expiresOn: null,
+        }),
+      ).toBe(expected);
+    },
+  );
+
+  // The server refuses by the last day whatever the status (409 PACKAGE_NOT_ACTIVE).
+  it.each([
+    ['completed, the day after its last day', 'completed', '2026-12-23', false],
+    ['completed, on its last day', 'completed', '2026-12-24', true],
+    ['completed, before its last day', 'completed', '2026-12-25', true],
+    ['active, on its last day', 'active', '2026-12-24', true],
+  ] as const)('canUndoConversion by last day: %s', (_name, status, expiresOn, expected) => {
+    const pkg = {
+      status,
+      displayStatus: status,
+      totalSessions: 8,
+      usedSessions: 1,
+      remainingSessions: status === 'completed' ? 0 : 4,
+      expiresOn,
+    };
+    expect(canUndoConversion(pkg, '2026-12-24')).toBe(expected);
+  });
+
+  it('canUndoConversion reads today in Vietnam by default', () => {
+    vi.useFakeTimers();
+    try {
+      // 00:30 on 25/12 in Vietnam, still 24/12 in UTC.
+      vi.setSystemTime(new Date('2026-12-24T17:30:00.000Z'));
+      const pkg = {
+        status: 'completed',
+        displayStatus: 'completed',
+        totalSessions: 8,
+        usedSessions: 1,
+        remainingSessions: 0,
+      } as const;
+      expect(canUndoConversion({ ...pkg, expiresOn: '2026-12-24' })).toBe(false);
+      expect(canUndoConversion({ ...pkg, expiresOn: '2026-12-25' })).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('undoableConversions keeps only conversions not yet reversed', () => {
+    const list = [
+      { kind: 'auto', reversed: false },
+      { kind: 'conversion', reversed: true },
+      { kind: 'conversion', reversed: false },
+      { kind: 'conversion_reversal', reversed: false },
+    ] as const;
+    expect(undoableConversions([...list])).toEqual([list[2]]);
   });
 
   const order = (over: Partial<CustomerOrder> = {}) =>
