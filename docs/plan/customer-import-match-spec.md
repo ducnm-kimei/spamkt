@@ -72,8 +72,8 @@ Hai dòng cùng ra một hồ sơ (bằng mã, SĐT hay tên) thì cả hai thà
 
 Chủ dự án chốt 24/12/2026: tự ghép theo tên khi và chỉ khi hệ thống có duy nhất một khách mang tên đó **và hồ sơ đó chưa có mã**. Bước này chạy **sau khi** mọi dòng đã xét xong mã và SĐT.
 
-- "Tên của hồ sơ" gồm tên gợi nhớ (đã bỏ mã, SĐT), `full_name` và `display_name`. So **cả họ tên**, từ 2 từ trở lên.
-- Đếm số hồ sơ cùng tên trên **toàn bộ khách của tenant**, không phân biệt dấu, kể cả hồ sơ đã ghép ở bước trước.
+- "Tên của hồ sơ" gồm tên gợi nhớ (đã bỏ mã, SĐT), `full_name` và `display_name`. So **cả họ tên**, từ 2 từ trở lên, bỏ từ xưng hô ở đầu.
+- Đếm số hồ sơ cùng tên trên **toàn bộ khách của tenant**, không phân biệt dấu, kể cả hồ sơ đã ghép ở bước trước. Hồ sơ có tên **chứa** họ tên đó cũng được đếm ("K0592 Nguyễn Thị Nga vip"), nhưng chỉ ghép khi tên giống hệt.
 
 | #   | Điều kiện                                                         | Kết quả                                     |
 | --- | ----------------------------------------------------------------- | ------------------------------------------- |
@@ -84,7 +84,7 @@ Chủ dự án chốt 24/12/2026: tự ghép theo tên khi và chỉ khi hệ th
 | 5   | Hồ sơ đã ghép với dòng khác, hoặc tên chỉ giống khi bỏ dấu        | Chưa ghép: `name_only`, kèm hồ sơ gợi ý     |
 | 6   | Còn lại: đúng một hồ sơ, tên giống cả dấu                         | **Ghép** (`unique_name`)                    |
 
-"Chưa có mã" nghĩa là `customer_code` trống **và** mọi tên gợi nhớ (cùng `full_name`) của hồ sơ không có chữ số nào (trừ SĐT viết liền, đủ đầu 0/84), vì chữ số đó có thể là mã viết theo dạng lạ. Khi nghi ngờ thì coi là đã có mã. Phần chặn SĐT khác do thiết kế thêm: SĐT khác cũng là dấu hiệu của người khác.
+"Chưa có mã" nghĩa là `customer_code` trống (cả ở các hồ sơ đã gộp vào nó) **và** mọi tên gợi nhớ (cùng `full_name`) của hồ sơ không có chữ số nào (trừ SĐT viết liền, đủ đầu 0/84), vì chữ số đó có thể là mã viết theo dạng lạ. Khi nghi ngờ thì coi là đã có mã. Phần chặn SĐT khác do thiết kế thêm: SĐT khác cũng là dấu hiệu của người khác.
 
 ### 4.4 Kết quả mô phỏng
 

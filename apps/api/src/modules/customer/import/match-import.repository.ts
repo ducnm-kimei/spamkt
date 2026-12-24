@@ -47,7 +47,9 @@ export async function loadProfiles(tx: Tx, ids?: readonly string[]): Promise<Mat
     )
     SELECT c.id::text AS "id", c.full_name AS "fullName", c.display_name AS "displayName",
       c.customer_code AS "customerCode", p.id IS NOT NULL AS "hasPhone",
-      COALESCE(a.names, '{}') AS "aliases"
+      COALESCE(a.names, '{}') AS "aliases",
+      ARRAY(SELECT m.customer_code FROM customers m WHERE m.merged_into_id = c.id
+        AND m.customer_code IS NOT NULL ORDER BY m.customer_code) AS "mergedCodes"
     FROM customers c
     LEFT JOIN aliases a ON a.id = c.id
     LEFT JOIN phones p ON p.id = c.id

@@ -32,6 +32,7 @@ const profile = (
   customerCode: null,
   hasPhone: false,
   aliases,
+  mergedCodes: [],
   ...more,
 });
 /** `phone_name:a`, `not_found`, or `name_only:a` when a customer is suggested. */
@@ -287,6 +288,104 @@ describe('matchRows: text with more than one reading', () => {
   it('sees another phone inside full_name', () => {
     const a = profile('a', [], { fullName: 'Nguyễn Thị Nga 0835550002' });
     expect(decide([row(2, null, 'Nguyễn Thị Nga', P1)], [a])).toEqual(['name_conflict:a']);
+  });
+});
+
+// Third review, then every combination of the ways a spa writes a code, a phone and a name.
+describe('matchRows: never the wrong person', () => {
+  it.each([
+    ['Nguyễn Linh Chi', 'KH0592 chị Hoa 1985'],
+    ['Nguyễn Linh Chi', 'KH0592 chị Mai 0835 550 001'],
+    ['Trần Vân Anh', 'KH0592 anh Nam 1990'],
+    ['Nguyễn Thị Nga1985', 'KH0592 Nguyễn Thị Hoa'],
+    ['Nguyễn Thị Nga-1985', 'KH0592 Nguyễn Thị Hoa'],
+  ])('does not confirm %s with "%s"', (name, alias) => {
+    expect(decide([row(2, 'KH0592', name)], [profile('a', [alias])])).toEqual(['name_mismatch:a']);
+  });
+
+  it.each([
+    ['Lê Hoa', 'KH0592 Hoa 1985 vip'],
+    ['Nguyễn Thị Nga1985', 'KH0592 Nga'],
+    ['Nguyễn Thị Nga', 'Nguyễn Thị Nga 1985 KH0592'],
+  ])('still confirms %s with "%s"', (name, alias) => {
+    expect(decide([row(2, 'KH0592', name)], [profile('a', [alias])])).toEqual(['code_name:a']);
+  });
+
+  it('reads forms of address in the file too', () => {
+    const a = profile('a', ['Nguyễn Thị Nga']);
+    expect(decide([row(2, 'KH0555', 'Chị Nguyễn Thị Nga')], [a])).toEqual(['unique_name:a']);
+    expect(decide([row(2, 'KH0555', 'Chị Nga')], [profile('a', ['Chị Nga'])])).toEqual([
+      'not_found',
+    ]);
+    const twice = [row(2, 'KH0555', 'Chị Nguyễn Thị Nga'), row(3, 'KH0556', 'Nguyễn Thị Nga')];
+    expect(decide(twice, [a])).toEqual(['name_duplicate_in_file', 'name_duplicate_in_file']);
+  });
+
+  it('counts the code of a profile merged into this one', () => {
+    const a = profile('a', ['Nguyễn Thị Nga'], { mergedCodes: ['KH0111'] });
+    expect(decide([row(2, 'KH0555', 'Nguyễn Thị Nga')], [a])).toEqual(['name_conflict:a']);
+    expect(decide([row(2, 'KH0111', 'Nguyễn Thị Nga')], [a])).toEqual(['code_name:a']);
+  });
+
+  const CODES = [
+    '',
+    'KH0592',
+    'KH592',
+    'kh 0592',
+    'KH-0592',
+    'KH.0592',
+    'KH: 0592',
+    'KH  0592',
+  ].concat(['KH - 0592', 'K0592', 'KH05 92', '(KH0592)', 'KH0592 120590', 'KH 0592 12.05.90']);
+  const PHONES = ['0835550001', '835550001', '+84835550001', '84 835 550 001', '0835 550 001']
+    .concat(['083 555 0001', '083.555.0001', '0835.550.001', '0835-550-001', '0835 55 00 01'])
+    .concat(['0835 - 550 - 001', '0835  550  001']);
+  const NAMES = ['Hoa', 'chị Hoa', 'Hoa 1985', 'Thu Hoa vip', 'c Hoa'];
+  const join = (...parts: string[]) => parts.filter((p) => p !== '').join(' ');
+
+  it('always sees the phone of another customer, whatever is written around it', () => {
+    const missed: string[] = [];
+    const file = [row(2, 'KH0777', 'Lê Mai', P1)];
+    for (const code of CODES)
+      for (const phone of PHONES)
+        for (const name of NAMES)
+          for (const alias of [
+            join(code, phone, name),
+            join(code, name, phone),
+            join(name, code, phone),
+            join(name, phone, code),
+            join(phone, code, name),
+          ]) {
+            const [result] = decide(file, [profile('a', ['KH0777 Mai']), profile('b', [alias])]);
+            if (result !== 'code_phone_conflict') missed.push(`${alias} => ${result}`);
+          }
+    expect(missed).toEqual([]);
+  });
+
+  it('always counts a namesake, whatever is written around the name', () => {
+    const missed: string[] = [];
+    const file = [row(2, 'KH0555', 'Nguyễn Thị Nga')];
+    for (const code of CODES)
+      for (const extra of ['', '1985', 'vip', ...PHONES])
+        for (const name of [
+          'Nguyễn Thị Nga',
+          'chị Nguyễn Thị Nga',
+          'c Nguyễn Thị Nga',
+          'NGUYEN THI NGA',
+        ])
+          for (const alias of [
+            join(code, name, extra),
+            join(name, extra, code),
+            join(extra, code, name),
+            join(code, extra, name),
+          ]) {
+            const [result] = decide(file, [
+              profile('a', ['Nguyễn Thị Nga']),
+              profile('b', [alias]),
+            ]);
+            if (result !== 'name_many') missed.push(`${alias} => ${result}`);
+          }
+    expect(missed).toEqual([]);
   });
 });
 

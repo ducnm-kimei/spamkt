@@ -417,12 +417,15 @@ describe('match import', () => {
     const kept = await zaloCustomer('KH7271 Cúc', { phone: '+84355709701' });
     const merged = await zaloCustomer('KH7272 Cúc');
     await q(
-      sql`UPDATE customers SET merged_into_id = ${kept}, merged_at = now() WHERE id = ${merged}`,
+      sql`UPDATE customers SET customer_code = 'KH7272', merged_into_id = ${kept}, merged_at = now() WHERE id = ${merged}`,
     );
     await withTenant(w.ta, async (tx) => {
       const all = await loadProfiles(tx);
       expect(await loadProfiles(tx, [kept, merged])).toEqual(all.filter((p) => p.id === kept));
-      expect(all.find((p) => p.id === kept)!.aliases).toEqual(['KH7271 Cúc', 'KH7272 Cúc']);
+      expect(all.find((p) => p.id === kept)).toMatchObject({
+        aliases: ['KH7271 Cúc', 'KH7272 Cúc'],
+        mergedCodes: ['KH7272'],
+      });
     });
   });
 
