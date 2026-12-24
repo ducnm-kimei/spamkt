@@ -489,6 +489,7 @@ describe('OpenAPI generation', () => {
       '/portal/me/appointments',
       '/portal/me/appointments/{id}',
       '/portal/me/appointments/{id}/accept-proposal',
+      '/portal/me/balance-history', // S33-06e
       '/portal/me/consents', // S13-04a
       '/portal/me/holds',
       '/portal/me/orders',
@@ -1603,6 +1604,7 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/portal/me/appointments', 'post'],
       ['/portal/me/appointments/{id}', 'get'],
       ['/portal/me/appointments/{id}/accept-proposal', 'post'],
+      ['/portal/me/balance-history', 'get'],
       ['/portal/me/consents', 'get'],
       ['/portal/me/consents', 'post'],
       ['/portal/me/holds', 'post'],

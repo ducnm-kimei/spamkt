@@ -19,6 +19,7 @@ import {
   planGrantClose,
   planVoucherSettlement,
   reversalStrandsCredit,
+  reversalUnderpaysOrder,
   type BalanceGrant,
   type BalanceGrantSpend,
   type BalanceOrder,
@@ -239,6 +240,42 @@ describe('customer balance math (S32-02a)', () => {
     });
     expect(reversalStrandsCredit(backing, 'a', 0)).toBe(false);
     expect(reversalStrandsCredit(backing, 'a', 1)).toBe(true);
+  });
+
+  const orderO = (cashVnd: number, cashCreditVnd = 0) => [
+    order('o', 10 * M, cashVnd, cashCreditVnd),
+  ];
+  it.each<[string, Partial<BalanceState>, number, boolean]>([
+    ['down to exactly the total', { orders: orderO(110 * M) }, 100 * M, false],
+    ['one dong below the total', { orders: orderO(110 * M) }, 100 * M + 1, true],
+    ['the only payment', { orders: orderO(10 * M) }, 10 * M, true],
+    ['nothing on a paid order', { orders: orderO(10 * M) }, 0, false],
+    ['nothing on an order still in debt', { orders: orderO(9 * M) }, 0, true],
+    ['cash credit pays the order', { orders: orderO(100 * M, 10 * M) }, 100 * M, false],
+    [
+      'a closed grant pays the order',
+      {
+        orders: orderO(100 * M),
+        grants: [grant('g', 10 * M, { closed: true, closeReason: 'expired' })],
+        grantSpends: [spend('o', 'g', 10 * M)],
+      },
+      100 * M,
+      false,
+    ],
+    [
+      'an unspent grant pays nothing',
+      { orders: orderO(100 * M), grants: [grant('g', 50 * M)] },
+      100 * M,
+      true,
+    ],
+    ['an order that is not in the state', {}, 1, true],
+  ])('reversal underpays the order (Q-107): %s', (_name, parts, amountVnd, expected) => {
+    expect(reversalUnderpaysOrder(state(parts), 'o', amountVnd)).toBe(expected);
+  });
+
+  it.each([-1, 1.5])('reversal underpays the order (Q-107): refuses the amount %s', (amountVnd) => {
+    const paid = state({ orders: orderO(10 * M) });
+    expect(() => reversalUnderpaysOrder(paid, 'o', amountVnd)).toThrow(RangeError);
   });
 
   it('a grant-paid order does not double count later cash', () => {

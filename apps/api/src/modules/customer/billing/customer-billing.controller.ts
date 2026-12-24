@@ -905,7 +905,7 @@ export class CustomerBillingController {
   @ApiProblemResponse(404, NOT_FOUND)
   @ApiProblemResponse(
     409,
-    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE} (not a payment, or a payment of an order that has a returned line or has package sessions converted to balance and not undone), ${P.PAYMENT_CREDIT_IN_USE}, ${P.VOUCHER_IN_USE} (balance granted by the voucher order was already spent). ${P.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
+    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE} (not a payment, or the order has a returned line or package sessions converted to balance and not undone, and would no longer be fully paid), ${P.PAYMENT_CREDIT_IN_USE}, ${P.VOUCHER_IN_USE} (balance granted by the voucher order was already spent). ${P.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
   )
   async reverse(
     @Req() req: Request,
