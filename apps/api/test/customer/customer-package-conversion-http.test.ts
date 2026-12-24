@@ -446,6 +446,37 @@ describe('permissions and scope', () => {
     });
   });
 
+  it('404 for an undo at a package outside the branch scope, even with its grant inside', async () => {
+    const atC = await sell({ branchId: w.C });
+    const usageId = await converted(atC, { branchId: w.B });
+    expect(await grantsOf(atC.customerId)).toMatchObject([{ branchId: w.B, closed: null }]);
+    const t = { ...atC, pkg: await current(atC) };
+    await withRefundAtB(() => refused(t, '404 NOT_FOUND', () => undo(t, usageId, 'editB')));
+  });
+
+  it('404, not 409, for a cancelled package outside the branch scope', async () => {
+    const atC = await sell({ branchId: w.C });
+    const { version } = atC.pkg;
+    ok(
+      await request(w, 'owner', 'POST', `${base(atC)}/cancel`, { reason: 'Khach doi y', version }),
+      200,
+    );
+    const t = { ...atC, pkg: await current(atC) };
+    // The owner sees the state error, so only the scope hides it from editB.
+    await refused(t, '409 PACKAGE_NOT_ACTIVE', () => convert(t));
+    await withRefundAtB(() => refused(t, '404 NOT_FOUND', () => convert(t, {}, 'editB')));
+  });
+
+  it('a package of no branch: the granting branch alone decides', async () => {
+    const s = await sell({ pkg: { branchId: null } });
+    expect(s.pkg.branchId).toBeNull();
+    await withRefundAtB(async () => {
+      await refused(s, '404 NOT_FOUND', () => convert(s, { branchId: w.C }, 'editB'));
+      packageOf(await convert(s, { branchId: w.B }, 'editB'));
+    });
+    expect(await grantsOf(s.customerId)).toMatchObject([{ branchId: w.B, amount: VALUE }]);
+  });
+
   it('the same 404 for another tenant, another customer, another line or usage and malformed ids', async () => {
     const s = await sell();
     const usageId = await converted(s);
