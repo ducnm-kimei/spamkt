@@ -364,22 +364,22 @@ function holdersOfNames<K>(
   for (const mark of marks) wordStart[mark] = 1;
 
   const BASE = 0x01000193;
-  const byLength = new Map<number, Map<number, string[]>>();
+  const byLength = new Map<number, Set<number>>();
   for (const name of wanted) {
     if (name.length < 2 || name.length > SEARCH_MAX) continue;
     let hash = 0;
     for (let i = 0; i < name.length; i += 1)
       hash = (Math.imul(hash, BASE) + name.charCodeAt(i)) | 0;
-    let hashes = byLength.get(name.length);
-    if (!hashes) byLength.set(name.length, (hashes = new Map()));
-    hashes.set(hash, [...(hashes.get(hash) ?? []), name]);
+    const hashes = byLength.get(name.length);
+    if (hashes) hashes.add(hash);
+    else byLength.set(name.length, new Set([hash]));
   }
 
   const found = new Map<string, K[]>();
   for (const [length, hashes] of byLength) {
     // A cheap first test: nearly every position ends here.
     const maybe = new Uint8Array(1 << 16);
-    for (const hash of hashes.keys()) maybe[hash & 0xffff] = 1;
+    for (const hash of hashes) maybe[hash & 0xffff] = 1;
     let power = 1;
     for (let i = 0; i < length; i += 1) power = Math.imul(power, BASE);
     let hash = 0;
@@ -390,17 +390,17 @@ function holdersOfNames<K>(
       if (at > 0) hash = (hash - Math.imul(chars[at - 1]!, power)) | 0;
       if (at < 0 || maybe[hash & 0xffff] === 0) continue;
       if (length < ANYWHERE && wordStart[at] === 0) continue;
-      const names = hashes.get(hash);
-      if (names === undefined) continue;
+      if (!hashes.has(hash)) continue;
       let next = end;
       while (wordStart[next] === 0 && next < end + 3) next += 1;
       if (next < end + 3 && NAME_ENDINGS.has(all.slice(end, next))) continue;
       while (ends[entry]! <= at) entry += 1;
-      for (const name of names) {
-        const holders = found.get(name) ?? [];
-        if (holders.length > 1 || holders[0] === keys[entry] || !all.startsWith(name, at)) continue;
+      // One look-up whatever shares the hash: names can be chosen to collide.
+      const name = all.slice(at, end);
+      if (!wanted.has(name)) continue;
+      const holders = found.get(name) ?? [];
+      if (holders.length < 2 && holders[0] !== keys[entry])
         found.set(name, [...holders, keys[entry]!]);
-      }
     }
   }
   return found;
@@ -481,18 +481,27 @@ export function matchRows(
 ): MatchResult[] {
   const byId = new Map(profiles.map((p) => [p.id, index(p)]));
   const byCode = new Map<string, Set<string>>();
-  // Number, then the letters before it, then whoever typed that: two are as good as all.
-  const byNumber = new Map<string, Map<string, string[]>>();
+  const prefixOf = (code: string) => fold(/^\P{Nd}*/u.exec(code)![0]).join('');
+  const prefixes = new Set(rows.flatMap((r) => (r.code === null ? [] : [prefixOf(r.code)])));
+  // Who typed a number after the letters of a code of this file (`592 kh`), and who typed it after
+  // no letters or others (`592`). Two are as good as all; built once, so a row costs one look-up.
+  const byNumber = new Map<string, string[]>();
+  const addHolder = (key: string, id: string) => {
+    const ids = byNumber.get(key) ?? [];
+    if (ids.length < 2 && ids[0] !== id) byNumber.set(key, [...ids, id]);
+  };
   const byTypedPhone = new Map<string, Set<string>>();
   const byPhone = new Map<string, Set<string>>();
   const byName = new Map<string, Set<string>>();
   for (const [id, p] of byId) {
     for (const code of p.codes) put(byCode, code, id);
     for (const { value, lead } of p.numbers) {
-      let leads = byNumber.get(value);
-      if (!leads) byNumber.set(value, (leads = new Map()));
-      const ids = leads.get(lead) ?? [];
-      if (ids.length < 2 && ids[0] !== id) leads.set(lead, [...ids, id]);
+      if (lead === '' || !prefixes.has(lead)) addHolder(value, id);
+      if (lead === '' && prefixes.has('')) addHolder(`${value} `, id);
+      for (let i = 0; i < lead.length; i += 1) {
+        const prefix = lead.slice(i);
+        if (prefixes.has(prefix)) addHolder(`${value} ${prefix}`, id);
+      }
     }
     for (const phone of p.typedPhones) put(byTypedPhone, phone, id);
     for (const phone of p.phones) put(byPhone, phone, id);
@@ -539,8 +548,6 @@ export function matchRows(
     searched,
   );
 
-  const prefixOf = (code: string) => fold(/^\P{Nd}*/u.exec(code)![0]).join('');
-  const prefixes = new Set(rows.flatMap((r) => (r.code === null ? [] : [prefixOf(r.code)])));
   /** The code's number: all its digits, and its last part (`KH0592-2`, `KH-2026-000001`). */
   const valuesOf = (code: string) => {
     const runs = code.match(/\d+/gu) ?? [];
@@ -554,14 +561,10 @@ export function matchRows(
   const holders = (row: MatchRow, strict: boolean): string[] => {
     if (row.code === null) return [];
     const prefix = prefixOf(row.code);
-    const found = new Set<string>();
-    for (const value of valuesOf(row.code))
-      for (const [lead, ids] of byNumber.get(value) ?? []) {
-        if (!sameLetters(lead, prefix) && (strict || (lead !== '' && prefixes.has(lead)))) continue;
-        for (const id of ids) found.add(id);
-        if (found.size > 1) return [...found];
-      }
-    return [...found];
+    return [...valuesOf(row.code)].flatMap((value) => [
+      ...(byNumber.get(`${value} ${prefix}`) ?? []),
+      ...(strict ? [] : (byNumber.get(value) ?? [])),
+    ]);
   };
   const holdsCode = (row: MatchRow, id: string): boolean => {
     if (row.code === null) return false;
@@ -628,7 +631,10 @@ export function matchRows(
       (found.profile.hasPhone || [...found.anyPhones].some((p) => p !== row.phone));
     const elsewhere = others(holders(row, false), id) || phoneElsewhere(row, id);
     if (found.hasCode || otherPhone || elsewhere) return no(row, 'name_conflict', id);
-    if (claimed.has(id) || !found.names.has(nameOf(row))) return no(row, 'name_only', id);
+    // `Nga 2` is the second Nga, `Hoa - Lan` two people.
+    const unclear = rowGiven(row) === undefined;
+    if (claimed.has(id) || unclear || !found.names.has(nameOf(row)))
+      return no(row, 'name_only', id);
     if (others(everyone.get(parts.join('')), id)) return no(row, 'name_many');
     if (file.get(parts.join(''))?.some((r) => r !== row)) return no(row, 'name_duplicate_in_file');
     return { row: row.row, outcome: 'matched', matchedBy: 'unique_name', customerId: id };

@@ -725,6 +725,46 @@ describe('matchRows: never the wrong person', () => {
     expect(decide(file, people)).toEqual(people.map((p) => `code_name:${p.id}`));
   });
 
+  it('stays fast on names chosen to share a hash', () => {
+    const hash = (s: string) => {
+      let h = 0;
+      for (const c of s) h = (Math.imul(h, 0x01000193) + c.charCodeAt(0)) | 0;
+      return h;
+    };
+    const seen = new Map<number, string>();
+    let pair: [string, string] | undefined;
+    for (let i = 1; pair === undefined; i += 1) {
+      let [s, n] = ['', Math.imul(i, 0x9e3779b1) >>> 0];
+      for (let k = 0; k < 8; k += 1) {
+        s += String.fromCharCode(97 + (n % 26));
+        n = (Math.imul(n, 0x5bd1e995) + i) >>> 0;
+      }
+      const other = seen.get(hash(s));
+      if (other !== undefined && other !== s) pair = [other, s];
+      seen.set(hash(s), s);
+    }
+    // Every mix of the two blocks has the same hash: 2048 names of 88 letters.
+    const [zero, one] = pair;
+    const names = Array.from({ length: 2048 }, (_, i) => {
+      const all = Array.from({ length: 11 }, (_x, k) => ((i >> k) & 1 ? one : zero)).join('');
+      return `${all.slice(0, 44)} ${all.slice(44)}`;
+    });
+    expect(new Set(names.map((n) => hash(n.replace(' ', '')))).size).toBe(1);
+    const people = Array.from({ length: 10_000 }, (_, i) => profile(String(i), [names[i % 2048]!]));
+    const file = names.map((n, i) => row(i + 2, `KH${i + 1000}`, n));
+    const started = process.cpuUsage();
+    matchRows(file, people, new Map());
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(5000); // was over 40 s
+  }, 60_000);
+
+  it.each(['Nguyễn Thị Nga 2', 'Nguyễn - Thị Nga'])(
+    'only suggests the one customer named like %s',
+    (name) => {
+      const a = profile('a', ['Nguyễn Thị Nga']);
+      expect(decide([row(2, 'KH0592', name)], [a])).toEqual(['name_only:a']);
+    },
+  );
+
   const letters = (i: number) =>
     [...String(i).padStart(4, '0')].map((d) => 'bcdghklmnp'[Number(d)]).join('a');
   it.each<[string, (i: number) => MatchRow, (i: number) => string[]]>([
@@ -747,6 +787,14 @@ describe('matchRows: never the wrong person', () => {
       'names one letter off',
       (i) => row(i + 2, `KH${i + 1000}`, `${'ab'.repeat(20)} ${letters(i)}`),
       (i) => [`${'ab'.repeat(20)}${letters(i)}n`, `${'ab'.repeat(45)}n`],
+    ],
+    [
+      'many letters before one number',
+      (i) => row(i + 2, `${letters(i)}1`, `Le ${letters(i)}`, `+8483${5_000_000 + i}`),
+      (i) => [
+        Array.from({ length: 25 }, (_, k) => `${letters((i * 25 + k) % 10_000)}1`).join(' '),
+        `Le 083${5_000_000 + i}`,
+      ],
     ],
   ])(
     'stays fast with %s',
