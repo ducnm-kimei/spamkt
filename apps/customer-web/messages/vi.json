@@ -438,6 +438,7 @@
     "ordersProducts": "Sản phẩm",
     "ordersPayments": "Thanh toán",
     "ordersPaymentHistory": "Lịch sử thu tiền",
+    "ordersBalanceHistory": "Lịch sử số dư",
     "packagesEmpty": "Chưa có đơn liệu trình.",
     "productsEmpty": "Chưa có đơn sản phẩm.",
     "loading": "Đang tải đơn hàng"
@@ -447,6 +448,20 @@
     "paymentsTitle": "Lịch sử thanh toán",
     "paymentsEmpty": "Chưa có thanh toán.",
     "paymentHistoryEmpty": "Chưa có lịch sử thu tiền.",
+    "balanceEmpty": "Chưa có lịch sử số dư.",
+    "balanceSpend": "Dùng số dư",
+    "balanceExpired": "Số dư hết hạn",
+    "balanceVoided": "Số dư bị hủy",
+    "balanceOrderCancelled": "Đơn đã hủy",
+    "balanceExpiresOn": "Hạn dùng {date}",
+    "balanceCashNote": "Tiền trả dư xem ở Lịch sử thu tiền.",
+    "balanceSource": {
+      "voucher": "Mua voucher",
+      "session_conversion": "Quy đổi buổi",
+      "service_return": "Đổi trả dịch vụ",
+      "product_return": "Đổi trả sản phẩm",
+      "adjustment": "Spa điều chỉnh"
+    },
     "cancelled": "Đã hủy",
     "reversal": "Hoàn tác thu",
     "reversed": "Đã hoàn tác",

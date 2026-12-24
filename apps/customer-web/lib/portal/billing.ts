@@ -14,9 +14,12 @@ export type MyPayment =
   paths['/portal/me/payments']['get']['responses'][200]['content']['application/json']['items'][number];
 export type MyTreatmentEntry =
   paths['/portal/me/treatment-history']['get']['responses'][200]['content']['application/json']['items'][number];
+export type MyBalanceEntry =
+  paths['/portal/me/balance-history']['get']['responses'][200]['content']['application/json']['items'][number];
 export const ORDERS_KEY = [...ME_KEY, 'orders'] as const;
 export const PAYMENTS_KEY = [...ME_KEY, 'payments'] as const;
 export const TREATMENT_HISTORY_KEY = [...ME_KEY, 'treatment-history'] as const;
+export const BALANCE_HISTORY_KEY = [...ME_KEY, 'balance-history'] as const;
 
 export function useMyTreatmentHistory(enabled = true) {
   return useInfiniteQuery({
@@ -59,6 +62,22 @@ export function useMyPayments(enabled = true) {
     queryFn: ({ pageParam }) =>
       call(() =>
         portalClient().GET('/portal/me/payments', {
+          params: { query: { limit: 20, cursor: pageParam } },
+        }),
+      ),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useMyBalanceHistory(enabled = true) {
+  return useInfiniteQuery({
+    queryKey: BALANCE_HISTORY_KEY,
+    enabled,
+    queryFn: ({ pageParam }) =>
+      call(() =>
+        portalClient().GET('/portal/me/balance-history', {
           params: { query: { limit: 20, cursor: pageParam } },
         }),
       ),
