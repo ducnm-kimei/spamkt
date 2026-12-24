@@ -10,6 +10,7 @@ import {
   CUSTOMER_LEDGER_METHODS,
   CUSTOMER_PAYMENT_KINDS,
   CUSTOMER_PAYMENT_RECORD_METHODS,
+  CUSTOMER_RETURN_HANDLINGS,
   MAX_PAYMENT_VND,
   MAX_UNIT_PRICE_VND,
   ORDER_ITEMS_MAX,
@@ -1025,6 +1026,7 @@ describe('S32-01 grant ledger constants', () => {
       ['voucher', 'session_conversion', 'service_return', 'product_return', 'adjustment'],
     ],
     ['grant close reasons', CUSTOMER_GRANT_CLOSE_REASONS, ['expired', 'voided']],
+    ['return handlings', CUSTOMER_RETURN_HANDLINGS, ['restock', 'discard']],
     // The grant kinds never reach the counter's record/reverse contract.
     ['payment kinds (unchanged)', CUSTOMER_PAYMENT_KINDS, ['payment', 'reversal', 'credit']],
     [

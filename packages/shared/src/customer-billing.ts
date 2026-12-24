@@ -22,11 +22,14 @@ export const CUSTOMER_GRANT_SOURCES = [
   'adjustment',
 ] as const;
 export const CUSTOMER_GRANT_CLOSE_REASONS = ['expired', 'voided'] as const;
+/** S33-02: where returned goods go: back to stock, or thrown away. A returned service has none. */
+export const CUSTOMER_RETURN_HANDLINGS = ['restock', 'discard'] as const;
 
 export type CustomerOrderStatus = (typeof CUSTOMER_ORDER_STATUSES)[number];
 export type CustomerPaymentKind = (typeof CUSTOMER_PAYMENT_KINDS)[number];
 export type CustomerPaymentMethod = (typeof CUSTOMER_PAYMENT_METHODS)[number];
 export type CustomerPaymentRecordMethod = (typeof CUSTOMER_PAYMENT_RECORD_METHODS)[number];
+export type CustomerReturnHandling = (typeof CUSTOMER_RETURN_HANDLINGS)[number];
 
 export const ORDER_ITEMS_MIN = 1;
 export const ORDER_ITEMS_MAX = 20;

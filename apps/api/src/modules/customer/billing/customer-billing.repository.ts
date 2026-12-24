@@ -377,6 +377,15 @@ export async function cancelOrder(
   );
   await requireWritable(tx, access, kept, order.branchId);
   if (order.status !== 'active') return { ok: false, code: 'ORDER_NOT_EDITABLE' };
+  // Owner's rule (Q-106, 2026-12-24), permanent: an order with a returned line can never be
+  // cancelled, or the customer would get back more than they paid. Read after the order row lock.
+  const returned = await list<{ found: boolean }>(
+    tx,
+    sql`SELECT EXISTS (SELECT 1 FROM customer_order_returns r
+      JOIN customer_order_items i ON i.tenant_id = r.tenant_id AND i.id = r.order_item_id
+      WHERE i.order_id = ${input.orderId}::uuid) AS found`,
+  );
+  if (returned[0]?.found !== false) return { ok: false, code: 'ORDER_NOT_EDITABLE' };
   // S32-02c: what the cancel gives back is read while the order still counts as active; nothing is
   // written to the ledger (credits count only for active orders).
   const release = await readCancelRelease(tx, kept, input.orderId);
