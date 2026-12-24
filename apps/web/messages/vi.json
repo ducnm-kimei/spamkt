@@ -5485,7 +5485,28 @@
         "linkedHint": "Chỉ tính khoản thu gắn đơn này",
         "paymentsLoading": "Đang tải khoản thu",
         "pay": "Thu tiền",
-        "cancel": "Hủy đơn"
+        "cancel": "Hủy đơn",
+        "return": "Đổi trả",
+        "returnUnpaid": "Thu đủ tiền mới đổi trả được."
+      },
+      "returnForm": {
+        "title": "Đổi trả",
+        "counts": "Đã mua {quantity}, đã trả {returned}, còn trả được {left}",
+        "allReturned": "Đã trả hết",
+        "quantity": "Số lượng trả",
+        "value": "Giá trị đổi (đ)",
+        "suggested": "Gợi ý theo giá bán: {amount}",
+        "handling": "Xử lý hàng",
+        "pickHandling": "Chọn cách xử lý",
+        "noStockPermission": "Bạn không có quyền kho ở cơ sở này nên chỉ chọn được huỷ hàng.",
+        "total": "Cộng vào số dư: {amount}",
+        "noCash": "Số dư chỉ dùng để mua tại spa, không hoàn tiền mặt.",
+        "noUndo": "Đổi trả xong không hoàn tác được và đơn không hủy được nữa.",
+        "invalid": "Nhập số lượng, giá trị, xử lý hàng và lý do.",
+        "retryHint": "Chưa rõ đã lưu hay chưa. Bấm Gửi lại để gửi đúng nội dung này, không bị cộng hai lần.",
+        "submit": "Xác nhận đổi trả",
+        "resend": "Gửi lại",
+        "saved": "Đã đổi trả"
       },
       "returns": {
         "toggle": "Lịch sử đổi trả",

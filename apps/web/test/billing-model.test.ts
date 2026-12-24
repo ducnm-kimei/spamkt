@@ -1,4 +1,5 @@
 // S20-01b: the pure helpers of the "Đơn & thu" tab.
+import { MAX_UNIT_PRICE_VND } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
   billingDate,
@@ -11,11 +12,16 @@ import {
   payableOrders,
   previewCreditSpend,
   refundableOrderVnd,
+  returnableItems,
+  returnableQuantity,
+  returnBody,
   splitPayments,
+  suggestedReturnVnd,
   unpaidOrderCount,
   type BillingGrant,
   type CustomerOrder,
   type CustomerPayment,
+  type ReturnDraft,
 } from '../lib/billing/model';
 
 const payment = (over: Partial<CustomerPayment>): CustomerPayment => ({
@@ -354,4 +360,88 @@ describe('grantDay', () => {
     expect(grantDay('2026-12-31')).toBe('31/12/2026');
     expect(grantDay('2027-01-01')).toBe('01/01/2027');
   });
+});
+
+describe('returning order lines', () => {
+  const lineId = (n: number) => `0190b2c0-0000-7000-8000-${String(n).padStart(12, '0')}`;
+  const item = (
+    n: number,
+    kind: CustomerOrder['items'][number]['kind'],
+    over: Partial<CustomerOrder['items'][number]> = {},
+  ): CustomerOrder['items'][number] => ({
+    id: lineId(n),
+    kind,
+    serviceId: null,
+    serviceName: null,
+    customerPackageId: null,
+    packageTitle: null,
+    voucherId: null,
+    voucherName: null,
+    faceValueVnd: null,
+    validDays: null,
+    productId: null,
+    productName: null,
+    unitPriceVnd: 150_000,
+    quantity: 3,
+    ...over,
+  });
+  const product = item(1, 'product');
+  const service = item(2, 'service', { quantity: 1 });
+  const sold: CustomerOrder = {
+    ...order,
+    items: [product, service, item(3, 'package'), item(4, 'voucher')],
+  };
+  const returned = [{ orderItemId: product.id, quantity: 1 }];
+  const draft = (over: Partial<ReturnDraft> = {}): ReturnDraft => ({
+    orderItemId: product.id,
+    quantity: '2',
+    value: '300.000',
+    handling: 'discard',
+    ...over,
+  });
+
+  it('returns services and products only, up to what is left', () => {
+    expect(returnableItems(sold)).toEqual([product, service]);
+    expect(returnableQuantity(product, returned)).toBe(2);
+    expect(returnableQuantity(service, returned)).toBe(1);
+    expect(returnableQuantity(product, [{ orderItemId: product.id, quantity: 5 }])).toBe(0);
+  });
+
+  it('suggests the sale price of the units, capped at the largest value', () => {
+    expect(suggestedReturnVnd(product, 2)).toBe(300_000);
+    expect(suggestedReturnVnd({ ...product, unitPriceVnd: MAX_UNIT_PRICE_VND }, 2)).toBe(
+      MAX_UNIT_PRICE_VND,
+    );
+  });
+
+  it('builds the request, skipping lines without a quantity', () => {
+    const drafts = [draft(), draft({ orderItemId: service.id, quantity: '0', value: 'x' })];
+    expect(returnBody(sold, returned, drafts, ' Dị ứng ')).toEqual({
+      reason: 'Dị ứng',
+      lines: [{ orderItemId: product.id, quantity: 2, valueVnd: 300_000, handling: 'discard' }],
+    });
+  });
+
+  it('always sends a null handling for a service', () => {
+    const drafts = [draft({ orderItemId: service.id, quantity: '1', handling: 'restock' })];
+    expect(returnBody(sold, returned, drafts, 'x')?.lines).toEqual([
+      { orderItemId: service.id, quantity: 1, valueVnd: 300_000, handling: null },
+    ]);
+  });
+
+  it.each<[string, ReturnDraft[], string]>([
+    ['no line', [], 'x'],
+    ['only empty and zero quantities', [draft({ quantity: ' ' }), draft({ quantity: '0' })], 'x'],
+    ['more than what is left', [draft({ quantity: '3' })], 'x'],
+    ['a fraction', [draft({ quantity: '1.5' })], 'x'],
+    ['a negative quantity', [draft({ quantity: '-1' })], 'x'],
+    ['no value', [draft({ value: '' })], 'x'],
+    ['a value above the cap', [draft({ value: String(MAX_UNIT_PRICE_VND + 1) })], 'x'],
+    ['a product without handling', [draft({ handling: '' })], 'x'],
+    ['one bad line among good ones', [draft(), draft({ value: 'abc' })], 'x'],
+    ['a line of another kind', [draft({ orderItemId: lineId(3), quantity: '1' })], 'x'],
+    ['a blank reason', [draft()], '  '],
+  ])('is null with %s', (_name, drafts, reason) =>
+    expect(returnBody(sold, returned, drafts, reason)).toBeNull(),
+  );
 });
