@@ -449,6 +449,15 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     }),
     note: 'The matrix driver does not send Idempotency-Key; the write route rejects the request after the permission gate.',
   },
+  // S30-02a: like POST /appointments, the key is missing here; the four cases (scopes, package line,
+  // branch approval) are in test/booking/appointment-walk-in-http.test.ts.
+  'POST /customers/:id/walk-in': {
+    kind: 'none',
+    ok: 422,
+    okCode: 'BAD_REQUEST',
+    body: () => ({ branchId: uuidv7(), serviceId: uuidv7(), finish: 'start' }),
+    note: 'The matrix driver does not send Idempotency-Key; the write route rejects the request after the permission gate.',
+  },
   'PATCH /appointments/:id': {
     kind: 'none',
     anyOf: ['appointment.approve'],

@@ -383,6 +383,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/portal/revoke',
       '/customers/{id}/tags/{tagId}', // S3-10c
       '/customers/{id}/timeline', // S3-13a
+      '/customers/{id}/walk-in', // S30-02a
       '/dashboard', // S5-11b
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
@@ -996,6 +997,7 @@ describe('pagination schemas', () => {
         'CompleteAppointmentDto',
         'CompleteAppointmentResultDto',
         'ConfirmAppointmentDto',
+        'CreateWalkInDto', // S30-02a
         'CreateBookingLinkDto',
         'ProposeAppointmentDto',
         'ProposeAppointmentResultDto',
@@ -2228,6 +2230,31 @@ it('documents staff appointment writes and idempotency header', async () => {
     expect.arrayContaining([
       expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
     ]),
+  );
+});
+
+it('documents the walk-in write, its permission and idempotency header (S30-02a)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/{id}/walk-in'] ?? {})).toEqual(['post']);
+  const walkIn = doc.paths['/customers/{id}/walk-in']?.post;
+  expect(walkIn?.operationId).toBe('createCustomerWalkIn');
+  expect(walkIn).toHaveProperty('x-permission', 'appointment.create');
+  expect(walkIn?.parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'id', in: 'path', required: true }),
+      expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+    ]),
+  );
+  expect(walkIn?.requestBody).toMatchObject({
+    required: true,
+    content: { 'application/json': { schema: { $ref: '#/components/schemas/CreateWalkInDto' } } },
+  });
+  // The customer comes from the path only.
+  const body = schemaOf(doc, 'CreateWalkInDto');
+  expect(body?.properties).not.toHaveProperty('customerId');
+  expect([...(body?.required ?? [])].sort()).toEqual(['branchId', 'finish', 'serviceId']);
+  expect(Object.keys(walkIn?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '403', '404', '409', '422']),
   );
 });
 

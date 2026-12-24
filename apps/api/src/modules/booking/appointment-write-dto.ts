@@ -27,17 +27,20 @@ export const updateAppointmentSchema = z
     ...overlapOverrideFields,
   })
   .refine(overridePaired);
-/** S30-01c: no startsAt, status, source or overlap override: the server decides them. */
-export const walkInSchema = z.strictObject({
-  customerId: id,
-  branchId: id,
-  serviceId: id,
-  performerUserId: id.optional(),
-  resourceId: id.optional(),
-  internalNote: fields.internalNote,
-  customerPackageItemId: id.optional(),
-  finish: z.enum(['start', 'complete']),
-});
+/** S30-01c: no startsAt, status or source: the server decides them. */
+export const walkInSchema = z
+  .strictObject({
+    customerId: id,
+    branchId: id,
+    serviceId: id,
+    performerUserId: id.optional(),
+    resourceId: id.optional(),
+    internalNote: fields.internalNote,
+    customerPackageItemId: id.optional(),
+    finish: z.enum(['start', 'complete']),
+    ...overlapOverrideFields,
+  })
+  .refine(overridePaired);
 export const idempotencySchema = z.string().min(8).max(64);
 export type CreateAppointment = z.output<typeof createAppointmentSchema>;
 export type WalkIn = z.output<typeof walkInSchema>;
@@ -53,6 +56,20 @@ export class CreateAppointmentDto {
     string | null;
   @ApiPropertyOptional({ enum: ['pending', 'confirmed'], default: 'pending' }) status?:
     'pending' | 'confirmed';
+  @ApiPropertyOptional({ type: Boolean, enum: [true] }) overrideOverlap?: true;
+  @ApiPropertyOptional({ enum: OVERLAP_OVERRIDE_REASON_CODES })
+  overrideReasonCode?: OverlapOverrideReasonCode;
+}
+/** S30-02a: the customer comes from the path, never from the body. */
+export class CreateWalkInDto {
+  @ApiProperty({ format: 'uuid' }) branchId!: string;
+  @ApiProperty({ format: 'uuid' }) serviceId!: string;
+  @ApiPropertyOptional({ format: 'uuid' }) performerUserId?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) resourceId?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) customerPackageItemId?: string;
+  @ApiPropertyOptional({ type: String, nullable: true, maxLength: 1000 }) internalNote?:
+    string | null;
+  @ApiProperty({ enum: ['start', 'complete'] }) finish!: 'start' | 'complete';
   @ApiPropertyOptional({ type: Boolean, enum: [true] }) overrideOverlap?: true;
   @ApiPropertyOptional({ enum: OVERLAP_OVERRIDE_REASON_CODES })
   overrideReasonCode?: OverlapOverrideReasonCode;

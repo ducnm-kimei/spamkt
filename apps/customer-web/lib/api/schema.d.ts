@@ -2417,6 +2417,25 @@ export interface components {
       /** Format: uuid */
       userId?: string;
     };
+    CreateWalkInDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      customerPackageItemId?: string;
+      /** @enum {string} */
+      finish: 'start' | 'complete';
+      internalNote?: string | null;
+      /** @enum {boolean} */
+      overrideOverlap?: true;
+      /** @enum {string} */
+      overrideReasonCode?: 'customer_request' | 'parallel_service' | 'staff_arrangement' | 'other';
+      /** Format: uuid */
+      performerUserId?: string;
+      /** Format: uuid */
+      resourceId?: string;
+      /** Format: uuid */
+      serviceId: string;
+    };
     CreateWarehouseBodyDto: {
       /**
        * Format: uuid

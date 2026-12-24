@@ -39,6 +39,7 @@ import { TenantBookingController } from './tenant-booking.controller.js';
 import { TenantBookingService } from './tenant-booking.service.js';
 import { HoldService } from './hold.service.js';
 import { AppointmentsController } from './appointments.controller.js';
+import { AppointmentWalkInController } from './appointment-walk-in.controller.js';
 import { AppointmentWalkInService } from './appointment-walk-in.service.js';
 import { AppointmentWriteService } from './appointment-write.service.js';
 import { AppointmentsService } from './appointments.service.js';
@@ -55,6 +56,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     PublicBookingController,
     BookingLinkController,
     CustomerAppointmentsController,
+    AppointmentWalkInController,
     TenantBookingController,
     ServicesController,
     PackageImportController,

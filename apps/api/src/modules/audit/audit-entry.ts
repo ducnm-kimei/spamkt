@@ -839,7 +839,12 @@ export const AUDIT_ACTIONS = Object.freeze({
     revokedLinkIds: z.array(uuid).max(3),
   }),
   'appointment.created': define('appointment', [userActor, anonymousActor], REQUIRED, {
-    source: z.enum(['staff', 'booking_link', 'walk_in']),
+    source: z.enum(['staff', 'booking_link']),
+  }),
+  // S30-02a: an appointment made at the counter; the chosen package line, if any, by id only.
+  'appointment.walk_in_created': define('appointment', BY_USER, REQUIRED, {
+    finish: z.enum(['start', 'complete']),
+    customerPackageItemId: uuid.optional(),
   }),
   'appointment.status_changed': define(
     'appointment',
