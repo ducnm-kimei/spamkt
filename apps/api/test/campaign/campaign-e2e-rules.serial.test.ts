@@ -3,6 +3,7 @@
 import { SEND_PRIORITY, sendQueueName } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import '../support/low-campaign-quota.js';
 import {
   at,
   buildCampaignE2eWorld,

@@ -2030,6 +2030,7 @@
       "limits": {
         "title": "Hạn mức mỗi tài khoản Zalo",
         "unfriended": "Khách chưa kết bạn: tối đa {perHour} tin/giờ, {perDay} tin/ngày.",
+        "unfriendedNoDayCap": "Khách chưa kết bạn: tối đa {perHour} tin/giờ, không giới hạn theo ngày.",
         "note": "Do nền tảng đặt, chỉ để xem. Mọi tin của một tài khoản Zalo cách nhau ít nhất 2 giây; tin campaign hiện đều tính vào hạn mức khách chưa kết bạn ở trên."
       },
       "errors": {

@@ -176,16 +176,15 @@ describe('reserveSend: a ceiling re-imposed by an override', () => {
 describe('reserveCampaignQuota: unchanged by A16', () => {
   const quota = (id: string) => reserveCampaignQuota(redis, id, `${uuidv7()}:0`);
 
-  it('is 3 per hour and 25 per day', () => {
-    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 3, perDay: 25 });
+  it('is 150 per hour and no daily cap', () => {
+    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 150, perDay: 100_000 });
   });
 
   it.each([
     // [name, seeded in all:campaign, oldest ago, window that blocks (null: reserved)]
-    ['3 in the hour', 3, 30 * 60_000, HOUR],
-    ['2 in the hour', 2, 30 * 60_000, null],
-    ['25 in the day', 25, 3 * HOUR, DAY],
-    ['24 in the day', 24, 3 * HOUR, null],
+    ['150 in the hour', 150, 30 * 60_000, HOUR],
+    ['149 in the hour', 149, 30 * 60_000, null],
+    ['150 over the last day, none in the hour', 150, 3 * HOUR, null],
   ] as const)('%s', async (_name, count, ago, blocks) => {
     const id = account();
     const oldest = await seed(id, 'all:campaign', count, ago);
@@ -201,9 +200,9 @@ describe('reserveCampaignQuota: unchanged by A16', () => {
     const id = account();
     await seed(id, 'all', 150, 30 * 60_000);
     await seed(id, 'bulk', 105, 30 * 60_000);
-    await seed(id, 'all:campaign', 2, 30 * 60_000);
-    expect(await quota(id)).toEqual({ ok: true }); // the 3rd in the hour
-    expect((await quota(id)).ok).toBe(false); // the 4th
+    await seed(id, 'all:campaign', 149, 30 * 60_000);
+    expect(await quota(id)).toEqual({ ok: true }); // the 150th in the hour
+    expect((await quota(id)).ok).toBe(false); // the 151st
   });
 });
 

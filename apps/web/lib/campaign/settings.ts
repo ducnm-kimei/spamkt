@@ -44,7 +44,7 @@ const hm = (from: number, to: number): string[] =>
   });
 
 export const START_OPTIONS = hm(8 * 60, 19 * 60 + 30);
-export const END_OPTIONS = hm(8 * 60 + 30, 20 * 60);
+export const END_OPTIONS = hm(8 * 60 + 30, 21 * 60);
 export const PER_CUSTOMER_OPTIONS = [1, 2];
 export const ERROR_PCT_OPTIONS = [5, 6, 7, 8, 9, 10];
 

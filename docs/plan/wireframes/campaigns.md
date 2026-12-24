@@ -168,7 +168,7 @@ Segment đang được campaign đã lên lịch/đang gửi dùng: nút Sửa m
 │ Tự tạm dừng khi lỗi vượt [10 ▾] % (5–10)                             │
 │ Campaign cần Chủ sở hữu duyệt  [● Bật]                               │
 │ Hạn mức mỗi tài khoản (chỉ đọc): mọi tin campaign tính vào hạn mức   │
-│   khách chưa kết bạn ≤ 3/giờ · 25/ngày (Q-49 (b)). Mọi tin cách     │
+│   khách chưa kết bạn ≤ 150/giờ (chủ dự án 16/12/2026). Mọi tin cách  │
 │   nhau ≥ 2 giây (A16).                                               │
 ```
 
