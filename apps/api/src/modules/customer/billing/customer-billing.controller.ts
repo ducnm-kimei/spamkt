@@ -531,7 +531,7 @@ export class CustomerBillingController {
   )
   @ApiProblemResponse(
     409,
-    `${C.ORDER_NOT_EDITABLE}: the order is already cancelled. ${C.VOUCHER_IN_USE}: balance granted by this voucher order was already spent; nothing changes. ${C.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
+    `${C.ORDER_NOT_EDITABLE}: the order is already cancelled or has a returned line. ${C.VOUCHER_IN_USE}: balance granted by this voucher order was already spent; nothing changes. ${C.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
   )
   @ApiProblemResponse(
     422,
@@ -656,7 +656,7 @@ export class CustomerBillingController {
   @ApiProblemResponse(404, NOT_FOUND)
   @ApiProblemResponse(
     409,
-    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE}, ${P.PAYMENT_CREDIT_IN_USE}, ${P.VOUCHER_IN_USE} (balance granted by the voucher order was already spent). ${P.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
+    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE} (not a payment, or a payment of an order with a returned line), ${P.PAYMENT_CREDIT_IN_USE}, ${P.VOUCHER_IN_USE} (balance granted by the voucher order was already spent). ${P.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
   )
   async reverse(
     @Req() req: Request,

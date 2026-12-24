@@ -22818,7 +22818,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_NOT_EDITABLE: the order is already cancelled. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
+      /** @description ORDER_NOT_EDITABLE: the order is already cancelled or has a returned line. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -23878,7 +23878,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent). VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
+      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE (not a payment, or a payment of an order with a returned line), PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent). VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone. */
       409: {
         headers: {
           [name: string]: unknown;

@@ -619,6 +619,18 @@ export async function reversePayment(
   await requireWritable(tx, access, kept, original.branchId);
   const refusal = shared.reversalRefusal(original.kind, original.reversed);
   if (refusal !== null) return { ok: false, code: refusal };
+  // S33-03b: the money of an order with a returned line stays. The return already gave the customer
+  // balance for it, so reversing the payment too would pay them back twice. A return holds the same
+  // billing lock, so the two run one after the other.
+  if (original.orderId !== null) {
+    const returned = await list<{ found: boolean }>(
+      tx,
+      sql`SELECT EXISTS (SELECT 1 FROM customer_order_returns r
+        JOIN customer_order_items i ON i.tenant_id = r.tenant_id AND i.id = r.order_item_id
+        WHERE i.order_id = ${original.orderId}::uuid) AS found`,
+    );
+    if (returned[0]?.found !== false) return { ok: false, code: 'PAYMENT_NOT_REVERSIBLE' };
+  }
   const state = await readBalanceState(tx, kept);
   const amountVnd = shared.vndFromText(original.amountVnd);
   if (shared.reversalStrandsCredit(state, original.orderId?.toLowerCase() ?? null, amountVnd))
