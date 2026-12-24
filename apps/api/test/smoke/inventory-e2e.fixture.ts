@@ -38,7 +38,7 @@ export async function inventoryE2eFixture(
         '/services',
         {
           name: serviceName,
-          durationMinutes: 30,
+          durationMinutes: 5,
           cleanupMinutes: 0,
         },
         201,
@@ -52,6 +52,20 @@ export async function inventoryE2eFixture(
       status: 'active',
       serviceIds: [serviceId],
     });
+  // A new branch has no opening hours, and the walk-in step serves the customer at any time of day.
+  const booking = await request('GET', `/branches/${branchId}/booking-settings`);
+  await request('PUT', `/branches/${branchId}/booking-settings`, {
+    version: booking.version,
+    minLeadMinutes: 0,
+    maxAdvanceDays: 14,
+    slotStepMinutes: 15,
+    openingHours: Array.from({ length: 7 }, (_, index) => ({
+      weekday: index + 1,
+      opensAt: '00:00',
+      closesAt: '23:59',
+    })),
+    closures: [],
+  });
   const customerName = 'S8 inventory customer';
   const customerId = required(
     (
