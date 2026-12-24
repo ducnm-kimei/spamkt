@@ -255,6 +255,8 @@ describe('session actions (S13-02c)', () => {
       row('auto', true),
       row('manual_use', false, 'x'),
       row('expiry'),
+      row('conversion'),
+      row('conversion_reversal'),
     ];
     expect(reversibleUsages(list)).toEqual([list[0], list[1]]);
   });

@@ -14,6 +14,7 @@ import {
   PACKAGE_EXPIRING_WINDOWS,
   priceCustomPackage,
   reverseCustomerPackageConversionBodySchema,
+  suggestedSessionValueVnd,
   summarizeCustomerPackage,
   updateCustomerPackageBodySchema,
   type CustomerPackageDisplayStatus,
@@ -500,5 +501,69 @@ describe('package expiring reminder windows', () => {
   it('do not overlap', () => {
     const [seven, one] = PACKAGE_EXPIRING_MARKS.map((mark) => PACKAGE_EXPIRING_WINDOWS[mark]);
     expect(one!.max).toBeLessThan(seven!.min);
+  });
+});
+
+describe('suggestedSessionValueVnd (S33-01c)', () => {
+  const line = (sessionsIncluded: number | null, priceVnd: number | null) => ({
+    id: A,
+    serviceId: B,
+    serviceName: 'Peel da',
+    sessionsIncluded,
+    used: 0,
+    remaining: sessionsIncluded,
+    priceVnd,
+  });
+
+  it.each<[string, number | null, number | null, number | null, number | null, number | null]>([
+    // name, line sessions, line price, reference price, total sessions, expected
+    ['line price, rounded down', 3, 1_000_000, 9_000_000, 3, 333_333],
+    ['no line price: reference price over all sessions', 3, null, 1_000_000, 8, 125_000],
+    ['no price at all', 3, null, null, 3, null],
+    ['a time package', null, null, 1_000_000, null, null],
+    ['a time package with a line price', null, 500_000, 1_000_000, null, null],
+    ['a free line stays 0', 3, 0, 1_000_000, 3, 0],
+    ['capped at the unit price limit', 1, null, 42_949_672_940, 1, 2_147_483_647],
+  ])('%s', (_name, sessions, priceVnd, referencePriceVnd, totalSessions, expected) => {
+    const pkg = { referencePriceVnd, totalSessions, items: [line(sessions, priceVnd)] };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(expected);
+  });
+
+  it.each<[string, number, number]>([
+    // name, reference price, expected: one line of 10 sessions sold at 1_000_000 before discount
+    ['a discount scales the line price', 500_000, 50_000],
+    ['a reference equal to the sum keeps the line price', 1_000_000, 100_000],
+    ['a reference above the sum keeps the line price', 2_000_000, 100_000],
+    ['a full discount gives 0', 0, 0],
+  ])('%s', (_name, referencePriceVnd, expected) => {
+    const pkg = { referencePriceVnd, totalSessions: 10, items: [line(10, 1_000_000)] };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(expected);
+  });
+
+  it('gives each line its share of the discounted price, rounded down', () => {
+    const items = [line(3, 1_000_000), { ...line(7, 500_000), id: B }];
+    const pkg = { referencePriceVnd: 1_000_000, totalSessions: 10, items };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(222_222); // 666_666.67 / 3
+    expect(suggestedSessionValueVnd(pkg, B)).toBe(47_619); // 333_333.33 / 7
+  });
+
+  it('keeps the line price when another line has no price', () => {
+    const items = [line(10, 1_000_000), { ...line(5, null), id: B }];
+    const pkg = { referencePriceVnd: 500_000, totalSessions: 15, items };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(100_000);
+  });
+
+  it('stays exact when price times reference exceeds the safe integer range', () => {
+    const pkg = {
+      referencePriceVnd: 2_147_483_646,
+      totalSessions: 1,
+      items: [line(1, 2_147_483_647)],
+    };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(2_147_483_646);
+  });
+
+  it('is null for a line the package does not have', () => {
+    const pkg = { referencePriceVnd: 1_000_000, totalSessions: 3, items: [line(3, 1_000_000)] };
+    expect(suggestedSessionValueVnd(pkg, B)).toBeNull();
   });
 });

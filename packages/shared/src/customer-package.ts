@@ -370,3 +370,30 @@ export function priceCustomPackage(
   if (subtotalVnd > MAX_UNIT_PRICE_VND || discountVnd > subtotalVnd) return null;
   return { subtotalVnd, totalVnd: subtotalVnd - discountVnd };
 }
+
+/** S33-01: the value per session to suggest when a line is turned into balance: the line's own
+ * price per session, else the reference price over every session of the package, rounded down.
+ * Line prices are before the discount: when every line has a price and the reference price is
+ * below their sum, the line only counts for its share of the reference price, so the suggestion
+ * is never more than the customer paid. Null without a price or a session count. Only a
+ * suggestion: the server does not enforce it. */
+export function suggestedSessionValueVnd(
+  pkg: Pick<CustomerPackage, 'referencePriceVnd' | 'totalSessions' | 'items'>,
+  itemId: string,
+): number | null {
+  const item = pkg.items.find((line) => line.id === itemId);
+  if (!item || item.sessionsIncluded === null) return null;
+  const reference = pkg.referencePriceVnd;
+  const price = item.priceVnd ?? reference;
+  const sessions = item.priceVnd === null ? pkg.totalSessions : item.sessionsIncluded;
+  if (price === null || !sessions) return null;
+  let value = Math.floor(price / sessions);
+  if (reference !== null && pkg.items.every((line) => line.priceVnd !== null)) {
+    const sum = pkg.items.reduce((total, line) => total + (line.priceVnd ?? 0), 0);
+    if (reference < sum) {
+      // BigInt: price * reference can exceed Number.MAX_SAFE_INTEGER.
+      value = Number((BigInt(price) * BigInt(reference)) / (BigInt(sum) * BigInt(sessions)));
+    }
+  }
+  return Math.min(value, MAX_UNIT_PRICE_VND);
+}
