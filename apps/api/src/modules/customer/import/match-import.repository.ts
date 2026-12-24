@@ -3,6 +3,7 @@
 // and field names only; customer names and aliases read here are never stored or logged.
 import type * as shared from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
+import { customerNotBlockedSql } from '../../channel/blocked-contacts.js';
 import type { Tx } from '../../../platform/db/index.js';
 import type { MatchProfile, MatchResult, MatchRow } from './match-rules.js';
 
@@ -55,7 +56,8 @@ export async function loadProfiles(tx: Tx, ids?: readonly string[]): Promise<Mat
     FROM customers c
     LEFT JOIN aliases a ON a.id = c.id
     LEFT JOIN phones p ON p.id = c.id
-    WHERE c.merged_into_id IS NULL ${only ? sql`AND c.id = ANY(${only})` : sql``}
+    WHERE c.merged_into_id IS NULL AND ${customerNotBlockedSql(sql`c.id`)}
+      ${only ? sql`AND c.id = ANY(${only})` : sql``}
     ORDER BY c.id`);
   return rows;
 }

@@ -26,6 +26,7 @@
 // Only ids, staff names, account names and numbers come out; no chat text, no client identity.
 import { RESPONSE_REPORT_MAX_ROWS, type ResponseMetrics } from '@spamkt/shared';
 import { type SQL, type SQLWrapper, sql } from 'drizzle-orm';
+import { conversationNotBlockedSql } from '../channel/blocked-contacts.js';
 import { conversationResponseEvents, conversations } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { type ScopeAccess, type ScopedResource, scopePredicate } from '../rbac/scope-sql.js';
@@ -126,6 +127,7 @@ export function buildResponseTimeReportQuery(
       WHERE conversation_response_events.inbound_at >= ${start}
         AND conversation_response_events.inbound_at < ${end}
         AND conversation_response_events.responded_at >= ${start} AND ${events}
+        AND ${conversationNotBlockedSql()}
     ), wt AS (
       SELECT id AS conversation_id, channel_account_id, NULL::uuid AS responder_user_id,
         NULL::text AS origin, NULL::int AS response_seconds,
@@ -133,6 +135,7 @@ export function buildResponseTimeReportQuery(
           AS overdue
       FROM conversations
       WHERE awaiting_reply_since >= ${start} AND awaiting_reply_since < ${end} AND ${waits}
+        AND ${conversationNotBlockedSql()}
     ), waits AS (
       SELECT * FROM ev UNION ALL SELECT * FROM wt
     ), account_rows AS (

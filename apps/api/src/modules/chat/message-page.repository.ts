@@ -11,6 +11,7 @@ import {
 } from '@spamkt/shared';
 import { and, desc, eq, isNull, type SQL, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { conversationNotBlockedSql } from '../channel/blocked-contacts.js';
 import { conversations, messages, users } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
@@ -163,11 +164,12 @@ export async function markDone(
   if (!z.uuid().safeParse(conversationId).success) throw scopedNotFound();
   const id = eq(conversations.id, conversationId);
   const open = sql`${conversations.status} <> 'done'`;
+  const shown = conversationNotBlockedSql();
   const { rows } = await tx.execute<{ id: string; statusAt: string; lastMessageAt: string }>(
     sql`UPDATE conversations SET status = 'done',
         awaiting_reply_since = NULL,
         status_at = GREATEST(status_at, statement_timestamp()), updated_at = now()
-      WHERE ${scopedWhere(CONVERSATION_VIEW, sendAccess, id, open)}
+      WHERE ${scopedWhere(CONVERSATION_VIEW, sendAccess, id, open, shown)}
       RETURNING id::text AS "id", ${isoOf(sql`status_at`)} AS "statusAt",
         ${isoOf(sql`last_message_at`)} AS "lastMessageAt"`,
   );
@@ -181,7 +183,7 @@ export async function markDone(
   const [current] = await tx
     .select({ id: conversations.id, status: conversations.status, at: conversations.statusAt })
     .from(conversations)
-    .where(scopedWhere(CONVERSATION_VIEW, sendAccess, id))
+    .where(scopedWhere(CONVERSATION_VIEW, sendAccess, id, shown))
     .limit(1);
   if (current === undefined) throw scopedNotFound();
   // In scope yet not updated: only a concurrent change could leave it anything but done.

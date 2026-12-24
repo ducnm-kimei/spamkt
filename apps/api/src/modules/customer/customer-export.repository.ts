@@ -6,6 +6,7 @@ import {
   type Scope,
 } from '@spamkt/shared';
 import { z } from 'zod';
+import { customerNotBlockedSql } from '../channel/blocked-contacts.js';
 import { branches, customerExports, customers } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
@@ -131,6 +132,7 @@ function exportWhere(row: CustomerExportSnapshot, scopes: CustomerExportScopes, 
       AND ${customerExports.id} = ${row.id}::uuid)`;
   return and(
     isNull(customers.mergedIntoId),
+    customerNotBlockedSql(customers.id),
     // ADR 0003 M6: branch membership, no branch column on customers. A chain-wide export (view and
     // export both `all`) has no branch condition: customers without any branch are exported too.
     scopes.view.all && scopes.export.all

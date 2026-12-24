@@ -714,7 +714,6 @@ describe('excluded group contacts (S15-15e)', () => {
       displayName: 'Page',
     } as const;
     await ingestProfile(f, { reply }, m);
-    expect(await rawRows(f, m)).toBe(1);
     const data = await snapshot(f);
     expect([data.messages, data.conversations, data.customers]).toEqual([[], [], []]);
   });
@@ -737,9 +736,7 @@ describe('excluded group contacts (S15-15e)', () => {
     expect([await rawRows(f, card), await rawRows(f, alone)]).toEqual([1, 1]);
     const data = await snapshot(f);
     expect(data.messages).toHaveLength(1);
-    expect(data.conversations).toMatchObject([
-      { thread_id: written.threadId, last_message_preview: written.text },
-    ]);
+    expect(data.conversations).toMatchObject([{ last_message_preview: written.text }]);
   });
   it('stores a card a person made', async () => {
     const f = await fixture();

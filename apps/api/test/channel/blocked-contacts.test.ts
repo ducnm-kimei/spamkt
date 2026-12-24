@@ -17,12 +17,21 @@ import {
   listConversationIdsInScope,
 } from '../../src/modules/chat/conversation-scope.js';
 import { customerScopeWhere } from '../../src/modules/customer/customer-scope.js';
+import { findAssignTarget } from '../../src/modules/chat/assignees/assignee-writes.js';
+import { markDone } from '../../src/modules/chat/message-page.repository.js';
+import { findNoteTarget } from '../../src/modules/chat/notes/notes.repository.js';
+import { applyMerge } from '../../src/modules/customer/customer-merge.repository.js';
+import { loadProfiles } from '../../src/modules/customer/import/match-import.repository.js';
+import { DASHBOARD_CARD_SQL } from '../../src/modules/dashboard/dashboard-cards.js';
+import { candidateCustomerIds } from '../../src/modules/campaign/campaign-eligibility.repository.js';
 import { matchingCustomerIds } from '../../src/modules/campaign/segment-preview.repository.js';
 import {
   queueCampaignMessage,
   queueSystemMessage,
+  retryFailedMessage,
 } from '../../src/modules/chat/send/outbound.repository.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
+import { onGatewayConnection } from '../support/db.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 afterAll(closeDatabase);
@@ -55,13 +64,13 @@ beforeEach(async () => {
 });
 
 /** A 1-1 conversation of a customer carrying `globalId` (none when null). */
-async function thread(globalId: string | null) {
+async function thread(globalId: string | null, provisional = true) {
   const customerId = uuidv7();
   const conversationId = uuidv7();
   const uid = `uid-${uuidv7()}`;
   await withTenant(tenantId, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
-      VALUES (${customerId}, ${tenantId}, 'zalo')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, provisional)
+      VALUES (${customerId}, ${tenantId}, 'zalo', ${provisional})`);
     await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind,
         channel_account_id, value)
       VALUES (${uuidv7()}, ${tenantId}, ${customerId}, 'zalo_uid', ${accountId}, ${uid})`);
@@ -168,6 +177,115 @@ describe('platform blocked contacts', () => {
       const { rows } = await tx.execute<{ id: string }>(sql`SELECT id FROM customers
         WHERE ${customerScopeWhere({ userId: access.userId, view: all, phone: undefined })}`);
       expect(rows.map((r) => r.id)).toEqual([plain.customerId]);
+    });
+  });
+
+  const all = { all: true, branchIds: [], assigned: false, own: false };
+  const access = () => ({ userId: uuidv7(), view: all, queue: all });
+  const shown = async (conversationId: string) =>
+    withTenant(tenantId, async (tx) =>
+      (await listConversationIdsInScope(tx, access(), { limit: 50 })).includes(conversationId),
+    );
+
+  it.each<[string, (tx: Tx, customerId: string) => Promise<unknown>]>([
+    [
+      'edited by staff',
+      (tx, id) => tx.execute(sql`UPDATE customers SET provisional = false WHERE id = ${id}`),
+    ],
+    [
+      'with another globalId',
+      (tx, id) =>
+        tx.execute(sql`INSERT INTO customer_global_ids (tenant_id, global_id, customer_id,
+        source_channel_account_id) VALUES (${tenantId}, 'GPERSON', ${id}, ${accountId})`),
+    ],
+    [
+      'with a phone',
+      (tx, id) =>
+        tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value,
+        value_bidx) VALUES (${uuidv7()}, ${tenantId}, ${id}, 'phone', '+84912345678',
+        decode(repeat('ab', 32), 'hex'))`),
+    ],
+  ])('never hides or mutes a real person %s who holds a blocked globalId', async (_, person) => {
+    const a = await thread(BLOCKED);
+    await withTenant(tenantId, (tx) => person(tx, a.customerId));
+    await withTenant(tenantId, async (tx) => {
+      expect(await isBlockedCustomer(tx, a.customerId)).toBe(false);
+      expect(await isBlockedThread(tx, accountId, a.uid)).toBe(false);
+      expect(await isBlockedConversation(tx, a.conversationId)).toBe(false);
+    });
+    expect(await shown(a.conversationId)).toBe(true);
+  });
+
+  it('keeps a customer whom staff merged with a page, and hides only the thread of the page', async () => {
+    const person = await thread(null);
+    const page = await thread(BLOCKED);
+    const [user] = await withTenant(tenantId, (tx) => tx.select({ id: users.id }).from(users));
+    await onGatewayConnection(async (query) => {
+      await query('BEGIN');
+      await query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+      await query(
+        `INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id,
+           global_id, is_friend, last_synced_at)
+         VALUES ($1, $2, $3, 'user', $4, $5, true, now())`,
+        [uuidv7(), tenantId, accountId, page.uid, BLOCKED],
+      );
+      await query('COMMIT');
+    });
+    await withTenant(tenantId, async (tx) => {
+      await applyMerge(tx, {
+        keptId: person.customerId,
+        mergedId: page.customerId,
+        actor: { kind: 'user', userId: user!.id },
+      });
+      expect(await isBlockedThread(tx, accountId, person.uid)).toBe(false);
+      expect(await isBlockedThread(tx, accountId, page.uid)).toBe(true);
+    });
+    expect(await shown(person.conversationId)).toBe(true);
+    expect(await shown(page.conversationId)).toBe(false);
+  });
+
+  it('refuses every write on a hidden conversation as if it did not exist', async () => {
+    const page = await thread(BLOCKED);
+    const messageId = uuidv7();
+    const [user] = await withTenant(tenantId, (tx) => tx.select({ id: users.id }).from(users));
+    await withTenant(tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+          channel_account_id, direction, origin, msg_type, content_kind, text, external_message_id,
+          sent_by_user_id, send_status, send_error, received_at)
+        VALUES (${messageId}, ${tenantId}, now(), ${page.conversationId}, ${accountId}, 'outbound',
+          'staff', 'webchat', 'text', 'Hello', ${uuidv7()}, ${user!.id}, 'failed', 'temporary', now())`),
+    );
+    const scope = { userId: user!.id, scope: all };
+    const send = { userId: user!.id, send: all, queueReach: all };
+    const writes: ((tx: Tx) => Promise<unknown>)[] = [
+      (tx) => retryFailedMessage(tx, scope, { tenantId, messageId }),
+      (tx) => markDone(tx, scope, page.conversationId),
+      (tx) => findNoteTarget(tx, send, page.conversationId),
+      (tx) => findAssignTarget(tx, scope, page.conversationId),
+    ];
+    for (const write of writes)
+      await expect(withTenant(tenantId, write)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('counts and matches nothing that the lists do not show', async () => {
+    const page = await thread(BLOCKED);
+    const plain = await thread(null);
+    await withTenant(tenantId, async (tx) => {
+      await tx.execute(sql`UPDATE conversations SET awaiting_reply_since = now()`);
+      const card = DASHBOARD_CARD_SQL.unansweredChats(
+        { permissions: { 'chat.view': all } } as never,
+        uuidv7(),
+        {
+          slaMinutes: 10,
+        } as never,
+      );
+      const { rows } = await tx.execute<{ json_build_object: { awaiting: number } }>(card!);
+      expect(rows[0]!.json_build_object.awaiting).toBe(1);
+      expect((await loadProfiles(tx)).map((p) => p.id)).toEqual([plain.customerId]);
+      const parsed = parseSegmentFilter(1, {});
+      if (!parsed.ok) throw new Error('FILTER_FIXTURE');
+      expect(await candidateCustomerIds(tx, parsed.filter, accountId)).toEqual([plain.customerId]);
+      expect(await isBlockedCustomer(tx, page.customerId)).toBe(true);
     });
   });
 });
