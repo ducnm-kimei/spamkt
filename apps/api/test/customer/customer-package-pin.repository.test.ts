@@ -300,18 +300,30 @@ async function walkIn(w: World, itemId: string, status: 'in_progress' | 'complet
   return id;
 }
 
-const edit = (w: World, packageId: string, input: Omit<UpdateCustomerPackageBody, 'version'>) =>
+const edit = (
+  w: World,
+  packageId: string,
+  input: Omit<UpdateCustomerPackageBody, 'version'>,
+  version = 1,
+) =>
   withTenant(w.tenantId, async (tx) =>
     updatePackage(
       tx,
       billingWriteAccessOf(await permissionsOf(tx, w.userId), w.userId, 'customer.package'),
       w.customerId,
       packageId,
-      { ...input, version: 1 },
+      { ...input, version },
     ),
   );
 const lineIds = async (w: World) =>
   (await rows<{ id: string }>(w, sql`SELECT id FROM customer_package_items`)).map((row) => row.id);
+const branchOf = async (w: World, packageId: string) =>
+  (
+    await rows<{ branchId: string | null }>(
+      w,
+      sql`SELECT branch_id AS "branchId" FROM customer_packages WHERE id = ${packageId}`,
+    )
+  )[0]!.branchId;
 const choiceOf = async (w: World, appointmentId: string) =>
   (
     await rows<{ itemId: string | null }>(
@@ -334,6 +346,38 @@ describe('updatePackage with a line chosen by a walk-in', () => {
       fields: ['title'],
     });
     expect(await choiceOf(w, a)).toBe(p.itemId);
+  });
+
+  it('refuses a move to another branch than the one of the open walk-in', async () => {
+    const w = await world();
+    const atB = await pack(w, { branchId: w.B });
+    const anywhere = await pack(w);
+    for (const p of [atB, anywhere]) {
+      const a = await walkIn(w, p.itemId, 'in_progress');
+      expect(await edit(w, p.id, { branchId: w.C })).toEqual({
+        ok: false,
+        code: 'PACKAGE_IN_USE',
+      });
+      expect(await choiceOf(w, a)).toBe(p.itemId);
+    }
+    expect(await branchOf(w, atB.id)).toBe(w.B);
+    expect(await branchOf(w, anywhere.id)).toBeNull();
+  });
+
+  it('allows a move to all branches and to the branch of the open walk-in', async () => {
+    const w = await world();
+    const p = await pack(w, { branchId: w.B });
+    await walkIn(w, p.itemId, 'in_progress');
+    expect(await edit(w, p.id, { branchId: null })).toMatchObject({
+      ok: true,
+      fields: ['branch_id'],
+    });
+    expect(await branchOf(w, p.id)).toBeNull();
+    expect(await edit(w, p.id, { branchId: w.B }, 2)).toMatchObject({
+      ok: true,
+      fields: ['branch_id'],
+    });
+    expect(await branchOf(w, p.id)).toBe(w.B);
   });
 
   it('replaces the lines after a completion without a use and clears the choice', async () => {

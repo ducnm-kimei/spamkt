@@ -332,6 +332,18 @@ export async function updatePackage(
     );
     if (priced.length > 0) return refuse(CODES.PACKAGE_PRICED);
   }
+  if (newBranch && next.branchId !== null) {
+    // S30-01b: away from the branch of an open walk-in, its chosen line could not be charged.
+    const pinnedElsewhere = await list(
+      tx,
+      sql`SELECT 1 AS one FROM appointments a
+        JOIN customer_package_items i
+          ON i.tenant_id = a.tenant_id AND i.id = a.customer_package_item_id
+        WHERE i.package_id = ${current.id} AND a.branch_id <> ${next.branchId}::uuid
+          AND a.status IN ('confirmed', 'checked_in', 'in_progress') LIMIT 1`,
+    );
+    if (pinnedElsewhere.length > 0) return refuse(CODES.PACKAGE_IN_USE);
+  }
   if (newItems) {
     // Any usage row, a reversed one included, freezes the lines (items_guard trigger).
     const used = await list(

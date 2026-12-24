@@ -1,7 +1,9 @@
 // S30-01b: checks and locks the package line a staff member chose for a walk-in. Writes nothing:
 // the caller stores the id on the appointment in the same withTenant transaction and the ledger
-// charges it on completion. The package lock is held until COMMIT, so two people cannot both take
-// the last session. Lock order: package, then its item rows, then the time slot and appointment.
+// charges it on completion. The package lock, held until COMMIT, only serialises the check within
+// the transaction: open walk-ins do not reserve sessions, so two of them can choose the same last
+// session (accepted risk). Lock order: package, then its item rows, then the time slot and
+// appointment.
 // Sessions are only counted by lockItems (the ledger), never here.
 // Scope failures throw the 404, business refusals return { ok: false, code }.
 import { CUSTOMER_PACKAGE_ERROR_CODES as CODES } from '@spamkt/shared';
