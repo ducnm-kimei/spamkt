@@ -414,24 +414,16 @@ describe('match import', () => {
       expect(await customer(id)).toMatchObject({ customer_code: null, address: null });
   });
 
-  it.each(['customer_app', 'booking'])(
-    'never fills a customer who typed the name themselves (%s), also once merged',
-    async (source) => {
-      const name = source === 'booking' ? 'Tạ Thị Quế' : 'Tạ Thị Nhài';
-      const self = await zaloCustomer(null, { fullName: name, source });
-      expect(await preview([['KH7281', name]])).toMatchObject({
-        matched: 0,
-        reasons: { name_only: 1 },
-      });
-      const kept = await zaloCustomer(null, { fullName: name });
-      await q(sql`UPDATE customers SET merged_into_id = ${kept}, merged_at = now()
-        WHERE id = ${self}`);
-      expect(await preview([['KH7281', name]])).toMatchObject({
-        matched: 0,
-        reasons: { name_only: 1 },
-      });
-    },
-  );
+  it('never fills a customer who typed the name themselves, also once merged', async () => {
+    const name = 'Tạ Thị Nhài';
+    const refused = { matched: 0, reasons: { name_only: 1 } };
+    const self = await zaloCustomer(null, { fullName: name, source: 'customer_app' });
+    expect(await preview([['KH7281', name]])).toMatchObject(refused);
+    const kept = await zaloCustomer(null, { fullName: name });
+    await q(sql`UPDATE customers SET merged_into_id = ${kept}, merged_at = now()
+      WHERE id = ${self}`);
+    expect(await preview([['KH7281', name]])).toMatchObject(refused);
+  });
 
   it('cuts huge cells when it reads the file', async () => {
     const made = await preview([['+'.repeat(32_000), 'a '.repeat(16_000), 'x'.repeat(32_000)]]);

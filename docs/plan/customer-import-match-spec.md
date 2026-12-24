@@ -72,7 +72,7 @@ Hai dòng cùng ra một hồ sơ (bằng mã, SĐT hay tên) thì cả hai thà
 
 Chủ dự án chốt 24/12/2026: tự ghép theo tên khi và chỉ khi hệ thống có duy nhất một khách mang tên đó **và hồ sơ đó chưa có mã**. Bước này chạy **sau khi** mọi dòng đã xét xong mã và SĐT.
 
-- "Tên của hồ sơ" gồm tên gợi nhớ (đã bỏ mã, SĐT) và `full_name`. `display_name` do người dùng Zalo tự đặt, và `full_name` của khách tự đăng ký trên app hoặc tự đặt lịch qua link (`customer_app`, `booking`, kể cả đã gộp vào), nên chỉ được đếm trùng tên và gợi ý (`name_only`), không tự ghép: nếu không, người lạ đặt tên trùng khách sẽ nhận dữ liệu của khách đó (review bảo mật 24/12/2026, chọn phương án an toàn). So **cả họ tên**, từ 2 đến 8 từ, bỏ từ xưng hô ở đầu.
+- "Tên của hồ sơ" gồm tên gợi nhớ (đã bỏ mã, SĐT) và `full_name`. `display_name` do người dùng Zalo tự đặt, và `full_name` của khách tự đăng ký trên app (`customer_app`, kể cả đã gộp vào), nên chỉ được đếm trùng tên và gợi ý (`name_only`), không tự ghép: nếu không, người lạ đặt tên trùng khách sẽ nhận dữ liệu của khách đó (review bảo mật 24/12/2026, chọn phương án an toàn). So **cả họ tên**, từ 2 đến 8 từ, bỏ từ xưng hô ở đầu.
 - Đếm số hồ sơ cùng tên trên **toàn bộ khách của tenant**, không phân biệt dấu, kể cả hồ sơ đã ghép ở bước trước. Hồ sơ có tên **chứa** họ tên đó cũng được đếm ("K0592 Nguyễn Thị Nga vip"), nhưng chỉ ghép khi tên giống hệt.
 
 | #   | Điều kiện                                                         | Kết quả                                     |
@@ -108,6 +108,10 @@ Mô phỏng chỉ đọc trên 3.213 dòng của một spa, ngày 24/12/2026:
 | – mã và SĐT ra hai hồ sơ              | 8               |
 
 Trong 108 dòng "mã hoặc SĐT khác": 57 dòng mang mã của nhóm khác (`LB`, `TN` so với `KH`), 40 dòng mang mã khác cùng nhóm hoặc viết lạ, 11 dòng mang SĐT khác. Trong file, 887/3.213 dòng có họ tên trùng với ít nhất một dòng khác.
+
+### 4.5 Chặn chung
+
+Mọi cách ghép đều bị từ chối khi mã hoặc SĐT của dòng **có thể** đang nằm ở khách khác, dù viết lạ (`KH - 0592`, `KH0592-2`, `ngakh0592`, SĐT trong `full_name`): `code_many`, `code_phone_conflict`, `phone_many` hoặc `name_conflict`. Cách đọc lỏng này chỉ để chặn, không bao giờ là bằng chứng ghép. Tên gợi nhớ chỉ người thân ("mẹ KH0592 Hoa") không xác nhận tên.
 
 ## 5. Ghi vào hồ sơ
 

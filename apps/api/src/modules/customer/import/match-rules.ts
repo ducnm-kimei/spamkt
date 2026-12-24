@@ -32,7 +32,7 @@ export interface MatchRow {
 export interface MatchProfile {
   id: string;
   fullName: string | null;
-  /** The customer typed that name (app sign-up, public booking), or one merged into them did. */
+  /** The customer typed that name (app sign-up), or one merged into them did. */
   selfNamed: boolean;
   displayName: string | null;
   customerCode: string | null;
@@ -122,7 +122,7 @@ const words = (text: string) =>
 const fold = (text: string) =>
   words(text.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/giu, 'd'));
 /** Forms of address (`anh Tuấn`): a given name only as the last word. Folded. */
-const ADDRESS_WORDS = new Set('anh chi em co chu bac ba ong be chau'.split(' '));
+const ADDRESS_WORDS = new Set('anh chi em co chu bac ba ong be chau a c e'.split(' '));
 /** The same before a whole name, as typed. `Chu` and `Châu` are family names. */
 const LEADING_ADDRESS = new Set(
   'anh chị chi em cô co chú bác bac bà ba ông ong bé be cháu a c e'.split(' '),
@@ -135,8 +135,13 @@ function wholeName(text: string): string[] {
 /** Composed, with a space before a code run into the name (`NgaKH0592`). */
 const spaced = (text: string) =>
   text.normalize('NFC').replace(/(\p{Ll})(?=[A-Z]{2,4}[\s._-]?\d{3})/gu, '$1 ');
+const RUN_TOGETHER = /(\p{Ll})(?=\p{Lu})/gu;
 /** Notes that follow a name in a list. Folded. */
-const NOTES = new Set('vip moi cu fb facebook zalo spa khach kh cs cn hcm tphcm hn sg'.split(' '));
+const NOTES = new Set(
+  'vip moi cu fb facebook zalo spa nail khach quen kh cs cn hcm tphcm hn sg noi'.split(' '),
+);
+/** `mẹ KH0592 Hoa` is someone else than Hoa: such an alias confirms no name. */
+const RELATIVES = new Set('mẹ bố vợ chồng con cháu bạn'.split(' '));
 /**
  * The word of a file row that must be found at the customer: the last one, without anything in
  * brackets. When it may be a note (`vip`, `Q1`) there is none: an earlier word is never a guess.
@@ -212,11 +217,14 @@ function read(typed: string): Reading {
   const phoneSpans = found.map((m) => ({ start: m.index, end: m.index + m[1]!.length }));
   const codes = [...text.matchAll(CODE_IN_NAME)].map((m) => {
     const [start, end] = [m.index, m.index + m[0].length];
-    const after = text.slice(end, end + 4);
-    const phoneNext = found.some((p) => p.index === end + 1 && /^(?:\+?84|0)/u.test(p[1]!));
+    const after = text.slice(end, end + 8);
+    const more = /^\s{0,2}[-–—./_(]\s?(?=\d)/u.exec(after);
+    const phoneNext =
+      more !== null &&
+      found.some((p) => p.index === end + more[0].length && /^(?:\+?84|0)/u.test(p[1]!));
     return {
       key: codeKey(`${m[1]}${m[2]}`),
-      whole: !/^[A-Za-z]{1,2}(?!\p{L})/u.test(after) && (phoneNext || !/^[-./_]\d/u.test(after)),
+      whole: !/^[A-Za-z]{1,2}(?!\p{L})/u.test(after) && (phoneNext || more === null),
       prefix: m[1]!,
       nameLike:
         m[1] !== m[1]!.toUpperCase() &&
@@ -238,8 +246,9 @@ function read(typed: string): Reading {
     ...codes.map((kept) => without(codes.filter((c) => c !== kept))),
   ];
   // One or two letters of a code run into the name (`ngakh0592`, `NGAK 0592`): perhaps a namesake,
-  // but `Chinh 0835…` is not Chi.
+  // but `Chinh 0835…` is not Chi. The same for words run together (`NguyễnThị Nga`).
   const cut = [
+    text.replace(RUN_TOGETHER, '$1 '),
     text.replace(/(\p{L}{2})[A-Za-z](?=[\s:._-]{0,3}\d{2})/gu, '$1 '),
     text.replace(/(\p{L}{2})[A-Za-z]{2}(?=[\s:._-]{0,3}\d{2})/gu, '$1 '),
   ];
@@ -248,7 +257,9 @@ function read(typed: string): Reading {
   return {
     codes,
     phones: found.map((m) => `+84${m[2]!.replace(/\D/gu, '')}`),
-    given: bare.filter((word, i) => i === bare.length - 1 || !ADDRESS_WORDS.has(word)),
+    given: words(text).some((word) => RELATIVES.has(word))
+      ? []
+      : bare.filter((word, i) => i === bare.length - 1 || !ADDRESS_WORDS.has(word)),
     names: namesOf(texts),
     maybeNames: namesOf(cut),
   };
@@ -261,11 +272,19 @@ function givenNames({ codes, given }: Reading, own: string | null): string[] {
   return names.length === 0 ? given : [...given.filter((w) => !ADDRESS_WORDS.has(w)), ...names];
 }
 
+/** Codes that `text` may hold in any shape: `KH - 0592`, `KH/0592`, `ngakh0592`, `KH0592-2`. */
+function looseCodes(text: string): string[] {
+  const loose = /([A-Za-z]{2,})[^\p{L}\d]{0,4}(\d{3,6})(?!\d)/gu;
+  return [...text.slice(0, READ_MAX).matchAll(loose)].flatMap((m) =>
+    [2, 3, 4].filter((n) => n <= m[1]!.length).map((n) => codeKey(`${m[1]!.slice(-n)}${m[2]}`)),
+  );
+}
+
 interface Indexed {
   profile: MatchProfile;
   codes: Set<string>;
-  /** Those and codes that may be part of a longer one: never evidence, always a conflict. */
-  anyCodes: Set<string>;
+  /** Every code and phone that may be written anywhere here: never evidence, always a conflict. */
+  claims: Set<string>;
   /** Phones the spa typed in an alias: evidence for a row. */
   phones: Set<string>;
   /** Those and the ones in `full_name`: another phone is a sign of another person. */
@@ -293,9 +312,10 @@ function index(profile: MatchProfile): Indexed {
       ...aliases.flatMap((a) => a.codes.filter((c) => c.whole).map((c) => c.key)),
       ...stored.map(codeKey),
     ]),
-    anyCodes: new Set([
-      ...aliases.flatMap((a) => a.codes.map((c) => c.key)),
+    claims: new Set([
       ...stored.map(codeKey),
+      ...[...profile.aliases, fullName ?? ''].flatMap(looseCodes),
+      ...[...aliases, ...full].flatMap((r) => r.phones),
     ]),
     phones: new Set(phones),
     anyPhones: new Set([...phones, ...[...full, ...display].flatMap((f) => f.phones)]),
@@ -338,12 +358,12 @@ export function matchRows(
 ): MatchResult[] {
   const byId = new Map(profiles.map((p) => [p.id, index(p)]));
   const byCode = new Map<string, Set<string>>();
-  const byAnyCode = new Map<string, Set<string>>();
+  const byClaim = new Map<string, Set<string>>();
   const byPhone = new Map<string, Set<string>>();
   const byName = new Map<string, Set<string>>();
   for (const [id, p] of byId) {
     for (const code of p.codes) put(byCode, code, id);
-    for (const code of p.anyCodes) put(byAnyCode, code, id);
+    for (const claim of p.claims) put(byClaim, claim, id);
     for (const phone of p.phones) put(byPhone, phone, id);
   }
   for (const [phone, id] of phoneOwners) if (byId.has(id)) put(byPhone, phone, id);
@@ -365,14 +385,21 @@ export function matchRows(
   const twiceName = repeated(
     rows.flatMap((r) => [
       ...new Set(
-        [r.name, spaced(r.name), nameOf(r)].flatMap((n) => [
-          ...wantedIn(fold(n).join(' '), wanted, firsts),
-        ]),
+        [
+          r.name,
+          r.name.normalize('NFC').replace(RUN_TOGETHER, '$1 '),
+          spaced(r.name),
+          nameOf(r),
+        ].flatMap((n) => [...wantedIn(fold(n).join(' '), wanted, firsts)]),
       ),
     ]),
   );
   const no = (row: MatchRow, reason: CustomerMatchReason, hint: string | null = null) =>
     ({ row: row.row, outcome: 'unmatched', reason, hintCustomerId: hint }) as const;
+
+  /** True when a customer other than `id` may hold this code or phone. */
+  const heldByOther = (key: string | null, id: string) =>
+    key !== null && [...(byClaim.get(key) ?? [])].some((other) => other !== id);
 
   /** Phone and code evidence; undefined when there is none. */
   const strong = (row: MatchRow): MatchResult | undefined => {
@@ -382,13 +409,15 @@ export function matchRows(
       return no(row, 'duplicate_in_file');
     const phoneIds = [...((row.phone && byPhone.get(row.phone)) || [])];
     const codeIds = [...((code !== null && byCode.get(code)) || [])];
-    const anyCodeIds = [...((code !== null && byAnyCode.get(code)) || [])];
     if (phoneIds.length > 1) return no(row, 'phone_many');
     const id = phoneIds[0] ?? codeIds[0];
     if (id === undefined) return undefined;
-    if (phoneIds.length === 1 && anyCodeIds.length > 0 && !anyCodeIds.includes(id))
+    const own = code !== null && (codeIds.includes(id) || byClaim.get(code)?.has(id) === true);
+    if (phoneIds.length === 1 && !own && heldByOther(code, id))
       return no(row, 'code_phone_conflict');
-    if (phoneIds.length === 0 && anyCodeIds.length > 1) return no(row, 'code_many');
+    if (phoneIds.length === 0 && heldByOther(code, id)) return no(row, 'code_many');
+    if (heldByOther(row.phone, id))
+      return no(row, phoneIds.length === 1 ? 'phone_many' : 'code_phone_conflict');
     const given = rowGiven(row);
     const readings = byId.get(id)!.readings;
     if (given === undefined || !readings.some((r) => givenNames(r, code).includes(given)))
@@ -417,7 +446,9 @@ export function matchRows(
     const otherPhone =
       row.phone !== null &&
       (found.profile.hasPhone || [...found.anyPhones].some((p) => p !== row.phone));
-    if (found.hasCode || otherPhone) return no(row, 'name_conflict', id);
+    const code = row.code === null ? null : codeKey(row.code);
+    const elsewhere = heldByOther(code, id) || heldByOther(row.phone, id);
+    if (found.hasCode || otherPhone || elsewhere) return no(row, 'name_conflict', id);
     if (claimed.has(id) || !found.names.has(nameOf(row))) return no(row, 'name_only', id);
     return { row: row.row, outcome: 'matched', matchedBy: 'unique_name', customerId: id };
   };

@@ -415,6 +415,61 @@ describe('matchRows: never the wrong person', () => {
     expect(decide(file, [profile('a', ['Vy 0835550001']), b])).toEqual(['code_phone_conflict']);
   });
 
+  it.each([
+    'NguyễnThị Nga',
+    'Nguyễn ThịNga',
+    'KH0592 NguyễnThị Nga',
+    'Nguyễn Thị NgaVIP',
+    'Nguyễn Thị NgaQ7',
+  ])('counts a namesake whose words run together: %s', (other) => {
+    const nga = row(2, 'KH0777', 'Nguyễn Thị Nga');
+    const a = profile('a', ['Nguyễn Thị Nga']);
+    expect(decide([nga], [a, profile('b', [other])])).toEqual(['name_many']);
+    expect(decide([nga, row(3, 'KH0778', other)], [a])[0]).toBe('name_duplicate_in_file');
+  });
+
+  it.each(['KH0592Vy', 'KH  0592 Vy', 'KH - 0592 Vy', 'KH: 0592 Vy', 'KH/0592 Vy', 'KH0592-2 Vy'])(
+    'never gives a row to someone else when another customer may hold its code: %s',
+    (alias) => {
+      const file = [row(2, 'KH0592', 'Lê Thị Vy', P1)];
+      const b = profile('b', [alias]);
+      const inName = profile('b', [], { fullName: alias });
+      for (const other of [b, inName]) {
+        expect(decide(file, [profile('a', ['Lê Thị Vy']), other])).toEqual(['name_conflict:a']);
+        expect(decide(file, [profile('a', ['KH0592 Vy']), other])).toEqual(['code_many']);
+        expect(decide(file, [profile('a', ['Vy 0835550001']), other])).toEqual([
+          'code_phone_conflict',
+        ]);
+      }
+    },
+  );
+
+  it('never gives a row to someone else when another full_name holds its phone', () => {
+    const b = profile('b', [], { fullName: 'Vy 0835550001' });
+    const file = [row(2, 'KH0592', 'Lê Thị Vy', P1)];
+    expect(decide(file, [profile('a', ['Lê Thị Vy']), b])).toEqual(['name_conflict:a']);
+    expect(decide(file, [profile('a', ['KH0592 Vy']), b])).toEqual(['code_phone_conflict']);
+  });
+
+  it.each([
+    ['Nguyen Van A', 'KH0592 a Tuấn'],
+    ['Lê C', 'KH0592 c Hoa'],
+    ['Nguyễn Thị Hoa nail', 'KH0592 Lan nail'],
+    ['Lê Hoa', 'mẹ KH0592 Hoa'],
+    ['Lê Hoa', 'KH0592 chồng chị Hoa'],
+  ])('does not confirm %s with "%s"', (name, alias) => {
+    expect(decide([row(2, 'KH0592', name)], [profile('a', [alias])])).toEqual(['name_mismatch:a']);
+  });
+
+  it.each(['KH0592–2 Hoa', 'KH0592 - 2 Hoa', 'KH0592(2) Hoa'])(
+    'never cuts a longer code: %s',
+    (alias) => {
+      expect(decide([row(2, 'KH0592', 'Nguyễn Thị Hoa')], [profile('a', [alias])])).toEqual([
+        'not_found',
+      ]);
+    },
+  );
+
   it('stays fast on Zalo names full of codes', () => {
     const people = Array.from({ length: 300 }, (_, i) =>
       profile(String(i), [], { displayName: 'KH0592 '.repeat(285) }),
