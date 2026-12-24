@@ -595,7 +595,7 @@ export class CustomerPackageController {
   @RequirePermission('customer.refund')
   @ApiOperation({
     operationId: 'convertCustomerPackageSessions',
-    description: `Turns remaining sessions of one line into granted balance, at a value per session the spa types. The package must belong to an active order that is fully paid (else 409 ${C.PACKAGE_ORDER_UNPAID}, also for a value of 0). Granted balance never expires here and is never paid out in cash. The version makes a repeat answer 409 ${C.VERSION_CONFLICT}.`,
+    description: `Turns remaining sessions of one line into granted balance, at a value per session the spa types. The package must belong to an active order that is fully paid (else 409 ${C.PACKAGE_ORDER_UNPAID}, also for a value of 0). Sessions kept for an open appointment that chose this line, or owed to a completed one, cannot be converted (409 ${C.PACKAGE_SESSIONS_INSUFFICIENT}). Granted balance never expires here and is never paid out in cash. The version makes a repeat answer 409 ${C.VERSION_CONFLICT}.`,
   })
   @ApiParam(ID_PARAM)
   @ApiParam(PID_PARAM)
