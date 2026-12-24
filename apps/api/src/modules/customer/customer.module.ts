@@ -15,6 +15,7 @@ import { BranchOrderService } from './billing/branch-order.service.js';
 import { BranchOrdersController } from './billing/branch-orders.controller.js';
 import { CustomerBalanceLedgerService } from './billing/customer-balance-ledger.service.js';
 import { CustomerBillingController } from './billing/customer-billing.controller.js';
+import { CustomerOrderReturnService } from './billing/customer-order-return.service.js';
 import { CustomerOrderService } from './billing/customer-order.service.js';
 import { CustomerPackageSaleService } from './billing/customer-package-sale.service.js';
 import { CustomerPaymentService } from './billing/customer-payment.service.js';
@@ -66,6 +67,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerMergeService,
     OptOutService,
     CustomerOrderService, // S19-03b: customer order routes, injects AuditWriter
+    CustomerOrderReturnService, // S33-03c: partial order return, injects AuditWriter
     BranchOrderService, // S25-05a: recent branch orders (read only)
     CustomerPaymentService, // S19-04b: customer payment routes, injects AuditWriter
     CustomerBalanceLedgerService, // S32-02d: audited grant create/close, injects AuditWriter
