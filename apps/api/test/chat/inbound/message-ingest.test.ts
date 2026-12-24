@@ -706,8 +706,14 @@ describe('excluded group contacts (S15-15e)', () => {
   it('blocks a page on its very first message, by the profile that comes with it', async () => {
     const f = await fixture();
     const m = event(f);
-    const reply = { status: 'found', phone: null, globalId: PLATFORM_BLOCKED_GLOBAL_IDS[1]!, avatarUrl: null, displayName: 'Page' } as const;
-    await answering(f, reply, async () => undefined, m);
+    const reply = {
+      status: 'found',
+      phone: null,
+      globalId: PLATFORM_BLOCKED_GLOBAL_IDS[1]!,
+      avatarUrl: null,
+      displayName: 'Page',
+    } as const;
+    await ingestProfile(f, { reply }, m);
     expect(await rawRows(f, m)).toBe(1);
     const data = await snapshot(f);
     expect([data.messages, data.conversations, data.customers]).toEqual([[], [], []]);
@@ -715,7 +721,13 @@ describe('excluded group contacts (S15-15e)', () => {
   it('keeps only the raw row of a card Zalo made by itself, and leaves the thread as it was', async () => {
     const f = await fixture();
     const written = event(f);
-    const card = event(f, { threadId: written.threadId, senderUid: written.senderUid, msgType: 'chat.ecard', text: null, automatic: true });
+    const card = event(f, {
+      threadId: written.threadId,
+      senderUid: written.senderUid,
+      msgType: 'chat.ecard',
+      text: null,
+      automatic: true,
+    });
     const alone = event(f, { msgType: 'chat.ecard', text: null, automatic: true });
     await f.fake.inject(written);
     await f.fake.inject(card);
@@ -725,7 +737,9 @@ describe('excluded group contacts (S15-15e)', () => {
     expect([await rawRows(f, card), await rawRows(f, alone)]).toEqual([1, 1]);
     const data = await snapshot(f);
     expect(data.messages).toHaveLength(1);
-    expect(data.conversations).toMatchObject([{ thread_id: written.threadId, last_message_preview: written.text }]);
+    expect(data.conversations).toMatchObject([
+      { thread_id: written.threadId, last_message_preview: written.text },
+    ]);
   });
   it('stores a card a person made', async () => {
     const f = await fixture();
