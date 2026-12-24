@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { type Permission, maskPhone, pastDueCutoffMs } from '@spamkt/shared';
+import { type Permission, maskPhone, pastDueCutoffMs, WALK_IN_REFUSALS } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -376,6 +376,61 @@ describe('appointments HTTP', () => {
     expect(
       codeOf(await call('owner', query(branchA, serviceA, '2026-02-30'))).startsWith('422'),
     ).toBe(true);
+  });
+  it('adds the state at the current minute only with includeNow=true and today (S30-03a)', async () => {
+    const day = (offset: number) =>
+      new Date(Date.now() + 7 * 3600_000 + offset * 86400_000).toISOString().slice(0, 10);
+    const query = (branchId: string, date = day(0)) =>
+      `/appointments/availability?branchId=${branchId}&serviceId=${serviceA}&date=${date}`;
+    const reply = await call('manager', `${query(branchA)}&includeNow=true`);
+    expect(reply.status, reply.text).toBe(200);
+    // `refusal` and `free` depend on the hour the test runs; the shared test covers their values.
+    const now = json(reply.text).now as { refusal: string | null };
+    const { refusal } = now;
+    expect([null, ...WALK_IN_REFUSALS]).toContain(refusal);
+    expect(now).toEqual({
+      startsAt: expect.stringMatching(/:00\.000Z$/),
+      refusal,
+      performers: [
+        {
+          userId: actors.staff.userId,
+          name: expect.any(String),
+          free: expect.any(Boolean),
+          overlappable: expect.any(Boolean),
+        },
+      ],
+      freeResourceIds: [],
+    });
+    expect(reply.text).not.toContain('+84912345678');
+
+    // A chosen performer is the only one reported; one who cannot do the service is refused.
+    const chosen = await call(
+      'manager',
+      `${query(branchA)}&includeNow=true&performerUserId=${actors.owner.userId}`,
+    );
+    expect(chosen.status, chosen.text).toBe(200);
+    expect(json(chosen.text).now).toMatchObject({
+      refusal: 'PERFORMER_NOT_QUALIFIED',
+      performers: [],
+    });
+
+    for (const path of [query(branchA), `${query(branchA, day(2))}&includeNow=true`]) {
+      const without = await call('manager', path);
+      expect(without.status, without.text).toBe(200);
+      expect(json(without.text)).not.toHaveProperty('now');
+    }
+    expect(
+      codeOf(await call('manager', `${query(branchA)}&includeNow=yes`)).startsWith('422'),
+    ).toBe(true);
+    for (const [actor, branchId, status] of [
+      ['manager', branchB, '404'],
+      ['tenantB', branchA, '404'],
+      ['viewOnly', branchA, '403'],
+    ] as const) {
+      const refused = await call(actor, `${query(branchId)}&includeNow=true`);
+      expect(codeOf(refused).startsWith(status), refused.text).toBe(true);
+      expect(refused.text).not.toContain('"now"');
+    }
   });
   it('exposes overlapOverrideAllowed from the tenant policy (default false)', async () => {
     const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);

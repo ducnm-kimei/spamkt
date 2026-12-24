@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
   APPOINTMENT_STATUSES,
@@ -8,6 +8,8 @@ import {
   REMINDER_KINDS,
   START_MODES,
   type StartMode,
+  WALK_IN_REFUSALS,
+  type WalkInRefusal,
 } from '@spamkt/shared';
 import { cutOf, nameOf } from '../chat/content-mask.js';
 import { APPOINTMENT_ACTIONS } from './appointment-actions.js';
@@ -86,6 +88,20 @@ export class AppointmentAvailabilityStaffDto {
   @ApiProperty({ format: 'uuid' }) userId!: string;
   @ApiProperty() name!: string;
 }
+export class AppointmentAvailabilityNowDto {
+  @ApiProperty({ format: 'date-time' }) startsAt!: string;
+  @ApiProperty({
+    type: String,
+    enum: WALK_IN_REFUSALS,
+    nullable: true,
+    description:
+      'Why a walk-in with any performer and any room is refused now; null when possible.',
+  })
+  refusal!: WalkInRefusal | null;
+  @ApiProperty({ type: [AppointmentAvailabilityPerformerDto] })
+  performers!: AppointmentAvailabilityPerformerDto[];
+  @ApiProperty({ type: [String], format: 'uuid' }) freeResourceIds!: string[];
+}
 export class AppointmentAvailabilityDto {
   @ApiProperty({ type: [AppointmentAvailabilitySlotDto] }) slots!: AppointmentAvailabilitySlotDto[];
   @ApiProperty({ type: String, enum: NO_SLOT_REASONS, nullable: true })
@@ -96,6 +112,12 @@ export class AppointmentAvailabilityDto {
   @ApiProperty({ enum: START_MODES }) startMode!: StartMode;
   @ApiProperty() exactStartAllowed!: boolean;
   @ApiProperty({ type: Number, minimum: 1 }) slotStepMinutes!: number;
+  @ApiPropertyOptional({
+    type: AppointmentAvailabilityNowDto,
+    description:
+      "Only with includeNow=true and today's date in Vietnam: the state at the current minute.",
+  })
+  now?: AppointmentAvailabilityNowDto;
 }
 export const appointmentAvailabilityQuerySchema = z.strictObject({
   branchId: z.uuid(),
@@ -103,6 +125,7 @@ export const appointmentAvailabilityQuerySchema = z.strictObject({
   date: z.iso.date(),
   performerUserId: z.uuid().optional(),
   excludeAppointmentId: z.uuid().optional(),
+  includeNow: z.literal('true').optional(),
 });
 export const appointmentQuerySchema = z.object({
   from: z.coerce.date().optional(),
