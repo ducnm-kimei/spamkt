@@ -22,6 +22,21 @@ export function walkInBranches(me: Me): Me['branches'] {
   );
 }
 
+/** What the dialog opens on right after a package sale. */
+export type WalkInPreset = { branchId: string; itemIds: string[] };
+
+/** May the line just sold be used at the sale branch? Display only, the server decides. */
+export function canUseAfterSale(
+  me: Me,
+  saleBranchId: string,
+  packageBranchId: string | null | undefined,
+): boolean {
+  return (
+    walkInBranches(me).some(({ id }) => id === saleBranchId) &&
+    (!packageBranchId || packageBranchId === saleBranchId)
+  );
+}
+
 export type WalkInLine = {
   itemId: string;
   packageTitle: string;

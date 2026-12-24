@@ -93,7 +93,14 @@ export function usePackageSale(
 
 export type PackageSaleState = ReturnType<typeof usePackageSale>;
 
-export function PackageSaleFields({ state }: Readonly<{ state: PackageSaleState }>) {
+export function PackageSaleFields({
+  state,
+  useNow,
+}: Readonly<{
+  state: PackageSaleState;
+  /** "Use the first session now": a UI choice, never part of the sale body. */
+  useNow?: { checked: boolean; onChange: (value: boolean) => void };
+}>) {
   const t = useTranslations('customers.packages.form.sale');
   const tMethod = useTranslations('customers.billing.payments.method');
   const ids = useId();
@@ -176,6 +183,16 @@ export function PackageSaleFields({ state }: Readonly<{ state: PackageSaleState 
                 </>
               ) : null}
             </>
+          ) : null}
+          {useNow ? (
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input
+                type="checkbox"
+                checked={useNow.checked}
+                onChange={(e) => useNow.onChange(e.target.checked)}
+              />
+              {t('useNow')}
+            </label>
           ) : null}
         </>
       ) : null}

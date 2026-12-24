@@ -16,6 +16,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
+import { canUseAfterSale, type WalkInPreset } from '@/lib/appointments/walk-in';
 import { useMe } from '@/lib/auth/use-me';
 import { parseVnd, useServiceOptions } from '@/lib/billing/mutations';
 import { formatVnd } from '@/lib/booking/services';
@@ -69,6 +70,7 @@ function PackageDialog<TBody>({
   initial,
   mutation,
   build,
+  onFirstUse,
   onClose,
 }: Readonly<{
   pkg?: CustomerPackage;
@@ -80,12 +82,16 @@ function PackageDialog<TBody>({
     locked: boolean,
     sale: PackageSaleExtra | null | 'invalid',
   ) => TBody | null;
+  /** A new package only: open the walk-in dialog on what was just sold. */
+  onFirstUse?: (preset: WalkInPreset) => void;
   onClose: () => void;
 }>) {
   const t = useTranslations('customers.packages.form');
   const tRoot = useTranslations('customers.packages');
   const services = useServiceOptions();
-  const branches = useMe().data?.branches ?? [];
+  const me = useMe().data;
+  const branches = me?.branches ?? [];
+  const [useNow, setUseNow] = useState(false);
   const ids = useId();
   const start = useRef(startForm(pkg, initial)).current;
   const nextKey = useRef(start.lines.length);
@@ -128,6 +134,18 @@ function PackageDialog<TBody>({
     !pkg && !fromTemplate ? { discountVnd, totalVnd } : null,
   );
   const saleBody = sale.build();
+  const saleBranchId = sale.branchId;
+  const offerUseNow =
+    onFirstUse !== undefined &&
+    me !== undefined &&
+    saleBranchId !== undefined &&
+    canUseAfterSale(me, saleBranchId, branchId);
+  const onSaved = (data: unknown) => {
+    // Only a sale: a package without an order has nothing to "use after selling".
+    if (!offerUseNow || !useNow || saleBody === null || saleBody === 'invalid') return;
+    const sold = (data as { package: CustomerPackage }).package;
+    onFirstUse({ branchId: saleBranchId, itemIds: sold.items.map((item) => item.id) });
+  };
   // A new package from no template takes more lines; an edited one keeps the cap it was made with.
   const maxLines = (pkg ? pkg.items.length > PACKAGE_ITEMS_MAX : !fromTemplate)
     ? CUSTOM_PACKAGE_ITEMS_MAX
@@ -182,6 +200,7 @@ function PackageDialog<TBody>({
       mutation={mutation}
       errorText={(e) => tRoot(`errors.${packageErrorKey(e)}`)}
       onClose={onClose}
+      onSaved={onSaved}
       buildBody={() =>
         build(
           {
@@ -388,7 +407,10 @@ function PackageDialog<TBody>({
           className={AREA_CLASS}
         />
       </div>
-      <PackageSaleFields state={sale} />
+      <PackageSaleFields
+        state={sale}
+        useNow={offerUseNow ? { checked: useNow, onChange: setUseNow } : undefined}
+      />
     </BillingDialog>
   );
 }
@@ -397,11 +419,13 @@ export function PackageFormDialog({
   customerId,
   pkg,
   initial,
+  onFirstUse,
   onClose,
 }: Readonly<{
   customerId: string;
   pkg?: CustomerPackage;
   initial?: PackageInitial;
+  onFirstUse?: (preset: WalkInPreset) => void;
   onClose: () => void;
 }>) {
   const create = useCreatePackageSale(customerId);
@@ -422,6 +446,7 @@ export function PackageFormDialog({
   return (
     <PackageDialog
       initial={initial}
+      onFirstUse={onFirstUse}
       mutation={create}
       build={(form, _locked, sale) => {
         if (sale === 'invalid') return null;
