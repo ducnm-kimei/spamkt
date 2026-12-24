@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
-import { walkInBranches } from '@/lib/appointments/walk-in';
+import { walkInBranches, type WalkInPreset } from '@/lib/appointments/walk-in';
 import { can, useMe } from '@/lib/auth/use-me';
 import {
   canEditPackage,
@@ -30,7 +30,12 @@ import { useCustomerPackages } from '@/lib/packages/queries';
 export function PackagesTab({
   customerId,
   onWalkIn,
-}: Readonly<{ customerId: string; onWalkIn: () => void }>) {
+  onFirstUse,
+}: Readonly<{
+  customerId: string;
+  onWalkIn: () => void;
+  onFirstUse?: (preset: WalkInPreset) => void;
+}>) {
   const t = useTranslations('customers.packages');
   const packages = useCustomerPackages(customerId);
   const me = useMe();
@@ -65,6 +70,7 @@ export function PackagesTab({
       <PackageFormDialog
         customerId={customerId}
         pkg={dialog.kind === 'edit' ? dialog.pkg : undefined}
+        onFirstUse={onFirstUse}
         onClose={close}
       />
     );

@@ -332,6 +332,7 @@
     "walkIn": {
       "title": "Khách đến, dùng dịch vụ",
       "startsNow": "Bắt đầu ngay khi lưu, không cần hẹn trước.",
+      "sold": "Đã tạo gói và đơn. Nếu chưa dùng được buổi lúc này, gói và đơn vẫn được giữ; dùng sau bằng nút “Khách đến, dùng dịch vụ”.",
       "lines": {
         "legend": "Gói đã mua",
         "loading": "Đang tải gói của khách…",
@@ -5356,6 +5357,7 @@
           "branch": "Cơ sở bán",
           "price": "Giá bán (đ)",
           "pay": "Thu tiền ngay",
+          "useNow": "Dùng buổi đầu ngay",
           "amount": "Số tiền thu (đ)",
           "method": "Phương thức",
           "invalid": "Kiểm tra giá bán (số nguyên từ 0) và số tiền thu (số nguyên lớn hơn 0).",
