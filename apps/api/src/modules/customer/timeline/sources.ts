@@ -20,6 +20,12 @@ import {
   MergeTimelineItemDto,
   mergeSource,
 } from './profile-sources.js';
+import {
+  OrderReturnTimelineItemDto,
+  orderReturnSource,
+  PackageConversionTimelineItemDto,
+  packageConversionSource,
+} from './exchange.source.js';
 import type { TimelineSource } from './timeline-source.js';
 import { AppointmentTimelineItemDto, appointmentSource } from './appointment.source.js';
 import { CampaignTimelineItemDto, campaignSource } from './campaign.source.js';
@@ -36,6 +42,8 @@ export const TIMELINE_SOURCES: readonly TimelineSource[] = [
   conversationDaySource,
   internalNoteSource,
   clinicalSource,
+  orderReturnSource,
+  packageConversionSource,
 ];
 /** The OpenAPI class of each item variant (the page's oneOf). */
 export const TIMELINE_ITEM_DTOS = [
@@ -49,4 +57,6 @@ export const TIMELINE_ITEM_DTOS = [
   ConversationDayTimelineItemDto,
   InternalNoteTimelineItemDto,
   ClinicalTimelineItemDto,
+  OrderReturnTimelineItemDto,
+  PackageConversionTimelineItemDto,
 ] as const;

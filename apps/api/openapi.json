@@ -7514,6 +7514,12 @@
                 },
                 {
                   "$ref": "#/components/schemas/ClinicalTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/OrderReturnTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/PackageConversionTimelineItemDto"
                 }
               ]
             },
@@ -9061,6 +9067,43 @@
         "required": ["returned", "cancelBlockedBy", "items", "nextCursor"],
         "type": "object"
       },
+      "OrderReturnTimelineItemDto": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "handling": {
+            "enum": ["restock", "discard"],
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "itemName": {
+            "description": "Phones always masked.",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["order_return"],
+            "type": "string"
+          },
+          "quantity": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "valueVnd": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["kind", "id", "at", "itemName", "quantity", "valueVnd", "handling"],
+        "type": "object"
+      },
       "OrderReturnedLineDto": {
         "properties": {
           "orderItemId": {
@@ -9100,6 +9143,56 @@
           }
         },
         "required": ["challengeId", "code"],
+        "type": "object"
+      },
+      "PackageConversionTimelineItemDto": {
+        "properties": {
+          "action": {
+            "enum": ["converted", "reversed"],
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["package_conversion"],
+            "type": "string"
+          },
+          "packageTitle": {
+            "description": "Phones always masked.",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "serviceName": {
+            "description": "Phones always masked.",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "sessions": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "valueVnd": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "at",
+          "action",
+          "serviceName",
+          "packageTitle",
+          "sessions",
+          "valueVnd"
+        ],
         "type": "object"
       },
       "PageDto": {
@@ -37173,7 +37266,7 @@
             "name": "kinds",
             "required": false,
             "schema": {
-              "description": "Comma-separated, no repeats; absent: every kind. Of: appointment, assignee, campaign, clinical, consent, conversation_day, customer_note, internal_note, merge, profile_change.",
+              "description": "Comma-separated, no repeats; absent: every kind. Of: appointment, assignee, campaign, clinical, consent, conversation_day, customer_note, internal_note, merge, order_return, package_conversion, profile_change.",
               "maxLength": 200,
               "type": "string"
             }

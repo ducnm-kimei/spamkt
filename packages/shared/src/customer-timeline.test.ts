@@ -259,3 +259,49 @@ describe('customer timeline clinical item (S3-13d)', () => {
     expect(timelineItemSchema.safeParse(item).success).toBe(false);
   });
 });
+
+describe('customer timeline exchange items (S33-06d)', () => {
+  const at = '2026-11-10T08:15:30.123Z';
+  const returned = {
+    kind: 'order_return',
+    id,
+    at,
+    itemName: 'Serum',
+    quantity: 2,
+    valueVnd: 0,
+    handling: 'restock',
+  };
+  const conversion = {
+    kind: 'package_conversion',
+    id,
+    at,
+    action: 'converted',
+    serviceName: 'Treatment',
+    packageTitle: 'Goi cham soc',
+    sessions: 1,
+    valueVnd: 0,
+  };
+
+  it.each([
+    ['order_return restocked', returned],
+    ['order_return discarded', { ...returned, handling: 'discard' }],
+    ['order_return of a service', { ...returned, handling: null }],
+    ['package_conversion', conversion],
+    ['package_conversion reversed', { ...conversion, action: 'reversed' }],
+  ])('accepts %s', (_name, item) => {
+    expect(timelineItemSchema.parse(item)).toEqual(item);
+  });
+
+  it.each([
+    ['a return with a reason', { ...returned, reason: 'x' }],
+    ['a return with an actor', { ...returned, actor: { id, name: 'Lan' } }],
+    ['a return of zero', { ...returned, quantity: 0 }],
+    ['a return of a negative value', { ...returned, valueVnd: -1 }],
+    ['a conversion with a reason', { ...conversion, reason: 'x' }],
+    ['a conversion with a grant id', { ...conversion, grantId: id }],
+    ['a conversion of zero sessions', { ...conversion, sessions: 0 }],
+    ['a conversion of an unknown action', { ...conversion, action: 'voided' }],
+  ])('rejects %s', (_name, item) => {
+    expect(timelineItemSchema.safeParse(item).success).toBe(false);
+  });
+});
