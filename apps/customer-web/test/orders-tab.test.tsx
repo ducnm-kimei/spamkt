@@ -5,7 +5,12 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { OffersEmpty, OrdersTab, Phase2HomeRows } from '../components/orders-tab';
 import { t } from '../lib/i18n';
-import { ORDERS_KEY, PAYMENTS_KEY, TREATMENT_HISTORY_KEY } from '../lib/portal/billing';
+import {
+  BALANCE_HISTORY_KEY,
+  ORDERS_KEY,
+  PAYMENTS_KEY,
+  TREATMENT_HISTORY_KEY,
+} from '../lib/portal/billing';
 import { ME_KEY } from '../lib/portal/booking';
 import { PortalQueryProvider, formatVnd } from '../lib/portal/public';
 
@@ -46,6 +51,7 @@ interface Routes {
   treatment?: (url: URL) => Response | Promise<Response>;
   orders?: (url: URL) => Response | Promise<Response>;
   payments?: (url: URL) => Response | Promise<Response>;
+  balanceHistory?: (url: URL) => Response | Promise<Response>;
   home?: () => Response | Promise<Response>;
   me?: () => Response;
 }
@@ -74,6 +80,7 @@ function stub(routes: Routes = {}) {
   const historyQueries: URLSearchParams[] = [];
   const queries: URLSearchParams[] = [];
   const paymentQueries: URLSearchParams[] = [];
+  const balanceQueries: URLSearchParams[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
@@ -87,6 +94,10 @@ function stub(routes: Routes = {}) {
         queries.push(url.searchParams);
         return (routes.orders ?? emptyOrders)(url);
       }
+      if (url.pathname.endsWith('/portal/me/balance-history')) {
+        balanceQueries.push(url.searchParams);
+        return (routes.balanceHistory ?? emptyPayments)(url);
+      }
       if (url.pathname.endsWith('/portal/me/payments')) {
         paymentQueries.push(url.searchParams);
         return (routes.payments ?? emptyPayments)(url);
@@ -98,7 +109,7 @@ function stub(routes: Routes = {}) {
       return routes.home?.() ?? json(homeBody(routes.phase2 ?? true));
     }),
   );
-  return { urls, historyQueries, queries, paymentQueries };
+  return { urls, historyQueries, queries, paymentQueries, balanceQueries };
 }
 
 const packageEntry = (over: Record<string, unknown> = {}) => ({
@@ -186,7 +197,7 @@ function view(client?: QueryClient) {
 const testClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const hit = (urls: string[], suffix: string) => urls.some((u) => u.endsWith(suffix));
 
-it('shows four tabs and loads treatment history, products, payment tree and payment history on demand', async () => {
+it('shows five tabs and loads treatment history, products, payment tree and payment history on demand', async () => {
   const { urls, historyQueries, queries, paymentQueries } = stub({
     treatment: () =>
       json({
@@ -247,6 +258,9 @@ it('shows four tabs and loads treatment history, products, payment tree and paym
   expect(products.getAttribute('aria-pressed')).toBe('false');
   expect(paymentTab.getAttribute('aria-pressed')).toBe('false');
   expect(historyTab.getAttribute('aria-pressed')).toBe('false');
+  expect(screen.getByRole('button', { name: 'Lịch sử số dư' }).getAttribute('aria-pressed')).toBe(
+    'false',
+  );
 
   expect(await screen.findByText(/Trị mụn 10 buổi 9\.000\.000 ₫/)).toBeTruthy();
   expect(await screen.findByText(/Facial/)).toBeTruthy();
@@ -648,11 +662,15 @@ it('drops treatment history, orders and payments data when the me cache is remov
   await screen.findByText('Tiền mặt');
   expect(client.getQueryData(TREATMENT_HISTORY_KEY)).toBeDefined();
   expect(client.getQueryData(PAYMENTS_KEY)).toBeDefined();
+  await userEvent.click(screen.getByRole('button', { name: 'Lịch sử số dư' }));
+  await screen.findByText('Chưa có lịch sử số dư.');
+  expect(client.getQueryData(BALANCE_HISTORY_KEY)).toBeDefined();
   cleanup();
   client.removeQueries({ queryKey: ME_KEY });
   expect(client.getQueryData(TREATMENT_HISTORY_KEY)).toBeUndefined();
   expect(client.getQueryData([...ORDERS_KEY, 'treatment'])).toBeUndefined();
   expect(client.getQueryData(PAYMENTS_KEY)).toBeUndefined();
+  expect(client.getQueryData(BALANCE_HISTORY_KEY)).toBeUndefined();
 });
 
 it('shows not found and never fetches me, history, orders or payments when the flag is off', async () => {
@@ -664,6 +682,7 @@ it('shows not found and never fetches me, history, orders or payments when the f
   expect(hit(urls, '/portal/me/treatment-history')).toBe(false);
   expect(hit(urls, '/portal/me/orders')).toBe(false);
   expect(hit(urls, '/portal/me/payments')).toBe(false);
+  expect(hit(urls, '/portal/me/balance-history')).toBe(false);
 });
 
 it('shows no total and calls no endpoint while the flag is loading', () => {
@@ -782,4 +801,132 @@ it('does not render a grant list or reasons sent in extra fields', async () => {
   expect(await screen.findByText(SPLIT_NOTE)).toBeTruthy();
   expect(container.textContent).not.toContain('grant-id-zz9');
   expect(container.textContent).not.toContain('secret-reason-zz9');
+});
+
+const balanceEntry = (n: number, over: Record<string, unknown> = {}) => ({
+  id: `0199f000-0000-7000-8000-000000000f0${n}`,
+  kind: 'grant',
+  source: 'voucher',
+  amountVnd: 100000,
+  at: '2026-12-16T18:00:00.000000Z',
+  branchName: 'Cơ sở 1',
+  expiresOn: null,
+  orderCancelled: false,
+  ...over,
+});
+const openBalanceHistory = async () =>
+  userEvent.click(await screen.findByRole('button', { name: 'Lịch sử số dư' }));
+const BALANCE_PATH = '/portal/me/balance-history';
+
+it('does not call balance history before its chip is pressed', async () => {
+  const { urls } = stub();
+  view();
+  expect(await screen.findByText('Chưa có lịch sử liệu trình.')).toBeTruthy();
+  expect(hit(urls, BALANCE_PATH)).toBe(false);
+});
+
+it('titles balance entries by kind and source, signs amounts and shows the grant expiry', async () => {
+  const items = [
+    balanceEntry(1, { amountVnd: 11000, expiresOn: '2027-01-31' }),
+    balanceEntry(2, { source: 'session_conversion', amountVnd: 12000 }),
+    balanceEntry(3, { source: 'service_return', amountVnd: 13000 }),
+    balanceEntry(4, { source: 'product_return', amountVnd: 14000 }),
+    balanceEntry(5, { source: 'adjustment', amountVnd: 15000 }),
+    balanceEntry(6, { kind: 'spend', source: null, amountVnd: 16000, expiresOn: '2027-02-28' }),
+    balanceEntry(7, { kind: 'expired', amountVnd: 17000 }),
+    balanceEntry(8, { kind: 'voided', amountVnd: 18000 }),
+  ];
+  stub({ balanceHistory: () => json({ items, nextCursor: null }) });
+  view();
+  await openBalanceHistory();
+  await screen.findByText('Mua voucher');
+  for (const title of [
+    'Mua voucher',
+    'Quy đổi buổi',
+    'Đổi trả dịch vụ',
+    'Đổi trả sản phẩm',
+    'Spa điều chỉnh',
+    'Dùng số dư',
+    'Số dư hết hạn',
+    'Số dư bị hủy',
+  ]) {
+    expect(screen.getByText(title)).toBeTruthy();
+  }
+  for (const amount of [11000, 12000, 13000, 14000, 15000]) {
+    expect(screen.getByText(formatVnd(amount)).className).toBe('khach-money');
+  }
+  for (const amount of [16000, 17000, 18000]) {
+    expect(screen.getByText(formatVnd(-amount)).className).toContain('khach-money-neg');
+  }
+  expect(screen.getAllByText(/Hạn dùng/).map((el) => el.textContent)).toEqual([
+    'Hạn dùng 31/01/2027',
+  ]);
+  expect(screen.getAllByText('17/12/2026 · Cơ sở 1')).toHaveLength(8);
+  expect(screen.getByText('Tiền trả dư xem ở Lịch sử thu tiền.')).toBeTruthy();
+});
+
+it('marks a spend of a cancelled order without claiming a refund', async () => {
+  stub({
+    balanceHistory: () =>
+      json({
+        items: [balanceEntry(1, { kind: 'spend', amountVnd: 16000, orderCancelled: true })],
+        nextCursor: null,
+      }),
+  });
+  view();
+  await openBalanceHistory();
+  expect(await screen.findByText('Đơn đã hủy')).toBeTruthy();
+  expect(screen.queryByText(/hoàn lại/i)).toBeNull();
+  expect(screen.getByText(formatVnd(16000)).className).toBe('khach-money');
+  expect(screen.queryByText(formatVnd(-16000))).toBeNull();
+});
+
+it('shows the empty balance history message without the cash note', async () => {
+  stub();
+  view();
+  await openBalanceHistory();
+  expect(await screen.findByText('Chưa có lịch sử số dư.')).toBeTruthy();
+  expect(screen.queryByText('Tiền trả dư xem ở Lịch sử thu tiền.')).toBeNull();
+});
+
+it('loads the next balance history page with the cursor', async () => {
+  const { balanceQueries } = stub({
+    balanceHistory: (url) =>
+      url.searchParams.get('cursor') === 'b1'
+        ? json({ items: [balanceEntry(2, { amountVnd: 22000 })], nextCursor: null })
+        : json({ items: [balanceEntry(1, { amountVnd: 21000 })], nextCursor: 'b1' }),
+  });
+  view();
+  await openBalanceHistory();
+  await userEvent.click(await screen.findByRole('button', { name: 'Tải thêm' }));
+  expect(await screen.findByText(formatVnd(22000))).toBeTruthy();
+  expect(screen.getByText(formatVnd(21000))).toBeTruthy();
+  expect(balanceQueries.map((q) => [q.get('limit'), q.get('cursor')])).toEqual([
+    ['20', null],
+    ['20', 'b1'],
+  ]);
+  expect(screen.queryByRole('button', { name: 'Tải thêm' })).toBeNull();
+});
+
+it('shows an error card for balance history and retries', async () => {
+  const { balanceQueries } = stub({ balanceHistory: () => problem(500, 'INTERNAL') });
+  view(testClient());
+  await openBalanceHistory();
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+  await vi.waitFor(() => expect(balanceQueries).toHaveLength(2));
+});
+
+it('goes back to sign-in when balance history answers 401', async () => {
+  let meCalls = 0;
+  stub({
+    balanceHistory: () => problem(401, 'PORTAL_SESSION_INVALID'),
+    me: () => {
+      meCalls += 1;
+      return meCalls === 1 ? json(meOk) : problem(401, 'PORTAL_SESSION_INVALID');
+    },
+  });
+  view(testClient());
+  await openBalanceHistory();
+  expect(await screen.findByText('Đơn hàng của tôi')).toBeTruthy();
 });
