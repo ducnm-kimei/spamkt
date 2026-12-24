@@ -111,7 +111,11 @@ Trong 108 dòng "mã hoặc SĐT khác": 57 dòng mang mã của nhóm khác (`L
 
 ### 4.5 Chặn chung
 
-Mọi cách ghép đều bị từ chối khi mã hoặc SĐT của dòng **có thể** đang nằm ở khách khác, dù viết lạ (`KH - 0592`, `KH0592-2`, `ngakh0592`, SĐT trong `full_name`): `code_many`, `code_phone_conflict`, `phone_many` hoặc `name_conflict`. Cách đọc lỏng này chỉ để chặn, không bao giờ là bằng chứng ghép. Tên gợi nhớ chỉ người thân ("mẹ KH0592 Hoa") không xác nhận tên.
+Mọi cách ghép đều bị từ chối khi mã hoặc SĐT của dòng **có thể** đang nằm ở khách khác. Các cách đọc lỏng dưới đây chỉ để chặn, không bao giờ là bằng chứng ghép:
+
+- **Mã:** so theo **phần số** (bỏ số 0 đầu, nối số viết tách như `KH05 92`) đứng sau cùng chữ cái, bất kể dấu ngăn: `KH - 0592`, `KH0592-2`, `ngakh0592`. Riêng ghép theo tên thì chặn cả khi số đứng một mình hoặc sau chữ bất kỳ (`mã 0592`), trừ khi chữ đó là tiền tố của nhóm mã khác trong file (`LB0592` so với `KH0592`).
+- **Trùng tên:** so chuỗi chữ cái đã bỏ dấu và khoảng trắng, cả trong hệ thống lẫn trong file: `NGUYỄNTHỊ NGA`, `Nguyễn Thị Ngavip`. Chữ dính thêm mà tạo thành tên khác (`Nga` và `Ngân`) thì không tính.
+- **Người thân:** tên gợi nhớ có từ chỉ người thân ("mẹ KH0592 Hoa", "ck Hoa") không xác nhận tên.
 
 ## 5. Ghi vào hồ sơ
 

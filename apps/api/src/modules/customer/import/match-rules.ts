@@ -101,7 +101,8 @@ export function parseMatchRow(row: XlsxRow, today: string): MatchRow {
 // A Vietnamese mobile number written inside an alias, spaces, dots and dashes allowed. A lookahead, so
 // that readings may overlap: in `KH0592 083 555 0001` one starts inside the code, one after it.
 // Group 1 is the whole text of the phone, group 2 its nine digits.
-const PHONE_IN_NAME = /(?<!\d)(?=((?:\+?84|0)?[\s.-]{0,3}([35789](?:[\s.-]{0,3}\d){8})(?!\d)))/gu;
+const PHONE_IN_NAME =
+  /(?<!\d)(?=((?:\+?84|0084|0)?[\s.,/-]{0,3}([35789](?:[\s.,/-]{0,3}\d){8})(?!\d)))/gu;
 /** Certainly a phone, in one piece with its prefix: the only digits that are never a code. */
 const PLAIN_PHONE = /(?<![\p{L}\d])(?:\+?84|0)[35789]\d{8}(?!\d)/gu;
 const CODE_IN_NAME = /(?<![\p{L}\d])([A-Za-z]{2,4})[\s._-]?(\d{3,6})(?!\d)/gu;
@@ -135,13 +136,15 @@ function wholeName(text: string): string[] {
 /** Composed, with a space before a code run into the name (`NgaKH0592`). */
 const spaced = (text: string) =>
   text.normalize('NFC').replace(/(\p{Ll})(?=[A-Z]{2,4}[\s._-]?\d{3})/gu, '$1 ');
-const RUN_TOGETHER = /(\p{Ll})(?=\p{Lu})/gu;
 /** Notes that follow a name in a list. Folded. */
 const NOTES = new Set(
   'vip moi cu fb facebook zalo spa nail khach quen kh cs cn hcm tphcm hn sg noi'.split(' '),
 );
 /** `mẹ KH0592 Hoa` is someone else than Hoa: such an alias confirms no name. */
-const RELATIVES = new Set('mẹ bố vợ chồng con cháu bạn'.split(' '));
+const RELATIVES = new Set('mẹ me má bố vợ chồng chong con cháu bạn ck vk'.split(' '));
+/** `vo` is a wife (`vo Hoa`) or, before two more words, a family name (`Vo Thi Hoa`). */
+const namesRelative = (text: string, bare: readonly string[]) =>
+  words(text).some((word) => RELATIVES.has(word) || (word === 'vo' && bare.length <= 2));
 /**
  * The word of a file row that must be found at the customer: the last one, without anything in
  * brackets. When it may be a note (`vip`, `Q1`) there is none: an earlier word is never a guess.
@@ -198,12 +201,14 @@ interface Reading {
   given: string[];
   /** Whole names, lower case with diacritics. */
   names: string[];
-  /** Only good for counting namesakes. */
-  maybeNames: string[];
+  /** It names someone's relative: it confirms nobody. */
+  relative: boolean;
 }
 
 /** Aliases hold at most 200 characters; a Zalo name beyond this is no name. */
 const READ_MAX = 300;
+/** Characters of a name searched for a namesake: every search reads all of them. */
+const SEARCH_MAX = 100;
 
 /**
  * Reads what someone typed as one name, e.g. `KH0592 Thu Trà 0355…`. Letters and digits side by
@@ -245,46 +250,110 @@ function read(typed: string): Reading {
     without(codes),
     ...codes.map((kept) => without(codes.filter((c) => c !== kept))),
   ];
-  // One or two letters of a code run into the name (`ngakh0592`, `NGAK 0592`): perhaps a namesake,
-  // but `Chinh 0835…` is not Chi. The same for words run together (`NguyễnThị Nga`).
-  const cut = [
-    text.replace(RUN_TOGETHER, '$1 '),
-    text.replace(/(\p{L}{2})[A-Za-z](?=[\s:._-]{0,3}\d{2})/gu, '$1 '),
-    text.replace(/(\p{L}{2})[A-Za-z]{2}(?=[\s:._-]{0,3}\d{2})/gu, '$1 '),
-  ];
-  const namesOf = (all: readonly string[]) =>
-    all.flatMap((t) => [words(t).join(' '), wholeName(t).join(' ')]);
+  const names = texts.flatMap((t) => [words(t).join(' '), wholeName(t).join(' ')]);
   return {
     codes,
     phones: found.map((m) => `+84${m[2]!.replace(/\D/gu, '')}`),
-    given: words(text).some((word) => RELATIVES.has(word))
-      ? []
-      : bare.filter((word, i) => i === bare.length - 1 || !ADDRESS_WORDS.has(word)),
-    names: namesOf(texts),
-    maybeNames: namesOf(cut),
+    given: bare.filter((word, i) => i === bare.length - 1 || !ADDRESS_WORDS.has(word)),
+    names,
+    relative: namesRelative(text, bare),
   };
 }
 
 /** Folded words of `text` that may confirm a given name; `own`: the code of the file's row. The
  * letters before a year or a phone are a name too (`chị Hoa 1985`), but never those of that code. */
-function givenNames({ codes, given }: Reading, own: string | null): string[] {
+function givenNames({ codes, given, relative }: Reading, own: string | null): string[] {
+  if (relative) return [];
   const names = codes.filter((c) => c.nameLike && c.key !== own).flatMap((c) => fold(c.prefix));
   return names.length === 0 ? given : [...given.filter((w) => !ADDRESS_WORDS.has(w)), ...names];
 }
 
-/** Codes that `text` may hold in any shape: `KH - 0592`, `KH/0592`, `ngakh0592`, `KH0592-2`. */
-function looseCodes(text: string): string[] {
-  const loose = /([A-Za-z]{2,})[^\p{L}\d]{0,4}(\d{3,6})(?!\d)/gu;
-  return [...text.slice(0, READ_MAX).matchAll(loose)].flatMap((m) =>
-    [2, 3, 4].filter((n) => n <= m[1]!.length).map((n) => codeKey(`${m[1]!.slice(-n)}${m[2]}`)),
-  );
+/** A number someone typed, without leading zeros, and the letters just before it, folded. */
+interface TypedNumber {
+  value: string;
+  lead: string;
+}
+const plain = (digits: string) => digits.replace(/^0+(?=\d)/u, '');
+/**
+ * Every number in `text`, also when typed in two parts (`KH05 92`). Codes come in too many shapes to
+ * list (`KH - 0592`, `mã 0592`, `ngakh0592`, `K0592`, `KH0592-2`), but the number is always there.
+ */
+function numbersIn(typed: string): TypedNumber[] {
+  const text = typed.slice(0, READ_MAX);
+  const all: TypedNumber[] = [];
+  let before: { digits: string; lead: string; end: number } | undefined;
+  for (const m of text.matchAll(/\d+/gu)) {
+    const near = /(\p{L}+)[^\p{L}\d]{0,4}$/u.exec(text.slice(Math.max(0, m.index - 24), m.index));
+    const lead = near === null ? '' : fold(near[1]!).join('');
+    all.push({ value: plain(m[0]), lead });
+    if (before !== undefined && /^[\s._-]?$/u.test(text.slice(before.end, m.index)))
+      all.push({ value: plain(before.digits + m[0]), lead: before.lead });
+    before = { digits: m[0], lead, end: m.index + m[0].length };
+  }
+  return all;
+}
+
+/** What may follow a name inside one word and make it another name: Nga, Ngan; Hoa, Hoan. */
+const NAME_ENDINGS = new Set('n ng nh m p t c ch i y o u a e'.split(' '));
+/** Finds names whatever the spaces, case, marks and digits: `NGUYỄNTHỊ NGA`, `Nguyễn Thị Ngavip`. */
+class NameSearch<K> {
+  private readonly text: string;
+  private readonly wordStart: Uint8Array;
+  private readonly starts: number[] = [];
+  private readonly keys: K[] = [];
+
+  constructor(entries: Iterable<readonly [K, string]>) {
+    const parts: string[] = [];
+    const marks: number[] = [];
+    let at = 0;
+    for (const [key, name] of entries) {
+      this.starts.push(at);
+      this.keys.push(key);
+      for (const word of fold(name.slice(0, SEARCH_MAX))) {
+        marks.push(at);
+        parts.push(word);
+        at += word.length;
+      }
+      marks.push(at);
+      parts.push('\n');
+      at += 1;
+    }
+    this.text = parts.join('');
+    this.wordStart = new Uint8Array(at + 1);
+    for (const mark of marks) this.wordStart[mark] = 1;
+  }
+
+  /** True when an entry other than `own` holds these words. */
+  heldByOther(name: readonly string[], own: K): boolean {
+    const wanted = name.join('');
+    for (let at = this.text.indexOf(wanted); at >= 0; at = this.text.indexOf(wanted, at + 1)) {
+      const end = at + wanted.length;
+      let next = end;
+      while (this.wordStart[next] === 0) next += 1;
+      if (NAME_ENDINGS.has(this.text.slice(end, next))) continue;
+      if (this.keyAt(at) !== own) return true;
+    }
+    return false;
+  }
+
+  private keyAt(at: number): K {
+    let [low, high] = [0, this.starts.length - 1];
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (this.starts[middle]! <= at) low = middle;
+      else high = middle - 1;
+    }
+    return this.keys[low]!;
+  }
 }
 
 interface Indexed {
   profile: MatchProfile;
   codes: Set<string>;
-  /** Every code and phone that may be written anywhere here: never evidence, always a conflict. */
-  claims: Set<string>;
+  /** Every number typed here, which may be a code: never evidence, only a conflict. */
+  numbers: TypedNumber[];
+  /** Phones typed here, also in `full_name`: likewise. */
+  typedPhones: Set<string>;
   /** Phones the spa typed in an alias: evidence for a row. */
   phones: Set<string>;
   /** Those and the ones in `full_name`: another phone is a sign of another person. */
@@ -312,11 +381,8 @@ function index(profile: MatchProfile): Indexed {
       ...aliases.flatMap((a) => a.codes.filter((c) => c.whole).map((c) => c.key)),
       ...stored.map(codeKey),
     ]),
-    claims: new Set([
-      ...stored.map(codeKey),
-      ...[...profile.aliases, fullName ?? ''].flatMap(looseCodes),
-      ...[...aliases, ...full].flatMap((r) => r.phones),
-    ]),
+    numbers: [...stored, ...profile.aliases, fullName ?? ''].flatMap(numbersIn),
+    typedPhones: new Set([...aliases, ...full].flatMap((r) => r.phones)),
     phones: new Set(phones),
     anyPhones: new Set([...phones, ...[...full, ...display].flatMap((f) => f.phones)]),
     // Any other digit the spa typed may be a code in a shape not known here: when in doubt, it is one.
@@ -325,9 +391,7 @@ function index(profile: MatchProfile): Indexed {
       [...profile.aliases, fullName ?? ''].some((v) => /\d/u.test(v.replace(PLAIN_PHONE, ' '))),
     readings: aliases.length > 0 ? aliases : [...full, ...display],
     names: new Set(trusted.flatMap((r) => r.names)),
-    allNames: new Set(
-      [...aliases, ...full, ...display].flatMap((r) => [...r.names, ...r.maybeNames]),
-    ),
+    allNames: new Set([...aliases, ...full, ...display].flatMap((r) => r.names)),
   };
 }
 
@@ -358,12 +422,18 @@ export function matchRows(
 ): MatchResult[] {
   const byId = new Map(profiles.map((p) => [p.id, index(p)]));
   const byCode = new Map<string, Set<string>>();
-  const byClaim = new Map<string, Set<string>>();
+  const byNumber = new Map<string, { id: string; lead: string }[]>();
+  const byTypedPhone = new Map<string, Set<string>>();
   const byPhone = new Map<string, Set<string>>();
   const byName = new Map<string, Set<string>>();
   for (const [id, p] of byId) {
     for (const code of p.codes) put(byCode, code, id);
-    for (const claim of p.claims) put(byClaim, claim, id);
+    for (const { value, lead } of p.numbers) {
+      const found = byNumber.get(value);
+      if (found) found.push({ id, lead });
+      else byNumber.set(value, [{ id, lead }]);
+    }
+    for (const phone of p.typedPhones) put(byTypedPhone, phone, id);
     for (const phone of p.phones) put(byPhone, phone, id);
   }
   for (const [phone, id] of phoneOwners) if (byId.has(id)) put(byPhone, phone, id);
@@ -385,21 +455,45 @@ export function matchRows(
   const twiceName = repeated(
     rows.flatMap((r) => [
       ...new Set(
-        [
-          r.name,
-          r.name.normalize('NFC').replace(RUN_TOGETHER, '$1 '),
-          spaced(r.name),
-          nameOf(r),
-        ].flatMap((n) => [...wantedIn(fold(n).join(' '), wanted, firsts)]),
+        [r.name, spaced(r.name), nameOf(r)].flatMap((n) => [
+          ...wantedIn(fold(n).join(' '), wanted, firsts),
+        ]),
       ),
     ]),
   );
   const no = (row: MatchRow, reason: CustomerMatchReason, hint: string | null = null) =>
     ({ row: row.row, outcome: 'unmatched', reason, hintCustomerId: hint }) as const;
 
-  /** True when a customer other than `id` may hold this code or phone. */
-  const heldByOther = (key: string | null, id: string) =>
-    key !== null && [...(byClaim.get(key) ?? [])].some((other) => other !== id);
+  const everyone = new NameSearch(
+    profiles.flatMap((p) =>
+      [...p.aliases, p.fullName, p.displayName].flatMap((n) =>
+        n === null ? [] : [[p.id, n] as const],
+      ),
+    ),
+  );
+  const file = new NameSearch(rows.map((r) => [r, r.name] as const));
+
+  const prefixOf = (code: string) => fold(/^\P{Nd}*/u.exec(code)![0]).join('');
+  const prefixes = new Set(rows.flatMap((r) => (r.code === null ? [] : [prefixOf(r.code)])));
+  /** Whoever may hold the code of the row: its number, after the same letters. `strict` false: after
+   * anything but the letters of another kind of code in this file. */
+  const holders = (row: MatchRow, strict: boolean): string[] => {
+    if (row.code === null) return [];
+    const prefix = prefixOf(row.code);
+    const runs = row.code.match(/\d+/gu) ?? [];
+    const values = new Set([runs.join(''), ...runs.filter((r) => r.length > 2)].map(plain));
+    return [...values]
+      .flatMap((value) => byNumber.get(value) ?? [])
+      .filter(({ lead }) => {
+        if (prefix === '' ? lead === '' : lead.endsWith(prefix)) return true;
+        return !strict && (lead === '' || !prefixes.has(lead));
+      })
+      .map(({ id }) => id);
+  };
+  const others = (ids: Iterable<string> | undefined, id: string) =>
+    ids !== undefined && [...ids].some((other) => other !== id);
+  const phoneElsewhere = (row: MatchRow, id: string) =>
+    row.phone !== null && others(byTypedPhone.get(row.phone), id);
 
   /** Phone and code evidence; undefined when there is none. */
   const strong = (row: MatchRow): MatchResult | undefined => {
@@ -412,11 +506,11 @@ export function matchRows(
     if (phoneIds.length > 1) return no(row, 'phone_many');
     const id = phoneIds[0] ?? codeIds[0];
     if (id === undefined) return undefined;
-    const own = code !== null && (codeIds.includes(id) || byClaim.get(code)?.has(id) === true);
-    if (phoneIds.length === 1 && !own && heldByOther(code, id))
+    const codeHolders = [...codeIds, ...holders(row, true)];
+    if (phoneIds.length === 1 && codeHolders.length > 0 && !codeHolders.includes(id))
       return no(row, 'code_phone_conflict');
-    if (phoneIds.length === 0 && heldByOther(code, id)) return no(row, 'code_many');
-    if (heldByOther(row.phone, id))
+    if (phoneIds.length === 0 && others(codeHolders, id)) return no(row, 'code_many');
+    if (phoneElsewhere(row, id))
       return no(row, phoneIds.length === 1 ? 'phone_many' : 'code_phone_conflict');
     const given = rowGiven(row);
     const readings = byId.get(id)!.readings;
@@ -446,10 +540,11 @@ export function matchRows(
     const otherPhone =
       row.phone !== null &&
       (found.profile.hasPhone || [...found.anyPhones].some((p) => p !== row.phone));
-    const code = row.code === null ? null : codeKey(row.code);
-    const elsewhere = heldByOther(code, id) || heldByOther(row.phone, id);
+    const elsewhere = others(holders(row, false), id) || phoneElsewhere(row, id);
     if (found.hasCode || otherPhone || elsewhere) return no(row, 'name_conflict', id);
     if (claimed.has(id) || !found.names.has(nameOf(row))) return no(row, 'name_only', id);
+    if (everyone.heldByOther(parts, id)) return no(row, 'name_many');
+    if (file.heldByOther(parts, row)) return no(row, 'name_duplicate_in_file');
     return { row: row.row, outcome: 'matched', matchedBy: 'unique_name', customerId: id };
   };
 

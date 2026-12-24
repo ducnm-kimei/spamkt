@@ -509,6 +509,110 @@ describe('matchRows: never the wrong person', () => {
   const NAMES = ['Hoa', 'chị Hoa', 'Hoa 1985', 'Thu Hoa vip', 'c Hoa'];
   const join = (...parts: string[]) => parts.filter((p) => p !== '').join(' ');
 
+  // One code of the file, and every way another customer may carry it.
+  const HELD: [string, string[]][] = [
+    ['0592', ['0592', 'mã 0592', 'số 0592', 'KH 0592']],
+    ['K0592', ['K0592', 'K 0592', 'k-0592', 'mã 0592', '0592']],
+    ['KH12', ['KH12', 'KH 12', 'KH-012', 'kh12', '12']],
+    ['KH05', ['KH 05', 'KH05', 'KH5', 'KH: 05']],
+    ['KH0592A', ['KH0592A', 'KH0592', 'KH 0592 A']],
+    ['KH1234567', ['KH1234567', 'KH 1234567', 'KH 1234 567']],
+    [
+      'KH0592',
+      CODES.filter((c) => c !== '').concat(['mã 0592', 'KH số 0592', 'KH_0592', 'KH.592']),
+    ],
+  ];
+  it.each(HELD)('never gives code %s to someone else, however it is written', (code, ways) => {
+    const missed: string[] = [];
+    for (const way of ways)
+      for (const alias of [
+        `${way} Vy`,
+        `Vy ${way}`,
+        `Vy${way}`,
+        `${way}Vy`,
+        `${way} Vy 0835550002`,
+      ])
+        for (const b of [profile('b', [alias]), profile('b', [], { fullName: alias })]) {
+          const [result] = decide([row(2, code, 'Lê Thị Vy')], [profile('a', ['Lê Thị Vy']), b]);
+          if (result?.endsWith(':a'))
+            if (!result.startsWith('name_conflict')) missed.push(`${alias} => ${result}`);
+        }
+    expect(missed).toEqual([]);
+  });
+
+  it('still matches everyone when other branches use the same numbers', () => {
+    const people = Array.from({ length: 1500 }, (_, i) => [
+      profile(`k${i}`, [
+        `KH${String(i + 100).padStart(4, '0')} Hoa 0835 ${String((i % 900) + 100)} 001`,
+      ]),
+      profile(`l${i}`, [`LB${String(i + 100).padStart(4, '0')} Hoa`]),
+    ]).flat();
+    const file = Array.from({ length: 1500 }, (_, i) => row(i + 2, `KH${i + 100}`, 'Lê Hoa'));
+    expect(new Set(decide(file, people).map((r) => r.split(':')[0]))).toEqual(
+      new Set(['code_name']),
+    );
+  });
+
+  it.each([
+    'nguyễnthị nga',
+    'NGUYỄNTHỊ NGA',
+    'Nguyễn Thịnga',
+    'Nguyễn Thị Ngavip',
+    'NGUYỄN THỊ NGAVIP',
+    'nguyenthinga',
+    'Nguyễn.Thị.Nga',
+    'KH0592nguyenthinga0835550002',
+  ])('counts a namesake written as %s', (other) => {
+    const nga = row(2, 'KH0777', 'Nguyễn Thị Nga');
+    const a = profile('a', ['Nguyễn Thị Nga']);
+    expect(decide([nga], [a, profile('b', [other])])).toEqual(['name_many']);
+    expect(decide([nga, row(3, 'KH0778', other)], [a])[0]).toBe('name_duplicate_in_file');
+    const glued = row(2, 'KH0777', 'NguyễnThị Nga');
+    expect(decide([glued], [a, profile('b', ['NguyễnThị Nga'])])).toEqual(['name_many']);
+  });
+
+  it('never confirms a name with an alias that names a relative', () => {
+    const wrong: string[] = [];
+    for (const who of [
+      'mẹ',
+      'Mẹ',
+      'me',
+      'má',
+      'bố',
+      'vợ',
+      'vo',
+      'chồng',
+      'chong',
+      'ck',
+      'vk',
+      'con',
+      'bạn',
+    ])
+      for (const alias of [
+        `KH0592 ${who} Hoa`,
+        `${who} KH0592 Hoa`,
+        `${who} Hoa KH0592`,
+        `KH0592 ${who} Hoa 2015`,
+        `KH0592 ${who} Hoa 0835 550 001`,
+        `${who} Hoa 0835550001`,
+      ])
+        for (const phone of [null, P1]) {
+          const [result] = decide([row(2, 'KH0592', 'Lê Hoa', phone)], [profile('a', [alias])]);
+          if (/^(code|phone|unique)_name/.test(result!)) wrong.push(`${alias} => ${result}`);
+        }
+    expect(wrong).toEqual([]);
+    expect(decide([row(2, 'KH0592', 'Vo Thi Hoa')], [profile('a', ['KH0592 Vo Thi Hoa'])])).toEqual(
+      ['code_name:a'],
+    );
+  });
+
+  it.each(['0835/550/001', '0835,550,001', '0084835550001'])('reads phone %s', (phone) => {
+    const file = [row(2, 'KH0592', 'Lê Thị Vy', P1)];
+    expect(decide(file, [profile('a', ['Lê Thị Vy']), profile('b', [`Vy ${phone}`])])).toEqual([
+      'phone_name:b',
+    ]);
+  });
+
   it('always sees the phone of another customer, whatever is written around it', () => {
     const missed: string[] = [];
     const file = [row(2, 'KH0777', 'Lê Mai', P1)];
