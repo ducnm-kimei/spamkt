@@ -2,6 +2,7 @@
 // id or name, no cancel reason, no version, no service id reach the customer.
 import { z } from 'zod';
 import {
+  CUSTOMER_GRANT_SOURCES,
   CUSTOMER_ORDER_ITEM_KINDS,
   CUSTOMER_ORDER_STATUSES,
   CUSTOMER_PAYMENT_KINDS,
@@ -77,7 +78,8 @@ export const portalOrderListSchema = z.strictObject({
   nextCursor: z.string().nullable(),
   totalSpentVnd: z.int().min(0),
   creditAvailableVnd: z.int().min(0),
-  /** S32-03: the two sources of `creditAvailableVnd`; the grant list itself is never sent. */
+  /** S32-03: the two sources of `creditAvailableVnd`. The order and history lists carry totals
+   *  only; entries come from balance-history. */
   cashCreditVnd: z.int().min(0),
   grantCreditVnd: z.int().min(0),
 });
@@ -118,10 +120,35 @@ export const portalTreatmentHistorySchema = z.strictObject({
   nextCursor: z.string().nullable(),
   totalSpentVnd: z.int().min(0),
   creditAvailableVnd: z.int().min(0),
-  /** S32-03: the two sources of `creditAvailableVnd`; the grant list itself is never sent. */
+  /** S32-03: the two sources of `creditAvailableVnd`. The order and history lists carry totals
+   *  only; entries come from balance-history. */
   cashCreditVnd: z.int().min(0),
   grantCreditVnd: z.int().min(0),
 });
 
 export type PortalTreatmentHistoryEntry = z.infer<typeof portalTreatmentHistoryEntrySchema>;
 export type PortalTreatmentHistory = z.infer<typeof portalTreatmentHistorySchema>;
+
+// S33-06e: the customer's balance history. No reason, staff, grant id or order id.
+export const PORTAL_BALANCE_ENTRY_KINDS = ['grant', 'spend', 'expired', 'voided'] as const;
+
+export const portalBalanceEntrySchema = z.strictObject({
+  id: z.uuid(),
+  kind: z.enum(PORTAL_BALANCE_ENTRY_KINDS),
+  /** Where the balance came from; null for a spend of overpaid cash. */
+  source: z.enum(CUSTOMER_GRANT_SOURCES).nullable(),
+  amountVnd: z.int().min(1),
+  at: z.iso.datetime(),
+  branchName: z.string(),
+  expiresOn: z.iso.date().nullable(),
+  /** A spend on an order that was cancelled later. */
+  orderCancelled: z.boolean(),
+});
+
+export const portalBalanceHistorySchema = z.strictObject({
+  items: z.array(portalBalanceEntrySchema).max(ORDER_PAGE_MAX),
+  nextCursor: z.string().nullable(),
+});
+
+export type PortalBalanceEntry = z.infer<typeof portalBalanceEntrySchema>;
+export type PortalBalanceHistory = z.infer<typeof portalBalanceHistorySchema>;

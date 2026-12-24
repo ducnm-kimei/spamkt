@@ -3,6 +3,7 @@ import { Controller, Get, Header, Inject, Req } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiQuery, ApiTags, type SchemaObject } from '@nestjs/swagger';
 import {
   PORTAL_ORDER_TABS,
+  portalBalanceHistorySchema,
   portalOrderListSchema,
   portalPaymentListSchema,
   portalTreatmentHistorySchema,
@@ -94,5 +95,29 @@ export class CustomerMeBillingController {
   @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off')
   async payments(@Req() req: Request) {
     return guarded(this.service.payments(customerPrincipalOf(req)!, req.query));
+  }
+
+  @Get('me/balance-history')
+  @Public()
+  @CustomerSession()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'portalMeBalanceHistory',
+    summary:
+      'Balance granted, spent, expired and voided for the signed-in customer (phase 2 plan only).',
+  })
+  @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string', maxLength: 200 } })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 50, default: 30 },
+  })
+  @ApiOkResponse({ schema: schema(portalBalanceHistorySchema) })
+  @ApiProblemResponse(400, 'BAD_REQUEST')
+  @ApiProblemResponse(401, 'PORTAL_SESSION_INVALID')
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off')
+  async balanceHistory(@Req() req: Request) {
+    return guarded(this.service.balanceHistory(customerPrincipalOf(req)!, req.query));
   }
 }

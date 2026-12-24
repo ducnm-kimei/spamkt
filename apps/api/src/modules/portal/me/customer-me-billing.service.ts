@@ -5,6 +5,7 @@ import {
   API_ERROR_CODES,
   customerOrderListQuerySchema,
   PORTAL_AUTH_ERROR_CODES,
+  portalBalanceHistorySchema,
   portalOrderListQuerySchema,
   portalOrderListSchema,
   portalPaymentListSchema,
@@ -15,6 +16,7 @@ import { withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { decodeBillingCursor } from '../../customer/billing/customer-billing-read.repository.js';
 import {
+  listOwnBalanceEntries,
   listOwnOrders,
   listOwnPayments,
   listOwnTreatmentHistory,
@@ -85,6 +87,25 @@ export class CustomerMeBillingService {
       const query = { after, limit: parsed.data.limit };
       const page = await listOwnPayments(tx, principal.customerId, query);
       return portalPaymentListSchema.parse(page);
+    });
+  }
+
+  async balanceHistory(principal: CustomerPrincipal, rawQuery: unknown) {
+    return withTenant(principal.tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      await requirePortalPhase2(tx);
+      const session = await resolveSessionById(tx, principal.sessionId);
+      if (!session || session.customerId !== principal.customerId)
+        throw new AppException(401, PORTAL_AUTH_ERROR_CODES.PORTAL_SESSION_INVALID);
+      const parsed = customerOrderListQuerySchema.safeParse(rawQuery ?? {});
+      if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+      const after =
+        parsed.data.cursor === undefined ? undefined : decodeBillingCursor(parsed.data.cursor);
+      if (parsed.data.cursor !== undefined && after === undefined)
+        throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+      const query = { after, limit: parsed.data.limit };
+      const page = await listOwnBalanceEntries(tx, principal.customerId, query);
+      return portalBalanceHistorySchema.parse(page);
     });
   }
 }

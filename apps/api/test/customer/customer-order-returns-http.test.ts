@@ -7,6 +7,8 @@ import {
   type OrderReturnList,
   orderReturnListSchema,
   orderReturnSchema,
+  revenueReportSchema,
+  type RevenueReport,
   PLAN_FEATURE_CUSTOMER_APP,
 } from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
@@ -231,14 +233,14 @@ async function refused(o: Sold, code: string, call: () => Promise<Reply>): Promi
   expect(codeOf(await call())).toBe(code);
   expect(await stateOf(o)).toEqual(before);
 }
-async function revenueToday(): Promise<unknown> {
+async function revenueToday(): Promise<RevenueReport> {
   const [day] = await inTenant<{ today: string }>(
     sql`SELECT ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS today`,
   );
   const path = `/reports/revenue?from=${day!.today}&to=${day!.today}`;
   const reply = await request(w, 'owner', 'GET', path);
   expect(reply.status, reply.text).toBe(200);
-  return json(reply.text);
+  return revenueReportSchema.parse(json(reply.text));
 }
 const grantRefund = (key: Key, scope: 'all' | 'branch') =>
   inTenant(sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
@@ -311,7 +313,17 @@ describe('what a return writes', () => {
       ],
     });
     expect(await saleOf(o)).toEqual(sale);
-    expect(await revenueToday()).toEqual(revenue);
+    // Revenue stays; only the product cost drops by the restocked L1 unit (S33-06a).
+    const profit = revenue.productProfit!;
+    expect(await revenueToday()).toEqual({
+      ...revenue,
+      productProfit: {
+        ...profit,
+        costVnd: profit.costVnd - 10_000,
+        returnedCostVnd: profit.returnedCostVnd + 10_000,
+        grossProfitVnd: profit.grossProfitVnd + 10_000,
+      },
+    });
   });
 
   it('discard: a grant, no stock document and the same stock', async () => {

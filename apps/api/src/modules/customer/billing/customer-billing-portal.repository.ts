@@ -6,6 +6,7 @@ import {
   maskPhonesInText,
   netCollectedVnd,
   orderPaidVnd,
+  type PortalBalanceEntry,
   type PortalBalanceView,
   type PortalOrder,
   type PortalOrderTab,
@@ -242,6 +243,53 @@ export async function listOwnPayments(
     items,
     nextCursor:
       rows.length > query.limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
+  };
+}
+
+/**
+ * S33-06e: each time balance was granted, spent, expired or voided for the customer (merged profiles
+ * included). Cash collected is in the payment history, not here. Selects no reason, staff, grant id
+ * or order id.
+ */
+export async function listOwnBalanceEntries(
+  tx: Tx,
+  customerId: string,
+  query: BillingListQuery,
+): Promise<{ items: PortalBalanceEntry[]; nextCursor: string | null }> {
+  const after = query.after
+    ? sql`AND (p.created_at, p.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
+    : sql``;
+  const { rows } = await tx.execute<Omit<PortalBalanceEntry, 'amountVnd'> & { amountVnd: string }>(
+    sql`
+    SELECT p.id::text AS "id",
+           CASE p.kind WHEN 'grant' THEN 'grant' WHEN 'credit' THEN 'spend'
+             ELSE p.close_reason END AS "kind",
+           coalesce(p.grant_source, g.grant_source) AS "source",
+           p.amount_vnd::text AS "amountVnd",
+           ${isoMicros(sql`p.created_at`)} AS "at",
+           b.name AS "branchName",
+           coalesce(p.expires_on, g.expires_on)::text AS "expiresOn",
+           coalesce(p.kind = 'credit' AND o.status = 'cancelled', false) AS "orderCancelled"
+      FROM customer_payments p
+      JOIN branches b ON b.tenant_id = ${tenant} AND b.id = p.branch_id
+      LEFT JOIN customer_payments g ON g.tenant_id = ${tenant} AND g.id = p.grant_id
+      LEFT JOIN customer_orders o ON o.tenant_id = ${tenant} AND o.id = p.order_id
+     WHERE p.tenant_id = ${tenant}
+       AND p.customer_id = ANY (${customerLineage(sql`${customerId}::uuid`)})
+       AND p.kind IN ('grant', 'grant_close', 'credit')
+       ${after}
+     ORDER BY p.created_at DESC, p.id DESC
+     LIMIT ${query.limit + 1}`,
+  );
+  const items: PortalBalanceEntry[] = rows.slice(0, query.limit).map((row) => ({
+    ...row,
+    amountVnd: vndFromText(row.amountVnd),
+    branchName: maskPhonesInText(row.branchName),
+  }));
+  const last = items[items.length - 1];
+  return {
+    items,
+    nextCursor: rows.length > query.limit && last ? encodeBillingCursor(last.at, last.id) : null,
   };
 }
 
