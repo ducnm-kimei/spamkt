@@ -238,7 +238,7 @@ describe('match import', () => {
   it('previews without a change, then fills only the empty fields', async () => {
     const byCode = await zaloCustomer('KH7001 Thu Trà');
     const stranger = await zaloCustomer('Mai 0355 700 002', { friend: false });
-    const byName = await zaloCustomer(null, { displayName: 'Phạm Quỳnh Dao' });
+    const byName = await zaloCustomer('Phạm Quỳnh Dao');
     const full = await zaloCustomer('KH7004 Hoa', { fullName: 'Hoa cũ', phone: '+84355700099' });
     const made = await preview([
       ['KH7001', 'Nguyễn Thu Trà', '355700001', '12 Đường Thử', '01/02/1990', 'Nữ'],
@@ -359,7 +359,7 @@ describe('match import', () => {
   });
 
   it('reports customers that changed after the preview and never writes to them', async () => {
-    const renamed = await zaloCustomer(null, { displayName: 'Đỗ Kim Oanh' });
+    const renamed = await zaloCustomer('Đỗ Kim Oanh');
     const merged = await zaloCustomer('KH7202 Yến');
     const keeper = await zaloCustomer('Người giữ');
     const made = await preview([

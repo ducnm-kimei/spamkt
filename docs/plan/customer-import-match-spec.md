@@ -72,7 +72,7 @@ Hai dòng cùng ra một hồ sơ (bằng mã, SĐT hay tên) thì cả hai thà
 
 Chủ dự án chốt 24/12/2026: tự ghép theo tên khi và chỉ khi hệ thống có duy nhất một khách mang tên đó **và hồ sơ đó chưa có mã**. Bước này chạy **sau khi** mọi dòng đã xét xong mã và SĐT.
 
-- "Tên của hồ sơ" gồm tên gợi nhớ (đã bỏ mã, SĐT), `full_name` và `display_name`. So **cả họ tên**, từ 2 từ trở lên, bỏ từ xưng hô ở đầu.
+- "Tên của hồ sơ" gồm tên gợi nhớ (đã bỏ mã, SĐT) và `full_name`. `display_name` do người dùng Zalo tự đặt nên chỉ được đếm trùng tên và gợi ý (`name_only`), không tự ghép: nếu không, người lạ đặt tên trùng khách sẽ nhận dữ liệu của khách đó (review bảo mật 24/12/2026, chọn phương án an toàn). So **cả họ tên**, từ 2 đến 8 từ, bỏ từ xưng hô ở đầu.
 - Đếm số hồ sơ cùng tên trên **toàn bộ khách của tenant**, không phân biệt dấu, kể cả hồ sơ đã ghép ở bước trước. Hồ sơ có tên **chứa** họ tên đó cũng được đếm ("K0592 Nguyễn Thị Nga vip"), nhưng chỉ ghép khi tên giống hệt.
 
 | #   | Điều kiện                                                         | Kết quả                                     |

@@ -133,7 +133,6 @@ describe('matchRows: unique name (owner rule 24/12/2026)', () => {
 
   it.each([
     ['alias', profile('a', ['Nguyễn Thị Nga'])],
-    ['Zalo name', profile('a', [], { displayName: 'nguyễn thị nga' })],
     ['full name', profile('a', ['chị Nga'], { fullName: 'Nguyễn Thị Nga' })],
   ])('matches the only customer of that name without a code (%s)', (_label, a) => {
     expect(decide([nga], [a, profile('b', ['KH0001 Hoa'])])).toEqual(['unique_name:a']);
@@ -210,7 +209,7 @@ describe('matchRows: ambiguous aliases', () => {
   );
 
   it('refuses two rows whose different names both belong to one customer', () => {
-    const a = profile('a', [], { fullName: 'Nguyễn Thị Lan', displayName: 'Trần Bảo Ngọc' });
+    const a = profile('a', ['Trần Bảo Ngọc'], { fullName: 'Nguyễn Thị Lan' });
     const rows = [row(2, 'KH0001', 'Nguyễn Thị Lan'), row(3, 'KH0002', 'Trần Bảo Ngọc')];
     expect(decide(rows, [a])).toEqual(['customer_claimed_twice:a', 'customer_claimed_twice:a']);
   });
@@ -327,6 +326,59 @@ describe('matchRows: never the wrong person', () => {
     expect(decide([row(2, 'KH0111', 'Nguyễn Thị Nga')], [a])).toEqual(['code_name:a']);
   });
 
+  it('only suggests a customer known by the name they gave themselves on Zalo', () => {
+    const a = profile('a', [], { displayName: 'Nguyễn Thị Nga' });
+    expect(decide([row(2, 'KH0555', 'Nguyễn Thị Nga')], [a])).toEqual(['name_only:a']);
+    const b = profile('b', ['Nguyễn Thị Nga']);
+    expect(decide([row(2, 'KH0555', 'Nguyễn Thị Nga')], [a, b])).toEqual(['name_many']);
+  });
+
+  it.each(['Nguyễn Thị Nga (Q7)', 'KH0001 Nguyễn Thị Nga vip', 'Em Nguyễn Thị Nga'])(
+    'counts a namesake written with a note in the file: %s',
+    (other) => {
+      const file = [row(2, 'KH0555', 'Nguyễn Thị Nga'), row(3, 'KH0556', other)];
+      expect(decide(file, [profile('a', ['Nguyễn Thị Nga'])])[0]).toBe('name_duplicate_in_file');
+    },
+  );
+
+  it.each([
+    ['Nguyễn Thị Hoa vip', 'KH0592 Lan vip'],
+    ['Nguyễn Thị Hoa (Q1)', 'KH0592 Lan Q1'],
+    ['Nguyễn Thị Hoa CS2', 'KH0592 Lan cs2'],
+  ])('takes no shared note for a name: %s / %s', (name, alias) => {
+    expect(decide([row(2, 'KH0592', name)], [profile('a', [alias])])).toEqual(['name_mismatch:a']);
+  });
+
+  it.each(['KH0592-2 Hoa', 'KH0592A Hoa', 'KH0592.1 Hoa'])(
+    'never cuts a longer code: %s',
+    (alias) => {
+      const [result] = decide([row(2, 'KH0592', 'Nguyễn Thị Hoa')], [profile('a', [alias])]);
+      expect(result).toBe('not_found');
+    },
+  );
+
+  it.each(['KH0592Nguyễn Thị Hoa', 'KH0592-0835550001 Hoa', 'Nguyễn Thị HoaKH0592'])(
+    'reads a code glued to the rest: %s',
+    (alias) => {
+      const [result] = decide([row(2, 'KH0592', 'Nguyễn Thị Hoa')], [profile('a', [alias])]);
+      expect(result).toBe('code_name:a');
+    },
+  );
+
+  it('stays fast on names made to be slow', () => {
+    const long = (i: number) =>
+      Array.from({ length: 100 }, (_, k) => 'abcde'[(i + k) % 5]).join(' ');
+    const people = Array.from({ length: 5000 }, (_, i) =>
+      profile(String(i), [], { fullName: long(i) }),
+    );
+    const file = Array.from({ length: 5000 }, (_, i) =>
+      row(i + 2, `KH${i + 1000}`, long(i).slice(0, 3 + 2 * (i % 99))),
+    );
+    const started = performance.now();
+    matchRows(file, people, new Map());
+    expect(performance.now() - started).toBeLessThan(5000); // was 52 s
+  }, 60_000);
+
   const CODES = [
     '',
     'KH0592',
@@ -378,6 +430,7 @@ describe('matchRows: never the wrong person', () => {
             join(name, extra, code),
             join(extra, code, name),
             join(code, extra, name),
+            `${name}${code}`,
           ]) {
             const [result] = decide(file, [
               profile('a', ['Nguyễn Thị Nga']),
