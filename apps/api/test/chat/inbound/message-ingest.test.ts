@@ -1329,6 +1329,36 @@ describe('Zalo profile phone linking (S15-09d)', () => {
       { status: 'pending', attempts: 1, delay: 600, last_error: 'rate_limited' },
     ]);
   });
+  it('an account without a session never uses up the tries', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    for (let i = 0; i < 12; i++) {
+      await due(f);
+      await sweep(f, { status: 'error', code: 'not_connected' });
+    }
+    expect((await profileState(f)).lookups).toMatchObject([
+      { status: 'pending', attempts: 1, delay: 1800, last_error: 'not_connected' },
+    ]);
+  });
+  it('a refused lookup joins the next stranger slot of its account', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    await due(f);
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO zalo_profile_lookups
+          (tenant_id, channel_account_id, uid, status, next_attempt_at)
+        SELECT tenant_id, channel_account_id, 'slot', 'pending',
+          to_timestamp(660 * (1 + floor(extract(epoch FROM now() + interval '5 seconds') / 660)))
+        FROM zalo_profile_lookups`),
+    );
+    await sweep(f, { status: 'error', code: 'rate_limited' });
+    const due2 = await withTenant(
+      f.tenantId,
+      async (tx) =>
+        (await tx.execute(sql`SELECT DISTINCT next_attempt_at FROM zalo_profile_lookups`)).rows,
+    );
+    expect(due2).toHaveLength(1);
+  });
   it('uses the specified backoff and resets failed only when a new message arrives', async () => {
     const f = await fixture();
     const m = event(f);

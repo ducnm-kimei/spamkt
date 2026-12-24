@@ -1,6 +1,7 @@
-// S15-15: bounded discovery from untrusted SDK answers. Only allowlisted fields survive; no phones,
-// logs or SDK runtime imports. All I/O, including the gap between calls, comes from the caller.
+// S15-15: bounded discovery from untrusted SDK answers. Only allowlisted fields survive; no logs or
+// SDK runtime imports. A friend's phone is a full number (invariant 7): only in the snapshot, never logged. All I/O, including the gap between calls, comes from the caller.
 import { normalizeZaloAvatarUrl } from '@spamkt/shared';
+import { zaloPhoneToE164 } from './profile.js';
 
 // One request with the SDK's own default size: paging by 200 stopped at 400 friends on live accounts.
 export const FRIEND_PAGE_SIZE = 20_000;
@@ -26,6 +27,8 @@ export type ContactUser = {
   aliasName?: string | null;
   globalId: string | null;
   isFriend: boolean;
+  /** E.164, absent when the friend list gives none (a stored phone is then kept). */
+  phone?: string;
   /** S26-01: a clean Zalo CDN https URL (normalizeZaloAvatarUrl) or null; never logged. */
   avatarUrl: string | null;
 };
@@ -79,6 +82,15 @@ function avatarOf(item: Record<string, unknown>, keys: readonly string[]): strin
   return null;
 }
 
+/** The friend's phone, read on its own: a throwing getter costs only the phone, never the contact. */
+function phoneOf(item: Record<string, unknown>): string | null {
+  try {
+    return zaloPhoneToE164(item['phoneNumber']);
+  } catch {
+    return null; // its error text may carry the phone
+  }
+}
+
 export function parseFriends(raw: unknown): {
   users: ContactUser[];
   dropped: number;
@@ -108,12 +120,14 @@ export function parseFriends(raw: unknown): {
       const displayName = name(rawName);
       const fallback = displayName === null ? item['zaloName'] : undefined;
       if (hasNul(rawName) || hasNul(fallback)) dropped++;
+      const phone = phoneOf(item);
       users.set(id, {
         kind: 'user',
         externalId: id,
         displayName: displayName ?? name(fallback),
         globalId: typeof globalId === 'string' && GLOBAL_ID.test(globalId) ? globalId : null,
         isFriend: item['isFr'] === 1,
+        ...(phone === null ? {} : { phone }),
         avatarUrl: avatarOf(item, ['avatar']),
       });
     } catch {

@@ -52,6 +52,7 @@ export type GatewayLogFields = Pick<
   attempt?: number;
   users?: number;
   aliases?: number;
+  withNumber?: number; // contacts whose friend-list entry has a usable number (a count)
   aliasesIncomplete?: boolean;
   groups?: number;
   dropped?: number;
@@ -103,6 +104,7 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     attempt: { int: [0, 10_000] },
     users: { int: [0, 30_000] },
     aliases: { int: [0, 30_000] },
+    withNumber: { int: [0, 30_000] },
     aliasesIncomplete: { oneOf: [true, false] },
     groups: { int: [0, 5_000] },
     dropped: 'count',

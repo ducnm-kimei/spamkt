@@ -6,7 +6,7 @@
 -- valid_days" is asserted by the column privileges below. S31-04 (migration 0134): expiry ledger rows
 -- with the forfeited sessions and the final 'expired' status; days are Asia/Ho_Chi_Minh. S31-06
 -- (migration 0136): the two reminder markers, updatable and never inserted by spa_app. S33-01a
--- (migration 0141): conversion and conversion_reversal rows and the balance grant they name.
+-- (migration 0142): conversion and conversion_reversal rows and the balance grant they name.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;

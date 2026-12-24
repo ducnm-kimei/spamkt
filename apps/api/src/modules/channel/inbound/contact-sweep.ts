@@ -6,17 +6,36 @@
 // (applyGlobalId or the g branch of findOrCreateCustomer) -> customers (ascending id).
 // S15-22a: a UID that already has a customer gets the friend globalId through applyGlobalId (attach,
 // system merge of a clean provisional, or conflict), as the profile sweep does (S15-14b).
-// Logs carry the contact id and a code only: never the UID, globalId or a name.
+// A phone of the friend list goes to the linked customer through linkZaloPhone, as in the profile sweep:
+// add it, keep the phone the customer has, or record a conflict (never a merge).
+// People the spa named (alias) without being friends (owner decision 24/12/2026) have no globalId in
+// the friend list, so they take the path of a stranger who writes: a provisional zalo_sync customer
+// for the UID, then a profile lookup whose globalId merges it into the same person of another account.
+// Logs carry the contact id and a code only: never the UID, globalId, phone or a name.
 import { syncCustomerNickname } from '../../customer/customer-nickname.js';
 import { sql } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
+import { ZALO_PROFILE_BATCH_MAX } from '@spamkt/shared';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
 import { sqlStateOf, withTenant, type Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
+import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
 import { findOrCreateCustomer } from '../../chat/inbound/thread.repository.js';
-import { applyGlobalId } from '../../customer/customer-global-id.js';
+import {
+  applyGlobalId,
+  holdsOtherGlobalId,
+  lockGlobalId,
+} from '../../customer/customer-global-id.js';
+import { phoneBlindIndex } from '../../customer/customer-write.service.js';
+import {
+  linkZaloPhone,
+  lockProfilePhone,
+  phoneOwner,
+  type PhoneHint,
+} from '../../customer/zalo-profile-link.js';
 import { lockAccount } from './ingest.js';
+import { STRANGER_SLOT_S } from './profile-sweep.js';
 
 export const CONTACT_SWEEP_JOB = 'channel.contact_sweep';
 export const CONTACT_SWEEP_BATCH = 50;
@@ -53,14 +72,31 @@ const ALIAS_DIRTY = sql`c.kind = 'user' AND c.alias_synced_at IS DISTINCT FROM c
     SELECT 1 FROM customer_identities i WHERE i.tenant_id = c.tenant_id
       AND i.channel_account_id = c.channel_account_id AND i.kind = 'zalo_uid'
       AND i.value = c.external_id)))`;
+// Someone named by the spa who is not a friend and has no customer on this account yet.
+const NAMED_STRANGER = sql`c.kind = 'user' AND NOT c.is_friend AND c.alias_name IS NOT NULL
+  AND c.customer_id IS NULL AND c.excluded_at IS NULL AND c.gone_at IS NULL
+  AND a.lifecycle = 'active' AND a.kind = 'zalo_personal' AND NOT EXISTS (
+    SELECT 1 FROM customer_identities i WHERE i.tenant_id = c.tenant_id
+      AND i.channel_account_id = c.channel_account_id AND i.kind = 'zalo_uid'
+      AND i.value = c.external_id)`;
+/** Their lookups are due in slots (STRANGER_SLOT_S). The rows of a slot share one due time (one call
+ * takes them all) and leave room for customers who write meanwhile. */
+const STRANGERS_PER_SLOT = ZALO_PROFILE_BATCH_MAX - 5;
+// A phone the API has not offered to the linked customer yet. Linked rows only: the globalId step
+// (which may merge a clean provisional customer) always comes before the phone (M18).
+const PHONE_DIRTY = sql`c.kind = 'user' AND c.customer_id IS NOT NULL AND c.phone IS NOT NULL
+  AND c.phone_synced_at IS DISTINCT FROM c.phone_changed_at
+  AND c.excluded_at IS NULL AND c.gone_at IS NULL
+  AND a.lifecycle = 'active' AND a.kind = 'zalo_personal'`;
 
 export async function processContactCustomers(
   tenantId: string,
   options: {
+    crypto: CryptoService;
     limit?: number;
     logger?: ReturnType<typeof createContactSweepLogger>;
     audit?: AuditWriter;
-  } = {},
+  },
 ): Promise<{ processed: number; linked: number; failed: number; more: boolean }> {
   const limit = Math.max(1, Math.floor(options.limit ?? CONTACT_SWEEP_BATCH));
   const logger = options.logger ?? defaultLogger;
@@ -82,7 +118,12 @@ export async function processContactCustomers(
   let failed = 0;
   for (const candidate of candidates) {
     try {
-      if (await withTenant(tenantId, (tx) => linkContact(tx, candidate, audit))) linked += 1;
+      if (
+        await withTenant(tenantId, (tx) =>
+          linkContact(tx, tenantId, candidate, audit, options.crypto),
+        )
+      )
+        linked += 1;
     } catch (error) {
       failed += 1;
       logger.warn('channel.contact_sweep', {
@@ -103,6 +144,24 @@ export async function processContactCustomers(
       }
     }
   }
+  const strangers = await withTenant(
+    tenantId,
+    async (tx) =>
+      (
+        await tx.execute<AliasCandidate>(sql`SELECT c.id, c.channel_account_id AS "accountId"
+          FROM channel_contacts c JOIN channel_accounts a
+            ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
+          WHERE ${NAMED_STRANGER}
+          ORDER BY c.updated_at, c.channel_account_id, c.id LIMIT ${limit}`)
+      ).rows,
+  );
+  const strangersFailed = await eachRow(
+    tenantId,
+    strangers,
+    logger,
+    'CONTACT_CREATE_FAILED',
+    (tx, row) => createStranger(tx, tenantId, row),
+  );
   // S29-01: apply each linked friend's Zalo alias (or fallback when it was removed) to the
   // customer's nickname. A dirty marker is alias_synced_at differing from updated_at.
   const aliasRows = await withTenant(
@@ -139,20 +198,138 @@ export async function processContactCustomers(
       }
     }
   }
+  // After the links above, so a friend linked in this run gets the phone in the same run.
+  const phoneRows = await withTenant(
+    tenantId,
+    async (tx) =>
+      (
+        await tx.execute<AliasCandidate>(sql`SELECT c.id, c.channel_account_id AS "accountId"
+          FROM channel_contacts c JOIN channel_accounts a
+            ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
+          WHERE ${PHONE_DIRTY}
+          ORDER BY c.updated_at, c.channel_account_id, c.id LIMIT ${limit}`)
+      ).rows,
+  );
+  const phoneFailed = await eachRow(
+    tenantId,
+    phoneRows,
+    logger,
+    'CONTACT_PHONE_FAILED',
+    (tx, row) => syncContactPhone(tx, tenantId, row, options.crypto),
+  );
+  failed += phoneFailed;
+  const linkFailed = failed - aliasFailed - phoneFailed;
+  failed += strangersFailed;
   // A full batch that only failed does not spin every 5 s; the next bucket retries it.
   const more =
-    (candidates.length === limit && failed - aliasFailed < candidates.length) ||
-    (aliasRows.length === limit && aliasFailed < aliasRows.length);
-  return { processed: candidates.length + aliasRows.length, linked, failed, more };
+    (candidates.length === limit && linkFailed < candidates.length) ||
+    (strangers.length === limit && strangersFailed < strangers.length) ||
+    (aliasRows.length === limit && aliasFailed < aliasRows.length) ||
+    (phoneRows.length === limit && phoneFailed < phoneRows.length);
+  return {
+    processed: candidates.length + strangers.length + aliasRows.length + phoneRows.length,
+    linked,
+    failed,
+    more,
+  };
 }
 
-async function linkContact(tx: Tx, candidate: Candidate, audit: AuditWriter): Promise<boolean> {
+/** One transaction per row; a failed row is logged by code and moves to the back. The failures. */
+async function eachRow(
+  tenantId: string,
+  rows: readonly AliasCandidate[],
+  logger: ReturnType<typeof createContactSweepLogger>,
+  fallback: string,
+  run: (tx: Tx, row: AliasCandidate) => Promise<void>,
+): Promise<number> {
+  let failures = 0;
+  for (const row of rows) {
+    try {
+      await withTenant(tenantId, (tx) => run(tx, row));
+    } catch (error) {
+      failures += 1;
+      logger.warn('channel.contact_sweep', {
+        contactId: row.id,
+        code: sqlStateOf(error) ?? fallback,
+      });
+      try {
+        await withTenant(tenantId, (tx) =>
+          tx.execute(sql`UPDATE channel_contacts SET updated_at = now() WHERE id = ${row.id}`),
+        );
+      } catch (bumpError) {
+        logger.warn('channel.contact_sweep', {
+          contactId: row.id,
+          code: sqlStateOf(bumpError) ?? 'CONTACT_ROTATE_FAILED',
+        });
+      }
+    }
+  }
+  return failures;
+}
+
+/** A provisional customer for one named stranger, plus a pending profile lookup. The contact row
+ * stays unlinked: only an unlinked row brings the globalId along (linkContact) when they become a
+ * friend later. The alias reaches the customer through the UID. */
+async function createStranger(tx: Tx, tenantId: string, row: AliasCandidate): Promise<void> {
+  const account = await lockAccount(tx, row.accountId, 'event');
+  const contact = (
+    await tx.execute<{ uid: string; name: string | null; g: string | null }>(sql`SELECT
+        c.external_id AS uid, c.display_name AS name, c.global_id AS g
+      FROM channel_contacts c JOIN channel_accounts a
+        ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
+      WHERE c.id = ${row.id} AND ${NAMED_STRANGER}`)
+  ).rows[0];
+  if (!contact) return;
+  await findOrCreateCustomer(tx, account, contact.uid, contact.name, null, contact.g, 'zalo_sync');
+  // Not markProfileLookup: it is due now and starts one self-repeating job per row (thousands here).
+  await tx.execute(sql`INSERT INTO zalo_profile_lookups
+      (tenant_id, channel_account_id, uid, status, next_attempt_at)
+    SELECT current_setting('app.tenant_id')::uuid, ${account.id}, ${contact.uid}, 'pending',
+      to_timestamp(${STRANGER_SLOT_S}::int * (2 + floor(extract(epoch FROM now()) / ${STRANGER_SLOT_S}::int)
+        + count(*)::int / ${STRANGERS_PER_SLOT}::int))
+    FROM zalo_profile_lookups WHERE channel_account_id = ${account.id}
+      AND status = 'pending' AND next_attempt_at > now()
+    ON CONFLICT (tenant_id, channel_account_id, uid) DO NOTHING`);
+  // Same transaction as the lookup, so none waits without a job. One job per bucket: it repeats
+  // itself while lookups are pending, and the slot above is always past the end of the bucket.
+  const bucket = Math.floor(Date.now() / CONTACT_SWEEP_BUCKET_MS);
+  await enqueue(tx, { tenantId, type: 'channel.profile_sweep', version: 1, data: {} }, undefined, {
+    jobId: uuidv5(`profile/${tenantId.toLowerCase()}/${bucket}`, NAMESPACE),
+  });
+}
+
+/** The phone of a friend new to the CRM, as a hint to join the customer who has it (M17), or null
+ * when that customer is another person on Zalo (another globalId): the phone step then records the
+ * conflict. Locks cgid -> cphone, re-taken by findOrCreateCustomer. */
+async function friendPhoneHint(
+  tx: Tx,
+  tenantId: string,
+  contact: { g: string; phone: string },
+  crypto: CryptoService,
+): Promise<PhoneHint | null> {
+  await lockGlobalId(tx, contact.g);
+  const bidx = await phoneBlindIndex(crypto, tx, tenantId, contact.phone);
+  await lockProfilePhone(tx, bidx);
+  const holder = await phoneOwner(tx, bidx);
+  if (holder !== null && (await holdsOtherGlobalId(tx, holder, contact.g))) return null;
+  return { phone: contact.phone, bidx };
+}
+
+async function linkContact(
+  tx: Tx,
+  tenantId: string,
+  candidate: Candidate,
+  audit: AuditWriter,
+  crypto: CryptoService,
+): Promise<boolean> {
   // Lock order as ingest: account (FOR NO KEY UPDATE serializes identity creation per account),
   // then the g lock and customers inside findOrCreateCustomer.
   const account = await lockAccount(tx, candidate.accountId, 'event');
   if (account.lifecycle !== 'active' || account.kind !== 'zalo_personal') return false;
-  const current = await tx.execute<Omit<Candidate, 'accountId'>>(sql`SELECT c.id,
-      c.external_id AS uid, c.display_name AS name, c.global_id AS g
+  const current = await tx.execute<
+    Omit<Candidate, 'accountId'> & { phone: string | null }
+  >(sql`SELECT
+      c.id, c.external_id AS uid, c.display_name AS name, c.global_id AS g, c.phone
     FROM channel_contacts c JOIN channel_accounts a
       ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
     WHERE c.id = ${candidate.id} AND ${QUALIFIES} FOR UPDATE OF c`);
@@ -179,7 +356,10 @@ async function linkContact(tx: Tx, candidate: Candidate, audit: AuditWriter): Pr
     account,
     contact.uid,
     contact.name,
-    null,
+    // As for a message (M17): a friend new to the CRM joins the customer who has their phone.
+    !owner && contact.phone
+      ? await friendPhoneHint(tx, tenantId, { g: contact.g, phone: contact.phone }, crypto)
+      : null,
     contact.g,
     'zalo_sync',
   );
@@ -266,13 +446,41 @@ async function syncContactAlias(tx: Tx, row: AliasCandidate): Promise<boolean> {
   return true;
 }
 
+/** Offer one contact's phone to its customer. Lock order (M17): account -> cphone -> customers
+ * (inside linkZaloPhone) -> contact. */
+async function syncContactPhone(
+  tx: Tx,
+  tenantId: string,
+  row: AliasCandidate,
+  crypto: CryptoService,
+): Promise<void> {
+  await lockAccount(tx, row.accountId, 'event');
+  const contact = (
+    await tx.execute<{ customerId: string; phone: string; changedAt: string }>(sql`SELECT
+        c.customer_id AS "customerId", c.phone, c.phone_changed_at::text AS "changedAt"
+      FROM channel_contacts c JOIN channel_accounts a
+        ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
+      WHERE c.id = ${row.id} AND ${PHONE_DIRTY}`)
+  ).rows[0];
+  if (!contact) return;
+  await linkZaloPhone(tx, {
+    accountId: row.accountId,
+    phone: contact.phone,
+    uidOwner: contact.customerId,
+    bidx: await phoneBlindIndex(crypto, tx, tenantId, contact.phone),
+  });
+  // The mark of the phone just offered: one the gateway changed meanwhile stays waiting.
+  await tx.execute(sql`UPDATE channel_contacts SET phone_synced_at = ${contact.changedAt}::timestamptz
+    WHERE id = ${row.id}`);
+}
+
 /** Arms one sweep for the tenant in the current bucket when `accountId` has a friend waiting.
  * Called from status ingest (connect and liveness probes); a fixed jobId per bucket keeps one job. */
 export async function armContactSweep(tx: Tx, tenantId: string, accountId: string): Promise<void> {
   const waiting = await tx.execute(sql`SELECT 1 FROM channel_contacts c JOIN channel_accounts a
       ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
     WHERE c.channel_account_id = ${accountId}
-      AND ((${QUALIFIES}) OR (${ALIAS_DIRTY} AND a.lifecycle = 'active' AND a.kind = 'zalo_personal'))
+      AND ((${QUALIFIES}) OR (${ALIAS_DIRTY} AND a.lifecycle = 'active' AND a.kind = 'zalo_personal') OR (${PHONE_DIRTY}) OR (${NAMED_STRANGER}))
     LIMIT 1`);
   if (!waiting.rows.length) return;
   const bucket = Math.floor(Date.now() / CONTACT_SWEEP_BUCKET_MS);

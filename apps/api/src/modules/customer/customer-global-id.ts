@@ -5,7 +5,7 @@
 // id-only global_id conflict. The UID itself stays tied to its account. g is never logged.
 import { sql, type SQL } from 'drizzle-orm';
 import { sqlStateOf, type Tx } from '../../platform/db/index.js';
-import type { AuditWriter } from '../audit/audit-writer.js';
+import { AuditWriter } from '../audit/audit-writer.js';
 import { CUSTOMER_MERGED_EVENT, writeChatEvent } from '../chat/chat-events.js';
 import { applyMerge, CLEAN_EXEMPT, CUSTOMER_LINKS } from './customer-merge.repository.js';
 import { recordIdentityConflict } from './zalo-profile-link.js';
@@ -58,8 +58,12 @@ const blockingRow = (table: string, id: SQL): SQL => {
 
 /** A provisional, unmerged profile holding only its one UID identity and its conversations. A
  * profile with a customer app account (S11-02a) is never clean. The caller holds the customer
- * lock. */
-export async function isCleanProvisional(tx: Tx, customerId: string): Promise<boolean> {
+ * lock. `ownGlobalId`: a globalId of its own does not count (it moves with a merge). */
+export async function isCleanProvisional(
+  tx: Tx,
+  customerId: string,
+  options: { ownGlobalId?: boolean } = {},
+): Promise<boolean> {
   const id = sql`${customerId}::uuid`;
   const blocked = sql.join(
     BLOCKING.map((table) => blockingRow(table, id)),
@@ -69,12 +73,83 @@ export async function isCleanProvisional(tx: Tx, customerId: string): Promise<bo
     SELECT (c.provisional AND c.merged_into_id IS NULL
       AND (SELECT count(*) FROM customer_identities WHERE customer_id = ${id}) = 1
       AND NOT EXISTS (SELECT 1 FROM customers WHERE merged_into_id = ${id})
-      AND NOT EXISTS (SELECT 1 FROM customer_global_ids WHERE customer_id = ${id})
+      AND (${options.ownGlobalId === true}
+        OR NOT EXISTS (SELECT 1 FROM customer_global_ids WHERE customer_id = ${id}))
       AND NOT EXISTS (SELECT 1 FROM customer_merges WHERE kept_customer_id = ${id})
       AND NOT EXISTS (SELECT 1 FROM customer_accounts WHERE customer_id = ${id})
       AND NOT (${blocked})) AS clean
     FROM customers c WHERE c.id = ${id}`);
   return rows[0]?.clean === true;
+}
+
+/** True when the customer holds a globalId other than `globalId`: another person on Zalo. */
+export async function holdsOtherGlobalId(
+  tx: Tx,
+  customerId: string,
+  globalId: string,
+): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_global_ids
+    WHERE customer_id = ${customerId}::uuid AND global_id <> ${globalId}`);
+  return rows.length > 0;
+}
+
+/** The system merge of a clean provisional profile, audited and announced (ids only). */
+async function mergeClean(tx: Tx, keptId: string, mergedId: string, audit: AuditWriter) {
+  const { mergeId } = await applyMerge(tx, { keptId, mergedId, actor: { kind: 'system' } });
+  await audit.record(tx, {
+    action: 'customer.merged',
+    actor: { kind: 'system' },
+    objectId: keptId,
+    after: { mergedCustomerId: mergedId, mergeId },
+  });
+  await writeChatEvent(tx, CUSTOMER_MERGED_EVENT, {
+    keptCustomerId: keptId,
+    mergedCustomerId: mergedId,
+  });
+}
+
+/** M18, phone side: Zalo just said that the phone of `keptId` belongs to the UID (on `accountId`)
+ * of `strangerId`. When that profile is only what the contact sweep created (zalo_sync, clean), it
+ * joins the phone's customer, who would have received the UID had the sweep not run first. False,
+ * with nothing written, for any other pair: the caller keeps its refusal or conflict. `globalId`: the
+ * one Zalo returned with the UID, or null; two globalIds are two people (a phone changes hands), so
+ * neither profile may hold another one and no third customer may own it. The caller holds the lock
+ * of that globalId and no lock on other customers. */
+export async function absorbSyncedStranger(
+  tx: Tx,
+  input: {
+    keptId: string;
+    strangerId: string;
+    accountId: string;
+    globalId: string | null;
+    audit?: AuditWriter;
+  },
+): Promise<boolean> {
+  const { keptId, strangerId, accountId, globalId } = input;
+  if (keptId === strangerId) return false;
+  const gOwner = globalId === null ? null : await globalIdOwner(tx, globalId);
+  if (gOwner !== null && gOwner !== keptId && gOwner !== strangerId) return false;
+  const locked = await tx.execute<{ id: string; source: string; merged: string | null }>(sql`
+    SELECT id, source, merged_into_id AS merged FROM customers
+    WHERE id IN (${keptId}::uuid, ${strangerId}::uuid) ORDER BY id FOR UPDATE`);
+  if (locked.rows.length !== 2 || locked.rows.some((row) => row.merged !== null)) return false;
+  if (locked.rows.find((row) => row.id === strangerId)?.source !== 'zalo_sync') return false;
+  // Never a second UID on this account, nor a second globalId, for one customer.
+  const clash = await tx.execute(sql`SELECT 1 FROM customer_identities
+      WHERE customer_id = ${keptId}::uuid AND kind = 'zalo_uid' AND channel_account_id = ${accountId}
+    UNION ALL SELECT 1 FROM customer_global_ids k JOIN customer_global_ids s
+        ON s.tenant_id = k.tenant_id AND s.customer_id = ${strangerId}::uuid
+      WHERE k.customer_id = ${keptId}::uuid`);
+  if (clash.rows.length) return false;
+  if (
+    globalId !== null &&
+    ((await holdsOtherGlobalId(tx, keptId, globalId)) ||
+      (await holdsOtherGlobalId(tx, strangerId, globalId)))
+  )
+    return false;
+  if (!(await isCleanProvisional(tx, strangerId, { ownGlobalId: true }))) return false;
+  await mergeClean(tx, keptId, strangerId, input.audit ?? new AuditWriter());
+  return true;
 }
 
 const effectiveOf = async (tx: Tx, customerId: string) =>
@@ -125,21 +200,7 @@ export async function applyGlobalId(
       } else if (gOwner === uOwner) {
         result = { outcome: 'same', customerId: uOwner };
       } else if (await isCleanProvisional(tx, uOwner)) {
-        const { mergeId } = await applyMerge(tx, {
-          keptId: gOwner,
-          mergedId: uOwner,
-          actor: { kind: 'system' },
-        });
-        await audit.record(tx, {
-          action: 'customer.merged',
-          actor: { kind: 'system' },
-          objectId: gOwner,
-          after: { mergedCustomerId: uOwner, mergeId },
-        });
-        await writeChatEvent(tx, CUSTOMER_MERGED_EVENT, {
-          keptCustomerId: gOwner,
-          mergedCustomerId: uOwner,
-        });
+        await mergeClean(tx, gOwner, uOwner, audit);
         result = { outcome: 'merged', customerId: gOwner };
       } else {
         await recordIdentityConflict(tx, {
