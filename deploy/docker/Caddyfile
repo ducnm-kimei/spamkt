@@ -11,37 +11,9 @@
 # /platform/*) on that host only, and no tenant route there.
 {
 	auto_https off
-	servers  {
-		trusted_proxies static private_ranges
-	}
 }
 
-# Public MinIO host for presigned URLs only. Never a plain pass-through: S3 and admin calls are
-# refused unless they are a presigned read (GET/HEAD with X-Amz-Signature), a presigned POST form to a
-# bucket root, or its CORS preflight. /minio/* (admin, health) is never reachable here.
-http://media-ispa.spa-co.shop {
-	@read {
-		method GET HEAD
-		not path /minio /minio/*
-		query X-Amz-Signature=*
-	}
-	@post {
-		method POST OPTIONS
-		path_regexp ^/[^/]+/?$
-		expression {http.request.uri.query} == ''
-	}
-	handle @read {
-		reverse_proxy minio:9000
-	}
-	handle @post {
-		reverse_proxy minio:9000
-	}
-	handle {
-		respond "forbidden" 403
-	}
-}
-
-http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost, http://*.spa-co.shop {
+http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost {
 	@probe path /healthz /readyz
 	handle @probe {
 		reverse_proxy api:3000
@@ -52,7 +24,7 @@ http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost, http:/
 		reverse_proxy api:3000
 	}
 	@platformKhach {
-		host admin.spa.localhost admin-ispa.spa-co.shop
+		host admin.spa.localhost
 		path /khach /khach/*
 	}
 	handle @platformKhach {
