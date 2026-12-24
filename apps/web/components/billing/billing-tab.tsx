@@ -34,7 +34,13 @@ import { formatVnd } from '@/lib/booking/services';
 type OpenDialog =
   | { kind: 'order' }
   | { kind: 'voucher' }
-  | { kind: 'payment'; orderId: string | null; suggestedVnd: number }
+  | {
+      kind: 'payment';
+      orderId: string | null;
+      suggestedVnd: number;
+      /** The fully paid order to correct, kept here because the lists reload while it is open. */
+      correct?: CustomerOrder;
+    }
   | { kind: 'cancel'; order: CustomerOrder; refundableVnd: number }
   | { kind: 'return'; order: CustomerOrder }
   | { kind: 'reverse'; payment: CustomerPayment };
@@ -196,6 +202,17 @@ function BillingContent({
           linked={byOrder.get(order.id) ?? []}
           complete={payments.complete}
           onPay={canPay ? (suggestedVnd) => pay(order.id, suggestedVnd) : undefined}
+          onCorrect={
+            canPay
+              ? () =>
+                  setDialog({
+                    kind: 'payment',
+                    orderId: order.id,
+                    suggestedVnd: 0,
+                    correct: order,
+                  })
+              : undefined
+          }
           onCancel={
             canOrder
               ? () =>
@@ -264,9 +281,10 @@ function BillingContent({
       {dialog?.kind === 'payment' ? (
         <PaymentDialog
           customerId={customerId}
-          orders={payable}
+          orders={dialog.correct ? [dialog.correct] : payable}
           orderId={dialog.orderId}
           suggestedVnd={dialog.suggestedVnd}
+          correction={dialog.correct !== undefined}
           availableCreditVnd={totals.availableCreditVnd}
           cashCreditVnd={totals.cashCreditVnd}
           grants={summary.data.grants ?? []}

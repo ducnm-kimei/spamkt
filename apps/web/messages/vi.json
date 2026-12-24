@@ -5532,6 +5532,7 @@
         "linkedHint": "Chỉ tính khoản thu gắn đơn này",
         "paymentsLoading": "Đang tải khoản thu",
         "pay": "Thu tiền",
+        "correct": "Ghi khoản thu đúng",
         "cancel": "Hủy đơn",
         "return": "Đổi trả",
         "returnUnpaid": "Thu đủ tiền mới đổi trả được."
@@ -5634,7 +5635,11 @@
           "creditFromCash": "Từ tiền khách trả dư: {amount}",
           "submit": "Ghi thu",
           "saved": "Đã ghi thu",
-          "invalid": "Nhập số tiền là số nguyên lớn hơn 0, không vượt quá số dư và số còn nợ của đơn."
+          "invalid": "Nhập số tiền là số nguyên lớn hơn 0, không vượt quá số dư và số còn nợ của đơn.",
+          "correctTitle": "Ghi khoản thu đúng",
+          "correctHint": "Đơn này đã thu đủ. Chỉ dùng khi có khoản thu gõ nhầm: ghi số tiền đúng ở đây, rồi bấm Đảo ở khoản sai.",
+          "correctSaved": "Đã ghi khoản đúng. Đảo khoản sai để hoàn tất.",
+          "correctInvalid": "Nhập số tiền là số nguyên lớn hơn 0."
         }
       },
       "reason": {
@@ -5669,7 +5674,7 @@
         "ORDER_CUSTOMER_MISMATCH": "Đơn không thuộc khách này.",
         "ORDER_NOT_EDITABLE": "Đơn này không còn sửa được (đã hủy, đổi trả hoặc quy đổi buổi).",
         "PAYMENT_ALREADY_REVERSED": "Khoản thu này đã được đảo.",
-        "PAYMENT_NOT_REVERSIBLE": "Khoản thu này không đảo được (đơn đã đổi trả hoặc quy đổi buổi).",
+        "PAYMENT_NOT_REVERSIBLE": "Khoản thu này không đảo được: đơn đã đổi trả hoặc quy đổi buổi nên phải còn thu đủ tiền. Ghi khoản thu đúng trước rồi đảo lại.",
         "PAYMENT_CREDIT_IN_USE": "Không đảo được vì số dư từ khoản thu này đã được dùng cho đơn khác.",
         "CREDIT_INSUFFICIENT": "Số dư khách không đủ để trừ.",
         "CREDIT_EXCEEDS_REMAINING": "Số tiền vượt quá phần còn nợ của đơn.",

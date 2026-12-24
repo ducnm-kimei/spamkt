@@ -7,6 +7,10 @@ const makefile = readFileSync(new URL('../Makefile', import.meta.url), 'utf8');
 const compose = readFileSync(new URL('../compose.yaml', import.meta.url), 'utf8');
 
 describe('customer web dev routing', () => {
+  it('writes no tunnel hostname into the dev file', () => {
+    expect(caddy).not.toMatch(/spa-co\.shop/);
+  });
+
   it('routes only /khach and its descendants to customer-web with the prefix kept', () => {
     expect(caddy).toMatch(/@khach path \/khach \/khach\/\*/);
     expect(caddy).toMatch(/handle @khach\s*\{\s*reverse_proxy customer-web:3000\s*\}/);
@@ -142,5 +146,12 @@ describe('tunnel Caddyfile routing', () => {
       /@minioAdmin path \/minio\/admin \/minio\/admin\/\*\s*handle @minioAdmin\s*\{\s*respond 404/,
     );
     expect(tunnel).toMatch(/reverse_proxy minio:9000/);
+  });
+
+  it('lets only presigned requests reach MinIO on the media host', () => {
+    const media = tunnel.slice(tunnel.indexOf('http://{$MEDIA_HOST'));
+    expect(media).toMatch(/query X-Amz-Signature=\*/);
+    expect(media).toMatch(/handle \{\s*respond "forbidden" 403\s*\}/);
+    expect(media.match(/reverse_proxy minio:9000/g)).toHaveLength(2);
   });
 });

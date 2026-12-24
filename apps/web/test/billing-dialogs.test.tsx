@@ -566,6 +566,125 @@ const payment = (over: Record<string, unknown> = {}) => ({
 const both = [payment(), payment({ id: GENERAL, orderId: null, amountVnd: 100_000 })];
 const buttons = (name: string) => screen.queryAllByRole('button', { name });
 
+const CORRECT = 'Ghi khoản thu đúng';
+const credit = (over: Record<string, unknown> = {}) =>
+  payment({ id: uid(43), kind: 'credit', method: 'credit', amountVnd: 500_000, ...over });
+
+describe('record the right payment on a fully paid order', () => {
+  it.each([
+    ['an overpaid order', { amountVnd: 5_000_000 }],
+    ['an exactly paid order', { amountVnd: 500_000 }],
+  ])('%s has the button; "Thu tiền" stays on the summary card only', async (_name, over) => {
+    setup({ payments: [payment(over)] });
+    expect(await screen.findByRole('button', { name: CORRECT })).toBeTruthy();
+    expect(buttons('Thu tiền')).toHaveLength(1);
+  });
+
+  it.each([
+    ['still in debt', {}, [payment()], 'Đã thanh toán 200.000đ', 2],
+    ['paid by balance only', {}, [credit()], 'Đã thanh toán 500.000đ', 1],
+    [
+      'payment already reversed, then paid by balance',
+      {},
+      [
+        payment({ amountVnd: 500_000, reversed: true }),
+        payment({ id: uid(42), kind: 'reversal', amountVnd: 500_000, reason: 'Nhầm' }),
+        credit(),
+      ],
+      'Đã thanh toán 500.000đ',
+      1,
+    ],
+    ['cancelled', { status: 'cancelled' }, [payment({ amountVnd: 500_000 })], 'Đã thu 500.000đ', 1],
+  ])('no button: %s', async (_name, over, payments, text, payButtons) => {
+    setup({ orders: [order(over)], payments });
+    await screen.findByText(text);
+    // The pay buttons show that the permissions have loaded.
+    await waitFor(() => expect(buttons('Thu tiền')).toHaveLength(payButtons));
+    expect(buttons(CORRECT)).toHaveLength(0);
+  });
+
+  it('no button without customer.payment', async () => {
+    setup({
+      permissions: ['customer.view', 'customer.order'],
+      payments: [payment({ amountVnd: 500_000 })],
+    });
+    await screen.findByText('Đã thanh toán 500.000đ');
+    await waitFor(() => expect(buttons('Hủy đơn')).toHaveLength(1));
+    expect(buttons(CORRECT)).toHaveLength(0);
+  });
+
+  it('no button while the payments are still loading', async () => {
+    setup({ paymentsReply: () => new Promise<Response>(() => {}) });
+    await waitFor(() => expect(buttons('Thu tiền')).toHaveLength(2));
+    expect(screen.getByText('Đang tải khoản thu')).toBeTruthy();
+    expect(buttons(CORRECT)).toHaveLength(0);
+  });
+
+  async function openCorrect(post?: Options['post']) {
+    const calls = setup({
+      payments: [payment({ amountVnd: 5_000_000 })],
+      creditAvailableVnd: 4_500_000,
+      post,
+    });
+    await userEvent.click(await screen.findByRole('button', { name: CORRECT }));
+    return calls;
+  }
+
+  it('shows the hint, an empty amount, and neither the order nor the balance field', async () => {
+    await openCorrect();
+    expect(dialog().getByRole('heading', { name: CORRECT })).toBeTruthy();
+    expect(dialog().getByText(/^Đơn này đã thu đủ\./)).toBeTruthy();
+    expect(dialog().queryByLabelText('Gắn đơn')).toBeNull();
+    expect(dialog().queryByRole('checkbox', { name: /Dùng số dư khách/ })).toBeNull();
+    expect((dialog().getByLabelText('Số tiền (đ)') as HTMLInputElement).value).toBe('');
+  });
+
+  it.each(['', '0'])('amount %j sends nothing', async (amount) => {
+    const calls = await openCorrect();
+    fill('Số tiền (đ)', amount);
+    await submit('Ghi thu');
+    expect(dialog().getByRole('alert').textContent).toContain(
+      'Nhập số tiền là số nguyên lớn hơn 0.',
+    );
+    expect(posts(calls)).toHaveLength(0);
+  });
+
+  it('sends one POST linked to the order, then says to reverse the wrong payment', async () => {
+    const calls = await openCorrect();
+    fill('Số tiền (đ)', '500.000');
+    await submit('Ghi thu');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(calls)).toHaveLength(1);
+    expect(posts(calls)[0]!.path).toBe(`/customers/${ID}/payments`);
+    expect(posts(calls)[0]!.body).toEqual({
+      branchId: BRANCH,
+      amountVnd: 500_000,
+      method: 'cash',
+      orderId: ORDER,
+    });
+    expect(await screen.findByText('Đã ghi khoản đúng. Đảo khoản sai để hoàn tất.')).toBeTruthy();
+  });
+
+  it('422 BRANCH_UNAVAILABLE: the message, the dialog stays open', async () => {
+    const calls = await openCorrect(() => problem(422, 'BRANCH_UNAVAILABLE'));
+    fill('Số tiền (đ)', '500.000');
+    await submit('Ghi thu');
+    expect(await dialog().findByText(/Cơ sở này không dùng được/)).toBeTruthy();
+    expect(posts(calls)).toHaveLength(1);
+  });
+
+  it('409 PAYMENT_NOT_REVERSIBLE on a reversal says to record the right payment first', async () => {
+    setup({
+      payments: [payment({ amountVnd: 500_000 })],
+      post: () => problem(409, 'PAYMENT_NOT_REVERSIBLE'),
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Đảo' }));
+    fill('Lý do', 'Nhập nhầm');
+    await submit('Xác nhận đảo');
+    expect(await dialog().findByText(/Ghi khoản thu đúng trước/)).toBeTruthy();
+  });
+});
+
 /** `index` picks among same-named buttons; the order's "Đảo" comes before the general one. */
 async function openReason(name: 'Hủy đơn' | 'Đảo', index = 0) {
   await screen.findByText('Đã thanh toán 200.000đ');
