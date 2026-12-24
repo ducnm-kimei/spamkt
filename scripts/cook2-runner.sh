@@ -347,6 +347,10 @@ start_session() { # no args
   else
     prompt="$FLOW $TARGET $MERGE_MODE$LANE_ARG"
   fi
+  # One task = one PR (make wf, 24/12/2026): the marker tells the session to follow ref/task-pr.md instead of one PR per phase.
+  if [ -f ".cook2/$TARGET/task-pr" ] && [ "${WFC_FLOW:-}" != 1 ]; then
+    prompt="$prompt Target này chạy chế độ MỘT TASK = MỘT PR (.cook2/$TARGET/task-pr): đọc .claude/skills/workflow-stable/ref/task-pr.md và làm theo đó thay cho 'mỗi phase một PR' (nhánh cook2/<task>, mỗi phase một commit, một PR, review một lần)."
+  fi
   # The previous session handed off with a summary (OpenCode call budget, or any handoff that wrote one): read it first.
   if [ -n "$NOTES_HINT" ] && [ -s ".cook2/$TARGET/handoff-notes.md" ]; then
     prompt="$prompt Phiên trước bàn giao ($NOTES_HINT): đọc .cook2/$TARGET/handoff-notes.md TRƯỚC TIÊN và làm tiếp đúng bước kế ghi ở đó; chỉ đọc thêm phần skill/ref và file cần cho bước đó, không đọc lại những gì bản tóm tắt đã nêu."
@@ -792,6 +796,8 @@ if [ -n "$IMPL_WRITE" ]; then
     if [ -n "${COOK2_OC_MODEL:-}" ]; then printf '%s\n%s\n' "$COOK2_OC_MODEL" "${COOK2_OC_PROVIDER:-}" > "$OC_MODEL_FILE"; else rm -f "$OC_MODEL_FILE"; fi
   else rm -f "$IMPL_FILE" "$OC_MODEL_FILE"; fi
 fi
+# One task = one PR for the workflow-stable flow (make wf sets COOK2_TASK_PR=1; =0 clears it); sticky per target, lanes inherit it.
+case "${COOK2_TASK_PR:-}" in 1) : > ".cook2/$TARGET/task-pr" ;; 0) rm -f ".cook2/$TARGET/task-pr" ;; esac
 if [ -n "$ORCH_WRITE" ]; then
   if [ "$ORCH" = opencode ]; then
     if [ -n "${COOK2_OC_ORCH_MODEL:-}${COOK2_OC_ORCH_PROVIDER:-}" ]; then

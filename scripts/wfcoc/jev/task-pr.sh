@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # wfcoc-jev "one task = one PR, one phase = one commit" helper (owner decision 17/12/2026, wfcoc-jev targets only).
-# Only a target whose .cook2/<target>/jev/config.json is mode=active uses it (orchestrator-addendum.md §J); other flows keep
+# Used by a target whose .cook2/<target>/jev/config.json is mode=active (orchestrator-addendum.md §J) and by `make wf` targets
+# (marker .cook2/<target>/task-pr, .claude/skills/workflow-stable/ref/task-pr.md); the script itself is flow-independent. Others keep
 # one PR per phase through phase.sh/finish.sh, which this script never touches. No file/line size limit applies here.
 #
 #   task-pr.sh branch <task>                      -> cook2/<task>  (the single branch every phase of the task commits to)

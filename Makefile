@@ -502,9 +502,9 @@ workflow-stable-oc: ## workflow-stable-bg with OpenCode as the code writer (mode
 	@test -n "$(T)" || (echo "usage: make workflow-stable-oc T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
 	@COOK2_IMPLEMENTER=opencode $(if $(OC_MODEL),COOK2_OC_MODEL="$(OC_MODEL)" COOK2_OC_PROVIDER="$(or $(OC_PROVIDER),opencode-go)") $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
-wf: ## Short for the full-Claude flow in the background: make wf T=S6|S6-11 [MERGE=owner]. Forces Claude as orchestrator and code writer (a target that ran OpenCode before switches back)
+wf: ## Short for the full-Claude flow in the background: make wf T=S6|S6-11 [MERGE=owner] [TASK_PR=0]. One task = one PR (ref/task-pr.md; TASK_PR=0 back to one PR per phase). Forces Claude as orchestrator and code writer (a target that ran OpenCode before switches back)
 	@test -n "$(T)" || (echo "usage: make wf T=S6|S6-11 [MERGE=owner]" && exit 1)
-	@COOK2_ORCH=claude COOK2_IMPLEMENTER=claude $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+	@COOK2_ORCH=claude COOK2_IMPLEMENTER=claude COOK2_TASK_PR=$(or $(TASK_PR),1) $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
 wfoc: ## Short for Claude + OpenCode in the background (make workflow-stable-oc): OpenCode writes the code, Claude brainstorms, plans, verifies, reviews. make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=..]
 	@test -n "$(T)" || (echo "usage: make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
