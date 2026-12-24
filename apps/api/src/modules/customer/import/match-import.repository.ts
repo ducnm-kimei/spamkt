@@ -46,7 +46,9 @@ export async function loadProfiles(tx: Tx, ids?: readonly string[]): Promise<Mat
       JOIN customers c ON c.id = i.customer_id WHERE i.kind = 'phone' ${linkedTo('i.customer_id')}
     )
     SELECT c.id::text AS "id", c.full_name AS "fullName", c.display_name AS "displayName",
-      c.customer_code AS "customerCode", p.id IS NOT NULL AS "hasPhone",
+      c.customer_code AS "customerCode",
+      EXISTS (SELECT 1 FROM customers m WHERE (m.id = c.id OR m.merged_into_id = c.id)
+        AND m.source IN ('customer_app', 'booking')) AS "selfNamed", p.id IS NOT NULL AS "hasPhone",
       COALESCE(a.names, '{}') AS "aliases",
       ARRAY(SELECT m.customer_code FROM customers m WHERE m.merged_into_id = c.id
         AND m.customer_code IS NOT NULL ORDER BY m.customer_code) AS "mergedCodes"

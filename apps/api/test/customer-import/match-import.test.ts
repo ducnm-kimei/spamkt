@@ -88,6 +88,7 @@ async function zaloCustomer(
     code?: string;
     phone?: string;
     friend?: boolean;
+    source?: string;
   } = {},
 ): Promise<string> {
   const id = uuidv7();
@@ -95,7 +96,7 @@ async function zaloCustomer(
   await withTenant(w.ta, async (tx) => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, display_name,
         customer_code, nickname)
-      VALUES (${id}, ${w.ta}, 'zalo_sync', ${more.fullName ?? null}, ${more.displayName ?? null},
+      VALUES (${id}, ${w.ta}, ${more.source ?? 'zalo_sync'}, ${more.fullName ?? null}, ${more.displayName ?? null},
         ${more.code ?? null}, ${alias})`);
     await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind,
         channel_account_id, value)
@@ -411,6 +412,35 @@ describe('match import', () => {
     expect(await status(made.id)).toMatchObject({ applied: 0, reasons: { changed: 2 } });
     for (const id of [left, taken])
       expect(await customer(id)).toMatchObject({ customer_code: null, address: null });
+  });
+
+  it.each(['customer_app', 'booking'])(
+    'never fills a customer who typed the name themselves (%s), also once merged',
+    async (source) => {
+      const name = source === 'booking' ? 'Tạ Thị Quế' : 'Tạ Thị Nhài';
+      const self = await zaloCustomer(null, { fullName: name, source });
+      expect(await preview([['KH7281', name]])).toMatchObject({
+        matched: 0,
+        reasons: { name_only: 1 },
+      });
+      const kept = await zaloCustomer(null, { fullName: name });
+      await q(sql`UPDATE customers SET merged_into_id = ${kept}, merged_at = now()
+        WHERE id = ${self}`);
+      expect(await preview([['KH7281', name]])).toMatchObject({
+        matched: 0,
+        reasons: { name_only: 1 },
+      });
+    },
+  );
+
+  it('cuts huge cells when it reads the file', async () => {
+    const made = await preview([['+'.repeat(32_000), 'a '.repeat(16_000), 'x'.repeat(32_000)]]);
+    expect(made).toMatchObject({ matched: 0, reasons: { row_invalid: 1 } });
+    const started = performance.now();
+    const reply = await call('owner', 'GET', `${BASE}/${made.id}/rows?outcome=unmatched`);
+    expect(reply.status).toBe(200);
+    expect(performance.now() - started).toBeLessThan(1000); // masking 32,000 signs took 1 s a cell
+    expect(JSON.parse(reply.text).items[0].name.length).toBeLessThanOrEqual(1000);
   });
 
   it('loads the same evidence for some customers as for all', async () => {

@@ -32,6 +32,8 @@ export interface MatchRow {
 export interface MatchProfile {
   id: string;
   fullName: string | null;
+  /** The customer typed that name (app sign-up, public booking), or one merged into them did. */
+  selfNamed: boolean;
   displayName: string | null;
   customerCode: string | null;
   hasPhone: boolean;
@@ -81,7 +83,7 @@ export function parseMatchRow(row: XlsxRow, today: string): MatchRow {
   return {
     row: row.rowNumber,
     code,
-    name,
+    name: nameOk ? name : '',
     phone: phone ?? null,
     address: addressOk && addressText !== '' ? addressText : null,
     birthDate: birthDate ?? null,
@@ -130,34 +132,40 @@ function wholeName(text: string): string[] {
   const all = words(text);
   return all.length > 1 && LEADING_ADDRESS.has(all[0]!) ? all.slice(1) : all;
 }
-/** Composed, with a space where typing ran two words together (`NgaKH0592`). */
-const spaced = (text: string) => text.normalize('NFC').replace(/(\p{Ll})(?=\p{Lu})/gu, '$1 ');
-/** Notes that follow a name in a list and are nobody's given name. Folded. */
-const NOTES = new Set('vip moi fb facebook zalo spa khach kh cs cn hcm tphcm hn sg'.split(' '));
-/** The word of a file row that must be found at the customer: the last one that is no note. */
+/** Composed, with a space before a code run into the name (`NgaKH0592`). */
+const spaced = (text: string) =>
+  text.normalize('NFC').replace(/(\p{Ll})(?=[A-Z]{2,4}[\s._-]?\d{3})/gu, '$1 ');
+/** Notes that follow a name in a list. Folded. */
+const NOTES = new Set('vip moi cu fb facebook zalo spa khach kh cs cn hcm tphcm hn sg'.split(' '));
+/**
+ * The word of a file row that must be found at the customer: the last one, without anything in
+ * brackets. When it may be a note (`vip`, `Q1`) there is none: an earlier word is never a guess.
+ */
 function rowGiven(row: MatchRow): string | undefined {
-  const all = fold(
-    rowName({ ...row, name: row.name.replace(/[([][^)\]]*[)\]]?/gu, ' ') }).join(' '),
-  );
-  return all.findLast((word) => word.length > 1 && !NOTES.has(word));
+  const text = rowText({ ...row, name: row.name.replace(/[([][^)\]]*[)\]]?/gu, ' ') });
+  const digits = /(\d+)[^\p{L}\d]*$/u.exec(text)?.[1];
+  if (digits !== undefined && !YEAR.test(digits) && digits.length < 9) return undefined;
+  const last = fold(text).at(-1);
+  return last === undefined || NOTES.has(last) ? undefined : last;
 }
 /** The name of a file row, without a code typed before it, or the row's own code anywhere. */
-const rowName = (row: MatchRow): string[] =>
-  wholeName(
-    spaced(row.name).replace(CODE_IN_NAME, (all, prefix: string, digits: string, at: number) =>
-      at === 0 || (row.code !== null && codeKey(`${prefix}${digits}`) === codeKey(row.code))
-        ? ' '
-        : all,
-    ),
+const rowText = (row: MatchRow): string =>
+  spaced(row.name).replace(CODE_IN_NAME, (all, prefix: string, digits: string, at: number) =>
+    at === 0 || (row.code !== null && codeKey(`${prefix}${digits}`) === codeKey(row.code))
+      ? ' '
+      : all,
   );
+const rowName = (row: MatchRow): string[] => wholeName(rowText(row));
 
 const YEAR = /^(?:19[3-9]\d|20[0-2]\d)$/u;
 
 /** Whole names are compared from 2 to 8 words: longer is no name, and would only cost time. */
 const NAME_WORDS = 8;
+/** Words of a customer's name that are searched for a namesake. */
+const NAME_SCAN = 24;
 /** The runs of 2 to 8 words in `name` that are in `wanted`; `firsts`: how those begin. */
 function* wantedIn(name: string, wanted: ReadonlySet<string>, firsts: ReadonlySet<string>) {
-  const all = name.split(' ');
+  const all = name.split(' ', NAME_SCAN);
   for (let i = 0; i < all.length - 1; i += 1) {
     if (!firsts.has(all[i]!)) continue;
     let run = all[i]!;
@@ -185,7 +193,12 @@ interface Reading {
   given: string[];
   /** Whole names, lower case with diacritics. */
   names: string[];
+  /** Only good for counting namesakes. */
+  maybeNames: string[];
 }
+
+/** Aliases hold at most 200 characters; a Zalo name beyond this is no name. */
+const READ_MAX = 300;
 
 /**
  * Reads what someone typed as one name, e.g. `KH0592 Thu Trà 0355…`. Letters and digits side by
@@ -194,7 +207,7 @@ interface Reading {
  * more careful, never hide a code, a phone or a namesake.
  */
 function read(typed: string): Reading {
-  const text = spaced(typed);
+  const text = spaced(typed.slice(0, READ_MAX));
   const found = [...text.matchAll(PHONE_IN_NAME)];
   const phoneSpans = found.map((m) => ({ start: m.index, end: m.index + m[1]!.length }));
   const codes = [...text.matchAll(CODE_IN_NAME)].map((m) => {
@@ -223,16 +236,21 @@ function read(typed: string): Reading {
     without([]),
     without(codes),
     ...codes.map((kept) => without(codes.filter((c) => c !== kept))),
-    // One or two letters of a code run into the name: `ngakh0592`, `NGAK 0592`.
+  ];
+  // One or two letters of a code run into the name (`ngakh0592`, `NGAK 0592`): perhaps a namesake,
+  // but `Chinh 0835…` is not Chi.
+  const cut = [
     text.replace(/(\p{L}{2})[A-Za-z](?=[\s:._-]{0,3}\d{2})/gu, '$1 '),
     text.replace(/(\p{L}{2})[A-Za-z]{2}(?=[\s:._-]{0,3}\d{2})/gu, '$1 '),
   ];
-  const names = texts.flatMap((t) => [words(t).join(' '), wholeName(t).join(' ')]);
+  const namesOf = (all: readonly string[]) =>
+    all.flatMap((t) => [words(t).join(' '), wholeName(t).join(' ')]);
   return {
     codes,
     phones: found.map((m) => `+84${m[2]!.replace(/\D/gu, '')}`),
     given: bare.filter((word, i) => i === bare.length - 1 || !ADDRESS_WORDS.has(word)),
-    names,
+    names: namesOf(texts),
+    maybeNames: namesOf(cut),
   };
 }
 
@@ -246,6 +264,8 @@ function givenNames({ codes, given }: Reading, own: string | null): string[] {
 interface Indexed {
   profile: MatchProfile;
   codes: Set<string>;
+  /** Those and codes that may be part of a longer one: never evidence, always a conflict. */
+  anyCodes: Set<string>;
   /** Phones the spa typed in an alias: evidence for a row. */
   phones: Set<string>;
   /** Those and the ones in `full_name`: another phone is a sign of another person. */
@@ -264,12 +284,17 @@ function index(profile: MatchProfile): Indexed {
   const stored = customerCode === null ? mergedCodes : [customerCode, ...mergedCodes];
   const aliases = profile.aliases.map(read);
   const full = fullName === null ? [] : [read(fullName)];
+  const trusted = profile.selfNamed ? aliases : [...aliases, ...full];
   const display = displayName === null ? [] : [read(displayName)];
   const phones = aliases.flatMap((a) => a.phones);
   return {
     profile,
     codes: new Set([
       ...aliases.flatMap((a) => a.codes.filter((c) => c.whole).map((c) => c.key)),
+      ...stored.map(codeKey),
+    ]),
+    anyCodes: new Set([
+      ...aliases.flatMap((a) => a.codes.map((c) => c.key)),
       ...stored.map(codeKey),
     ]),
     phones: new Set(phones),
@@ -279,8 +304,10 @@ function index(profile: MatchProfile): Indexed {
       stored.length > 0 ||
       [...profile.aliases, fullName ?? ''].some((v) => /\d/u.test(v.replace(PLAIN_PHONE, ' '))),
     readings: aliases.length > 0 ? aliases : [...full, ...display],
-    names: new Set([...aliases, ...full].flatMap((r) => r.names)),
-    allNames: new Set([...aliases, ...full, ...display].flatMap((r) => r.names)),
+    names: new Set(trusted.flatMap((r) => r.names)),
+    allNames: new Set(
+      [...aliases, ...full, ...display].flatMap((r) => [...r.names, ...r.maybeNames]),
+    ),
   };
 }
 
@@ -311,10 +338,12 @@ export function matchRows(
 ): MatchResult[] {
   const byId = new Map(profiles.map((p) => [p.id, index(p)]));
   const byCode = new Map<string, Set<string>>();
+  const byAnyCode = new Map<string, Set<string>>();
   const byPhone = new Map<string, Set<string>>();
   const byName = new Map<string, Set<string>>();
   for (const [id, p] of byId) {
     for (const code of p.codes) put(byCode, code, id);
+    for (const code of p.anyCodes) put(byAnyCode, code, id);
     for (const phone of p.phones) put(byPhone, phone, id);
   }
   for (const [phone, id] of phoneOwners) if (byId.has(id)) put(byPhone, phone, id);
@@ -336,7 +365,7 @@ export function matchRows(
   const twiceName = repeated(
     rows.flatMap((r) => [
       ...new Set(
-        [spaced(r.name), nameOf(r)].flatMap((n) => [
+        [r.name, spaced(r.name), nameOf(r)].flatMap((n) => [
           ...wantedIn(fold(n).join(' '), wanted, firsts),
         ]),
       ),
@@ -353,12 +382,13 @@ export function matchRows(
       return no(row, 'duplicate_in_file');
     const phoneIds = [...((row.phone && byPhone.get(row.phone)) || [])];
     const codeIds = [...((code !== null && byCode.get(code)) || [])];
+    const anyCodeIds = [...((code !== null && byAnyCode.get(code)) || [])];
     if (phoneIds.length > 1) return no(row, 'phone_many');
     const id = phoneIds[0] ?? codeIds[0];
     if (id === undefined) return undefined;
-    if (phoneIds.length === 1 && codeIds.length > 0 && !codeIds.includes(id))
+    if (phoneIds.length === 1 && anyCodeIds.length > 0 && !anyCodeIds.includes(id))
       return no(row, 'code_phone_conflict');
-    if (phoneIds.length === 0 && codeIds.length > 1) return no(row, 'code_many');
+    if (phoneIds.length === 0 && anyCodeIds.length > 1) return no(row, 'code_many');
     const given = rowGiven(row);
     const readings = byId.get(id)!.readings;
     if (given === undefined || !readings.some((r) => givenNames(r, code).includes(given)))

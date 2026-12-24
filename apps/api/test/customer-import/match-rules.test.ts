@@ -32,6 +32,7 @@ const profile = (
   customerCode: null,
   hasPhone: false,
   aliases,
+  selfNamed: false,
   mergedCodes: [],
   ...more,
 });
@@ -333,6 +334,11 @@ describe('matchRows: never the wrong person', () => {
     expect(decide([row(2, 'KH0555', 'Nguyễn Thị Nga')], [a, b])).toEqual(['name_many']);
   });
 
+  it('only suggests a customer whose full name they typed themselves', () => {
+    const a = profile('a', [], { fullName: 'Nguyễn Thị Nga', selfNamed: true, hasPhone: true });
+    expect(decide([row(2, 'KH0555', 'Nguyễn Thị Nga')], [a])).toEqual(['name_only:a']);
+  });
+
   it.each(['Nguyễn Thị Nga (Q7)', 'KH0001 Nguyễn Thị Nga vip', 'Em Nguyễn Thị Nga'])(
     'counts a namesake written with a note in the file: %s',
     (other) => {
@@ -365,6 +371,59 @@ describe('matchRows: never the wrong person', () => {
     },
   );
 
+  it.each([
+    ['Nguyễn Thị Chi', 'Nguyễn Thị Chinh 0835550002'],
+    ['Trần Thị Hoa', 'Trần Thị Hoan 0835550002'],
+    ['Lê Minh Kha', 'Lê Minh Khanh 0835550002'],
+  ])('never takes a longer name for a shorter one: %s / %s', (name, other) => {
+    for (const a of [profile('a', [other]), profile('a', [], { fullName: other, hasPhone: true })])
+      expect(decide([row(2, 'KH0555', name)], [a])[0]).toMatch(
+        /^(not_found|name_conflict:a|name_only:a)$/,
+      );
+  });
+
+  it.each([
+    ['Nguyễn Thị Ý', 'KH0592 Nguyễn Thị Lan'],
+    ['Nguyễn Thị Như Ý', 'KH0592 Quỳnh Như'],
+    ['Nguyễn Thị Mới', 'KH0592 Nguyễn Thị Lan'],
+    ['Lê HoàN', 'KH0592 Hoa'],
+    ['Nguyễn Thị Hoa Quận 1', 'KH0592 Lan quận 1'],
+    ['Nguyễn Thị Hoa khách cũ', 'KH0592 Lan khách cũ'],
+    ['Nguyễn Thị Hoa Q1', 'KH0592 Thị Q1'],
+  ])('never steps back to an earlier word: %s / %s', (name, alias) => {
+    expect(decide([row(2, 'KH0592', name)], [profile('a', [alias])])).toEqual(['name_mismatch:a']);
+  });
+
+  it('confirms a name of one letter', () => {
+    const a = profile('a', ['KH0592 Như Ý']);
+    expect(decide([row(2, 'KH0592', 'Nguyễn Thị Ý')], [a])).toEqual(['code_name:a']);
+  });
+
+  it('counts a namesake typed with a stray capital', () => {
+    const nga = row(2, 'KH0555', 'Nguyễn Thị Nga');
+    const two = [profile('a', ['Nguyễn Thị Nga']), profile('b', ['KH0592 NguyễN Thị Nga'])];
+    expect(decide([nga], two)).toEqual(['name_many']);
+    expect(decide([nga, row(3, 'KH0556', 'NguyễN Thị Nga')], [two[0]!])[0]).toBe(
+      'name_duplicate_in_file',
+    );
+  });
+
+  it('lets a code that may be longer still raise a conflict', () => {
+    const b = profile('b', ['KH0592VY']);
+    const file = [row(2, 'KH0592', 'Lê Vy', P1)];
+    expect(decide(file, [profile('a', ['KH0592 Vy']), b])).toEqual(['code_many']);
+    expect(decide(file, [profile('a', ['Vy 0835550001']), b])).toEqual(['code_phone_conflict']);
+  });
+
+  it('stays fast on Zalo names full of codes', () => {
+    const people = Array.from({ length: 300 }, (_, i) =>
+      profile(String(i), [], { displayName: 'KH0592 '.repeat(285) }),
+    );
+    const started = process.cpuUsage();
+    matchRows([row(2, 'KH0555', 'Nguyễn Thị Nga')], people, new Map());
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(2000); // was about 7 s
+  }, 60_000);
+
   it('stays fast on names made to be slow', () => {
     const long = (i: number) =>
       Array.from({ length: 100 }, (_, k) => 'abcde'[(i + k) % 5]).join(' ');
@@ -374,9 +433,9 @@ describe('matchRows: never the wrong person', () => {
     const file = Array.from({ length: 5000 }, (_, i) =>
       row(i + 2, `KH${i + 1000}`, long(i).slice(0, 3 + 2 * (i % 99))),
     );
-    const started = performance.now();
+    const started = process.cpuUsage();
     matchRows(file, people, new Map());
-    expect(performance.now() - started).toBeLessThan(5000); // was 52 s
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(5000); // was 52 s
   }, 60_000);
 
   const CODES = [
@@ -461,6 +520,10 @@ describe('parseMatchRow', () => {
 
   it.each(['1234567', '19001234', '0592'])('accepts the numeric code %s', (code) => {
     expect(parse(code, 'Trà')).toMatchObject({ code, invalid: false });
+  });
+
+  it('keeps no text of an invalid name', () => {
+    expect(parse('KH0592', 'a '.repeat(150))).toMatchObject({ name: '', invalid: true });
   });
 
   it('reads the other columns', () => {

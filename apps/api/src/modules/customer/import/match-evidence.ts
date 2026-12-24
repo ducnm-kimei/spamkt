@@ -9,8 +9,24 @@ import { phoneBlindIndex } from '../customer-write.service.js';
 import * as repo from './match-import.repository.js';
 import { matchRows, type MatchProfile, type MatchResult, type MatchRow } from './match-rules.js';
 
+/** Longer than any valid cell. A 17 KB file can hold 5,000 cells of 32,767 characters. */
+const CELL_MAX = 1000;
+const capped = (rows: readonly XlsxRow[]): XlsxRow[] =>
+  rows.map((row) => ({
+    ...row,
+    cells: row.cells.map((c) =>
+      c.kind !== 'empty' && c.text.length > CELL_MAX
+        ? { ...c, text: c.text.slice(0, CELL_MAX) }
+        : c,
+    ),
+  }));
+
 /** Reads the template, also with the "Lý do" column a downloaded unmatched list has at the end. */
 export async function readMatchFile(bytes: Uint8Array): Promise<XlsxRow[]> {
+  return capped(await readRows(bytes));
+}
+
+async function readRows(bytes: Uint8Array): Promise<XlsxRow[]> {
   const headers = shared.CUSTOMER_MATCH_HEADERS;
   try {
     return (await readXlsx(bytes, { headers })).rows;
