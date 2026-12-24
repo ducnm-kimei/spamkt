@@ -188,6 +188,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/portal/me/balance-history': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Balance granted, spent, expired and voided for the signed-in customer (phase 2 plan only). */
+    get: operations['portalMeBalanceHistory'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/portal/me/consents': {
     parameters: {
       query?: never;
@@ -6666,6 +6683,89 @@ export interface operations {
       };
       /** @description START_NOT_ON_STEP */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalMeBalanceHistory: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              amountVnd: number;
+              /** Format: date-time */
+              at: string;
+              branchName: string;
+              /** Format: date */
+              expiresOn: string | null;
+              /** Format: uuid */
+              id: string;
+              /** @enum {string} */
+              kind: 'grant' | 'spend' | 'expired' | 'voided';
+              orderCancelled: boolean;
+              /** @enum {string|null} */
+              source:
+                | 'voucher'
+                | 'session_conversion'
+                | 'service_return'
+                | 'product_return'
+                | 'adjustment'
+                | null;
+            }[];
+            nextCursor: string | null;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };
