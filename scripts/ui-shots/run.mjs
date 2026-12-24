@@ -59,6 +59,10 @@ import {
   customersFixture,
 } from '../../apps/web/tooling/ui-shots-customers-fixtures.mjs';
 import {
+  WALK_IN_FIXTURE_PATTERNS,
+  walkInFixture,
+} from '../../apps/web/tooling/ui-shots-walk-in-fixtures.mjs';
+import {
   RETAIL_FIXTURE_PATTERNS,
   retailFixture,
 } from '../../apps/web/tooling/ui-shots-retail-fixtures.mjs';
@@ -137,6 +141,10 @@ const fixtures = {
   customers: {
     patterns: CUSTOMER_FIXTURE_PATTERNS,
     handler: (url, method) => customersFixture(url.pathname + url.search, method),
+  },
+  walkIn: {
+    patterns: WALK_IN_FIXTURE_PATTERNS,
+    handler: (url, method) => walkInFixture(url.pathname + url.search, method),
   },
   retail: {
     patterns: RETAIL_FIXTURE_PATTERNS,

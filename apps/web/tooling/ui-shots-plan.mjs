@@ -29,7 +29,7 @@ import {
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'retail' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalMeConsent' | 'portalMeClinicalLocked' | 'portalMeClinical' | 'portalMeHome' | 'portalMeHomePhase2' | 'portalMeAccountPhase2' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError' | 'staffDetail', steps?: ShotStep[], waitFor?: string}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'walkIn' | 'retail' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalMeConsent' | 'portalMeClinicalLocked' | 'portalMeClinical' | 'portalMeHome' | 'portalMeHomePhase2' | 'portalMeAccountPhase2' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError' | 'staffDetail', steps?: ShotStep[], waitFor?: string}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -303,6 +303,18 @@ export const routes = Object.freeze(
       fixture: 'appointments',
       steps: [{ side: 'both', role: 'button', name: '^Tạo lịch hẹn' }],
       note: 'dữ liệu giả; ngày cố định; form tạo lịch, trống',
+    },
+    {
+      id: 'lich-hen-tai-quay',
+      productPath: `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}`,
+      demoHash: '#/appointments',
+      auth: 'tenant',
+      fixture: 'walkIn',
+      steps: [
+        { side: 'product', role: 'button', name: '^Khách đến, dùng dịch vụ' },
+        { side: 'demo', role: 'button', name: '^Tạo lịch hẹn' },
+      ],
+      note: 'demo không có màn này, đối chiếu form tạo lịch; dữ liệu giả; hộp thoại tại quầy, chưa chọn khách',
     },
     {
       id: 'lich-hen-form-gio-chinh-xac',
@@ -659,6 +671,19 @@ export const routes = Object.freeze(
         { side: 'product', selector: 'button:has-text("Hủy gói")' },
       ],
       note: 'không có trong demo; dữ liệu giả; hộp thoại hủy gói',
+    },
+    {
+      id: 'ho-so-tai-quay',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'walkIn',
+      steps: [
+        { side: 'product', selector: '[role=tab]:has-text("Liệu trình")' },
+        { side: 'product', role: 'button', name: '^Khách đến, dùng dịch vụ' },
+        { side: 'product', selector: 'dialog[open] input[type="radio"]:not([disabled])' },
+      ],
+      note: 'không có trong demo; dữ liệu giả; hộp thoại tại quầy, đã chọn dòng gói',
     },
     {
       id: 'khach-dang-no',
