@@ -1,16 +1,19 @@
 'use client';
 // S20-01c; invariants 2, 8: order and payment writes of the "Đơn & thu" tab. The API checks the
 // permission and writes the audit row; nothing is retried, so one click sends at most one write.
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
+import { useRef } from 'react';
 import { ApiError, unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { BILLING_KEYS } from '@/lib/billing/queries';
+import { STOCK_KEY } from '@/lib/inventory/stock';
 
 type OrderBody = components['schemas']['CreateCustomerOrderBodyDto'];
 type PaymentBody = components['schemas']['RecordCustomerPaymentBodyDto'];
 type CancelBody = components['schemas']['CancelCustomerOrderBodyDto'];
 type ReverseBody = components['schemas']['ReverseCustomerPaymentBodyDto'];
+type ReturnBody = components['schemas']['CreateOrderReturnBodyDto'];
 
 /** Whole dong, optionally grouped by "." or " ". Anything else is null, never a rounded amount. */
 export function parseVnd(text: string): number | null {
@@ -70,7 +73,11 @@ export function useServiceOptions() {
 }
 
 /** Refetches the tab after success and failure alike: a failed write may still have landed. */
-function useBillingMutation<TBody>(customerId: string, send: (body: TBody) => Promise<unknown>) {
+function useBillingMutation<TBody>(
+  customerId: string,
+  send: (body: TBody) => Promise<unknown>,
+  alsoStale: readonly QueryKey[] = [],
+) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: send,
@@ -78,6 +85,7 @@ function useBillingMutation<TBody>(customerId: string, send: (body: TBody) => Pr
     onSettled: () => {
       void client.invalidateQueries({ queryKey: BILLING_KEYS.all(customerId) });
       void client.invalidateQueries({ queryKey: ['customers', 'debtors'] });
+      for (const queryKey of alsoStale) void client.invalidateQueries({ queryKey });
     },
   });
 }
@@ -119,5 +127,36 @@ export function useReversePayment(id: string) {
         body: { reason },
       }),
     ),
+  );
+}
+
+const randomKey = () => crypto.randomUUID();
+
+/**
+ * S33-05d; invariant 11: returns order lines for balance. The same order and body keep their
+ * Idempotency-Key, so sending again after an unknown result never adds the balance twice; any
+ * other content gets a new key.
+ */
+export function useReturnOrder(id: string, makeKey: () => string = randomKey) {
+  const session = useAuthSession();
+  const intent = useRef<{ fingerprint: string; key: string } | null>(null);
+  return useBillingMutation(
+    id,
+    ({ orderId, body }: { orderId: string; body: ReturnBody }) => {
+      const fingerprint = JSON.stringify({ orderId, body });
+      if (intent.current?.fingerprint !== fingerprint) {
+        intent.current = { fingerprint, key: makeKey() };
+      }
+      return unwrap(
+        session.api().POST('/customers/{id}/orders/{oid}/returns', {
+          params: {
+            path: { id, oid: orderId },
+            header: { 'Idempotency-Key': intent.current.key },
+          },
+          body,
+        }),
+      );
+    },
+    [['customers', 'timeline', id], STOCK_KEY],
   );
 }
