@@ -170,6 +170,76 @@ describe('matchRows: unique name (owner rule 24/12/2026)', () => {
   });
 });
 
+// Findings of the PR review: each one matched, or hid, the wrong person.
+describe('matchRows: ambiguous aliases', () => {
+  const nga = row(2, 'KH0555', 'Nguyễn Thị Nga');
+
+  it.each([
+    'KH - 0592 Nga',
+    'Nga KH 05',
+    'KH: 0592 Nga',
+    'KH/0592 Nga',
+    'KH#12 Nga',
+    'mã 0592 Nga',
+    '(KH) 0592 Nga',
+    'K 0592 Nga',
+    'KHVIP 0592 Nga',
+    'KH  0592 Nga',
+    'KH 1234567 Nga',
+    'KH0592 120590 Nga',
+    'KH 0592 120590 Nga',
+    'KH0592 12.05.90 Nga',
+  ])('never matches by name a customer whose alias may hold a code: %s', (alias) => {
+    const a = profile('a', [alias], { displayName: 'Nguyễn Thị Nga' });
+    expect(decide([nga], [a])).toEqual(['name_conflict:a']);
+  });
+
+  it('counts a customer whose name is followed by a year', () => {
+    const two = [profile('a', ['Nguyễn Thị Nga 1985']), profile('b', ['Nguyễn Thị Nga'])];
+    expect(decide([nga], two)).toEqual(['name_many']);
+  });
+
+  it.each(['KH0592 Nga 1985', 'KH0592 12.05.90 Nga', 'KH0592 Nga 0835550001'])(
+    'still matches by code when a year, date or phone follows: %s',
+    (alias) => {
+      expect(decide([row(2, 'KH0592', 'Nguyễn Thị Nga')], [profile('a', [alias])])).toEqual([
+        'code_name:a',
+      ]);
+    },
+  );
+
+  it('refuses two rows whose different names both belong to one customer', () => {
+    const a = profile('a', [], { fullName: 'Nguyễn Thị Lan', displayName: 'Trần Bảo Ngọc' });
+    const rows = [row(2, 'KH0001', 'Nguyễn Thị Lan'), row(3, 'KH0002', 'Trần Bảo Ngọc')];
+    expect(decide(rows, [a])).toEqual(['customer_claimed_twice:a', 'customer_claimed_twice:a']);
+  });
+
+  it.each([
+    ['Lê Hoàng Anh', 'KH0592 anh Tuấn'],
+    ['Nguyễn Linh Chi', 'KH0592 chị Hoa'],
+    ['Nguyễn Linh Chi', 'KH0592 chi Hoa'],
+    ['Lê Hoàng Anh', 'KH 0592 anh Tuấn'],
+  ])('does not take a form of address for the given name: %s / %s', (name, alias) => {
+    expect(decide([row(2, 'KH0592', name)], [profile('a', [alias])])).toEqual(['name_mismatch:a']);
+  });
+
+  it.each([
+    ['Lê Hoàng Anh', 'KH0592 Anh'],
+    ['Lê Hoàng Anh', 'KH0592 Hoàng Anh'],
+    ['Nguyễn Linh Chi', 'KH0592 chị Chi'],
+  ])('keeps a given name that looks like one: %s / %s', (name, alias) => {
+    expect(decide([row(2, 'KH0592', name)], [profile('a', [alias])])).toEqual(['code_name:a']);
+  });
+
+  it('sees a repeated name behind a code typed in the name column', () => {
+    const rows = [row(2, 'KH0001', 'KH0001 Nguyễn Thị Nga'), row(3, 'KH0002', 'Nguyễn Thị Nga')];
+    expect(decide(rows, [profile('a', ['Nguyễn Thị Nga'])])).toEqual([
+      'name_duplicate_in_file',
+      'name_duplicate_in_file',
+    ]);
+  });
+});
+
 describe('parseMatchRow', () => {
   const sheet = (...cells: string[]): XlsxRow => ({
     rowNumber: 2,
@@ -217,6 +287,8 @@ describe('parseMatchRow', () => {
     ['', 'Trà', ''],
     ['', 'Trà', '12345'],
     ['0835592000', 'Trà', ''],
+    ['835592000', 'Trà', ''],
+    ['835,592,000', 'Trà', ''],
   ])('refuses code "%s", name "%s", phone "%s"', (...cells) => {
     expect(parse(...cells).invalid).toBe(true);
   });

@@ -7,7 +7,7 @@ import { XlsxError } from '../../../platform/xlsx/errors.js';
 import { readXlsx, type XlsxRow } from '../../../platform/xlsx/read.js';
 import { phoneBlindIndex } from '../customer-write.service.js';
 import * as repo from './match-import.repository.js';
-import { matchRows, type MatchResult, type MatchRow } from './match-rules.js';
+import { matchRows, type MatchProfile, type MatchResult, type MatchRow } from './match-rules.js';
 
 /** Reads the template, also with the "Lý do" column a downloaded unmatched list has at the end. */
 export async function readMatchFile(bytes: Uint8Array): Promise<XlsxRow[]> {
@@ -45,12 +45,16 @@ export async function decide(
   tx: Tx,
   rows: readonly MatchRow[],
   indexes: ReadonlyMap<string, Buffer>,
-): Promise<MatchResult[]> {
+): Promise<{ results: MatchResult[]; profiles: Map<string, MatchProfile> }> {
   const owners = await repo.phoneOwners(tx, [...indexes.values()]);
   const byPhone = new Map<string, string>();
   for (const [phone, index] of indexes) {
     const owner = owners.get(index.toString('hex'));
     if (owner !== undefined) byPhone.set(phone, owner);
   }
-  return matchRows(rows, await repo.loadProfiles(tx), byPhone);
+  const profiles = await repo.loadProfiles(tx);
+  return {
+    results: matchRows(rows, profiles, byPhone),
+    profiles: new Map(profiles.map((p) => [p.id, p])),
+  };
 }

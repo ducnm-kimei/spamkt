@@ -3,7 +3,7 @@
 import type { CustomerMatchImport, CustomerMatchOutcome, CustomerMatchRows } from '@spamkt/shared';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { API_BASE_URL, unwrap } from '@/lib/api/client';
+import { API_BASE_URL, ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { IMPORT_POLL_MS, isImportFinished, saveXlsx, XLSX_MEDIA_TYPE } from './import';
 
@@ -71,6 +71,9 @@ export function useConfirmMatch() {
   });
 }
 
+const isRefusal = (error: unknown) =>
+  error instanceof ApiError && (error.status === 403 || error.status === 404);
+
 export function useMatchStatus(id: string | null) {
   const session = useAuthSession();
   const client = useQueryClient();
@@ -82,8 +85,9 @@ export function useMatchStatus(id: string | null) {
       unwrap(
         session.api().GET('/customers/match-imports/{id}', { params: { path: { id: id ?? '' } } }),
       ),
+    // A dropped connection keeps polling; a refusal (403, 404) ends it.
     refetchInterval: ({ state }) =>
-      !state.error && state.data?.status === 'running' ? IMPORT_POLL_MS : false,
+      state.data?.status === 'running' && !isRefusal(state.error) ? IMPORT_POLL_MS : false,
   });
   const status = query.data?.status;
   useEffect(() => {

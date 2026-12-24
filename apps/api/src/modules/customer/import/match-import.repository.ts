@@ -13,20 +13,27 @@ const utc = (column: string) =>
 /**
  * Every live customer with its Zalo aliases. An alias is found by (account, uid) as well as by the
  * contact's own link: a person who is not a friend has no `channel_contacts.customer_id`. What a
- * merged customer held counts for the one that was kept.
+ * merged customer held counts for the one that was kept. `ids`: only these customers.
  */
-export async function loadProfiles(tx: Tx): Promise<MatchProfile[]> {
+export async function loadProfiles(tx: Tx, ids?: readonly string[]): Promise<MatchProfile[]> {
+  const only = ids && sql`${sql.param([...ids])}::uuid[]`;
+  const linkedTo = (column: string) =>
+    only
+      ? sql`AND ${sql.raw(column)} IN (SELECT id FROM customers
+          WHERE id = ANY(${only}) OR merged_into_id = ANY(${only}))`
+      : sql``;
   const { rows } = await tx.execute<MatchProfile & Record<string, unknown>>(sql`WITH linked AS (
       SELECT customer_id, id AS contact_id FROM channel_contacts
       WHERE customer_id IS NOT NULL AND kind = 'user' AND alias_name IS NOT NULL
+        ${linkedTo('customer_id')}
       UNION
       SELECT i.customer_id, x.id FROM customer_identities i
       JOIN channel_contacts x ON x.tenant_id = i.tenant_id
         AND x.channel_account_id = i.channel_account_id AND x.kind = 'user'
         AND x.external_id = i.value AND x.alias_name IS NOT NULL
-      WHERE i.kind = 'zalo_uid'
+      WHERE i.kind = 'zalo_uid' ${linkedTo('i.customer_id')}
     ), aliases AS (
-      SELECT COALESCE(c.merged_into_id, c.id) AS id, array_agg(DISTINCT x.alias_name) AS names
+      SELECT COALESCE(c.merged_into_id, c.id) AS id, array_agg(DISTINCT x.alias_name ORDER BY x.alias_name) AS names
       FROM linked l
       JOIN customers c ON c.id = l.customer_id
       JOIN channel_contacts x ON x.id = l.contact_id
@@ -36,7 +43,7 @@ export async function loadProfiles(tx: Tx): Promise<MatchProfile[]> {
       GROUP BY 1
     ), phones AS (
       SELECT DISTINCT COALESCE(c.merged_into_id, c.id) AS id FROM customer_identities i
-      JOIN customers c ON c.id = i.customer_id WHERE i.kind = 'phone'
+      JOIN customers c ON c.id = i.customer_id WHERE i.kind = 'phone' ${linkedTo('i.customer_id')}
     )
     SELECT c.id::text AS "id", c.full_name AS "fullName", c.display_name AS "displayName",
       c.customer_code AS "customerCode", p.id IS NOT NULL AS "hasPhone",
@@ -44,7 +51,8 @@ export async function loadProfiles(tx: Tx): Promise<MatchProfile[]> {
     FROM customers c
     LEFT JOIN aliases a ON a.id = c.id
     LEFT JOIN phones p ON p.id = c.id
-    WHERE c.merged_into_id IS NULL ORDER BY c.id`);
+    WHERE c.merged_into_id IS NULL ${only ? sql`AND c.id = ANY(${only})` : sql``}
+    ORDER BY c.id`);
   return rows;
 }
 
@@ -84,7 +92,8 @@ export async function insertMatchPreview(
       matched_by, reason, customer_id, hint_customer_id, warning)
     SELECT ${tenant}, ${row.id}::uuid, v.* FROM jsonb_to_recordset(${JSON.stringify(values)}::jsonb)
       AS v(row_number int, outcome text, matched_by text, reason text, customer_id uuid,
-        hint_customer_id uuid, warning text)`);
+        hint_customer_id uuid, warning text)
+    ORDER BY COALESCE(v.customer_id, v.hint_customer_id)`); // foreign keys lock customers in id order
 }
 
 export async function countRows(tx: Tx, id: string) {

@@ -16,6 +16,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
 import { insertPhoneIdentity } from '../../src/modules/customer/customer-write.repository.js';
 import { createFilePurgeHandlers } from '../../src/modules/customer/file-purge.job.js';
+import { isCleanProvisional } from '../../src/modules/customer/customer-global-id.js';
 import { CUSTOMER_IMPORT_HANDLERS } from '../../src/modules/customer/import/import.job.js';
 import { workbook } from '../../src/modules/customer/import/import-template.js';
 import { PermissionCache } from '../../src/modules/rbac/permission-cache.js';
@@ -328,8 +329,8 @@ describe('match import', () => {
         inTenant: (fn) =>
           withTenant(w.ta, async (tx) => {
             const out = await fn(tx);
-            // 1: the job's first look, 2: today, 3: first batch, 4: second batch.
-            if ((batches += 1) === 4) throw new Error('INJECTED');
+            // 1: the job's first look, 2: today, 3: the decision, 4: first batch, 5: second batch.
+            if ((batches += 1) === 5) throw new Error('INJECTED');
             return out;
           }),
       }),
@@ -374,6 +375,23 @@ describe('match import', () => {
     expect(await status(made.id)).toMatchObject({ applied: 0, reasons: { changed: 2 } });
     expect(await customer(renamed)).toMatchObject({ customer_code: 'KH9999', full_name: null });
     expect(await customer(keeper)).toMatchObject({ customer_code: null, full_name: null });
+  });
+
+  it('keeps a provisional customer provisional, and mergeable until something was filled', async () => {
+    const id = await zaloCustomer('KH7251 Sen');
+    await q(sql`UPDATE customers SET provisional = true WHERE id = ${id}`);
+    const clean = () => withTenant(w.ta, (tx) => isCleanProvisional(tx, id));
+    expect(await clean()).toBe(true);
+    const made = await preview([['KH7251', 'Lê Sen']]);
+    expect(made.matched).toBe(1);
+    expect(await clean()).toBe(true); // a preview alone changes nothing
+    await confirm(made.id);
+    await run(made.id);
+    // Not a new real customer: the "new customer" campaign skips provisional ones (spec §5).
+    expect(await q(sql`SELECT provisional, customer_code FROM customers WHERE id = ${id}`)).toEqual(
+      [{ provisional: true, customer_code: 'KH7251' }],
+    );
+    expect(await clean()).toBe(false); // it now holds the spa's data: staff decide a merge
   });
 
   it('never moves a phone of another customer', async () => {

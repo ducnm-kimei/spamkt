@@ -1,7 +1,9 @@
 // Match import, the confirmed run (customer-import-match-spec.md §5, §7; Q-66; CLAUDE.md invariants
-// 1, 2, 7, 8). Each batch is one tenant transaction: permissions re-read, customers locked, the
-// evidence decided again, empty fields filled, audited, and processed_rows advanced. A row whose
-// evidence changed since the preview is reported (`changed`), never matched to someone else.
+// 1, 2, 7, 8). The whole file is decided again when the run starts, before any lock. Each batch is
+// then one short tenant transaction: permissions re-read, customers locked and compared with that
+// decision, empty fields filled, audited, and processed_rows advanced. A row whose evidence changed
+// since the preview is reported (`changed`), never matched to someone else.
+import { isDeepStrictEqual } from 'node:util';
 import type * as shared from '@spamkt/shared';
 import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import type { Tx } from '../../../platform/db/index.js';
@@ -22,7 +24,13 @@ import { failRunningImport, finish } from './import-finish.js';
 import { localToday, lockForRun, type RunningImport } from './import.repository.js';
 import { decide, phoneIndexes, readMatchFile } from './match-evidence.js';
 import * as repo from './match-import.repository.js';
-import { type MatchRow, parseMatchRow, sameCode } from './match-rules.js';
+import {
+  type MatchProfile,
+  type MatchResult,
+  type MatchRow,
+  parseMatchRow,
+  sameCode,
+} from './match-rules.js';
 
 type RunnerJob = Parameters<JobRunner['run']>[1];
 const BATCH_SIZE = 100;
@@ -82,7 +90,7 @@ async function applyRow(
     }
   }
   if (filled.length > 0 || phoneAdded) {
-    if (!(await updateCustomer(tx, customerId, current.version, patch)))
+    if (!(await updateCustomer(tx, customerId, current.version, patch, { keepProvisional: true })))
       throw new Error('IMPORT_CUSTOMER_MOVED'); // impossible under the row lock
   }
   if (filled.length > 0)
@@ -99,12 +107,27 @@ async function applyRow(
   });
 }
 
+/** The run's own decision over the whole file, taken before any customer is locked. */
+interface Decision {
+  indexes: ReadonlyMap<string, Buffer>;
+  results: ReadonlyMap<number, MatchResult>;
+  profiles: ReadonlyMap<string, MatchProfile>;
+}
+const decideAll = async (
+  tx: Tx,
+  rows: readonly MatchRow[],
+  indexes: ReadonlyMap<string, Buffer>,
+): Promise<Decision> => {
+  const { results, profiles } = await decide(tx, rows, indexes);
+  return { indexes, results: new Map(results.map((r) => [r.row, r])), profiles };
+};
+
 async function runBatch(
   tx: Tx,
   id: string,
   current: RunningImport,
   rows: readonly MatchRow[],
-  context: { tenantId: string; crypto: CryptoService },
+  start: Decision,
 ): Promise<void> {
   const batch = rows.slice(current.processedRows, current.processedRows + BATCH_SIZE);
   const pending = await repo.pendingMatches(
@@ -113,25 +136,37 @@ async function runBatch(
     batch.map((r) => r.row),
   );
   if (pending.size === 0) return;
-  const indexes = await phoneIndexes(context.crypto, tx, context.tenantId, rows);
+  const { indexes } = start;
   // Lock order of every phone writer: phones, then customers by ascending id.
   const phones = batch.flatMap((r) =>
     pending.has(r.row) && r.phone ? [indexes.get(r.phone)!] : [],
   );
   for (const bidx of phones.sort(Buffer.compare)) await lockProfilePhone(tx, bidx);
-  await repo.lockCustomers(tx, [...pending.values()]);
-  const results = new Map((await decide(tx, rows, indexes)).map((r) => [r.row, r]));
+  const ids = [...pending.values()];
+  await repo.lockCustomers(tx, ids);
+  // Each customer appears once in a run, so a difference was made by someone else: decide again.
+  const fresh = new Map((await repo.loadProfiles(tx, ids)).map((p) => [p.id, p]));
+  const same = ids.every((c) => isDeepStrictEqual(fresh.get(c), start.profiles.get(c)));
+  const { results } = same ? start : await decideAll(tx, rows, indexes);
   for (const row of batch) {
     const customerId = pending.get(row.row);
     if (customerId === undefined) continue;
     const now = results.get(row.row);
-    if (now?.outcome !== 'matched' || now.customerId !== customerId)
+    const bidx = row.phone === null ? undefined : indexes.get(row.phone);
+    // A phone given to someone else since the decision no longer names this customer.
+    const holder = bidx === undefined ? null : await phoneOwner(tx, bidx);
+    const phoneMoved =
+      now?.outcome === 'matched' &&
+      now.matchedBy === 'phone_name' &&
+      holder !== null &&
+      holder !== customerId;
+    if (now?.outcome !== 'matched' || now.customerId !== customerId || phoneMoved)
       await repo.markChanged(tx, id, row.row);
     else
       await applyRow(tx, id, row, {
         customerId,
         userId: current.confirmedBy,
-        bidx: row.phone === null ? undefined : indexes.get(row.phone),
+        bidx,
       });
   }
 }
@@ -154,6 +189,9 @@ export async function runMatchImport(
     throw error;
   }
 
+  const start = await job.inTenant(async (tx) =>
+    decideAll(tx, rows, await phoneIndexes(crypto, tx, job.tenantId, rows)),
+  );
   for (let more = true; more;) {
     more = await job.inTenant(async (tx) => {
       const current = await lockForRun(tx, id);
@@ -165,8 +203,7 @@ export async function runMatchImport(
         await finish(tx, id, current, 'failed', 'permission_revoked');
         return false;
       }
-      if (current.processedRows < rows.length)
-        await runBatch(tx, id, current, rows, { tenantId: job.tenantId, crypto });
+      if (current.processedRows < rows.length) await runBatch(tx, id, current, rows, start);
       const next = Math.min(rows.length, current.processedRows + BATCH_SIZE);
       await repo.advance(tx, id, next);
       if (next < rows.length) return true;

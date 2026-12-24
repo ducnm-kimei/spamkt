@@ -27,6 +27,8 @@ export function ImportDialog({
   const t = useTranslations('customers.import');
   const panelId = useId();
   const [mode, setMode] = useState('create');
+  // Mounted at the first visit and only hidden afterwards: switching keeps a preview or progress.
+  const [matchVisited, setMatchVisited] = useState(false);
   return (
     <Dialog
       open={open}
@@ -49,10 +51,20 @@ export function ImportDialog({
               panelId,
             }))}
             value={mode}
-            onChange={setMode}
+            onChange={(value) => {
+              setMode(value);
+              if (value === 'match') setMatchVisited(true);
+            }}
           />
           <div id={panelId} role="tabpanel" aria-label={t(`mode.${mode as 'create' | 'match'}`)}>
-            {mode === 'match' ? <MatchImport /> : <ImportBody />}
+            <div hidden={mode === 'match'}>
+              <ImportBody />
+            </div>
+            {matchVisited ? (
+              <div hidden={mode !== 'match'}>
+                <MatchImport />
+              </div>
+            ) : null}
           </div>
         </div>
       ) : null}

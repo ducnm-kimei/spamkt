@@ -66,7 +66,10 @@ export function parseMatchRow(row: XlsxRow, today: string): MatchRow {
     text('Địa chỉ'),
   ];
   const codeOk =
-    [...codeText].length <= CUSTOMER_CODE_MAX && clean(codeText) && !customerCodeHasPhone(codeText);
+    [...codeText].length <= CUSTOMER_CODE_MAX &&
+    clean(codeText) &&
+    !customerCodeHasPhone(codeText) &&
+    phoneCell(codeText) === undefined; // also a number a spreadsheet stripped of its 0
   const code = codeText !== '' && codeOk ? codeText : null;
   const phone = phoneText === '' ? undefined : phoneCell(phoneText);
   const addressOk = [...addressText].length <= ADDRESS_MAX && clean(addressText);
@@ -93,10 +96,12 @@ export function parseMatchRow(row: XlsxRow, today: string): MatchRow {
 
 // A Vietnamese mobile number written inside an alias, spaces, dots and dashes allowed.
 const PHONE_IN_NAME = /(?<!\d)(?:\+?84|0)?[\s.]?([35789](?:[\s.-]?\d){8})(?!\d)/gu;
+/** Certainly a phone, in one piece with its prefix: the only digits that are never a code. */
+const PLAIN_PHONE = /(?<![\p{L}\d])(?:\+?84|0)[35789]\d{8}(?!\d)/gu;
 const CODE_IN_NAME = /(?<![\p{L}\d])([A-Za-z]{2,4})[\s._-]?(\d{3,6})(?!\d)/gu;
+/** A code typed in one piece; read before phones, which could otherwise start inside it. */
+const TIGHT_CODE = /(?<![\p{L}\d])([A-Za-z]{2,4})[._-]?(\d{3,6})(?!\d)/gu;
 const WHOLE_CODE = /^([A-Za-z]{2,4})[\s._-]?(\d{3,6})$/u;
-/** Anything that may be a code, however oddly written: letters directly followed by a digit. */
-const CODE_LIKE = /\p{L}[._-]?\d/u;
 
 /** `kh 0592` and `KH592` are the same code; another shape only equals itself. */
 function codeKey(code: string): string {
@@ -104,12 +109,6 @@ function codeKey(code: string): string {
   return m ? `${m[1]!.toUpperCase()}:${Number(m[2])}` : `=${code.trim().toLowerCase()}`;
 }
 export const sameCode = (a: string, b: string) => codeKey(a) === codeKey(b);
-const withoutPhones = (text: string) => text.replace(PHONE_IN_NAME, ' ');
-const phonesIn = (text: string) =>
-  [...text.matchAll(PHONE_IN_NAME)].map((m) => `+84${m[1]!.replace(/\D/gu, '')}`);
-const codesIn = (text: string) =>
-  [...withoutPhones(text).matchAll(CODE_IN_NAME)].map((m) => codeKey(`${m[1]}${m[2]}`));
-const nameIn = (text: string) => withoutPhones(text).replace(CODE_IN_NAME, ' ');
 
 const words = (text: string) =>
   text
@@ -118,6 +117,42 @@ const words = (text: string) =>
     .match(/\p{L}+/gu) ?? [];
 const fold = (text: string) =>
   words(text.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/giu, 'd'));
+/** Forms of address before a name (`anh Tuấn`), not a given name there. Folded. */
+const ADDRESS_WORDS = new Set(['anh', 'chi', 'em', 'co', 'chu', 'bac', 'ba', 'ong', 'be']);
+
+interface NameParts {
+  codes: string[];
+  phones: string[];
+  /** Folded words that may be the given name. */
+  given: string[];
+  /** Whole names: without anything code-like, and keeping a short name before digits (`Nga 1985`). */
+  names: string[];
+}
+
+/** Splits what the spa typed as one Zalo alias, e.g. `KH0592 Thu Trà 0355…`. */
+function readAlias(text: string): NameParts {
+  const codes: string[] = [];
+  const phones: string[] = [];
+  const letters: string[] = [];
+  const takeCode = (_: string, prefix: string, digits: string) => {
+    codes.push(codeKey(`${prefix}${digits}`));
+    letters.push(...fold(prefix));
+    return ' ';
+  };
+  const untight = text.replace(TIGHT_CODE, takeCode).replace(PHONE_IN_NAME, (_, digits: string) => {
+    phones.push(`+84${digits.replace(/\D/gu, '')}`);
+    return ' ';
+  });
+  const bare = untight.replace(CODE_IN_NAME, takeCode);
+  const given = fold(bare);
+  while (given.length > 1 && ADDRESS_WORDS.has(given[0]!)) given.shift();
+  return {
+    codes,
+    phones,
+    given: [...given, ...letters],
+    names: [words(bare).join(' '), words(untight).join(' ')],
+  };
+}
 
 interface Indexed {
   profile: MatchProfile;
@@ -126,23 +161,29 @@ interface Indexed {
   hasCode: boolean;
   /** Folded words that may confirm a row's given name. */
   words: Set<string>;
-  /** Whole names with their diacritics. */
+  /** Whole names with their diacritics, lower case. */
   names: Set<string>;
 }
 
 function index(profile: MatchProfile): Indexed {
-  const { aliases, fullName, displayName, customerCode } = profile;
+  const { fullName, displayName, customerCode } = profile;
+  const aliases = profile.aliases.map(readAlias);
   const other = [fullName, displayName].filter((v) => v !== null);
-  const confirming = aliases.length > 0 ? aliases : other;
   return {
     profile,
-    codes: new Set([...aliases.flatMap(codesIn), ...(customerCode ? [codeKey(customerCode)] : [])]),
-    phones: new Set(aliases.flatMap(phonesIn)),
+    codes: new Set([
+      ...aliases.flatMap((a) => a.codes),
+      ...(customerCode === null ? [] : [codeKey(customerCode)]),
+    ]),
+    phones: new Set(aliases.flatMap((a) => a.phones)),
+    // Any other digit the spa typed may be a code in a shape not known here: when in doubt, it is one.
     hasCode:
       customerCode !== null ||
-      aliases.some((a) => codesIn(a).length > 0 || CODE_LIKE.test(withoutPhones(a))),
-    words: new Set(confirming.flatMap((v) => fold(nameIn(v)))),
-    names: new Set([...aliases, ...other].map((v) => words(nameIn(v)).join(' '))),
+      [...profile.aliases, fullName ?? ''].some((v) => /\d/u.test(v.replace(PLAIN_PHONE, ' '))),
+    words: new Set(
+      aliases.length > 0 ? aliases.flatMap((a) => a.given) : other.flatMap((v) => fold(v)),
+    ),
+    names: new Set([...aliases.flatMap((a) => a.names), ...other.map((v) => words(v).join(' '))]),
   };
 }
 
@@ -184,7 +225,8 @@ export function matchRows(
 
   const twiceCode = repeated(rows.map((r) => (r.code === null ? null : codeKey(r.code))));
   const twicePhone = repeated(rows.map((r) => r.phone));
-  const twiceName = repeated(rows.map((r) => fold(r.name).join(' ')));
+  const nameOf = (row: MatchRow) => row.name.replace(TIGHT_CODE, ' ');
+  const twiceName = repeated(rows.map((r) => fold(nameOf(r)).join(' ')));
   const no = (row: MatchRow, reason: CustomerMatchReason, hint: string | null = null) =>
     ({ row: row.row, outcome: 'unmatched', reason, hintCustomerId: hint }) as const;
 
@@ -202,19 +244,20 @@ export function matchRows(
     if (phoneIds.length === 1 && codeIds.length > 0 && !codeIds.includes(id))
       return no(row, 'code_phone_conflict');
     if (phoneIds.length === 0 && codeIds.length > 1) return no(row, 'code_many');
-    const given = fold(row.name).at(-1);
+    const given = fold(nameOf(row)).at(-1);
     if (given === undefined || !byId.get(id)!.words.has(given)) return no(row, 'name_mismatch', id);
     const matchedBy = phoneIds.length === 1 ? 'phone_name' : 'code_name';
     return { row: row.row, outcome: 'matched', matchedBy, customerId: id };
   };
 
+  const customerOf = (r: MatchResult | undefined) =>
+    r?.outcome === 'matched' ? r.customerId : null;
   const first = rows.map(strong);
-  const claims = repeated(first.map((r) => (r?.outcome === 'matched' ? r.customerId : null)));
-  const claimed = new Set(first.map((r) => (r?.outcome === 'matched' ? r.customerId : null)));
+  const claimed = new Set(first.map(customerOf));
 
   /** The whole name, only where nothing else was found. */
   const byUniqueName = (row: MatchRow): MatchResult => {
-    const parts = fold(row.name);
+    const parts = fold(nameOf(row));
     const key = parts.join(' ');
     const ids = [...(byName.get(key) ?? [])];
     if (parts.length < 2 || ids.length === 0) return no(row, 'not_found');
@@ -225,16 +268,16 @@ export function matchRows(
     // Any phone found here is another one: the row's own would have matched above.
     const otherPhone = row.phone !== null && (found.phones.size > 0 || found.profile.hasPhone);
     if (found.hasCode || otherPhone) return no(row, 'name_conflict', id);
-    if (claimed.has(id) || !found.names.has(words(row.name).join(' ')))
+    if (claimed.has(id) || !found.names.has(words(nameOf(row)).join(' ')))
       return no(row, 'name_only', id);
     return { row: row.row, outcome: 'matched', matchedBy: 'unique_name', customerId: id };
   };
 
-  return rows.map((row, i) => {
-    const result = first[i];
-    if (result === undefined) return byUniqueName(row);
-    if (result.outcome === 'matched' && claims.has(result.customerId))
-      return no(row, 'customer_claimed_twice', result.customerId);
-    return result;
-  });
+  const results = rows.map((row, i) => first[i] ?? byUniqueName(row));
+  const twiceClaimed = repeated(results.map(customerOf));
+  return results.map((r, i) =>
+    r.outcome === 'matched' && twiceClaimed.has(r.customerId)
+      ? no(rows[i]!, 'customer_claimed_twice', r.customerId)
+      : r,
+  );
 }

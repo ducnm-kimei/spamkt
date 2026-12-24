@@ -160,7 +160,7 @@ async function openMatch() {
 }
 async function upload(dialog: Awaited<ReturnType<typeof openMatch>>) {
   await userEvent.upload(
-    dialog.getByLabelText('Chọn file .xlsx'),
+    dialog.getByLabelText('Chọn file khách của spa (.xlsx)'),
     new File([new Uint8Array([80, 75, 3, 4])], 'khach.xlsx'),
   );
   await dialog.findByText('KH0001 · Thu Thử · 09xx xxx 123');
@@ -201,7 +201,7 @@ describe('match import dialog', () => {
     const dialog = await openMatch();
     await upload(dialog);
     await userEvent.click(dialog.getByRole('button', { name: 'Điền thông tin cho 1 khách' }));
-    expect(await dialog.findByText('Đã cập nhật 1 khách, 2 dòng chưa ghép được.')).toBeTruthy();
+    expect(await dialog.findByText('Đã ghép 1 khách, 2 dòng chưa ghép được.')).toBeTruthy();
     expect(await dialog.findByText('Đã điền: mã KH, SĐT')).toBeTruthy();
     expect(dialog.getByText('Giữ nguyên: họ tên')).toBeTruthy();
     expect(calls.filter((c) => c.endsWith('/confirm'))).toHaveLength(1);

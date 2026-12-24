@@ -45,6 +45,8 @@ File mẫu riêng cho chế độ ghép, tên file `mau-ghep-khach.xlsx`, dòng 
 
 - **Mã:** 2–4 chữ cái + 3–6 chữ số, không phân biệt hoa thường, bỏ dấu cách/chấm/gạch và số 0 đầu khi so (`kh 0592` = `KH592`). Tiền tố phải giống nhau (`KH0592` ≠ `LB0592`). Mã không đúng dạng này chỉ khớp với `customer_code` giống hệt.
 - **SĐT trong tên gợi nhớ:** di động Việt Nam 9 số sau số 0 hoặc 84, cho phép dấu cách, chấm, gạch.
+- Mã viết liền được tách trước SĐT, để `KH0592 12.05.90` không bị đọc thành SĐT.
+- **Từ xưng hô** đứng đầu tên gợi nhớ ("anh Tuấn", "chị Hoa") không được tính là tên khách.
 - **Tên khớp:** bỏ dấu, chữ thường; **từ cuối của họ tên** trong file phải là một từ trong tên gợi nhớ sau khi bỏ mã và SĐT. Hồ sơ không có tên gợi nhớ thì so với `full_name`.
 
 ### 4.3 Quyết định cho mỗi dòng
@@ -64,7 +66,7 @@ Xét theo thứ tự, dừng ở dòng đầu tiên đúng. "Hồ sơ theo SĐT"
 | 9   | Theo mã ra một hồ sơ, tên không khớp            | Chưa ghép: `name_mismatch`                          |
 | 10  | Không ra hồ sơ nào theo mã và SĐT               | Xét theo tên, mục 4.3a                              |
 
-Hai dòng cùng ra một hồ sơ ở bước 5 hoặc 8 thì cả hai thành `customer_claimed_twice`.
+Hai dòng cùng ra một hồ sơ (bằng mã, SĐT hay tên) thì cả hai thành `customer_claimed_twice`.
 
 ### 4.3a Ghép theo tên duy nhất
 
@@ -82,7 +84,7 @@ Chủ dự án chốt 24/12/2026: tự ghép theo tên khi và chỉ khi hệ th
 | 5   | Hồ sơ đã ghép với dòng khác, hoặc tên chỉ giống khi bỏ dấu        | Chưa ghép: `name_only`, kèm hồ sơ gợi ý     |
 | 6   | Còn lại: đúng một hồ sơ, tên giống cả dấu                         | **Ghép** (`unique_name`)                    |
 
-"Chưa có mã" nghĩa là `customer_code` trống **và** mọi tên gợi nhớ của hồ sơ không có cụm chữ cái liền chữ số nào, kể cả mã viết lạ hoặc quá ngắn so với mục 4.2. Khi nghi ngờ thì coi là đã có mã. Phần chặn SĐT khác do thiết kế thêm: SĐT khác cũng là dấu hiệu của người khác.
+"Chưa có mã" nghĩa là `customer_code` trống **và** mọi tên gợi nhớ (cùng `full_name`) của hồ sơ không có chữ số nào (trừ SĐT viết liền, đủ đầu 0/84), vì chữ số đó có thể là mã viết theo dạng lạ. Khi nghi ngờ thì coi là đã có mã. Phần chặn SĐT khác do thiết kế thêm: SĐT khác cũng là dấu hiệu của người khác.
 
 ### 4.4 Kết quả mô phỏng
 
@@ -121,6 +123,7 @@ Chỉ điền ô đang trống, **không ghi đè**:
 - Không sửa `nickname` (đồng bộ từ Zalo), `source`, nhãn, hạng, giai đoạn.
 - SĐT ghi qua cùng khóa `lockProfilePhone` với luồng Zalo. Số đã thuộc khách khác thì không điền SĐT và ghi cảnh báo `phone_taken`; **không gộp hồ sơ**.
 - Mỗi hồ sơ được sửa tăng `version` và ghi audit `customer.updated` cùng transaction, chỉ chứa tên trường, không chứa giá trị.
+- Giữ nguyên cờ `provisional`: khách vừa được điền không thành "khách mới" với campaign. Chỉ xem trước thì không cản tự gộp hồ sơ tạm; đã điền dữ liệu thì để nhân viên quyết định gộp.
 - Import không phát sự kiện "khách mới", không kích hoạt campaign, không tạo hội thoại.
 
 ## 6. Dữ liệu

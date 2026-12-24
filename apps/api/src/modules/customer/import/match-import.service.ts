@@ -71,7 +71,11 @@ export class MatchImportService {
     try {
       return await withTenant(tenantId, async (tx) => {
         if ((await countPreviewsToday(tx)) >= IMPORT_PREVIEWS_PER_DAY) throw limitReached();
-        const results = await decide(tx, rows, await phoneIndexes(this.crypto, tx, tenantId, rows));
+        const { results } = await decide(
+          tx,
+          rows,
+          await phoneIndexes(this.crypto, tx, tenantId, rows),
+        );
         await repo.insertMatchPreview(
           tx,
           { id, createdBy: userId, fileKey, fileBytes: bytes.byteLength },
