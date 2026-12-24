@@ -877,6 +877,28 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S33-02a, migration 0138: the append-only ledger of returned order lines; created_at is
+    // server-stamped.
+    'public.customer_order_returns': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'id',
+          'tenant_id',
+          'branch_id',
+          'order_item_id',
+          'quantity',
+          'value_vnd',
+          'handling',
+          'grant_id',
+          'reason',
+          'idempotency_key',
+          'request_hash',
+          'line_no',
+          'actor_user_id',
+        ],
+      },
+    },
     // S13-01a, migration 0108: state columns of the package and the session count of a line are
     // updatable, lines are deletable (the guard freezes used packages), usages are append-only.
     // S31-03, migration 0133: kind and valid_days are insertable; only the catalogue updates valid_days.

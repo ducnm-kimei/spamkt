@@ -1319,6 +1319,22 @@ describe('migrations 0000-0003: tenant tables', () => {
           'order_item_id',
           'close_reason',
         ]),
+        // S33-02a, migration 0138: the append-only ledger of returned order lines.
+        ...insert('customer_order_returns', [
+          'id',
+          'tenant_id',
+          'branch_id',
+          'order_item_id',
+          'quantity',
+          'value_vnd',
+          'handling',
+          'grant_id',
+          'reason',
+          'idempotency_key',
+          'request_hash',
+          'line_no',
+          'actor_user_id',
+        ]),
         ...['status', 'cancel_reason', 'version', 'updated_at'].map((c) => ({
           col: `customer_orders.${c}`,
           privileges: 'UPDATE',
