@@ -68,6 +68,8 @@ export const revenueReportSchema = z.strictObject({
     .strictObject({
       revenueWithCostVnd: z.int(),
       costVnd: z.int(),
+      /** costVnd is net of returnedCostVnd (the cost of restocked customer returns). */
+      returnedCostVnd: z.int(),
       grossProfitVnd: z.int(),
       revenueWithoutCostVnd: z.int(),
       linesWithoutCost: z.int().min(0),
@@ -82,6 +84,61 @@ export function revenueKindsBalanced(
 ): boolean {
   return r.byKind.reduce((sum, k) => sum + k.netVnd, 0) + r.unallocatedVnd === r.totalVnd;
 }
+
+const balanceAmounts = {
+  openingVnd: z.int(),
+  issuedVnd: z.int(),
+  /** Net: a cancelled order gives its spend back, so it may be negative. */
+  spentVnd: z.int(),
+  expiredVnd: z.int(),
+  voidedVnd: z.int(),
+  closingVnd: z.int(),
+};
+
+/** GET /reports/customer-balance: the grant balance over Vietnam days; not revenue. The query is
+ * revenueReportQuerySchema. */
+export const customerBalanceReportSchema = z.strictObject({
+  from: isoDate,
+  to: isoDate,
+  timeZone: z.literal(REVENUE_REPORT_TIME_ZONE),
+  ...balanceAmounts,
+  byBranch: z
+    .array(z.strictObject({ branchId: z.uuid(), branchName: z.string(), ...balanceAmounts }))
+    .max(REVENUE_REPORT_MAX_ROWS),
+});
+export type CustomerBalanceReport = z.infer<typeof customerBalanceReportSchema>;
+
+/** Opening plus issued, less spent, expired and voided, is closing. This holds for the whole brand
+ * only: spent is counted at the branch of the order, the rest at the branch of the grant. */
+export function balanceReportBalanced(
+  r: Pick<CustomerBalanceReport, keyof typeof balanceAmounts>,
+): boolean {
+  return r.openingVnd + r.issuedVnd - r.spentVnd - r.expiredVnd - r.voidedVnd === r.closingVnd;
+}
+
+const exchangeAmounts = {
+  restockedQuantity: z.int().min(0),
+  discardedQuantity: z.int().min(0),
+  serviceQuantity: z.int().min(0),
+  returnValueVnd: z.int().min(0),
+  convertedSessions: z.int().min(0),
+  conversionValueVnd: z.int().min(0),
+  reversedSessions: z.int().min(0),
+  reversedValueVnd: z.int().min(0),
+};
+
+/** GET /reports/returns-conversions: goods and sessions given back over Vietnam days; not revenue.
+ * The query is revenueReportQuerySchema. */
+export const returnsConversionsReportSchema = z.strictObject({
+  from: isoDate,
+  to: isoDate,
+  timeZone: z.literal(REVENUE_REPORT_TIME_ZONE),
+  ...exchangeAmounts,
+  byBranch: z
+    .array(z.strictObject({ branchId: z.uuid(), branchName: z.string(), ...exchangeAmounts }))
+    .max(REVENUE_REPORT_MAX_ROWS),
+});
+export type ReturnsConversionsReport = z.infer<typeof returnsConversionsReportSchema>;
 
 /** GET /reports/customer-debt query, without `branchIds` (parseBranchFilter checks that key). */
 export const customerDebtReportQuerySchema = z.strictObject({

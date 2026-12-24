@@ -514,6 +514,8 @@ describe('migrations 0000-0003: tenant tables', () => {
                       'global_id',
                       'is_friend',
                       'last_synced_at',
+                      'phone',
+                      'phone_changed_at',
                     ].map((col) => ({
                       grantee: 'spa_gateway',
                       col,
@@ -763,6 +765,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'channel_contacts.customer_id',
           'channel_contacts.excluded_at',
           'channel_contacts.excluded_by_user_id',
+          'channel_contacts.phone_synced_at',
           'channel_contacts.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S26-01a, migration 0118: the API owns the fetch state; INSERT mirrors the gateway's six columns.
@@ -1319,6 +1322,22 @@ describe('migrations 0000-0003: tenant tables', () => {
           'order_item_id',
           'close_reason',
         ]),
+        // S33-02a, migration 0138: the append-only ledger of returned order lines.
+        ...insert('customer_order_returns', [
+          'id',
+          'tenant_id',
+          'branch_id',
+          'order_item_id',
+          'quantity',
+          'value_vnd',
+          'handling',
+          'grant_id',
+          'reason',
+          'idempotency_key',
+          'request_hash',
+          'line_no',
+          'actor_user_id',
+        ]),
         ...['status', 'cancel_reason', 'version', 'updated_at'].map((c) => ({
           col: `customer_orders.${c}`,
           privileges: 'UPDATE',
@@ -1340,7 +1359,15 @@ describe('migrations 0000-0003: tenant tables', () => {
             privileges: 'INSERT,UPDATE',
           }),
         ),
-        ...['status', 'cancel_reason', 'version', 'updated_at'].map((c) => ({
+        ...[
+          'status',
+          'cancel_reason',
+          'version',
+          'updated_at',
+          // S31-06, migration 0136: reminder marks set by the expiry job.
+          'expiring_7_at',
+          'expiring_1_at',
+        ].map((c) => ({
           col: `customer_packages.${c}`,
           privileges: 'UPDATE',
         })),
@@ -1363,6 +1390,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'reverses_usage_id',
           'reason',
           'actor_user_id',
+          // S31-04, migration 0134: sessions taken by the expiry entry.
+          'sessions',
+          // S33-01a, migration 0142: the balance grant of a conversion entry.
+          'grant_id',
         ]),
         // S13-08a, migration 0111: the service package catalogue (table-level SELECT/DELETE/INSERT of
         // portal_packages do not show here). Imports and packages have no DELETE.
@@ -3789,6 +3820,12 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
     'campaign_recipients_campaign_fk',
     'campaign_recipients_campaign_account_fk',
   ],
+  // S30-01a: FK of the new nullable appointments.customer_package_item_id (NULL on every row) to
+  // customer_package_items; SELECT revoked/restored around validation, as in 0108.
+  '0139_s30_walk_in_source.sql': ['appointments_package_item_fk'],
+  // S33-01a: FK of the new nullable customer_package_usages.grant_id (NULL on every row) to
+  // customer_payments; SELECT revoked/restored around validation, as in 0108.
+  '0142_s33_package_conversion.sql': ['customer_package_usages_grant_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.

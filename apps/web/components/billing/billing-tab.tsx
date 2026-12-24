@@ -1,20 +1,23 @@
 'use client';
 // S20-01b, S20-01c; invariants 2, 7: the "Đơn & thu" tab. Any failed read (403, 404, other) hides
 // every amount: no partial or fake zero figures.
-import { useState } from 'react';
+import type { Permission } from '@spamkt/shared';
+import { useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslations } from 'use-intl';
 import { BalanceCard } from '@/components/billing/balance-card';
 import { CreateOrderDialog } from '@/components/billing/create-order-dialog';
 import { OrderCard, PaymentList } from '@/components/billing/order-card';
+import { OrderReturns } from '@/components/billing/order-returns';
 import { PaymentDialog } from '@/components/billing/payment-dialog';
 import { CancelOrderDialog, ReversePaymentDialog } from '@/components/billing/reason-dialog';
+import { ReturnOrderDialog } from '@/components/billing/return-order-dialog';
 import { SellVoucherDialog } from '@/components/billing/sell-voucher-dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
-import { can, useMe } from '@/lib/auth/use-me';
+import { can, permissionCovers, useMe } from '@/lib/auth/use-me';
 import {
   billingTotals,
   orderMoney,
@@ -31,17 +34,57 @@ import { formatVnd } from '@/lib/booking/services';
 type OpenDialog =
   | { kind: 'order' }
   | { kind: 'voucher' }
-  | { kind: 'payment'; orderId: string | null; suggestedVnd: number }
+  | {
+      kind: 'payment';
+      orderId: string | null;
+      suggestedVnd: number;
+      /** The fully paid order to correct, kept here because the lists reload while it is open. */
+      correct?: CustomerOrder;
+    }
   | { kind: 'cancel'; order: CustomerOrder; refundableVnd: number }
+  | { kind: 'return'; order: CustomerOrder }
   | { kind: 'reverse'; payment: CustomerPayment };
 
-export function BillingTab({
+/** The return dialog lives outside the content: when a dropped connection turns the content into its
+ * load error, an unconfirmed return keeps its Idempotency-Key and can still be sent again. */
+export function BillingTab(props: Readonly<{ customerId: string; customerName: string }>) {
+  const me = useMe().data;
+  const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const covers = (permission: Permission, branchId: string) =>
+    me !== undefined && permissionCovers(me, permission, branchId);
+  return (
+    <>
+      <BillingContent {...props} dialog={dialog} setDialog={setDialog} covers={covers} />
+      {dialog?.kind === 'return' ? (
+        <ReturnOrderDialog
+          customerId={props.customerId}
+          order={dialog.order}
+          canRestock={
+            covers('inventory.view', dialog.order.branchId) ||
+            covers('inventory.manage', dialog.order.branchId)
+          }
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function BillingContent({
   customerId,
   customerName,
-}: Readonly<{ customerId: string; customerName: string }>) {
+  dialog,
+  setDialog,
+  covers,
+}: Readonly<{
+  customerId: string;
+  customerName: string;
+  dialog: OpenDialog | null;
+  setDialog: Dispatch<SetStateAction<OpenDialog | null>>;
+  covers: (permission: Permission, branchId: string) => boolean;
+}>) {
   const t = useTranslations('customers.billing');
   const me = useMe();
-  const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const summary = useCustomerBilling(customerId);
   const orders = useCustomerOrders(customerId);
   const payments = useCustomerPayments(customerId);
@@ -159,6 +202,17 @@ export function BillingTab({
           linked={byOrder.get(order.id) ?? []}
           complete={payments.complete}
           onPay={canPay ? (suggestedVnd) => pay(order.id, suggestedVnd) : undefined}
+          onCorrect={
+            canPay
+              ? () =>
+                  setDialog({
+                    kind: 'payment',
+                    orderId: order.id,
+                    suggestedVnd: 0,
+                    correct: order,
+                  })
+              : undefined
+          }
           onCancel={
             canOrder
               ? () =>
@@ -171,7 +225,19 @@ export function BillingTab({
                   })
               : undefined
           }
+          onReturn={
+            covers('customer.refund', order.branchId)
+              ? () => setDialog({ kind: 'return', order })
+              : undefined
+          }
           onReverse={reverse}
+          history={
+            order.items.some((item) => item.kind === 'service' || item.kind === 'product')
+              ? (titleId) => (
+                  <OrderReturns customerId={customerId} order={order} titleId={titleId} />
+                )
+              : undefined
+          }
         />
       ))}
       {orders.hasNextPage ? (
@@ -215,9 +281,10 @@ export function BillingTab({
       {dialog?.kind === 'payment' ? (
         <PaymentDialog
           customerId={customerId}
-          orders={payable}
+          orders={dialog.correct ? [dialog.correct] : payable}
           orderId={dialog.orderId}
           suggestedVnd={dialog.suggestedVnd}
+          correction={dialog.correct !== undefined}
           availableCreditVnd={totals.availableCreditVnd}
           cashCreditVnd={totals.cashCreditVnd}
           grants={summary.data.grants ?? []}

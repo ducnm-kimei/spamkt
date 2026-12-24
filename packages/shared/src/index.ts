@@ -71,6 +71,7 @@ export * from './booking-time.ts';
 export * from './appointment-past-due.ts';
 export * from './booking-auto-approve.ts';
 export * from './booking-availability.ts';
+export * from './booking-walk-in-now.ts';
 export * from './shift-availability.ts';
 export * from './own-schedule.ts';
 export * from './shift-plan.ts';

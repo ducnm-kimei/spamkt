@@ -1,4 +1,4 @@
-// S19-03b/S19-04b: the customer order routes (list, create, cancel) and payment routes (record,
+// S19-03b/S19-04b: the customer order routes (list, create, cancel; S33-03c: return, S33-05a: its history) and payment routes (record,
 // reverse; S20-01a: payment list and debt summary). The guard gates the route permission; the service reloads permissions and scope in its
 // transaction, parses bodies and answers the scoped 404, 400, 422 and 409; audit and masking stay
 // in the service. Every route is no-store.
@@ -35,6 +35,7 @@ import { RequirePermission } from '../../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../../rbac/permission.guard.js';
 import { CustomerPackageDto } from '../packages/customer-package.controller.js';
+import { CustomerOrderReturnService } from './customer-order-return.service.js';
 import { CustomerOrderService } from './customer-order.service.js';
 import { CustomerPackageSaleService } from './customer-package-sale.service.js';
 import { CustomerPaymentService } from './customer-payment.service.js';
@@ -153,6 +154,147 @@ export class CancelCustomerOrderBodyDto {
       'Also reverses every unreversed payment linked to this order in the same transaction; needs customer.payment. General payments are not reversed. A reversal copies the original branch, method and amount.',
   })
   reversePayments?: boolean;
+}
+
+export class CreateOrderReturnLineDto {
+  @ApiProperty({ ...UUID, description: 'A product or service line of this order.' })
+  orderItemId!: string;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 1,
+    maximum: shared.ORDER_ITEM_QUANTITY_MAX,
+    description:
+      'How many units come back. Lines naming the same order line add up; with earlier returns the total cannot exceed the quantity bought.',
+  })
+  quantity!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: shared.MAX_UNIT_PRICE_VND,
+    description:
+      'Total value of the whole line in VND, not per unit; granted as balance that never expires and is not paid out in cash. 0: no balance.',
+  })
+  valueVnd!: number;
+  @ApiPropertyOptional({
+    type: String,
+    enum: [...shared.CUSTOMER_RETURN_HANDLINGS],
+    nullable: true,
+    description:
+      'Required for a product line: restock (back to the lots it was sold from) or discard (no stock movement). Absent or null for a service line.',
+  })
+  handling?: shared.CustomerReturnHandling | null;
+}
+
+export class CreateOrderReturnBodyDto {
+  @ApiProperty({
+    minLength: 1,
+    maxLength: shared.BILLING_REASON_MAX,
+    description: 'Trimmed; 1-300 characters. Stored, never returned by this route.',
+  })
+  reason!: string;
+  @ApiProperty({
+    type: [CreateOrderReturnLineDto],
+    minItems: 1,
+    maxItems: shared.ORDER_RETURN_LINES_MAX,
+  })
+  lines!: CreateOrderReturnLineDto[];
+}
+
+export class OrderReturnLineDto {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, description: 'Position in the request, from 1.' })
+  lineNo!: number;
+  @ApiProperty(UUID) orderItemId!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.ORDER_ITEM_QUANTITY_MAX })
+  quantity!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: shared.MAX_UNIT_PRICE_VND,
+    description: 'Total value of the whole line, not per unit.',
+  })
+  valueVnd!: number;
+  @ApiProperty({
+    type: String,
+    enum: [...shared.CUSTOMER_RETURN_HANDLINGS],
+    nullable: true,
+    description: 'null for a service line.',
+  })
+  handling!: shared.CustomerReturnHandling | null;
+  @ApiProperty({
+    ...UUID,
+    type: String,
+    nullable: true,
+    description: 'The balance grant of this line; null when valueVnd is 0.',
+  })
+  grantId!: string | null;
+}
+
+export class OrderReturnDto implements shared.OrderReturn {
+  @ApiProperty(UUID) orderId!: string;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    description: 'Balance granted by this return; not a cash refund.',
+  })
+  totalValueVnd!: number;
+  @ApiProperty({
+    type: [OrderReturnLineDto],
+    minItems: 1,
+    maxItems: shared.ORDER_RETURN_LINES_MAX,
+  })
+  lines!: OrderReturnLineDto[];
+}
+
+export class OrderReturnedLineDto {
+  @ApiProperty(UUID) orderItemId!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, description: 'Returned so far, over every return.' })
+  quantity!: number;
+}
+
+export class OrderReturnEntryDto implements shared.OrderReturnEntry {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty(UUID) orderItemId!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.ORDER_ITEM_QUANTITY_MAX })
+  quantity!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    description: 'Total value of the whole line, not per unit.',
+  })
+  valueVnd!: number;
+  @ApiProperty({
+    type: String,
+    enum: [...shared.CUSTOMER_RETURN_HANDLINGS],
+    nullable: true,
+    description: 'null for a service line.',
+  })
+  handling!: shared.CustomerReturnHandling | null;
+  @ApiProperty({ description: 'Raw reason stored; phones masked in the answer.' }) reason!: string;
+  @ApiProperty({ type: String, nullable: true }) actorName!: string | null;
+  @ApiProperty({ format: 'date-time' }) createdAt!: string;
+}
+
+export class OrderReturnListDto implements shared.OrderReturnList {
+  @ApiProperty({
+    type: [OrderReturnedLineDto],
+    maxItems: shared.ORDER_ITEMS_MAX,
+    description:
+      'Over every return of the order, whatever the page; lines never returned are absent.',
+  })
+  returned!: OrderReturnedLineDto[];
+  @ApiProperty({
+    type: String,
+    enum: ['returned', 'converted'],
+    nullable: true,
+    description:
+      'Why a cancel is refused: a line was returned, or package sessions were turned into balance and not undone. null otherwise, and on a cancelled order.',
+  })
+  cancelBlockedBy!: shared.OrderReturnList['cancelBlockedBy'];
+  @ApiProperty({ type: [OrderReturnEntryDto], maxItems: shared.ORDER_PAGE_MAX })
+  items!: OrderReturnEntryDto[];
+  @ApiProperty({ type: String, nullable: true, maxLength: 200 })
+  nextCursor!: string | null;
 }
 
 export class CustomerPaymentDto implements shared.CustomerPayment {
@@ -359,6 +501,13 @@ export const CUSTOMER_BILLING_MODELS = {
   CreateCustomerOrderItemDto,
   CreateCustomerOrderBodyDto,
   CancelCustomerOrderBodyDto,
+  CreateOrderReturnLineDto,
+  CreateOrderReturnBodyDto,
+  OrderReturnLineDto,
+  OrderReturnDto,
+  OrderReturnedLineDto,
+  OrderReturnEntryDto,
+  OrderReturnListDto,
   CustomerPaymentDto,
   RecordedCustomerPaymentDto,
   CreditAllocationDto,
@@ -376,6 +525,7 @@ export class CustomerBillingController {
     @Inject(CustomerOrderService) private readonly orders: CustomerOrderService,
     @Inject(CustomerPaymentService) private readonly payments: CustomerPaymentService,
     @Inject(CustomerPackageSaleService) private readonly sales: CustomerPackageSaleService,
+    @Inject(CustomerOrderReturnService) private readonly returns: CustomerOrderReturnService,
   ) {}
 
   @Get(':id/orders')
@@ -531,7 +681,7 @@ export class CustomerBillingController {
   )
   @ApiProblemResponse(
     409,
-    `${C.ORDER_NOT_EDITABLE}: the order is already cancelled. ${C.VOUCHER_IN_USE}: balance granted by this voucher order was already spent; nothing changes. ${C.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
+    `${C.ORDER_NOT_EDITABLE}: the order is already cancelled, has a returned line or has package sessions converted to balance and not undone. ${C.VOUCHER_IN_USE}: balance granted by this voucher order was already spent; nothing changes. ${C.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
   )
   @ApiProblemResponse(
     422,
@@ -546,6 +696,105 @@ export class CustomerBillingController {
     return guarded(
       this.orders.cancel(actorOf(req), id, oid, req.body as unknown, auditContextOf(req)),
     );
+  }
+
+  @Get(':id/orders/:oid/returns')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.view')
+  @ApiOperation({
+    operationId: 'listCustomerOrderReturns',
+    description:
+      'Returns of one order, newest first, at most 50 per page; a merged id is followed one step. returned counts every return of the order, whatever the page. cancelBlockedBy says why a cancel would be refused. Reasons keep phones masked in text.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(OID_PARAM)
+  @ApiQuery(query('cursor', { type: 'string', maxLength: 200 }))
+  @ApiQuery(
+    query('limit', {
+      type: 'integer',
+      minimum: 1,
+      maximum: shared.ORDER_PAGE_MAX,
+      default: shared.ORDER_PAGE_DEFAULT,
+    }),
+  )
+  @ApiOkResponse({ type: OrderReturnListDto })
+  @ApiProblemResponse(400, `Invalid query or cursor (${shared.API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, NOT_FOUND)
+  async listReturns(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('oid') oid: string,
+  ): Promise<shared.OrderReturnList> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.returns.list(actorOf(req), id, oid, req.query));
+  }
+
+  @Post(':id/orders/:oid/returns')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.refund')
+  @ApiOperation({
+    operationId: 'createCustomerOrderReturn',
+    description:
+      "Returns part of a fully paid active order in one transaction. valueVnd is the total of each line, not per unit, and is added to the customer's balance: it never expires and is never paid out in cash. Restocked goods go back to the lots they were sold from; discarded goods and services do not touch stock. The order, the money collected and the revenue do not change. Idempotent per user through the required Idempotency-Key. Afterwards the order cannot be cancelled, and one of its payments can be reversed only if the order stays fully paid without it.",
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(OID_PARAM)
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: true,
+    schema: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[\\x21-\\x7e]{1,100}$' },
+  })
+  @ApiBody({ type: CreateOrderReturnBodyDto })
+  @ApiCreatedResponse({ type: OrderReturnDto })
+  @ApiOkResponse({
+    type: OrderReturnDto,
+    description:
+      'Idempotent replay: same Idempotency-Key, order and body as an earlier return by the same user; nothing is written.',
+  })
+  @ApiProblemResponse(
+    400,
+    `${BAD} Also 0 or more than ${shared.ORDER_RETURN_LINES_MAX} lines, a quantity outside 1..${shared.ORDER_ITEM_QUANTITY_MAX}, a value outside 0..${shared.MAX_UNIT_PRICE_VND}, or an Idempotency-Key that is missing or outside 1..100 printable ASCII.`,
+  )
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(
+    403,
+    'Missing customer.refund or customer.view (PERMISSION_DENIED); a restock line also needs inventory.view or inventory.manage (PERMISSION_DENIED).',
+  )
+  @ApiProblemResponse(
+    404,
+    `${NOT_FOUND} Also a restock line when the caller's inventory coverage lacks the order branch.`,
+  )
+  @ApiProblemResponse(
+    409,
+    `${C.ORDER_NOT_EDITABLE}: the order is cancelled. ${C.ORDER_RETURN_UNPAID}: the order is not fully paid. ${C.RETURN_QUANTITY_EXCEEDED}: more than was bought, counting earlier returns. ${shared.INVENTORY_ERROR_CODES.IDEMPOTENCY_KEY_REUSED}: the key was used for another return.`,
+  )
+  @ApiProblemResponse(
+    422,
+    `${C.RETURN_ITEM_NOT_FOUND}: not a line of this order. ${C.RETURN_ITEM_NOT_RETURNABLE}: a package or voucher line. ${C.RETURN_HANDLING_INVALID}: a product line without handling or a service line with one. WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: unarchive it first, or discard the goods.`,
+  )
+  async createReturn(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('oid') oid: string,
+    @Headers('idempotency-key') key: unknown,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<shared.OrderReturn> {
+    scopeAccessOf(req, 'customer.refund');
+    const result = await guarded(
+      this.returns.create(
+        actorOf(req),
+        id,
+        oid,
+        req.body as unknown,
+        typeof key === 'string' ? key : undefined,
+        auditContextOf(req),
+      ),
+    );
+    response.status(result.replayed ? 200 : 201);
+    return result.orderReturn;
   }
 
   @Get(':id/payments')
@@ -656,7 +905,7 @@ export class CustomerBillingController {
   @ApiProblemResponse(404, NOT_FOUND)
   @ApiProblemResponse(
     409,
-    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE}, ${P.PAYMENT_CREDIT_IN_USE}, ${P.VOUCHER_IN_USE} (balance granted by the voucher order was already spent). ${P.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
+    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE} (not a payment, or the order has a returned line or package sessions converted to balance and not undone, and would no longer be fully paid), ${P.PAYMENT_CREDIT_IN_USE}, ${P.VOUCHER_IN_USE} (balance granted by the voucher order was already spent). ${P.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
   )
   async reverse(
     @Req() req: Request,

@@ -2,7 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   appointmentReportSchema,
+  balanceReportBalanced,
   campaignTotalsReportSchema,
+  customerBalanceReportSchema,
   customerDebtReportSchema,
   dashboardResponseSchema,
   responseTimeReportSchema,
@@ -22,17 +24,21 @@ const paths = [
   '/api/reports/response-times',
   '/api/reports/campaigns',
   '/api/reports/revenue',
+  '/api/reports/customer-balance',
+  '/api/reports/returns-conversions',
   '/api/reports/customer-debt',
 ];
 
 describe('overview fixtures', () => {
-  it('lists exactly the seven patterns', () => {
+  it('lists exactly the nine patterns', () => {
     expect(OVERVIEW_FIXTURE_PATTERNS).toEqual([
       '**/api/dashboard',
       '**/api/reports/appointments**',
       '**/api/reports/response-times**',
       '**/api/reports/campaigns**',
       '**/api/reports/revenue**',
+      '**/api/reports/customer-balance**',
+      '**/api/reports/returns-conversions**',
       '**/api/reports/customer-debt**',
       '**/api/appointments**',
     ]);
@@ -138,6 +144,27 @@ describe('overview fixtures', () => {
       count: 3,
       totalDebtVnd: 4_200_000,
     });
+  });
+
+  it('serves a balanced grant balance report whose branches add up', () => {
+    const res = overviewFixture('/api/reports/customer-balance', 'GET');
+    expect(res.status).toBe(200);
+    const report = customerBalanceReportSchema.parse(res.body);
+    expect(balanceReportBalanced(report)).toBe(true);
+    expect(report).toMatchObject({ openingVnd: 12_000_000, closingVnd: 18_000_000 });
+    expect(report.byBranch).toHaveLength(2);
+    for (const row of report.byBranch) expect(balanceReportBalanced(row)).toBe(true);
+    const keys = [
+      'openingVnd',
+      'issuedVnd',
+      'spentVnd',
+      'expiredVnd',
+      'voidedVnd',
+      'closingVnd',
+    ] as const;
+    for (const key of keys) {
+      expect(report.byBranch.reduce((sum, row) => sum + row[key], 0)).toBe(report[key]);
+    }
   });
 
   it.each(paths.flatMap((p) => ['POST', 'PUT', 'DELETE'].map((m) => [p, m] as const)))(

@@ -144,7 +144,7 @@ function observeInventorySubmission(path) {
 }
 
 test('S8 inventory: partial PO receipt, extra consumption, normal completion and low-stock notice', async ({ browser }) => {
-  test.setTimeout(9 * STEP_MS + 60_000);
+  test.setTimeout(10 * STEP_MS + 60_000);
   const contexts = [];
   let h, owner, ktv, ownerToken, ktvToken, product, warehouse, supplier, order;
   const at = (path) => `http://${h.host}${path}`;
@@ -404,6 +404,38 @@ test('S8 inventory: partial PO receipt, extra consumption, normal completion and
         for (const path of ['products', 'balances', 'documents'])
           expect((await api(h.host, 'GET', `/inventory/${path}`, undefined, token)).status).toBe(403);
       }
+    });
+    await step('s8-walkin', async () => {
+      const sold = await api(h.host, 'POST', `/customers/${h.customerId}/packages`,
+        { title: 'S8 package', items: [{ serviceId: h.serviceId, sessionsIncluded: 2 }] }, ownerToken);
+      expect(sold.status).toBe(201);
+      const { id: packageId, items: [{ id: itemId }] } = sold.body;
+      // Left by s8-complete; the service norm is 2 ml.
+      expect(await balance()).toBe(2);
+      await owner.goto(at(`/khach-hang/${h.customerId}`));
+      await button(owner, 'Khách đến, dùng dịch vụ').click();
+      const form = dialog(owner, 'Khách đến, dùng dịch vụ');
+      await form.getByRole('radio', { name: /S8 package/ }).check();
+      await form.getByLabel('Người thực hiện', { exact: true }).selectOption(h.otherKtv.userId);
+      const walkIn = await write(owner, `/customers/${h.customerId}/walk-in`, 'POST', 200,
+        () => button(form, 'Hoàn thành luôn').click());
+      await expect(form).toBeHidden(wait);
+      await expect.poll(async () => (await read(`/inventory/appointments/${walkIn.id}/deduction`)).status,
+        { ...wait, intervals: [250, 500, 1000] }).toBe('deducted');
+      await expect.poll(balance, { ...wait, intervals: [250, 500, 1000] }).toBe(0);
+      const deducted = (await read('/inventory/documents')).items
+        .filter((d) => d.source === 'auto_deduct' && d.appointmentId === walkIn.id);
+      expect(deducted).toHaveLength(1);
+      const item = (await read(`/customers/${h.customerId}/packages`)).items
+        .find((p) => p.id === packageId)?.items.find((i) => i.id === itemId);
+      expect(item?.used).toBe(1);
+      expect(item?.remaining).toBe(1);
+      // The walk-in starts now, which may be a later Vietnam day (UTC+7) than the setup's h.date.
+      const walkInDate = new Date(Date.parse(walkIn.startsAt) + 7 * 3_600_000).toISOString().slice(0, 10);
+      await owner.goto(at(`/lich-hen?date=${walkInDate}`));
+      await expect(owner.locator(`[href*="${walkIn.id}"]`).first()).toContainText('Tại quầy', wait);
+      // ktv is not assigned to this walk-in (own scope).
+      expect((await api(h.host, 'GET', `/appointments/${walkIn.id}`, undefined, ktvToken)).status).toBe(404);
     });
   } finally {
     for (const context of contexts) await context.close().catch(() => undefined);

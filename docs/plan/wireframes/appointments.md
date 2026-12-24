@@ -12,7 +12,7 @@ Brief: §8, §9 · Story: US-BKG-04, -08, -09, -10, -11, -13, -14, -15, -16, -17
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────┐
-│ [1] Lịch hẹn                                          [ + Tạo lịch hẹn ]   │
+│ [1] Lịch hẹn            [Khách đến, dùng dịch vụ]     [ + Tạo lịch hẹn ]   │
 │ [2] [Theo ngày] [Theo tuần] [Chờ duyệt (2)]                                │
 │ [3] [<]  Thứ bảy, 15/11/2026  [>]  [📅]                                    │
 │ ┌──────────────┬──────────────┬──────────────┬──────────────┐              │
@@ -26,7 +26,7 @@ Brief: §8, §9 · Story: US-BKG-04, -08, -09, -10, -11, -13, -14, -15, -16, -17
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
-1. Nút "Tạo lịch hẹn" chỉ hiện khi có `appointment.create` (KTV, Bác sỹ không thấy).
+1. Nút "Tạo lịch hẹn" chỉ hiện khi có `appointment.create` (KTV, Bác sỹ không thấy). Nút "Khách đến, dùng dịch vụ" chỉ có ở "Theo ngày", mở hộp thoại tại quầy: xem [customer-profile.md, "S30: Khách đến, dùng dịch vụ (tại quầy)"](customer-profile.md#s30-khách-đến-dùng-dịch-vụ-tại-quầy).
 2. Tab "Chờ duyệt" chỉ hiện với `appointment.approve`; số trong ngoặc do server tính trong phạm vi, cùng số trên menu.
 3. Chọn ngày; khoảng truy vấn tối đa 7 ngày mỗi lần (US-BKG-15).
 4. Cột = người làm có lịch trong ngày, thêm cột "Chưa gán" cho lịch `pending` chưa có người. Hàng = giờ, bước 15 phút. Người `own` chỉ có đúng một cột của mình.

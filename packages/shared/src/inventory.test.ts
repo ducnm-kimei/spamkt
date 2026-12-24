@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import * as inventory from './inventory.ts';
 import {
+  allocateSaleReturn,
   INVENTORY_ERROR_CODES,
   PURCHASE_ORDER_LINES_MAX,
   PURCHASE_ORDER_STATUSES,
@@ -62,6 +63,7 @@ describe('document kinds and movement signs', () => {
     expect([...STOCK_DOCUMENT_KINDS]).toEqual([
       'receipt',
       'sale_issue',
+      'sale_return',
       'consumption',
       'transfer',
       'stocktake',
@@ -76,10 +78,12 @@ describe('document kinds and movement signs', () => {
       disposal: 'HU',
       reversal: 'DP',
       sale_issue: 'XB',
+      sale_return: 'TH',
     });
     expect([...STOCK_MOVEMENT_KINDS]).toEqual([
       'receipt',
       'sale_issue',
+      'sale_return',
       'consumption',
       'transfer_out',
       'transfer_in',
@@ -89,6 +93,7 @@ describe('document kinds and movement signs', () => {
     ]);
     expect(movementKindsOf('transfer')).toEqual(['transfer_out', 'transfer_in']);
     expect(movementKindsOf('receipt')).toEqual(['receipt']);
+    expect(movementKindsOf('sale_return')).toEqual(['sale_return']);
   });
   it('generates kind-prefixed codes using Ho Chi Minh dates and the first 20 random bits', () => {
     expect(
@@ -116,6 +121,9 @@ describe('document kinds and movement signs', () => {
     ['transfer_out', '2', false],
     ['sale_issue', '-2', true],
     ['sale_issue', '2', false],
+    ['sale_return', '2', true],
+    ['sale_return', '-2', false],
+    ['sale_return', '0', false],
     ['stocktake', '-3', true],
     ['stocktake', '3', true],
     ['stocktake', '0', false],
@@ -1298,5 +1306,70 @@ describe('product image contracts (S28-02a)', () => {
     expect(INVENTORY_ERROR_CODES.PRODUCT_IMAGE_NOT_UPLOADED).toBe('PRODUCT_IMAGE_NOT_UPLOADED');
     const values = Object.values(INVENTORY_ERROR_CODES);
     expect(new Set(values).size).toBe(values.length);
+  });
+});
+
+describe('allocateSaleReturn (S33-03b)', () => {
+  const lot = (lotCode: string, quantity: string) => ({ lotCode, quantity });
+  const sold = [lot('L1', '2'), lot('L2', '1')];
+
+  it.each([
+    { name: 'the first lot sold', need: '1', lots: sold, lines: [lot('L1', '1.000')] },
+    {
+      name: 'every lot when all of it comes back',
+      need: '3',
+      lots: sold,
+      lines: [lot('L1', '2.000'), lot('L2', '1.000')],
+    },
+    {
+      name: 'the next lot when the first is used up',
+      need: '1',
+      lots: [lot('L1', '0'), lot('L2', '1')],
+      lines: [lot('L2', '1.000')],
+    },
+    {
+      name: 'the next lot when the first is below zero',
+      need: '1',
+      lots: [lot('L1', '-1.000'), lot('L2', '1')],
+      lines: [lot('L2', '1.000')],
+    },
+    {
+      name: 'fractions of two lots',
+      need: '1',
+      lots: [lot('L1', '0.500'), lot('L2', '0.500')],
+      lines: [lot('L1', '0.500'), lot('L2', '0.500')],
+    },
+    {
+      name: 'the lot without a code',
+      need: '1',
+      lots: [lot('', '1')],
+      lines: [lot('', '1.000')],
+    },
+    {
+      name: 'the given order, never sorted by code',
+      need: '2',
+      lots: [lot('L2', '1'), lot('L1', '2')],
+      lines: [lot('L2', '1.000'), lot('L1', '1.000')],
+    },
+    {
+      name: 'every lot, and reports what is left over',
+      need: '4',
+      lots: sold,
+      lines: [lot('L1', '2.000'), lot('L2', '1.000')],
+      shortage: '1.000',
+    },
+    { name: 'nothing without lots', need: '1', lots: [], lines: [], shortage: '1.000' },
+  ])('gives back to $name', ({ need, lots, lines, shortage = null }) => {
+    const before = structuredClone(lots);
+    expect(allocateSaleReturn(need, lots)).toEqual({ lines, shortage });
+    expect(lots).toEqual(before);
+  });
+
+  it.each(['0', '0.000', '-1', 'abc', '', '1.0001'])('refuses the quantity %j', (need) => {
+    expect(() => allocateSaleReturn(need, sold)).toThrow('invalid quantity');
+  });
+
+  it('refuses a malformed lot quantity', () => {
+    expect(() => allocateSaleReturn('1', [lot('L1', 'abc')])).toThrow('invalid quantity');
   });
 });

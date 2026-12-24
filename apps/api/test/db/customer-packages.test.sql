@@ -5,7 +5,8 @@
 -- validity days. spa_migrator cannot SET ROLE, so "spa_app never updates kind or a customer package's
 -- valid_days" is asserted by the column privileges below. S31-04 (migration 0134): expiry ledger rows
 -- with the forfeited sessions and the final 'expired' status; days are Asia/Ho_Chi_Minh. S31-06
--- (migration 0136): the two reminder markers, updatable and never inserted by spa_app.
+-- (migration 0136): the two reminder markers, updatable and never inserted by spa_app. S33-01a
+-- (migration 0142): conversion and conversion_reversal rows and the balance grant they name.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -36,9 +37,9 @@ BEGIN
 			'sessions_included,updated_at',
 			'items_guard:customer_package_items_guard,no_truncate:refuse_truncate'),
 		('customer_package_usages',
-			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,package_item_id:uuid:t:,kind:text:t:,appointment_id:uuid:f:,reverses_usage_id:uuid:f:,reason:text:f:,actor_user_id:uuid:f:,created_at:timestamp with time zone:t:clock_timestamp(),sessions:smallint:f:',
+			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,package_item_id:uuid:t:,kind:text:t:,appointment_id:uuid:f:,reverses_usage_id:uuid:f:,reason:text:f:,actor_user_id:uuid:f:,created_at:timestamp with time zone:t:clock_timestamp(),sessions:smallint:f:,grant_id:uuid:f:',
 			'SELECT',
-			'id,tenant_id,package_id,package_item_id,kind,appointment_id,reverses_usage_id,reason,actor_user_id,sessions',
+			'id,tenant_id,package_id,package_item_id,kind,appointment_id,reverses_usage_id,reason,actor_user_id,sessions,grant_id',
 			'',
 			'append_only:refuse_update_delete,no_truncate:refuse_truncate,usage_guard:customer_package_usage_guard')
 	) AS v(tbl, cols, tab, ins, upd, triggers) LOOP
@@ -100,6 +101,11 @@ BEGIN
 		AND conrelid = 'public.customer_order_items'::regclass AND contype = 'f' AND convalidated
 		AND confrelid = 'public.customer_packages'::regclass AND confdeltype = 'r') THEN
 		RAISE EXCEPTION 'customer_order_items_package_fk differs';
+	END IF;
+	IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname = 'customer_package_usages_grant_fk'
+		AND conrelid = 'public.customer_package_usages'::regclass AND contype = 'f' AND convalidated
+		AND confrelid = 'public.customer_payments'::regclass AND confdeltype = 'r') THEN
+		RAISE EXCEPTION 'customer_package_usages_grant_fk differs';
 	END IF;
 	SELECT pg_get_expr(indpred, indrelid) INTO got FROM pg_index
 		WHERE indexrelid = to_regclass('public.customer_order_items_package_idx');
@@ -462,5 +468,142 @@ BEGIN
 		NULL;
 	END;
 END $expiry$;
+
+DO $conversion$
+DECLARE
+	a uuid := current_setting('test.a')::uuid;
+	br uuid := current_setting('test.branch_a')::uuid;
+	us uuid := current_setting('test.user_a')::uuid;
+	cu uuid := current_setting('test.customer_a')::uuid;
+	svc uuid := current_setting('test.service_a')::uuid;
+	svc2 uuid := current_setting('test.service2_a')::uuid;
+	-- The same clock and zone as the guard.
+	today date := (clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
+	merged uuid := gen_random_uuid();
+	stranger uuid := gen_random_uuid();
+	pkg uuid := gen_random_uuid();
+	item uuid := gen_random_uuid();
+	item2 uuid := gen_random_uuid();
+	timed uuid := gen_random_uuid();
+	timed_item uuid := gen_random_uuid();
+	late uuid := gen_random_uuid();
+	late_item uuid := gen_random_uuid();
+	last_day uuid := gen_random_uuid();
+	last_day_item uuid := gen_random_uuid();
+	done uuid := gen_random_uuid();
+	done_item uuid := gen_random_uuid();
+	good uuid := gen_random_uuid();
+	merged_grant uuid := gen_random_uuid();
+	other_source uuid := gen_random_uuid();
+	foreign_grant uuid := gen_random_uuid();
+	paid uuid := gen_random_uuid();
+	conv uuid := gen_random_uuid();
+	conv_free uuid := gen_random_uuid();
+	conv_merged uuid := gen_random_uuid();
+	conv_back uuid := gen_random_uuid();
+	manual uuid := gen_random_uuid();
+	conv_sql text;
+	close_sql text;
+	r record;
+	got text;
+	got_constraint text;
+BEGIN
+	PERFORM set_config('app.tenant_id', a::text, true);
+	-- id, package_id, item_id, kind, reverses_usage_id, sessions, grant_id
+	conv_sql := format('INSERT INTO customer_package_usages (tenant_id, reason, actor_user_id, id, package_id, package_item_id, kind, reverses_usage_id, sessions, grant_id)
+		VALUES (%L, ''why'', %L, %%L, %%L, %%L, %%L, %%L, %%L, %%L)', a, us);
+	-- grant_id, close_reason
+	close_sql := format('INSERT INTO customer_payments (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, grant_id, close_reason, actor_user_id)
+		VALUES (gen_random_uuid(), %L, %L, %L, 100, ''grant'', ''grant_close'', %%L, %%L, %L)', a, cu, br, us);
+
+	INSERT INTO customers (id, tenant_id, source) VALUES (merged, a, 'manual'), (stranger, a, 'manual');
+	UPDATE customers SET merged_into_id = cu, merged_at = now() WHERE id = merged;
+	INSERT INTO customer_packages (id, tenant_id, customer_id, title, expires_on, created_by)
+		VALUES (pkg, a, cu, 'Convert', NULL, us), (late, a, cu, 'Late', today - 1, us),
+			(last_day, a, cu, 'Last day', today, us), (done, a, cu, 'Done', NULL, us);
+	INSERT INTO customer_packages (id, tenant_id, customer_id, title, kind, valid_days, expires_on, created_by)
+		VALUES (timed, a, cu, 'Timed convert', 'time', 30, today + 30, us);
+	INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
+		VALUES (item, a, pkg, svc, 5), (item2, a, pkg, svc2, 4), (timed_item, a, timed, svc, NULL),
+			(late_item, a, late, svc, 5), (last_day_item, a, last_day, svc, 5), (done_item, a, done, svc, 5);
+	UPDATE customer_packages SET status = 'completed' WHERE id = done;
+	INSERT INTO customer_payments (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, grant_source, reason, actor_user_id)
+		VALUES (good, a, cu, br, 100, 'grant', 'grant', 'session_conversion', 'why', us),
+			(merged_grant, a, merged, br, 100, 'grant', 'grant', 'session_conversion', 'why', us),
+			(other_source, a, cu, br, 100, 'grant', 'grant', 'adjustment', 'why', us),
+			(foreign_grant, a, stranger, br, 100, 'grant', 'grant', 'session_conversion', 'why', us),
+			(paid, a, cu, br, 100, 'cash', 'payment', NULL, NULL, us);
+
+	-- Run in order. name, state ('accepted' or SQLSTATE), constraint (NULL: any), statement.
+	FOR r IN SELECT * FROM (VALUES
+		('manual use before converting', 'accepted', NULL, format(conv_sql, manual, pkg, item, 'manual_use', NULL, NULL, NULL)),
+		('conversion without sessions', '23514', 'customer_package_usages_sessions_shape', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion', NULL, NULL, NULL)),
+		('conversion of 0 sessions', '23514', 'customer_package_usages_conversion_sessions', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion', NULL, 0, NULL)),
+		('conversion with an original', '23514', 'customer_package_usages_reversal_shape', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion', manual, 1, NULL)),
+		('manual use with a grant', '23514', 'customer_package_usages_grant_shape', format(conv_sql, gen_random_uuid(), pkg, item, 'manual_use', NULL, NULL, good)),
+		('conversion without an actor', '23514', 'customer_package_usages_actor_shape', format('INSERT INTO customer_package_usages (id, tenant_id, package_id, package_item_id, kind, sessions, reason) VALUES (gen_random_uuid(), %L, %L, %L, ''conversion'', 1, ''why'')', a, pkg, item)),
+		('conversion without a reason', '23514', 'customer_package_usages_reason_shape', format('INSERT INTO customer_package_usages (id, tenant_id, package_id, package_item_id, kind, sessions, actor_user_id) VALUES (gen_random_uuid(), %L, %L, %L, ''conversion'', 1, %L)', a, pkg, item, us)),
+		('conversion of a time line', '23514', 'customer_package_not_convertible', format(conv_sql, gen_random_uuid(), timed, timed_item, 'conversion', NULL, 1, NULL)),
+		('conversion of a completed package', '23514', 'customer_package_not_active', format(conv_sql, gen_random_uuid(), done, done_item, 'conversion', NULL, 1, NULL)),
+		('conversion after the last day', '23514', 'customer_package_not_active', format(conv_sql, gen_random_uuid(), late, late_item, 'conversion', NULL, 1, NULL)),
+		('conversion on the last day', 'accepted', NULL, format(conv_sql, gen_random_uuid(), last_day, last_day_item, 'conversion', NULL, 1, NULL)),
+		('conversion of more than what is left', '23514', 'customer_package_usage_cap', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion', NULL, 5, NULL)),
+		('unknown grant', '23514', 'customer_package_conversion_grant', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion', NULL, 1, gen_random_uuid())),
+		('grant of another source', '23514', 'customer_package_conversion_grant', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion', NULL, 1, other_source)),
+		('grant of another customer', '23514', 'customer_package_conversion_grant', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion', NULL, 1, foreign_grant)),
+		('a payment as the grant', '23514', 'customer_package_conversion_grant', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion', NULL, 1, paid)),
+		('conversion with a grant', 'accepted', NULL, format(conv_sql, conv, pkg, item, 'conversion', NULL, 2, good)),
+		('second conversion on a grant', '23505', 'customer_package_usages_grant_key', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion', NULL, 1, good)),
+		('grant of a merged profile', 'accepted', NULL, format(conv_sql, conv_merged, pkg, item2, 'conversion', NULL, 1, merged_grant)),
+		('conversion without a grant', 'accepted', NULL, format(conv_sql, conv_free, pkg, item, 'conversion', NULL, 2, NULL)),
+		('manual use of a converted line', '23514', 'customer_package_usage_cap', format(conv_sql, gen_random_uuid(), pkg, item, 'manual_use', NULL, NULL, NULL)),
+		('conversion of a converted line', '23514', 'customer_package_usage_cap', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion', NULL, 1, NULL)),
+		('conversion reversal of a manual use', '23514', 'customer_package_reversal_target', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion_reversal', manual, 1, NULL)),
+		('conversion reversal without an original', '23514', 'customer_package_reversal_target', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion_reversal', NULL, 1, NULL)),
+		('manual reversal of a conversion', '23514', 'customer_package_reversal_target', format(conv_sql, gen_random_uuid(), pkg, item, 'manual_reversal', conv_free, NULL, NULL)),
+		-- item2 has no use: the target is refused before the count.
+		('manual reversal of a conversion on an unused line', '23514', 'customer_package_reversal_target', format(conv_sql, gen_random_uuid(), pkg, item2, 'manual_reversal', conv_merged, NULL, NULL)),
+		('conversion reversal of fewer sessions', '23514', 'customer_package_conversion_sessions', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion_reversal', conv_free, 1, NULL)),
+		('conversion reversal without sessions', '23514', 'customer_package_conversion_sessions', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion_reversal', conv_free, NULL, NULL)),
+		('conversion reversal on another line', '23503', 'customer_package_usages_reverses_fk', format(conv_sql, gen_random_uuid(), pkg, item2, 'conversion_reversal', conv_free, 2, NULL)),
+		('conversion reversal with a grant', '23514', 'customer_package_usages_grant_shape', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion_reversal', conv_free, 2, merged_grant)),
+		('conversion reversal while the grant is open', '23514', 'customer_package_conversion_grant_open', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion_reversal', conv, 2, NULL)),
+		('expire the merged grant', 'accepted', NULL, format(close_sql, merged_grant, 'expired')),
+		('conversion reversal of an expired grant', '23514', 'customer_package_conversion_grant_open', format(conv_sql, gen_random_uuid(), pkg, item2, 'conversion_reversal', conv_merged, 1, NULL)),
+		('void the grant', 'accepted', NULL, format(close_sql, good, 'voided')),
+		('conversion reversal of a voided grant', 'accepted', NULL, format(conv_sql, conv_back, pkg, item, 'conversion_reversal', conv, 2, NULL)),
+		('second reversal of a conversion', '23505', 'customer_package_usages_reverses_key', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion_reversal', conv, 2, NULL)),
+		('manual reversal of a conversion reversal', '23514', 'customer_package_reversal_target', format(conv_sql, gen_random_uuid(), pkg, item, 'manual_reversal', conv_back, NULL, NULL)),
+		('conversion reversal of a conversion reversal', '23514', 'customer_package_reversal_target', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion_reversal', conv_back, 2, NULL)),
+		('use of a session given back', 'accepted', NULL, format(conv_sql, gen_random_uuid(), pkg, item, 'manual_use', NULL, NULL, NULL)),
+		('pass the last day', 'accepted', NULL, format('UPDATE customer_packages SET expires_on = %L WHERE id = %L', today - 1, pkg)),
+		-- 5 sessions: 2 used, 2 still converted.
+		('expiry that ignores the conversion', '23514', 'customer_package_expiry_sessions', format('INSERT INTO customer_package_usages (id, tenant_id, package_id, package_item_id, kind, sessions) VALUES (gen_random_uuid(), %L, %L, %L, ''expiry'', 3)', a, pkg, item)),
+		('expiry of what is left after converting', 'accepted', NULL, format('INSERT INTO customer_package_usages (id, tenant_id, package_id, package_item_id, kind, sessions) VALUES (gen_random_uuid(), %L, %L, %L, ''expiry'', 1)', a, pkg, item)),
+		('expire the converted package', 'accepted', NULL, format('UPDATE customer_packages SET status = ''expired'' WHERE id = %L', pkg)),
+		('conversion reversal in an expired package', '23514', 'customer_package_not_active', format(conv_sql, gen_random_uuid(), pkg, item, 'conversion_reversal', conv_free, 2, NULL))
+	) AS v(name, state, con, stmt) LOOP
+		got := 'accepted';
+		got_constraint := NULL;
+		BEGIN
+			EXECUTE r.stmt;
+		EXCEPTION WHEN OTHERS THEN
+			got := SQLSTATE;
+			GET STACKED DIAGNOSTICS got_constraint = CONSTRAINT_NAME;
+		END;
+		IF got <> r.state OR (r.con IS NOT NULL AND got_constraint IS DISTINCT FROM r.con) THEN
+			RAISE EXCEPTION '%: expected % %, got % %', r.name, r.state, r.con, got, got_constraint;
+		END IF;
+	END LOOP;
+
+	-- FORCE RLS: context b cannot write a conversion of tenant a.
+	PERFORM set_config('app.tenant_id', current_setting('test.b'), true);
+	BEGIN
+		EXECUTE format(conv_sql, gen_random_uuid(), last_day, last_day_item, 'conversion', NULL, 1, NULL);
+		RAISE EXCEPTION 'tenant b wrote a conversion of tenant a';
+	EXCEPTION WHEN insufficient_privilege THEN
+		NULL;
+	END;
+END $conversion$;
 
 ROLLBACK;

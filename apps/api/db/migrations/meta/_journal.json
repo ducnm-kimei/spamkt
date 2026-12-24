@@ -967,6 +967,41 @@
       "when": 1798444800000,
       "tag": "0137_s31_campaign_package_trigger",
       "breakpoints": true
+    },
+    {
+      "idx": 138,
+      "version": "7",
+      "when": 1798531200000,
+      "tag": "0138_s33_customer_order_returns",
+      "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1798617600000,
+      "tag": "0139_s30_walk_in_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1798704000000,
+      "tag": "0140_s33_sale_return",
+      "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1798704000001,
+      "tag": "0141_contact_phone",
+      "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1798790400000,
+      "tag": "0142_s33_package_conversion",
+      "breakpoints": true
     }
   ]
 }

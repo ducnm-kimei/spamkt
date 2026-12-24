@@ -1688,7 +1688,11 @@ async function run(): Promise<boolean> {
   const { tenant, email, host } = await setupTenant({
     campaign: MODE === 'e2e-setup-s6' || MODE === 'e2e-setup-s7',
     inventory: MODE === 'e2e-setup-s8',
-    customerApp: MODE === '' || MODE === 'e2e-setup-s12' || MODE === 'e2e-setup-s24',
+    customerApp:
+      MODE === '' ||
+      MODE === 'e2e-setup-s8' ||
+      MODE === 'e2e-setup-s12' ||
+      MODE === 'e2e-setup-s24',
   });
   if (MODE === 'e2e-setup') {
     writeHandoff('setup', {

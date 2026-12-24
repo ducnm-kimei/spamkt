@@ -2,7 +2,7 @@
 // catalogue of actions, strict per-action field allowlists, CHANGED fields stored only as the fixed
 // marker, and fixed errors that never carry the rejected input.
 import { inspect } from 'node:util';
-import { MAX_PAYMENT_VND } from '@spamkt/shared';
+import { MAX_PAYMENT_VND, ORDER_RETURN_LINES_MAX } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { describe, expect, it } from 'vitest';
 import {
@@ -63,6 +63,7 @@ describe('audit action catalogue', () => {
       'appointment.requested', // S12-01b
       'appointment.status_changed', // S4-08a
       'appointment.updated',
+      'appointment.walk_in_created', // S30-02a
       'appointment_reminder.queued',
       'appointment_reminder.skipped',
       'auth.lockout_cleared',
@@ -114,9 +115,12 @@ describe('audit action catalogue', () => {
       'customer.opt_out_changed',
       'customer.order_cancelled', // S19-03a
       'customer.order_created', // S19-03a
+      'customer.order_returned', // S33-03c
       'customer.package_adjusted', // S13-01a
       'customer.package_auto_used', // S13-01a
       'customer.package_cancelled', // S13-01a
+      'customer.package_conversion_reversed', // S33-01b
+      'customer.package_converted', // S33-01b
       'customer.package_created', // S13-01a
       'customer.package_expired', // S31-04
       'customer.package_updated', // S13-01a
@@ -803,6 +807,36 @@ describe('sanitizeAuditEntry', () => {
     });
     rejection({ ...entry, after: { ...after, conflictAppointmentIds: ['not-a-uuid'] } });
     rejection({ ...entry, actor: { kind: 'system' } });
+  });
+
+  it('accepts only finish and the package line id for appointment.walk_in_created (S30-02a)', () => {
+    const entry = {
+      action: 'appointment.walk_in_created',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { finish: 'start' },
+    };
+    for (const after of [
+      { finish: 'start' },
+      { finish: 'complete', customerPackageItemId: uuidv7() },
+    ])
+      expect(sanitizeAuditEntry({ ...entry, after })).toMatchObject({
+        objectType: 'appointment',
+        after,
+      });
+    rejection({ ...entry, after: { finish: 'cancel' } });
+    rejection({ ...entry, after: { finish: 'start', source: 'walk_in' } });
+    rejection({ ...entry, after: { finish: 'start', internalNote: SENTINELS.message } });
+    rejection({ ...entry, after: { finish: 'start', customerPackageItemId: 'not-a-uuid' } });
+    rejection({ ...entry, actor: { kind: 'system' } });
+  });
+
+  it('appointment.created no longer takes the walk_in source (S30-02a)', () => {
+    const entry = { action: 'appointment.created', actor: user(), objectId: uuidv7() };
+    expect(sanitizeAuditEntry({ ...entry, after: { source: 'staff' } }).after).toEqual({
+      source: 'staff',
+    });
+    rejection({ ...entry, after: { source: 'walk_in' } });
   });
 
   it.each(['appointment_reminder.queued', 'appointment_reminder.skipped'] as const)(
@@ -1537,6 +1571,70 @@ describe('customer order audit actions (S19-03a)', () => {
   });
 });
 
+describe('customer order return audit action (S33-03c)', () => {
+  const line = (over: Record<string, unknown> = {}) => ({
+    orderItemId: uuidv7(),
+    quantity: 1,
+    valueVnd: 120_000,
+    handling: 'restock',
+    grantId: uuidv7(),
+    ...over,
+  });
+  const entryOf = (after: Record<string, unknown>) => ({
+    action: 'customer.order_returned' as const,
+    actor: user(),
+    objectId: uuidv7(),
+    after,
+  });
+  const base = () => ({
+    customerId: uuidv7(),
+    branchId: uuidv7(),
+    totalValueVnd: 120_000,
+    stockDocumentId: uuidv7(),
+    lines: [line(), line({ valueVnd: 0, handling: null, grantId: null })],
+  });
+
+  it('records ids, quantities, VND and the handling', () => {
+    const after = base();
+    expect(sanitizeAuditEntry(entryOf(after))).toMatchObject({
+      objectType: 'customer_order',
+      after,
+    });
+    const withoutStock = {
+      customerId: after.customerId,
+      branchId: after.branchId,
+      totalValueVnd: after.totalValueVnd,
+      lines: after.lines,
+    };
+    expect(sanitizeAuditEntry(entryOf(withoutStock))).toMatchObject({ after: withoutStock });
+    const full = { ...after, lines: Array.from({ length: ORDER_RETURN_LINES_MAX }, () => line()) };
+    expect(sanitizeAuditEntry(entryOf(full))).toMatchObject({ after: full });
+  });
+
+  it('rejects a reason, a cost, a system actor and values out of range', () => {
+    const after = base();
+    rejection(entryOf({ ...after, reason: 'Goi 0912345678' }));
+    rejection(entryOf({ ...after, totalValueVnd: -1 }));
+    rejection(entryOf({ ...after, lines: [] }));
+    rejection(
+      entryOf({
+        ...after,
+        lines: Array.from({ length: ORDER_RETURN_LINES_MAX + 1 }, () => line()),
+      }),
+    );
+    for (const over of [
+      { reason: 'x' },
+      { costTotalVnd: 1 },
+      { quantity: 0 },
+      { valueVnd: -1 },
+      { handling: 'resell' },
+      { grantId: 'nope' },
+    ])
+      rejection(entryOf({ ...after, lines: [line(over)] }));
+    rejection({ ...entryOf(after), actor: { kind: 'system' } });
+  });
+});
+
 describe('sale ledger audit fields (S25-03b)', () => {
   it('accepts the stock document and warehouse ids on an order, never cost or reason', () => {
     const entry = {
@@ -1663,6 +1761,30 @@ describe('customer package audit actions (S13-01a)', () => {
         other: system,
         after: { customerId, itemId, usageId, kind: 'manual_use', reversesUsageId: null },
       },
+      ...[uuidv7(), null].flatMap((grantId) => [
+        {
+          // S33-01b: no grant when the sessions were worth 0.
+          action: 'customer.package_converted' as const,
+          actor: user(),
+          other: system,
+          after: {
+            customerId,
+            branchId: uuidv7(),
+            itemId,
+            usageId,
+            sessions: 3,
+            valuePerSessionVnd: grantId === null ? 0 : 200_000,
+            amountVnd: grantId === null ? 0 : 600_000,
+            grantId,
+          },
+        },
+        {
+          action: 'customer.package_conversion_reversed' as const,
+          actor: user(),
+          other: system,
+          after: { customerId, itemId, usageId, reversesUsageId: uuidv7(), sessions: 3, grantId },
+        },
+      ]),
       {
         action: 'customer.package_auto_used' as const,
         actor: system,

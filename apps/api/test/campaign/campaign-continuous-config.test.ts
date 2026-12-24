@@ -125,6 +125,7 @@ const TRIGGERS = {
   new_customer: { type: 'new_customer', delayMinutes: 60 },
   segment_entry: { type: 'segment_entry' },
   reactivation: { type: 'reactivation', inactiveDays: 60 },
+  package_expiring: { type: 'package_expiring', daysBefore: 7 },
 } as const;
 const COMBOS: [shared.CampaignContinuousKind, keyof typeof TRIGGERS][] = [
   ['event', 'appointment_completed'],
@@ -1136,7 +1137,7 @@ describe('OpenAPI: strict continuous request bodies', () => {
       }
       expect([...keysUnder(found, '')].sort(), path).toEqual([...root].sort());
       expect([...keysUnder(found, 'trigger')].sort(), path).toEqual(
-        ['delayMinutes', 'inactiveDays', 'serviceIds', 'type'].sort(),
+        ['daysBefore', 'delayMinutes', 'inactiveDays', 'serviceIds', 'type'].sort(),
       );
       expect([...keysUnder(found, 'steps')].sort(), path).toEqual(['delayDays', 'template']);
       const types = found

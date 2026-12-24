@@ -88,6 +88,7 @@ const usage = (n: number, over: Record<string, unknown> = {}) => ({
   reversed: false,
   reason: null,
   sessions: null,
+  balanceVnd: null,
   actorName: 'Lan',
   createdAt: '2026-12-10T03:00:00.000Z',
   ...over,
@@ -114,7 +115,7 @@ function setup(options: Options = {}) {
     }
     return undefined;
   });
-  renderScreen(<PackagesTab customerId={ID} />);
+  renderScreen(<PackagesTab customerId={ID} onWalkIn={() => {}} />);
   return calls;
 }
 type Calls = ReturnType<typeof setup>;

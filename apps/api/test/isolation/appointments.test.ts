@@ -131,6 +131,10 @@ describe('appointments and appointment_status_history as spa_app', () => {
     ['contact_phone_e164', sql`UPDATE appointments SET contact_phone_e164 = '+84901234567'`],
     ['idempotency_key', sql`UPDATE appointments SET idempotency_key = 'key-12345'`],
     ['tenant_id', sql`UPDATE appointments SET tenant_id = tenant_id`],
+    [
+      'customer_package_item_id',
+      sql`UPDATE appointments SET customer_package_item_id = customer_package_item_id`,
+    ],
   ] as const)('cannot UPDATE appointments.%s (no grant, 42501)', async (_column, statement) => {
     const a = await fixture();
     expect(await sqlState(asApp(a.tenantId, statement))).toBe('42501');
@@ -223,6 +227,33 @@ describe('appointments and appointment_status_history as spa_app', () => {
     expect(await sqlState(asApp(a.tenantId, note(b.appointmentId)))).toBe('23503');
     expect(await sqlState(asApp(a.tenantId, note(uuidv7())))).toBe('23503');
     expect((await asApp(a.tenantId, note(a.appointmentId))).rowCount).toBe(1);
+  });
+
+  // S30-01a (0139): the chosen package line has a tenant-leading composite FK.
+  it('refuses a chosen package line of another tenant', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const packageLine = async (f: typeof a) => {
+      const packageId = uuidv7();
+      const itemId = uuidv7();
+      await withTenant(f.tenantId, async (tx) => {
+        await tx.execute(sql`INSERT INTO customer_packages (id,tenant_id,customer_id,title,created_by)
+          VALUES (${packageId},${f.tenantId},${f.customerId},'Package',${f.userId})`);
+        await tx.execute(sql`INSERT INTO customer_package_items
+          (id,tenant_id,package_id,service_id,sessions_included)
+          VALUES (${itemId},${f.tenantId},${packageId},${f.serviceId},3)`);
+      });
+      return itemId;
+    };
+    const walkIn = (itemId: string) => sql`INSERT INTO appointments
+      (id,tenant_id,customer_id,branch_id,service_id,performer_user_id,starts_at,ends_at,blocked_until,status,source,created_by,customer_package_item_id)
+      VALUES (${uuidv7()},${a.tenantId},${a.customerId},${a.branchId},${a.serviceId},${a.userId},
+        ${T0}::timestamptz,${T0}::timestamptz + interval '1 hour',${T0}::timestamptz + interval '75 minutes',
+        'pending','walk_in',${a.userId},${itemId})`;
+    expect(await sqlState(asApp(a.tenantId, walkIn(await packageLine(b))))).toBe('23503');
+    expect(await count(a.tenantId, 'appointments', a.tenantId)).toBe(1);
+    // The same statement with a line of tenant A is accepted: only the tenant made it fail.
+    expect((await asApp(a.tenantId, walkIn(await packageLine(a)))).rowCount).toBe(1);
   });
 
   it.each(TABLES)('cannot TRUNCATE %s (42501)', async (table) => {

@@ -10,6 +10,7 @@ import { MAX_UNIT_PRICE_VND } from './customer-billing.ts';
 export const STOCK_DOCUMENT_KINDS = [
   'receipt',
   'sale_issue',
+  'sale_return',
   'consumption',
   'transfer',
   'stocktake',
@@ -20,6 +21,7 @@ export type StockDocumentKind = (typeof STOCK_DOCUMENT_KINDS)[number];
 export const STOCK_MOVEMENT_KINDS = [
   'receipt',
   'sale_issue',
+  'sale_return',
   'consumption',
   'transfer_out',
   'transfer_in',
@@ -60,6 +62,7 @@ export const STOCK_DOCUMENT_CODE_PREFIX: Record<StockDocumentKind, string> = {
   disposal: 'HU',
   reversal: 'DP',
   sale_issue: 'XB',
+  sale_return: 'TH',
 };
 
 export const STOCK_LINES_MAX = 200; // stock_movements.line_no BETWEEN 1 AND 200
@@ -335,6 +338,22 @@ function format(scaled: bigint, scale: number): string {
   return `${neg ? '-' : ''}${s.slice(0, -scale)}.${s.slice(-scale)}`;
 }
 
+/** Take `need` from the lots in the order given; every lot holds more than 0. */
+function takeInOrder(
+  need: bigint,
+  lots: readonly { lotCode: string; scaled: bigint }[],
+): { lines: { lotCode: string; quantity: string }[]; shortage: string | null } {
+  let remaining = need;
+  const lines: { lotCode: string; quantity: string }[] = [];
+  for (const lot of lots) {
+    if (remaining === 0n) break;
+    const take = remaining < lot.scaled ? remaining : lot.scaled;
+    lines.push({ lotCode: lot.lotCode, quantity: format(take, QUANTITY_SCALE) });
+    remaining -= take;
+  }
+  return { lines, shortage: remaining === 0n ? null : format(remaining, QUANTITY_SCALE) };
+}
+
 /** Allocate exact base-unit quantities by expiry, then ordinal lot code; never mutate the lots. */
 export function allocateFefo(
   need: string,
@@ -360,15 +379,25 @@ export function allocateFefo(
       }
       return a.lotCode < b.lotCode ? -1 : a.lotCode > b.lotCode ? 1 : 0;
     });
-  let remaining = parsed.scaled;
-  const lines: { lotCode: string; quantity: string }[] = [];
-  for (const lot of available) {
-    if (remaining === 0n) break;
-    const take = remaining < lot.scaled ? remaining : lot.scaled;
-    lines.push({ lotCode: lot.lotCode, quantity: format(take, QUANTITY_SCALE) });
-    remaining -= take;
-  }
-  return { lines, shortage: remaining === 0n ? null : format(remaining, QUANTITY_SCALE) };
+  return takeInOrder(parsed.scaled, available);
+}
+
+/** Give returned base units back to the lots they were sold from, in the order given (the sale
+ * document's line order: earliest expiry first). `quantity` is what each lot can still take back. */
+export function allocateSaleReturn(
+  need: string,
+  lots: readonly { lotCode: string; quantity: string }[],
+): { lines: { lotCode: string; quantity: string }[]; shortage: string | null } {
+  const parsed = parseScaled(need, QUANTITY_SCALE, false);
+  if (!parsed.ok || parsed.scaled === 0n) throw new Error('invalid quantity');
+  const open = lots
+    .map((lot) => {
+      const qty = parseScaled(lot.quantity, QUANTITY_SCALE, true);
+      if (!qty.ok) throw new Error('invalid quantity');
+      return { lotCode: lot.lotCode, scaled: qty.scaled };
+    })
+    .filter((lot) => lot.scaled > 0n);
+  return takeInOrder(parsed.scaled, open);
 }
 
 /** Cost of a sale line in whole VND: sum of lot quantity x lot unit cost, rounded half-up once.
@@ -397,7 +426,7 @@ export function isMovementSignValid(kind: StockMovementKind, quantity: string): 
   const p = parseScaled(quantity, QUANTITY_SCALE, true);
   if (!p.ok || p.scaled === 0n || p.scaled > QUANTITY_MAX_SCALED || p.scaled < -QUANTITY_MAX_SCALED)
     return false;
-  if (kind === 'receipt' || kind === 'transfer_in') return p.scaled > 0n;
+  if (kind === 'receipt' || kind === 'transfer_in' || kind === 'sale_return') return p.scaled > 0n;
   if (kind === 'stocktake' || kind === 'reversal') return true;
   return p.scaled < 0n;
 }

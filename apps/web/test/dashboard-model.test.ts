@@ -298,6 +298,7 @@ const appointment = (id: string, startsAt: string, status: Appointment['status']
   customer: { id: null, name: 'Khách' },
   contactName: null,
   contactPhoneE164: null,
+  source: 'staff',
   customerNotNotified: false,
   customerNote: null,
   internalNote: null,

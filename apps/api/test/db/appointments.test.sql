@@ -1,8 +1,8 @@
 -- S4-03a, migration 0055: exact catalog and owner-side data contract of appointments and the
 -- append-only appointment_status_history; always rolled back. Rows are inserted with
--- source = 'staff' only: source = 'booking_link' appears in negative cases stopped by a CHECK
--- (CHECKs run before the booking_links FK that 0056 adds; its positive cases live in
--- booking-links-holds.test.sql).
+-- source = 'staff' or 'walk_in' (S30-01a) only: source = 'booking_link' appears in negative cases
+-- stopped by a CHECK (CHECKs run before the booking_links FK that 0056 adds; its positive cases
+-- live in booking-links-holds.test.sql).
 \set ON_ERROR_STOP 1
 BEGIN;
 DO $suite$
@@ -13,6 +13,7 @@ DECLARE
  cust uuid := gen_random_uuid(); cust2 uuid := gen_random_uuid(); custb uuid := gen_random_uuid();
  svc uuid := gen_random_uuid(); svc2 uuid := gen_random_uuid(); svcb uuid := gen_random_uuid();
  res uuid := gen_random_uuid(); res2 uuid := gen_random_uuid();
+ pkg uuid := gen_random_uuid(); pkg_item uuid := gen_random_uuid(); walk_in uuid := gen_random_uuid();
  appt uuid := gen_random_uuid(); hist uuid := gen_random_uuid();
  t0 constant timestamptz := '2030-01-07 03:00+00';
  base jsonb; patch jsonb; hbase jsonb;
@@ -25,11 +26,11 @@ BEGIN
  -- constraints, index count, and what spa_app must not hold.
  FOR r IN SELECT * FROM (VALUES
   ('public.appointments'::regclass, 'spa_app:INSERT,spa_app:SELECT',
-   'id,tenant_id,customer_id,branch_id,service_id,performer_user_id,preferred_performer_user_id,resource_id,starts_at,ends_at,blocked_until,proposed_starts_at,proposed_ends_at,proposed_expires_at,status,source,booking_link_id,created_by,customer_note,internal_note,contact_name,contact_phone_e164,consent_text_version,consented_at,customer_not_notified,idempotency_key,version,created_at,updated_at,performer_ack_at,performer_ack_by',
+   'id,tenant_id,customer_id,branch_id,service_id,performer_user_id,preferred_performer_user_id,resource_id,starts_at,ends_at,blocked_until,proposed_starts_at,proposed_ends_at,proposed_expires_at,status,source,booking_link_id,created_by,customer_note,internal_note,contact_name,contact_phone_e164,consent_text_version,consented_at,customer_not_notified,idempotency_key,version,created_at,updated_at,performer_ack_at,performer_ack_by,customer_package_item_id',
    'blocked_until:spa_app:UPDATE,customer_not_notified:spa_app:UPDATE,ends_at:spa_app:UPDATE,internal_note:spa_app:UPDATE,performer_ack_at:spa_app:UPDATE,performer_ack_by:spa_app:UPDATE,performer_user_id:spa_app:UPDATE,preferred_performer_user_id:spa_app:UPDATE,proposed_ends_at:spa_app:UPDATE,proposed_expires_at:spa_app:UPDATE,proposed_starts_at:spa_app:UPDATE,resource_id:spa_app:UPDATE,starts_at:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
    'keys_final:refuse_column_change(),no_truncate:refuse_truncate()',
-   'appointments_booking_link_fk,appointments_branch_fk,appointments_consent_pair,appointments_consent_required,appointments_consent_text_version_format,appointments_contact_name_length,appointments_contact_phone_format,appointments_created_by_fk,appointments_customer_fk,appointments_customer_note_length,appointments_idempotency_key_length,appointments_internal_note_length,appointments_performer_ack_by_fk,appointments_performer_ack_pair,appointments_performer_fk,appointments_performer_required,appointments_pkey,appointments_preferred_performer_fk,appointments_proposal_complete,appointments_proposal_order,appointments_proposal_required,appointments_resource_fk,appointments_service_fk,appointments_source,appointments_source_creator,appointments_source_link,appointments_status,appointments_tenant_id_id_branch_id_key,appointments_tenant_id_id_key,appointments_time_order,appointments_version_positive',
-   17, ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']),
+   'appointments_booking_link_fk,appointments_branch_fk,appointments_consent_pair,appointments_consent_required,appointments_consent_text_version_format,appointments_contact_name_length,appointments_contact_phone_format,appointments_created_by_fk,appointments_customer_fk,appointments_customer_note_length,appointments_idempotency_key_length,appointments_internal_note_length,appointments_package_item_fk,appointments_package_item_source,appointments_performer_ack_by_fk,appointments_performer_ack_pair,appointments_performer_fk,appointments_performer_required,appointments_pkey,appointments_preferred_performer_fk,appointments_proposal_complete,appointments_proposal_order,appointments_proposal_required,appointments_resource_fk,appointments_service_fk,appointments_source,appointments_source_creator,appointments_source_link,appointments_status,appointments_tenant_id_id_branch_id_key,appointments_tenant_id_id_key,appointments_time_order,appointments_version_positive',
+   18, ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']),
   ('public.appointment_status_history'::regclass, 'spa_app:SELECT',
    'id,tenant_id,appointment_id,from_status,to_status,actor_kind,actor_user_id,reason_code,reason,created_at',
    'actor_kind:spa_app:INSERT,actor_user_id:spa_app:INSERT,appointment_id:spa_app:INSERT,from_status:spa_app:INSERT,id:spa_app:INSERT,reason:spa_app:INSERT,reason_code:spa_app:INSERT,tenant_id:spa_app:INSERT,to_status:spa_app:INSERT',
@@ -81,8 +82,9 @@ BEGIN
   SELECT count(*) INTO n FROM pg_index WHERE indrelid = r.tbl;
   IF n <> r.idx THEN RAISE EXCEPTION '%: % indexes, expected %', r.tbl, n, r.idx; END IF;
  END LOOP;
- -- Exact keys and foreign keys: tenant-leading, no ON DELETE action (the booking_link_id FK of
- -- 0056 is checked in booking-links-holds.test.sql).
+ -- Exact keys and foreign keys: tenant-leading, no ON DELETE action except the chosen package line
+ -- (0139: SET NULL of that column only, never tenant_id). The booking_link_id FK of 0056 is checked
+ -- in booking-links-holds.test.sql.
  FOR r IN SELECT * FROM (VALUES
   ('appointments_pkey', 'PRIMARY KEY (id)'),
   ('appointments_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
@@ -95,6 +97,7 @@ BEGIN
   ('appointments_resource_fk', 'FOREIGN KEY (tenant_id, branch_id, resource_id) REFERENCES resources(tenant_id, branch_id, id)'),
   ('appointments_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id)'),
   ('appointments_performer_ack_by_fk', 'FOREIGN KEY (tenant_id, performer_ack_by) REFERENCES users(tenant_id, id)'),
+  ('appointments_package_item_fk', 'FOREIGN KEY (tenant_id, customer_package_item_id) REFERENCES customer_package_items(tenant_id, id) ON DELETE SET NULL (customer_package_item_id)'),
   ('appointment_status_history_pkey', 'PRIMARY KEY (id)'),
   ('appointment_status_history_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
   ('appointment_status_history_appointment_fk', 'FOREIGN KEY (tenant_id, appointment_id) REFERENCES appointments(tenant_id, id)'),
@@ -119,6 +122,7 @@ BEGIN
   ('appointments_preferred_performer_idx', 'CREATE INDEX % USING btree (tenant_id, preferred_performer_user_id) WHERE (preferred_performer_user_id IS NOT NULL)'),
   ('appointments_created_by_idx', 'CREATE INDEX % USING btree (tenant_id, created_by) WHERE (created_by IS NOT NULL)'),
   ('appointments_performer_ack_by_idx', 'CREATE INDEX % USING btree (tenant_id, performer_ack_by) WHERE (performer_ack_by IS NOT NULL)'),
+  ('appointments_package_item_idx', 'CREATE INDEX % USING btree (tenant_id, customer_package_item_id) WHERE (customer_package_item_id IS NOT NULL)'),
   ('appointment_status_history_appointment_idx', 'CREATE INDEX % USING btree (tenant_id, appointment_id, created_at, id)'),
    ('appointment_status_history_actor_idx', 'CREATE INDEX % USING btree (tenant_id, actor_user_id) WHERE (actor_user_id IS NOT NULL)'),
    ('appointment_status_history_completed_idx', 'CREATE INDEX % USING btree (tenant_id, created_at) WHERE (to_status = ''completed''::text)')
@@ -174,7 +178,8 @@ BEGIN
   WHERE id = appt AND version = 1 AND NOT customer_not_notified AND created_at IS NOT NULL AND updated_at IS NOT NULL;
  IF n <> 1 THEN RAISE EXCEPTION 'appointments defaults differ'; END IF;
  -- Accepted variants: cancelled and rejected without a performer; a complete proposal; every
- -- optional text at its maximum; a staff row may carry an idempotency key.
+ -- optional text at its maximum; a staff row may carry an idempotency key; a walk-in with its
+ -- creator and no chosen package line.
  FOR patch IN SELECT * FROM (VALUES
   (jsonb_build_object('status', 'cancelled', 'performer_user_id', NULL)),
   (jsonb_build_object('status', 'rejected', 'performer_user_id', NULL, 'resource_id', NULL)),
@@ -185,15 +190,29 @@ BEGIN
    'consent_text_version', 'v1.0-2026_11', 'consented_at', now(),
    'idempotency_key', repeat('k', 64), 'preferred_performer_user_id', u1)),
   (jsonb_build_object('idempotency_key', repeat('k', 8), 'ends_at', t0 + interval '1 hour',
-   'blocked_until', t0 + interval '1 hour'))
+   'blocked_until', t0 + interval '1 hour')),
+  (jsonb_build_object('source', 'walk_in'))
  ) AS v(p) LOOP
   INSERT INTO appointments SELECT (jsonb_populate_record(NULL::appointments, base || jsonb_build_object('id', gen_random_uuid()) || patch)).*;
  END LOOP;
+ -- A walk-in keeps its chosen package line; deleting the line clears that column only.
+ INSERT INTO customer_packages (id,tenant_id,customer_id,title,created_by) VALUES (pkg,a,cust,'Package',u1);
+ INSERT INTO customer_package_items (id,tenant_id,package_id,service_id,sessions_included) VALUES (pkg_item,a,pkg,svc,3);
+ INSERT INTO appointments SELECT (jsonb_populate_record(NULL::appointments, base
+  || jsonb_build_object('id', walk_in, 'source', 'walk_in', 'customer_package_item_id', pkg_item))).*;
+ SELECT count(*) INTO n FROM appointments WHERE id = walk_in AND customer_package_item_id = pkg_item;
+ IF n <> 1 THEN RAISE EXCEPTION 'walk-in did not keep its package line'; END IF;
+ DELETE FROM customer_package_items WHERE id = pkg_item;
+ SELECT count(*) INTO n FROM appointments WHERE id = walk_in AND tenant_id = a
+  AND customer_package_item_id IS NULL AND source = 'walk_in' AND created_by = u1;
+ IF n <> 1 THEN RAISE EXCEPTION 'deleting the package line did not only clear the choice'; END IF;
 
  -- Rejected rows: patch over base, expected SQLSTATE and constraint name.
  FOR patch, code, cname IN SELECT * FROM (VALUES
   (jsonb_build_object('status', 'unknown'), '23514', 'appointments_status'),
-  (jsonb_build_object('source', 'walk_in', 'created_by', NULL), '23514', 'appointments_source'),
+  (jsonb_build_object('source', 'phone', 'created_by', NULL), '23514', 'appointments_source'),
+  (jsonb_build_object('source', 'walk_in', 'created_by', NULL), '23514', 'appointments_source_creator'),
+  (jsonb_build_object('customer_package_item_id', gen_random_uuid()), '23514', 'appointments_package_item_source'),
   (jsonb_build_object('ends_at', t0), '23514', 'appointments_time_order'),
   (jsonb_build_object('blocked_until', t0 + interval '59 minutes'), '23514', 'appointments_time_order'),
   (jsonb_build_object('status', 'confirmed', 'performer_user_id', NULL), '23514', 'appointments_performer_required'),
@@ -232,6 +251,7 @@ BEGIN
   (jsonb_build_object('preferred_performer_user_id', u2), '23503', 'appointments_preferred_performer_fk'),
   (jsonb_build_object('resource_id', res2), '23503', 'appointments_resource_fk'),
   (jsonb_build_object('created_by', ub), '23503', 'appointments_created_by_fk'),
+  (jsonb_build_object('source', 'walk_in', 'customer_package_item_id', gen_random_uuid()), '23503', 'appointments_package_item_fk'),
   (jsonb_build_object('branch_id', bb, 'service_id', svcb, 'performer_user_id', NULL,
    'resource_id', NULL, 'status', 'cancelled'), '23503', NULL),
   -- Keys: the primary key and FORCE RLS on the owner (a row of tenant B under A's context).
@@ -317,7 +337,7 @@ BEGIN
  SELECT count(*) INTO n FROM appointment_status_history WHERE appointment_id = appt;
  IF n <> 3 THEN RAISE EXCEPTION 'history has % rows, expected 3', n; END IF;
  -- FORCE RLS: each tenant sees its own rows only.
- FOR r IN SELECT * FROM (VALUES ('appointments', 6, 1), ('appointment_status_history', 3, 0)) AS v(t, na, nb) LOOP
+ FOR r IN SELECT * FROM (VALUES ('appointments', 8, 1), ('appointment_status_history', 3, 0)) AS v(t, na, nb) LOOP
   PERFORM set_config('app.tenant_id', a::text, true);
   EXECUTE format('SELECT count(*) FROM %I', r.t) INTO n;
   IF n <> r.na THEN RAISE EXCEPTION '%: % rows in A, expected %', r.t, n, r.na; END IF;

@@ -111,9 +111,12 @@ function Upcoming({ pkg }: Readonly<{ pkg: Detail }>) {
 }
 
 function Remaining({ pkg }: Readonly<{ pkg: Detail }>) {
-  // Lines of a time package have no session count, so nothing is "left to do" on them.
-  const todo = pkg.items.flatMap(({ id, serviceName, used, sessionsIncluded: to }) =>
-    to !== null && to > used ? [{ id, serviceName, used, to }] : [],
+  // Lines of a time package have no session count, so nothing is "left to do" on them. `remaining`
+  // already leaves out sessions converted to balance; included minus used would still count them.
+  const todo = pkg.items.flatMap(({ id, serviceName, used, remaining }) =>
+    remaining !== null && remaining > 0
+      ? [{ id, serviceName, from: used + 1, to: used + remaining }]
+      : [],
   );
   if (todo.length === 0) return null;
   return (
@@ -122,17 +125,13 @@ function Remaining({ pkg }: Readonly<{ pkg: Detail }>) {
         {t('treatments.remaining')}
       </h2>
       <ul className="khach-timeline">
-        {todo.map((item) => {
-          const from = item.used + 1;
-          const { to } = item;
-          return (
-            <li className="khach-timeline-todo" key={item.id}>
-              {from === to
-                ? t('treatments.remainingOne', { n: from, name: item.serviceName })
-                : t('treatments.remainingRange', { from, to, name: item.serviceName })}
-            </li>
-          );
-        })}
+        {todo.map(({ id, serviceName, from, to }) => (
+          <li className="khach-timeline-todo" key={id}>
+            {from === to
+              ? t('treatments.remainingOne', { n: from, name: serviceName })
+              : t('treatments.remainingRange', { from, to, name: serviceName })}
+          </li>
+        ))}
       </ul>
     </section>
   );

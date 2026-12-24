@@ -12,6 +12,7 @@ import { PACKAGE_KEYS } from '@/lib/packages/queries';
 type CreateBody = components['schemas']['CreateCustomerPackageBodyDto'];
 type SaleBody = components['schemas']['CustomerPackageSaleBodyDto'];
 type UpdateBody = components['schemas']['UpdateCustomerPackageBodyDto'];
+type ConvertBody = components['schemas']['ConvertCustomerPackageBodyDto'];
 
 const CODES = [
   'BRANCH_UNAVAILABLE',
@@ -22,6 +23,10 @@ const CODES = [
   'PACKAGE_NOT_ACTIVE',
   'PACKAGE_USAGE_ALREADY_REVERSED',
   'PACKAGE_USAGE_NOT_REVERSIBLE',
+  'PACKAGE_ORDER_UNPAID',
+  'PACKAGE_NOT_CONVERTIBLE',
+  'PACKAGE_SESSIONS_INSUFFICIENT',
+  'PACKAGE_CONVERSION_BALANCE_USED',
   'VERSION_CONFLICT',
   'ORDER_PACKAGE_UNAVAILABLE',
   'ORDER_PACKAGE_ALREADY_SOLD',
@@ -126,6 +131,50 @@ export function useReverseUsage(id: string) {
     ({ packageId, usageId, reason }: { packageId: string; usageId: string; reason: string }) =>
       unwrap(
         session.api().POST('/customers/{id}/packages/{pid}/usages/{uid}/reverse', {
+          params: { path: { id, pid: packageId, uid: usageId } },
+          body: { reason },
+        }),
+      ),
+  );
+}
+
+/** S33-05b: sessions become balance (or come back), so the billing reads and the timeline are
+ * refetched too, after success and failure alike. */
+function useConversionMutation<TBody>(id: string, send: (body: TBody) => Promise<unknown>) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: send,
+    retry: false,
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: PACKAGE_KEYS.all(id) });
+      void client.invalidateQueries({ queryKey: BILLING_KEYS.all(id) });
+      void client.invalidateQueries({ queryKey: ['customers', 'timeline', id] });
+    },
+  });
+}
+
+export function useConvertSessions(id: string) {
+  const session = useAuthSession();
+  return useConversionMutation(
+    id,
+    ({ packageId, body }: { packageId: string; body: ConvertBody }) =>
+      unwrap(
+        session.api().POST('/customers/{id}/packages/{pid}/convert', {
+          params: { path: { id, pid: packageId } },
+          body,
+        }),
+      ),
+  );
+}
+
+/** S33-05e: undoes one conversion, all of its sessions. */
+export function useReverseConversion(id: string) {
+  const session = useAuthSession();
+  return useConversionMutation(
+    id,
+    ({ packageId, usageId, reason }: { packageId: string; usageId: string; reason: string }) =>
+      unwrap(
+        session.api().POST('/customers/{id}/packages/{pid}/conversions/{uid}/reverse', {
           params: { path: { id, pid: packageId, uid: usageId } },
           body: { reason },
         }),

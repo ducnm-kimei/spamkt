@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  portalBalanceEntrySchema,
+  portalBalanceHistorySchema,
   portalOrderListQuerySchema,
   portalOrderListSchema,
   portalPaymentListSchema,
@@ -341,4 +343,42 @@ describe('portal balance split (S32-03)', () => {
   ] as const)('%s never lists the grants', (_name, schema, body) => {
     expect(schema.safeParse({ ...body, grants: [] }).success).toBe(false);
   });
+});
+
+describe('portalBalanceEntrySchema (S33-06e)', () => {
+  const entry = {
+    id,
+    kind: 'spend',
+    source: null,
+    amountVnd: 1000,
+    at: '2026-12-01T03:00:00.123456Z',
+    branchName: 'Cơ sở 1',
+    expiresOn: null,
+    orderCancelled: false,
+  };
+
+  it('accepts a spend of cash credit, a grant with a source and an empty page', () => {
+    expect(portalBalanceEntrySchema.safeParse(entry).success).toBe(true);
+    const grant = { ...entry, kind: 'grant', source: 'voucher', expiresOn: '2027-01-31' };
+    expect(portalBalanceHistorySchema.safeParse({ items: [grant], nextCursor: null }).success).toBe(
+      true,
+    );
+    expect(portalBalanceHistorySchema.safeParse({ items: [], nextCursor: null }).success).toBe(
+      true,
+    );
+  });
+
+  it.each(['reason', 'actorUserId', 'grantId', 'orderItemId', 'orderId'])(
+    'rejects the extra key %s',
+    (key) => {
+      expect(portalBalanceEntrySchema.safeParse({ ...entry, [key]: 'x' }).success).toBe(false);
+    },
+  );
+
+  it.each([{ kind: 'grant_close' }, { source: 'other' }, { amountVnd: 0 }])(
+    'rejects the invalid value %j',
+    (change) => {
+      expect(portalBalanceEntrySchema.safeParse({ ...entry, ...change }).success).toBe(false);
+    },
+  );
 });

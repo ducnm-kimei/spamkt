@@ -188,6 +188,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/portal/me/balance-history': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Balance granted, spent, expired and voided for the signed-in customer (phase 2 plan only). */
+    get: operations['portalMeBalanceHistory'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/portal/me/consents': {
     parameters: {
       query?: never;
@@ -549,6 +566,16 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
+    AdjustCustomerBalanceBodyDto: {
+      amountVnd: number;
+      /**
+       * Format: uuid
+       * @description The active branch the balance is given at.
+       */
+      branchId: string;
+      /** @description Trimmed; 1-300 characters. Kept in the ledger, never returned. */
+      reason: string;
+    };
     AffectedAppointmentItemDto: {
       /** Format: uuid */
       appointmentId: string;
@@ -591,6 +618,8 @@ export interface components {
     };
     AppointmentAvailabilityDto: {
       exactStartAllowed: boolean;
+      /** @description Only with includeNow=true and today's date in Vietnam: the state at the current minute. */
+      now?: components['schemas']['AppointmentAvailabilityNowDto'];
       overlapOverrideAllowed: boolean;
       performers: components['schemas']['AppointmentAvailabilityStaffDto'][];
       /** @enum {string|null} */
@@ -609,6 +638,22 @@ export interface components {
       slots: components['schemas']['AppointmentAvailabilitySlotDto'][];
       /** @enum {string} */
       startMode: 'step' | 'exact';
+    };
+    AppointmentAvailabilityNowDto: {
+      freeResourceIds: string[];
+      performers: components['schemas']['AppointmentAvailabilityPerformerDto'][];
+      /**
+       * @description Why a walk-in with any performer and any room is refused now; null when possible.
+       * @enum {string|null}
+       */
+      refusal:
+        | 'PERFORMER_NOT_QUALIFIED'
+        | 'OUTSIDE_OPENING_HOURS'
+        | 'PERFORMER_OFF_SHIFT'
+        | 'SLOT_TAKEN'
+        | null;
+      /** Format: date-time */
+      startsAt: string;
     };
     AppointmentAvailabilityPerformerDto: {
       free: boolean;
@@ -668,6 +713,8 @@ export interface components {
       /** Format: uuid */
       serviceId: string;
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       startsAt: string;
       status: string;
       version: number;
@@ -694,6 +741,8 @@ export interface components {
       /** Format: uuid */
       serviceId: string;
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       startsAt: string;
       status: string;
       version: number;
@@ -738,6 +787,7 @@ export interface components {
     AppointmentReportDto: {
       byBranch: components['schemas']['AppointmentReportBranchDto'][];
       byPerformer: components['schemas']['AppointmentReportPerformerDto'][];
+      bySource: components['schemas']['AppointmentSourceCountsDto'];
       /** Format: date */
       from: string;
       /** @enum {string} */
@@ -773,6 +823,12 @@ export interface components {
       /** @description Minutes check-in to completion, completed only. */
       workedMinutes: number;
     };
+    AppointmentSourceCountsDto: {
+      booking_link: number;
+      customer_app: number;
+      staff: number;
+      walk_in: number;
+    };
     AppointmentStatusCountsDto: {
       cancelled: number;
       checked_in: number;
@@ -795,6 +851,8 @@ export interface components {
        */
       kind: 'AppointmentTimelineItemDto';
       serviceName: string;
+      /** @enum {string} */
+      source: 'booking_link' | 'staff' | 'customer_app' | 'walk_in';
       status: string;
     };
     AppointmentWriteResultDto: {
@@ -897,6 +955,15 @@ export interface components {
       items: components['schemas']['AuditLogEntryDto'][];
       /** @description Next `cursor`. */
       nextCursor: string | null;
+    };
+    BalanceAdjustmentDto: {
+      amountVnd: number;
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      grantId: string;
+      /** @enum {string} */
+      status: 'open' | 'voided';
     };
     BillingGrantDto: {
       amountVnd: number;
@@ -1445,7 +1512,7 @@ export interface components {
       approvalRequired: boolean;
       autoPauseErrorPct: number;
       maxPerCustomer7d: number;
-      /** @description Local end, 20:00 or earlier. */
+      /** @description Local end, 21:00 or earlier. */
       sendWindowEnd: string;
       /** @description Local start, 08:00 or later. */
       sendWindowStart: string;
@@ -2138,6 +2205,25 @@ export interface components {
     ConversationQuickReplyListDto: {
       items: components['schemas']['ConversationQuickReplyDto'][];
     };
+    ConvertCustomerPackageBodyDto: {
+      /**
+       * Format: uuid
+       * @description The branch that grants the balance.
+       */
+      branchId: string;
+      /**
+       * Format: uuid
+       * @description A line of this package.
+       */
+      itemId: string;
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
+      sessions: number;
+      /** @description Typed by the spa; sessions x value is at most 42949672940. 0 takes the sessions without granting balance. */
+      valuePerSessionVnd: number;
+      /** @description The version being converted. */
+      version: number;
+    };
     CopyShiftWeekBodyDto: {
       repeatWeeks: number;
       /**
@@ -2351,6 +2437,27 @@ export interface components {
        */
       mentionUserIds: string[];
     };
+    CreateOrderReturnBodyDto: {
+      lines: components['schemas']['CreateOrderReturnLineDto'][];
+      /** @description Trimmed; 1-300 characters. Stored, never returned by this route. */
+      reason: string;
+    };
+    CreateOrderReturnLineDto: {
+      /**
+       * @description Required for a product line: restock (back to the lots it was sold from) or discard (no stock movement). Absent or null for a service line.
+       * @enum {string|null}
+       */
+      handling?: 'restock' | 'discard' | null;
+      /**
+       * Format: uuid
+       * @description A product or service line of this order.
+       */
+      orderItemId: string;
+      /** @description How many units come back. Lines naming the same order line add up; with earlier returns the total cannot exceed the quantity bought. */
+      quantity: number;
+      /** @description Total value of the whole line in VND, not per unit; granted as balance that never expires and is not paid out in cash. 0: no balance. */
+      valueVnd: number;
+    };
     CreateProductBodyDto: {
       baseUnit: string;
       category?: string;
@@ -2419,6 +2526,25 @@ export interface components {
       /** Format: uuid */
       userId?: string;
     };
+    CreateWalkInDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      customerPackageItemId?: string;
+      /** @enum {string} */
+      finish: 'start' | 'complete';
+      internalNote?: string | null;
+      /** @enum {boolean} */
+      overrideOverlap?: true;
+      /** @enum {string} */
+      overrideReasonCode?: 'customer_request' | 'parallel_service' | 'staff_arrangement' | 'other';
+      /** Format: uuid */
+      performerUserId?: string;
+      /** Format: uuid */
+      resourceId?: string;
+      /** Format: uuid */
+      serviceId: string;
+    };
     CreateWarehouseBodyDto: {
       /**
        * Format: uuid
@@ -2463,6 +2589,44 @@ export interface components {
       name: string;
       /** Format: uuid */
       userId: string;
+    };
+    CustomerBalanceReportBranchDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description VND of grant balance. */
+      closingVnd: number;
+      /** @description VND of grant balance. */
+      expiredVnd: number;
+      /** @description VND of grant balance. */
+      issuedVnd: number;
+      /** @description VND of grant balance. */
+      openingVnd: number;
+      /** @description Net VND spent on orders; negative when cancellations give more back. */
+      spentVnd: number;
+      /** @description VND of grant balance. */
+      voidedVnd: number;
+    };
+    CustomerBalanceReportDto: {
+      byBranch: components['schemas']['CustomerBalanceReportBranchDto'][];
+      /** @description VND of grant balance. */
+      closingVnd: number;
+      /** @description VND of grant balance. */
+      expiredVnd: number;
+      /** Format: date */
+      from: string;
+      /** @description VND of grant balance. */
+      issuedVnd: number;
+      /** @description VND of grant balance. */
+      openingVnd: number;
+      /** @description Net VND spent on orders; negative when cancellations give more back. */
+      spentVnd: number;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
+      /** @description VND of grant balance. */
+      voidedVnd: number;
     };
     CustomerClinicalDto: {
       /** @description The consent in force (granted). */
@@ -2945,6 +3109,8 @@ export interface components {
       actorUserId: string | null;
       /** Format: uuid */
       appointmentId: string | null;
+      /** @description Balance granted by a 'conversion' row, 0 when it granted none; null on every other kind. */
+      balanceVnd: number | null;
       /** Format: date-time */
       createdAt: string;
       /** Format: uuid */
@@ -2952,7 +3118,8 @@ export interface components {
       /** Format: uuid */
       itemId: string;
       /** @enum {string} */
-      kind: 'auto' | 'manual_use' | 'manual_reversal' | 'expiry';
+      kind:
+        'auto' | 'manual_use' | 'manual_reversal' | 'expiry' | 'conversion' | 'conversion_reversal';
       /** @description Raw reason stored; phones masked in the answer. */
       reason: string | null;
       /** @description A reversal row gives this session back. */
@@ -2960,7 +3127,7 @@ export interface components {
       /** Format: uuid */
       reversesUsageId: string | null;
       serviceName: string;
-      /** @description Sessions forfeited by an 'expiry' row; null on every other kind. */
+      /** @description Sessions forfeited by an 'expiry' row, converted by a 'conversion' row or given back by a 'conversion_reversal' row; null on every other kind. */
       sessions: number | null;
     };
     CustomerPackageUsageListDto: {
@@ -3060,6 +3227,8 @@ export interface components {
         | components['schemas']['ConversationDayTimelineItemDto']
         | components['schemas']['InternalNoteTimelineItemDto']
         | components['schemas']['ClinicalTimelineItemDto']
+        | components['schemas']['OrderReturnTimelineItemDto']
+        | components['schemas']['PackageConversionTimelineItemDto']
       )[];
       /** @description null: last page. */
       nextCursor: string | null;
@@ -3593,6 +3762,87 @@ export interface components {
       /** @description ISO, 1 = Monday. */
       weekday: number;
     };
+    OrderReturnDto: {
+      lines: components['schemas']['OrderReturnLineDto'][];
+      /** Format: uuid */
+      orderId: string;
+      /** @description Balance granted by this return; not a cash refund. */
+      totalValueVnd: number;
+    };
+    OrderReturnEntryDto: {
+      actorName: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /**
+       * @description null for a service line.
+       * @enum {string|null}
+       */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      orderItemId: string;
+      quantity: number;
+      /** @description Raw reason stored; phones masked in the answer. */
+      reason: string;
+      /** @description Total value of the whole line, not per unit. */
+      valueVnd: number;
+    };
+    OrderReturnLineDto: {
+      /**
+       * Format: uuid
+       * @description The balance grant of this line; null when valueVnd is 0.
+       */
+      grantId: string | null;
+      /**
+       * @description null for a service line.
+       * @enum {string|null}
+       */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Position in the request, from 1. */
+      lineNo: number;
+      /** Format: uuid */
+      orderItemId: string;
+      quantity: number;
+      /** @description Total value of the whole line, not per unit. */
+      valueVnd: number;
+    };
+    OrderReturnListDto: {
+      /**
+       * @description Why a cancel is refused: a line was returned, or package sessions were turned into balance and not undone. null otherwise, and on a cancelled order.
+       * @enum {string|null}
+       */
+      cancelBlockedBy: 'returned' | 'converted' | null;
+      items: components['schemas']['OrderReturnEntryDto'][];
+      nextCursor: string | null;
+      /** @description Over every return of the order, whatever the page; lines never returned are absent. */
+      returned: components['schemas']['OrderReturnedLineDto'][];
+    };
+    OrderReturnTimelineItemDto: {
+      /** Format: date-time */
+      at: string;
+      /** @enum {string|null} */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Phones always masked. */
+      itemName: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'OrderReturnTimelineItemDto';
+      quantity: number;
+      valueVnd: number;
+    };
+    OrderReturnedLineDto: {
+      /** Format: uuid */
+      orderItemId: string;
+      /** @description Returned so far, over every return. */
+      quantity: number;
+    };
     OtpResendRequestDto: {
       /** Format: uuid */
       challengeId: string;
@@ -3605,6 +3855,25 @@ export interface components {
       challengeId: string;
       /** @description The six-digit code, leading zeroes kept. */
       code: string;
+    };
+    PackageConversionTimelineItemDto: {
+      /** @enum {string} */
+      action: 'converted' | 'reversed';
+      /** Format: date-time */
+      at: string;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'PackageConversionTimelineItemDto';
+      /** @description Phones always masked. */
+      packageTitle: string;
+      /** @description Phones always masked. */
+      serviceName: string;
+      sessions: number;
+      valueVnd: number;
     };
     PageDto: {
       items: unknown[];
@@ -4350,6 +4619,42 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
+    ReturnsConversionsReportBranchDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description VND. */
+      conversionValueVnd: number;
+      convertedSessions: number;
+      discardedQuantity: number;
+      restockedQuantity: number;
+      /** @description VND. */
+      returnValueVnd: number;
+      reversedSessions: number;
+      /** @description VND. */
+      reversedValueVnd: number;
+      serviceQuantity: number;
+    };
+    ReturnsConversionsReportDto: {
+      byBranch: components['schemas']['ReturnsConversionsReportBranchDto'][];
+      /** @description VND. */
+      conversionValueVnd: number;
+      convertedSessions: number;
+      discardedQuantity: number;
+      /** Format: date */
+      from: string;
+      restockedQuantity: number;
+      /** @description VND. */
+      returnValueVnd: number;
+      reversedSessions: number;
+      /** @description VND. */
+      reversedValueVnd: number;
+      serviceQuantity: number;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
+    };
     RevenueReportBestSellerDto: {
       /** @description VND; may be negative (reversals). */
       collectedVnd: number;
@@ -4397,6 +4702,8 @@ export interface components {
       grossProfitVnd: number;
       linesWithoutCost: number;
       /** @description VND; may be negative (reversals). */
+      returnedCostVnd: number;
+      /** @description VND; may be negative (reversals). */
       revenueWithCostVnd: number;
       /** @description VND; may be negative (reversals). */
       revenueWithoutCostVnd: number;
@@ -4407,6 +4714,10 @@ export interface components {
       netVnd: number;
       /** Format: uuid */
       userId: string;
+    };
+    ReverseCustomerPackageConversionBodyDto: {
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
     };
     ReverseCustomerPackageUsageBodyDto: {
       /** @description Trimmed; 1-300 characters. */
@@ -4891,6 +5202,7 @@ export interface components {
       kind:
         | 'receipt'
         | 'sale_issue'
+        | 'sale_return'
         | 'consumption'
         | 'transfer'
         | 'stocktake'
@@ -4933,6 +5245,7 @@ export interface components {
       kind:
         | 'receipt'
         | 'sale_issue'
+        | 'sale_return'
         | 'consumption'
         | 'transfer_out'
         | 'transfer_in'
@@ -5281,6 +5594,10 @@ export interface components {
        */
       itemId: string;
       /** @description Trimmed; 1-300 characters. */
+      reason: string;
+    };
+    VoidBalanceAdjustmentBodyDto: {
+      /** @description Trimmed; 1-300 characters. Kept in the ledger, never returned. */
       reason: string;
     };
     WarehouseDto: {
@@ -6368,6 +6685,89 @@ export interface operations {
       };
       /** @description START_NOT_ON_STEP */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalMeBalanceHistory: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              amountVnd: number;
+              /** Format: date-time */
+              at: string;
+              branchName: string;
+              /** Format: date */
+              expiresOn: string | null;
+              /** Format: uuid */
+              id: string;
+              /** @enum {string} */
+              kind: 'grant' | 'spend' | 'expired' | 'voided';
+              orderCancelled: boolean;
+              /** @enum {string|null} */
+              source:
+                | 'voucher'
+                | 'session_conversion'
+                | 'service_return'
+                | 'product_return'
+                | 'adjustment'
+                | null;
+            }[];
+            nextCursor: string | null;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

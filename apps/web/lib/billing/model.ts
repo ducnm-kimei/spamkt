@@ -1,10 +1,19 @@
 // S20-01b: pure helpers of the "Đơn & thu" tab. Money sums come from `@spamkt/shared`.
-import { DISPLAY_TIME_ZONE, netCollectedVnd, orderPaidVnd } from '@spamkt/shared';
+import {
+  createOrderReturnBodySchema,
+  DISPLAY_TIME_ZONE,
+  MAX_UNIT_PRICE_VND,
+  netCollectedVnd,
+  orderPaidVnd,
+} from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
+import { parseVnd } from '@/lib/billing/mutations';
 
 export type CustomerOrder = components['schemas']['CustomerOrderDto'];
 export type CustomerPayment = components['schemas']['CustomerPaymentDto'];
 export type BillingGrant = components['schemas']['BillingGrantDto'];
+export type OrderReturnBody = components['schemas']['CreateOrderReturnBodyDto'];
+type OrderItem = CustomerOrder['items'][number];
 
 /** UUID v7 starts with the time, so the last four characters tell orders apart. */
 export const orderNo = (id: string) => `#${id.slice(-4)}`;
@@ -195,4 +204,65 @@ export function refundableOrderVnd(payments: readonly CustomerPayment[]): number
     (total, payment) => (canReverse(payment) ? total + payment.amountVnd : total),
     0,
   );
+}
+
+/** Units of one order line returned so far, counted by the server. */
+export interface ReturnedLine {
+  readonly orderItemId: string;
+  readonly quantity: number;
+}
+
+/** One line of the return form, as typed. An empty or 0 quantity leaves the line out. */
+export interface ReturnDraft {
+  orderItemId: string;
+  quantity: string;
+  value: string;
+  handling: '' | 'restock' | 'discard';
+}
+
+/** Packages and vouchers are never returned through an order. */
+export const returnableItems = (order: CustomerOrder): OrderItem[] =>
+  order.items.filter((item) => item.kind === 'service' || item.kind === 'product');
+
+export function returnableQuantity(item: OrderItem, returned: readonly ReturnedLine[]): number {
+  const count = returned.find((line) => line.orderItemId === item.id)?.quantity ?? 0;
+  return Math.max(0, item.quantity - count);
+}
+
+export const suggestedReturnVnd = (item: OrderItem, quantity: number): number =>
+  Math.min(item.unitPriceVnd * quantity, MAX_UNIT_PRICE_VND);
+
+export const isBlankQuantity = (text: string) => /^0*$/.test(text.trim());
+
+/** A whole number from 1 to `max`, else null. */
+export function parseReturnQuantity(text: string, max: number): number | null {
+  const value = text.trim();
+  if (!/^\d+$/.test(value)) return null;
+  const quantity = Number(value);
+  return quantity >= 1 && quantity <= max ? quantity : null;
+}
+
+/** The return request, or null when nothing is picked or any picked line is not valid. */
+export function returnBody(
+  order: CustomerOrder,
+  returned: readonly ReturnedLine[],
+  drafts: readonly ReturnDraft[],
+  reason: string,
+): OrderReturnBody | null {
+  const items = new Map(returnableItems(order).map((item) => [item.id, item]));
+  const lines: OrderReturnBody['lines'] = [];
+  for (const draft of drafts) {
+    if (isBlankQuantity(draft.quantity)) continue;
+    const item = items.get(draft.orderItemId);
+    if (!item) return null;
+    const quantity = parseReturnQuantity(draft.quantity, returnableQuantity(item, returned));
+    const valueVnd = parseVnd(draft.value);
+    if (quantity === null || valueVnd === null) return null;
+    if (item.kind === 'product' && draft.handling === '') return null;
+    const handling = item.kind === 'product' && draft.handling !== '' ? draft.handling : null;
+    lines.push({ orderItemId: item.id, quantity, valueVnd, handling });
+  }
+  // The schema refuses an empty list, a value above the cap and a blank reason.
+  const parsed = createOrderReturnBodySchema.safeParse({ reason, lines });
+  return parsed.success ? parsed.data : null;
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BILLING_REASON_MAX,
+  CUSTOMER_BALANCE_ERROR_CODES,
   CUSTOMER_ORDER_ERROR_CODES,
   CUSTOMER_ORDER_ITEM_KINDS,
   CUSTOMER_PAYMENT_ERROR_CODES,
@@ -10,6 +11,7 @@ import {
   CUSTOMER_LEDGER_METHODS,
   CUSTOMER_PAYMENT_KINDS,
   CUSTOMER_PAYMENT_RECORD_METHODS,
+  CUSTOMER_RETURN_HANDLINGS,
   MAX_PAYMENT_VND,
   MAX_UNIT_PRICE_VND,
   ORDER_ITEMS_MAX,
@@ -17,11 +19,15 @@ import {
   ORDER_PAGE_DEFAULT,
   ORDER_IDEMPOTENCY_KEY_PATTERN,
   ORDER_PAGE_MAX,
+  ORDER_RETURN_LINES_MAX,
+  adjustCustomerBalanceBodySchema,
+  balanceAdjustmentSchema,
   billingReasonSchema,
   branchOrderListQuerySchema,
   branchOrderSchema,
   cancelCustomerOrderBodySchema,
   createCustomerOrderBodySchema,
+  createOrderReturnBodySchema,
   availableCreditVnd,
   billingGrantSchema,
   billingSummarySchema,
@@ -37,6 +43,8 @@ import {
   orderItemsSchema,
   customerOrderItemSchema,
   orderPaidVnd,
+  orderReturnListSchema,
+  orderReturnSchema,
   orderShortageDetailsSchema,
   orderTotalVnd,
   paymentAmountSchema,
@@ -45,6 +53,7 @@ import {
   reversalRefusal,
   reverseCustomerPaymentBodySchema,
   vndFromText,
+  voidBalanceAdjustmentBodySchema,
 } from './customer-billing.ts';
 
 const SERVICE_ID = 'a1111111-1111-4111-8111-111111111111';
@@ -207,8 +216,13 @@ describe('CUSTOMER_ORDER_ERROR_CODES and paging', () => {
       VOUCHER_IN_USE: 'VOUCHER_IN_USE',
       VOUCHER_VOIDED: 'VOUCHER_VOIDED',
       VOUCHER_EXPIRED: 'VOUCHER_EXPIRED',
+      ORDER_RETURN_UNPAID: 'ORDER_RETURN_UNPAID',
+      RETURN_ITEM_NOT_FOUND: 'RETURN_ITEM_NOT_FOUND',
+      RETURN_ITEM_NOT_RETURNABLE: 'RETURN_ITEM_NOT_RETURNABLE',
+      RETURN_HANDLING_INVALID: 'RETURN_HANDLING_INVALID',
+      RETURN_QUANTITY_EXCEEDED: 'RETURN_QUANTITY_EXCEEDED',
     });
-    expect(Object.keys(CUSTOMER_ORDER_ERROR_CODES)).toHaveLength(17);
+    expect(Object.keys(CUSTOMER_ORDER_ERROR_CODES)).toHaveLength(22);
     expect(ORDER_PAGE_DEFAULT).toBe(30);
     expect(ORDER_PAGE_MAX).toBe(50);
   });
@@ -288,6 +302,141 @@ describe('createCustomerOrderBodySchema warehouseId (S25-03a)', () => {
     expect(
       createCustomerOrderBodySchema.safeParse({ ...withProduct, warehouseId: 'bad' }).success,
     ).toBe(false);
+  });
+});
+
+describe('createOrderReturnBodySchema (S33-03c)', () => {
+  const ITEM_ID = 'f7777777-7777-4777-8777-777777777777';
+  const returnLine = (over: Record<string, unknown> = {}) => ({
+    orderItemId: ITEM_ID,
+    quantity: 1,
+    valueVnd: 120_000,
+    handling: 'restock',
+    ...over,
+  });
+  const body = (lines: unknown[], over: Record<string, unknown> = {}) => ({
+    reason: 'Khách đổi ý',
+    lines,
+    ...over,
+  });
+  const accepts = (input: unknown) => createOrderReturnBodySchema.safeParse(input).success;
+
+  it('takes 1 to 40 lines, twice the lines of an order', () => {
+    expect(ORDER_RETURN_LINES_MAX).toBe(40);
+    const lines = (n: number) => Array.from({ length: n }, () => returnLine());
+    expect([0, 1, 40, 41].map((n) => accepts(body(lines(n))))).toEqual([false, true, true, false]);
+  });
+
+  it.each([
+    { name: 'quantity 0', over: { quantity: 0 }, ok: false },
+    { name: 'quantity 999', over: { quantity: 999 }, ok: true },
+    { name: 'quantity 1000', over: { quantity: 1000 }, ok: false },
+    { name: 'quantity 1.5', over: { quantity: 1.5 }, ok: false },
+    { name: 'value -1', over: { valueVnd: -1 }, ok: false },
+    { name: 'value 0', over: { valueVnd: 0 }, ok: true },
+    { name: 'the maximum value', over: { valueVnd: MAX_UNIT_PRICE_VND }, ok: true },
+    { name: 'above the maximum value', over: { valueVnd: MAX_UNIT_PRICE_VND + 1 }, ok: false },
+    { name: 'discard', over: { handling: 'discard' }, ok: true },
+    { name: 'an unknown handling', over: { handling: 'resell' }, ok: false },
+    { name: 'a malformed item id', over: { orderItemId: 'bad' }, ok: false },
+    { name: 'an unknown line field', over: { unitPriceVnd: 1 }, ok: false },
+  ])('$name -> $ok', ({ over, ok }) => {
+    expect(accepts(body([returnLine(over)]))).toBe(ok);
+  });
+
+  it('rejects a blank or missing reason and an unknown field', () => {
+    expect(accepts(body([returnLine()], { reason: '   ' }))).toBe(false);
+    expect(accepts({ lines: [returnLine()] })).toBe(false);
+    expect(accepts(body([returnLine()], { branchId: BRANCH_ID }))).toBe(false);
+  });
+
+  it('turns a missing handling into null, trims the reason and lower-cases the id', () => {
+    const bare = { orderItemId: ITEM_ID.toUpperCase(), quantity: 1, valueVnd: 120_000 };
+    expect(
+      createOrderReturnBodySchema.parse(
+        body([bare, returnLine({ handling: null })], { reason: ' Lỗi ' }),
+      ),
+    ).toEqual({
+      reason: 'Lỗi',
+      lines: [returnLine({ handling: null }), returnLine({ handling: null })],
+    });
+  });
+});
+
+describe('orderReturnSchema (S33-03c)', () => {
+  const answer = {
+    orderId: BRANCH_ID,
+    totalValueVnd: 0,
+    lines: [
+      {
+        id: SERVICE_ID,
+        lineNo: 1,
+        orderItemId: PRODUCT_ID,
+        quantity: 1,
+        valueVnd: 0,
+        handling: null,
+        grantId: null,
+      },
+    ],
+  };
+
+  it('has no room for the reason or a cost', () => {
+    expect(orderReturnSchema.parse(answer)).toEqual(answer);
+    expect(orderReturnSchema.safeParse({ ...answer, reason: 'x' }).success).toBe(false);
+    const costed = { ...answer, lines: [{ ...answer.lines[0], costTotalVnd: 1 }] };
+    expect(orderReturnSchema.safeParse(costed).success).toBe(false);
+  });
+});
+
+describe('orderReturnListSchema (S33-05a)', () => {
+  const entry = {
+    id: SERVICE_ID,
+    orderItemId: PRODUCT_ID,
+    quantity: 1,
+    valueVnd: 0,
+    handling: 'restock',
+    reason: 'Khách đổi ý',
+    actorName: 'Lan',
+    createdAt: '2026-12-24T03:00:00.000000Z',
+  };
+  const list = {
+    returned: [{ orderItemId: PRODUCT_ID, quantity: 2 }],
+    cancelBlockedBy: 'returned',
+    items: [entry],
+    nextCursor: null,
+  };
+  const ok = (value: unknown) => orderReturnListSchema.safeParse(value).success;
+
+  it.each<[string, object]>([
+    ['a returned order', {}],
+    ['nothing returned', { returned: [], cancelBlockedBy: null, items: [] }],
+    ['an open conversion', { returned: [], cancelBlockedBy: 'converted', items: [] }],
+    ['a service line', { items: [{ ...entry, handling: null }] }],
+    ['an unknown actor', { items: [{ ...entry, actorName: null }] }],
+    ['a next page', { nextCursor: 'abc' }],
+  ])('takes %s', (_name, over) => {
+    const value = { ...list, ...over };
+    expect(orderReturnListSchema.parse(value)).toEqual(value);
+  });
+
+  it.each<[string, object]>([
+    ['quantity 0', { quantity: 0 }],
+    ['a negative value', { valueVnd: -1 }],
+    ['an unknown handling', { handling: 'burn' }],
+    ['the grant id', { grantId: SERVICE_ID }],
+    ['a unit cost', { unitCostVnd: 1 }],
+  ])('refuses an entry with %s', (_name, over) => {
+    expect(ok({ ...list, items: [{ ...entry, ...over }] })).toBe(false);
+  });
+
+  it.each<[string, object]>([
+    ['no returned', { returned: undefined }],
+    ['a returned quantity of 0', { returned: [{ orderItemId: PRODUCT_ID, quantity: 0 }] }],
+    ['an unknown cancelBlockedBy', { cancelBlockedBy: 'paid' }],
+    ['no cancelBlockedBy', { cancelBlockedBy: undefined }],
+    ['an unknown key', { totalValueVnd: 0 }],
+  ])('refuses a list with %s', (_name, over) => {
+    expect(ok({ ...list, ...over })).toBe(false);
   });
 });
 
@@ -1025,6 +1174,7 @@ describe('S32-01 grant ledger constants', () => {
       ['voucher', 'session_conversion', 'service_return', 'product_return', 'adjustment'],
     ],
     ['grant close reasons', CUSTOMER_GRANT_CLOSE_REASONS, ['expired', 'voided']],
+    ['return handlings', CUSTOMER_RETURN_HANDLINGS, ['restock', 'discard']],
     // The grant kinds never reach the counter's record/reverse contract.
     ['payment kinds (unchanged)', CUSTOMER_PAYMENT_KINDS, ['payment', 'reversal', 'credit']],
     [
@@ -1128,5 +1278,68 @@ describe('voucher order lines (S32-04)', () => {
     const withoutId: Record<string, unknown> = { ...base };
     delete withoutId.voucherId;
     expect(customerOrderItemSchema.safeParse(withoutId).success).toBe(false);
+  });
+});
+
+describe('balance adjustments (S33-04)', () => {
+  const body = { branchId: BRANCH_ID, amountVnd: 200_000, reason: 'Bù do lỗi dịch vụ' };
+
+  it('accepts a branch, an amount and a reason; ids are lower-cased and the reason trimmed', () => {
+    expect(
+      adjustCustomerBalanceBodySchema.parse({
+        ...body,
+        branchId: BRANCH_ID.toUpperCase(),
+        reason: `  ${body.reason} `,
+      }),
+    ).toEqual(body);
+    expect(
+      adjustCustomerBalanceBodySchema.safeParse({ ...body, amountVnd: MAX_PAYMENT_VND }).success,
+    ).toBe(true);
+    expect(voidBalanceAdjustmentBodySchema.parse({ reason: ' Nhầm khách ' })).toEqual({
+      reason: 'Nhầm khách',
+    });
+  });
+
+  it.each([0, -1, 1.5, '200000', MAX_PAYMENT_VND + 1])('rejects amountVnd %s', (amountVnd) => {
+    expect(adjustCustomerBalanceBodySchema.safeParse({ ...body, amountVnd }).success).toBe(false);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['blank', '   '],
+    ['301 characters', 'a'.repeat(BILLING_REASON_MAX + 1)],
+    ['missing', undefined],
+  ])('rejects a reason that is %s on both bodies', (_name, reason) => {
+    expect(adjustCustomerBalanceBodySchema.safeParse({ ...body, reason }).success).toBe(false);
+    expect(voidBalanceAdjustmentBodySchema.safeParse({ reason }).success).toBe(false);
+  });
+
+  it('rejects an extra key: an adjustment has no expiry', () => {
+    expect(
+      adjustCustomerBalanceBodySchema.safeParse({ ...body, expiresOn: '2027-01-01' }).success,
+    ).toBe(false);
+    expect(
+      voidBalanceAdjustmentBodySchema.safeParse({ reason: 'Nhầm', amountVnd: 1 }).success,
+    ).toBe(false);
+  });
+
+  it('the reply has no room for the reason', () => {
+    const reply = {
+      grantId: SERVICE_ID,
+      branchId: BRANCH_ID,
+      amountVnd: 200_000,
+      status: 'open' as const,
+    };
+    expect(balanceAdjustmentSchema.parse(reply)).toEqual(reply);
+    expect(balanceAdjustmentSchema.safeParse({ ...reply, reason: 'x' }).success).toBe(false);
+    expect(balanceAdjustmentSchema.safeParse({ ...reply, status: 'closed' }).success).toBe(false);
+  });
+
+  it('has exactly three error codes', () => {
+    expect(CUSTOMER_BALANCE_ERROR_CODES).toEqual({
+      GRANT_IN_USE: 'GRANT_IN_USE',
+      GRANT_ALREADY_CLOSED: 'GRANT_ALREADY_CLOSED',
+      GRANT_NOT_ADJUSTMENT: 'GRANT_NOT_ADJUSTMENT',
+    });
   });
 });

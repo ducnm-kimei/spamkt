@@ -60,7 +60,7 @@ BEGIN
  END IF;
  SELECT string_agg(tgname, ',' ORDER BY tgname COLLATE "C") INTO got FROM pg_trigger
   WHERE tgrelid = 'public.stock_movements'::regclass AND NOT tgisinternal AND tgenabled = 'O';
-  IF got IS DISTINCT FROM 'append_only,apply,no_truncate,prepare,product_lock,reversal_guard,transfer_pair' THEN RAISE EXCEPTION 'stock_movements triggers are %', got; END IF;
+  IF got IS DISTINCT FROM 'append_only,apply,no_truncate,prepare,product_lock,reversal_guard,sale_return_guard,transfer_pair' THEN RAISE EXCEPTION 'stock_movements triggers are %', got; END IF;
  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.products'::regclass AND tgname = 'base_unit_guard' AND tgenabled = 'O') THEN
   RAISE EXCEPTION 'products base_unit_guard trigger missing';
  END IF;
@@ -76,7 +76,8 @@ BEGIN
  END IF;
  FOR r IN SELECT p.proname, p.prosecdef, p.proconfig FROM pg_proc p
   WHERE p.oid IN ('public.stock_transfer_pair_check()'::regprocedure, 'public.products_base_unit_guard()'::regprocedure,
-   'public.stock_movements_reversal_guard()'::regprocedure, 'public.stock_movements_product_lock()'::regprocedure)
+   'public.stock_movements_reversal_guard()'::regprocedure, 'public.stock_movements_product_lock()'::regprocedure,
+   'public.stock_movements_sale_return_guard()'::regprocedure)
  LOOP
   IF r.prosecdef OR r.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']::text[] THEN
    RAISE EXCEPTION '% function security/config differs: %, %', r.proname, r.prosecdef, r.proconfig;
@@ -86,7 +87,8 @@ BEGIN
   IF has_function_privilege(role_name,'public.stock_transfer_pair_check()','EXECUTE') OR
      has_function_privilege(role_name,'public.products_base_unit_guard()','EXECUTE') OR
      has_function_privilege(role_name,'public.stock_movements_reversal_guard()','EXECUTE') OR
-     has_function_privilege(role_name,'public.stock_movements_product_lock()','EXECUTE') THEN
+     has_function_privilege(role_name,'public.stock_movements_product_lock()','EXECUTE') OR
+     has_function_privilege(role_name,'public.stock_movements_sale_return_guard()','EXECUTE') THEN
    RAISE EXCEPTION 'trigger functions have runtime EXECUTE for %',role_name;
   END IF;
  END LOOP;

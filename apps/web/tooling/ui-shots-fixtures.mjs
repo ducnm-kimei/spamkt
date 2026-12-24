@@ -141,6 +141,7 @@ function upcomingAppointment(now, days) {
     contactPhoneE164: null,
     customerNote: null,
     internalNote: null,
+    source: 'staff',
     customerNotNotified: false,
     customer: { id: customerId, name: 'Khách Mây mẫu' },
   };

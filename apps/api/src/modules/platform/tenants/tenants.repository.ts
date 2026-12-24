@@ -14,7 +14,7 @@ import {
   PAGE_LIMIT_DEFAULT,
   quotaWarnings,
 } from '@spamkt/shared';
-import { and, desc, eq, ilike, lt, or, type SQL } from 'drizzle-orm';
+import { and, desc, eq, ilike, lt, or, sql, type SQL } from 'drizzle-orm';
 import { plans, subscriptions, tenantDomains, tenants } from '../../../db/schema/index.js';
 import type { Tx } from '../../../platform/db/index.js';
 
@@ -139,7 +139,10 @@ export async function getTenantDetail(
   };
 }
 
-/** The active plans by code (spa_platform holds SELECT on plans, erd.md §2); at most the hard cap. */
+/**
+ * The active plans by code (spa_platform holds SELECT on plans, erd.md §2); at most the hard cap.
+ * Bytewise order (`COLLATE "C"`), independent of the server locale.
+ */
 export async function listActivePlans(tx: Tx): Promise<PlatformPlan[]> {
   const rows = await tx
     .select({
@@ -152,7 +155,7 @@ export async function listActivePlans(tx: Tx): Promise<PlatformPlan[]> {
     })
     .from(plans)
     .where(eq(plans.active, true))
-    .orderBy(plans.code)
+    .orderBy(sql`${plans.code} COLLATE "C"`)
     .limit(PLATFORM_PLAN_LIST_MAX);
   return rows.map((r) => ({ ...r, active: true as const }));
 }

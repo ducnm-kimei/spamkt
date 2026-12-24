@@ -897,7 +897,7 @@ describe('session worker contacts (S15-15c)', () => {
     expect(s.api.getAllFriends).not.toHaveBeenCalled();
   });
 
-  it('answers a connected session with a snapshot that carries no phone, outside the send queue', async () => {
+  it('answers a connected session with a snapshot, outside the send queue', async () => {
     const s = setup();
     await s.connect();
     s.api.getAllFriends.mockResolvedValue([
@@ -936,6 +936,7 @@ describe('session worker contacts (S15-15c)', () => {
             displayName: 'Chị Lan',
             globalId: 'PRIVATE-GLOBAL',
             isFriend: true,
+            phone: '+84912345678',
             avatarUrl: 'https://s120-ava-talk.zadn.vn/a/b.jpg?x=1',
           },
         ],
@@ -953,7 +954,7 @@ describe('session worker contacts (S15-15c)', () => {
         dropped: 1,
       },
     });
-    expect(JSON.stringify(s.posted)).not.toContain('849123456');
+    expect(JSON.stringify(s.posted)).not.toContain('84912345679'); // the dropped row's
     expect(s.of('quota_request')).toEqual([]); // no send/lookup quota spent
     expect(s.api.sendMessage).not.toHaveBeenCalled();
     expect(s.store.input()).toEqual([]); // contacts are never written to event streams
@@ -1030,6 +1031,7 @@ describe('session worker contacts (S15-15c)', () => {
             displayName: null,
             globalId: null,
             isFriend: true,
+            phone: '+84912345678',
             avatarUrl: null,
           },
         ],

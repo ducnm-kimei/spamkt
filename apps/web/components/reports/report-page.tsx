@@ -3,7 +3,7 @@
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import type { AppointmentReport } from '@spamkt/shared';
+import { APPOINTMENT_SOURCES, type AppointmentReport } from '@spamkt/shared';
 import { ForbiddenPage } from '@/components/app/status-page';
 import { BillingBlocks } from '@/components/reports/billing-blocks';
 import { CampaignBookingsCard } from '@/components/reports/campaign-bookings-card';
@@ -73,6 +73,7 @@ function Report({ report }: Readonly<{ report: AppointmentReport }>) {
   const t = useTranslations('reports');
   const { totals } = report;
   const statuses = STATUS_ORDER.filter((status) => totals.byStatus[status] > 0);
+  const sources = APPOINTMENT_SOURCES.filter((source) => report.bySource[source] > 0);
   const completed = (row: { byStatus: AppointmentReport['totals']['byStatus'] }) =>
     String(row.byStatus.completed);
   return (
@@ -93,6 +94,27 @@ function Report({ report }: Readonly<{ report: AppointmentReport }>) {
                       {totals.byStatus[status]}
                     </span>
                     <span className="text-xs text-ink-muted">{t(`status.${status}`)}</span>
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        ) : null}
+        {sources.length > 0 ? (
+          <Card className="sm:col-span-2 lg:col-span-3">
+            <CardHeader>
+              <CardTitle as="h2" className="text-sm font-medium text-ink-muted">
+                {t('cards.bySource')}
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <ul className="flex flex-wrap gap-x-8 gap-y-3">
+                {sources.map((source) => (
+                  <li key={source} className="flex flex-col">
+                    <span className="text-2xl font-semibold text-ink">
+                      {report.bySource[source]}
+                    </span>
+                    <span className="text-xs text-ink-muted">{t(`source.${source}`)}</span>
                   </li>
                 ))}
               </ul>

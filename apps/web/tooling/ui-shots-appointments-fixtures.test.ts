@@ -24,6 +24,7 @@ const appointmentKeys = [
   'resourceId',
   'serviceId',
   'serviceName',
+  'source',
   'startsAt',
   'status',
   'version',

@@ -322,7 +322,12 @@ export class AppointmentsService {
           : { excludeAppointmentId: parsed.data.excludeAppointmentId }),
       };
       const slots = await this.availabilityService.getAvailableSlots(tx, params);
-      return this.availabilityService.getStaffAvailability(tx, params, slots);
+      return this.availabilityService.getStaffAvailability(
+        tx,
+        params,
+        slots,
+        parsed.data.includeNow === 'true',
+      );
     });
   }
 

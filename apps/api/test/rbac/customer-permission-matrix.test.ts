@@ -56,6 +56,7 @@ import {
   phoneFullVisible,
 } from '../support/customer-access.js';
 import {
+  CUSTOMER_APPOINTMENT_WRITE_ROUTES,
   CUSTOMER_PERMISSION_OF,
   CUSTOMER_IMPORT_ROUTES,
   CUSTOMER_PORTAL_ROUTES,
@@ -488,12 +489,14 @@ type WriteCheck =
   | 'consentRecord'
   | 'order'
   | 'package'
-  | 'payment';
+  | 'payment'
+  | 'refund';
 
 /** The permission the documents name for each write (permissions.md §2, §7.1 item 2h, §7.14;
  * US-CUS-03, 05, 06, 08, 10; S19-03b): profile, phones, tags, merge and creation with customer.edit;
  * skin/health writes and consent records with customer.clinical.note; orders with customer.order;
- * packages with customer.package (S13-01b); payments with customer.payment (S19-04b). */
+ * packages with customer.package (S13-01b); payments with customer.payment (S19-04b); order returns
+ * and balance adjustments with customer.refund (S33-03c, S33-04a). */
 const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   create: 'customer.edit',
   edit: 'customer.edit',
@@ -505,6 +508,7 @@ const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   order: 'customer.order',
   package: 'customer.package',
   payment: 'customer.payment',
+  refund: 'customer.refund',
 };
 
 /** What one call needs, built for the copy right before it. */
@@ -519,7 +523,8 @@ interface Prepared {
 interface CustomerWriteSpec {
   readonly check: WriteCheck;
   /** The second path parameter the matrix fills. */
-  readonly param?: ':identityId' | ':tagId' | ':photoId' | ':oid' | ':pid' | ':appointmentId';
+  readonly param?:
+    ':identityId' | ':tagId' | ':photoId' | ':oid' | ':pid' | ':gid' | ':appointmentId';
   readonly prepare?: (w: CustomerWorld, target: CustomerFixture) => Promise<Prepared>;
   /** Status of the permitted call when it is not the handler's success status (with `note`). */
   readonly ok?: number;
@@ -691,6 +696,21 @@ async function addPayment(w: CustomerWorld, c: CustomerFixture): Promise<string>
   return paymentId;
 }
 
+/** S33-04a: one unspent adjustment grant on `c` (SQL as spa_app). */
+async function addAdjustment(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const grantId = uuidv7();
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_payments
+        (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, grant_source, reason,
+          actor_user_id)
+      VALUES (${grantId}, ${tenantId}, ${c.id}, ${orderBranchOf(w, c)}, 1000, 'grant', 'grant',
+        'adjustment', 'Ma tran', ${w.cw.senders[c.tenant]})`,
+  );
+  return grantId;
+}
+
 /** A JPEG in the Compose MinIO (bucket spamkt-test) through the real slot route, as the owner of
  * the copy's tenant (a slot is the customer's, not the user's); the confirm under test then reads
  * it. Only for a consented copy: without one the slot route answers 409. */
@@ -780,6 +800,29 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
     param: ':oid',
     prepare: async (w, c) => ({ param: await addOrder(w, c), body: { reason: 'Ma tran' } }),
   },
+  // S33-03c: customer.refund within customer.view (permissions.md §7.14). The service line keeps the
+  // inventory permissions out of the matrix; the driver sends the Idempotency-Key (ROUTE_SPECS).
+  'POST /customers/:id/orders/:oid/returns': {
+    check: 'refund',
+    param: ':oid',
+    prepare: async (w, c) => {
+      const orderId = await addOrder(w, c);
+      const [item] = await inTenantOf<{ id: string }>(
+        tenantIdOf(w, c),
+        sql`SELECT id::text AS id FROM customer_order_items WHERE order_id = ${orderId}::uuid`,
+      );
+      return {
+        param: orderId,
+        body: {
+          reason: 'Ma tran',
+          lines: [{ orderItemId: item!.id, quantity: 1, valueVnd: 1_000 }],
+        },
+      };
+    },
+    ok: 409,
+    okCode: 'ORDER_RETURN_UNPAID',
+    note: 'the order of the copy is unpaid (409 after the permission and scope gates); the 201s: test/customer/customer-order-returns-http.test.ts',
+  },
   // S13-01b: customer.package within customer.view (permissions.md §7.12); a merged copy follows
   // merged_into_id one hop and uses the kept fixture's branch.
   'POST /customers/:id/packages': {
@@ -846,6 +889,41 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
     note: 'callRoute fills :id only; the literal :uid is no usage (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
     prepare: async (w, c) => ({ param: await addPackage(w, c), body: { reason: 'Ma tran' } }),
   },
+  // S33-01b: customer.refund within customer.view (permissions.md §7.14); the package of the copy
+  // is on no order, so nobody has paid for it.
+  'POST /customers/:id/packages/:pid/convert': {
+    check: 'refund',
+    param: ':pid',
+    ok: 409,
+    okCode: 'PACKAGE_ORDER_UNPAID',
+    note: 'the package of the copy is on no order (409 after the permission and scope gates); the 201s: test/customer/customer-package-conversion-http.test.ts',
+    prepare: async (w, c) => {
+      const packageId = await addPackage(w, c);
+      const [item] = await inTenantOf<{ id: string }>(
+        tenantIdOf(w, c),
+        sql`SELECT id FROM customer_package_items WHERE package_id = ${packageId}`,
+      );
+      return {
+        param: packageId,
+        body: {
+          branchId: orderBranchOf(w, c),
+          itemId: item!.id,
+          sessions: 1,
+          valuePerSessionVnd: 1_000,
+          reason: 'Ma tran',
+          version: 1,
+        },
+      };
+    },
+  },
+  'POST /customers/:id/packages/:pid/conversions/:uid/reverse': {
+    check: 'refund',
+    param: ':pid',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :uid is no usage (404 after the permission and scope gates). Cases: test/customer/customer-package-conversion-http.test.ts.',
+    prepare: async (w, c) => ({ param: await addPackage(w, c), body: { reason: 'Ma tran' } }),
+  },
   // S19-04b: customer.payment within customer.view (permissions.md §7.14); a merged copy follows
   // merged_into_id one hop and uses the kept fixture's branch.
   'POST /customers/:id/payments': {
@@ -858,6 +936,22 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
     check: 'payment',
     param: ':pid',
     prepare: async (w, c) => ({ param: await addPayment(w, c), body: { reason: 'Ma tran' } }),
+  },
+  // S33-04a: customer.refund within customer.view (permissions.md §7.14); a merged copy follows
+  // merged_into_id one hop and uses the kept fixture's branch.
+  'POST /customers/:id/balance-adjustments': {
+    check: 'refund',
+    prepare: async (w, c) => ({
+      body: { branchId: orderBranchOf(w, c), amountVnd: 1000, reason: 'Ma tran' },
+    }),
+  },
+  'POST /customers/:id/balance-adjustments/:gid/void': {
+    check: 'refund',
+    param: ':gid',
+    prepare: async (w, c) => ({
+      param: await addAdjustment(w, c),
+      body: { reason: 'Ma tran' },
+    }),
   },
   'POST /customers/:id/phones': {
     check: 'edit',
@@ -985,7 +1079,8 @@ function writeDenied(m: DocMatrix, spec: CustomerWriteSpec, actor: ChatActorRef)
     permission === 'customer.clinical.note' ||
     permission === 'customer.order' ||
     permission === 'customer.package' ||
-    permission === 'customer.payment'
+    permission === 'customer.payment' ||
+    permission === 'customer.refund'
   )
     return (
       !holdsCustomerPermission(m, actor, 'customer.view') ||
@@ -1033,7 +1128,8 @@ function writeExpected(
       return fromClinical(clinicalRecordAccess(m, 'a', actor, seen, cust.primary, false), ok);
     case 'order':
     case 'package':
-    case 'payment': {
+    case 'payment':
+    case 'refund': {
       // S19-03b/S13-01b/S19-04b: a merged id follows merged_into_id one hop to the kept profile
       // (§7.14, service).
       let profile = seen;
@@ -1131,13 +1227,15 @@ const groupOf = (route: string) =>
         ? 'phone'
         : route.includes('/tags')
           ? 'tag'
-          : route.includes('/payments')
-            ? 'payment'
-            : route.includes('/packages')
-              ? 'package'
-              : route.includes('/orders')
-                ? 'order'
-                : 'profile';
+          : route.includes('/balance-adjustments')
+            ? 'adjustment'
+            : route.includes('/payments')
+              ? 'payment'
+              : route.includes('/packages')
+                ? 'package'
+                : route.includes('/orders')
+                  ? 'order'
+                  : 'profile';
 
 /** Every actor x every fixed customer on a write route, each call on a fresh copy; a refused call
  * (any non-2xx: 403, 404, 409) leaves the copy (and the merge's second side) unchanged. A user
@@ -1377,6 +1475,18 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
     ).toBe(false);
   });
 
+  it('the appointment write outside the matrix is mounted and declares appointment.create (S30-02a)', () => {
+    const writes = tenantRows.filter((r) => CUSTOMER_APPOINTMENT_WRITE_ROUTES.has(r.route));
+    expect(writes.map((r) => r.route).sort()).toEqual(
+      [...CUSTOMER_APPOINTMENT_WRITE_ROUTES].sort(),
+    );
+    for (const r of writes) {
+      expect(r.permission).toBe('appointment.create');
+      expect(r.access).toBe('permission');
+      expect(isCustomerRoute(r)).toBe(false);
+    }
+  });
+
   it('a mounted customer route without an entry, or an entry without a route, is reported (negative proof)', () => {
     const fake = [
       { verb: 'POST', route: 'POST /customers/:id/archive', permission: 'customer.edit' },
@@ -1579,6 +1689,7 @@ describe('customer and skin/health writes (S3-20d)', () => {
       'order',
       'package',
       'payment',
+      'adjustment',
     ])
       expect(refusedChecked.get(group) ?? 0, group).toBeGreaterThan(0);
   });

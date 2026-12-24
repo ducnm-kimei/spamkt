@@ -216,6 +216,7 @@ describe('retail flow: import -> sell -> pay -> report -> cancel -> reverse', ()
     expect(r.productProfit).toMatchObject({
       revenueWithCostVnd: amount,
       costVnd: SOLD * UNIT_COST,
+      returnedCostVnd: 0,
       grossProfitVnd: amount - SOLD * UNIT_COST,
     });
   });

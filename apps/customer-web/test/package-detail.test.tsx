@@ -249,6 +249,21 @@ it('groups the remaining sessions per item', async () => {
   expect(screen.getByText('Buổi 6 · Xông')).toBeTruthy();
 });
 
+it('leaves out sessions converted to balance (S33-01d)', async () => {
+  world.detail = () =>
+    json(
+      detail({
+        items: [
+          { ...item(11, 'Chăm sóc da', 2, 10), remaining: 5 },
+          { ...item(12, 'Điều trị nám', 1, 4), remaining: 0 },
+        ],
+      }),
+    );
+  mount();
+  expect(await screen.findByText('Buổi 3–7 · Chăm sóc da')).toBeTruthy();
+  expect(screen.queryByText(/^Buổi .* · Điều trị nám$/)).toBeNull();
+});
+
 it.each(['completed', 'expired'])('hides upcoming and remaining when %s', async (status) => {
   world.detail = () => json(detail({ displayStatus: status }));
   mount();

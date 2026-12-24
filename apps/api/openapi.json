@@ -34,6 +34,28 @@
         "required": ["userId", "kind"],
         "type": "object"
       },
+      "AdjustCustomerBalanceBodyDto": {
+        "properties": {
+          "amountVnd": {
+            "maximum": 42949672940,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "branchId": {
+            "description": "The active branch the balance is given at.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Trimmed; 1-300 characters. Kept in the ledger, never returned.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": ["branchId", "amountVnd", "reason"],
+        "type": "object"
+      },
       "AffectedAppointmentItemDto": {
         "properties": {
           "appointmentId": {
@@ -136,6 +158,14 @@
           "exactStartAllowed": {
             "type": "boolean"
           },
+          "now": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AppointmentAvailabilityNowDto"
+              }
+            ],
+            "description": "Only with includeNow=true and today's date in Vietnam: the state at the current minute."
+          },
           "overlapOverrideAllowed": {
             "type": "boolean"
           },
@@ -184,6 +214,40 @@
           "exactStartAllowed",
           "slotStepMinutes"
         ],
+        "type": "object"
+      },
+      "AppointmentAvailabilityNowDto": {
+        "properties": {
+          "freeResourceIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "performers": {
+            "items": {
+              "$ref": "#/components/schemas/AppointmentAvailabilityPerformerDto"
+            },
+            "type": "array"
+          },
+          "refusal": {
+            "description": "Why a walk-in with any performer and any room is refused now; null when possible.",
+            "enum": [
+              "PERFORMER_NOT_QUALIFIED",
+              "OUTSIDE_OPENING_HOURS",
+              "PERFORMER_OFF_SHIFT",
+              "SLOT_TAKEN"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
+          "startsAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": ["startsAt", "refusal", "performers", "freeResourceIds"],
         "type": "object"
       },
       "AppointmentAvailabilityPerformerDto": {
@@ -333,6 +397,10 @@
           "serviceName": {
             "type": "string"
           },
+          "source": {
+            "enum": ["booking_link", "staff", "customer_app", "walk_in"],
+            "type": "string"
+          },
           "startsAt": {
             "type": "string"
           },
@@ -354,6 +422,7 @@
           "blockedUntil",
           "version",
           "status",
+          "source",
           "serviceName",
           "performerName",
           "contactName",
@@ -428,6 +497,10 @@
           "serviceName": {
             "type": "string"
           },
+          "source": {
+            "enum": ["booking_link", "staff", "customer_app", "walk_in"],
+            "type": "string"
+          },
           "startsAt": {
             "type": "string"
           },
@@ -449,6 +522,7 @@
           "blockedUntil",
           "version",
           "status",
+          "source",
           "serviceName",
           "performerName",
           "contactName",
@@ -598,6 +672,9 @@
             "maxItems": 200,
             "type": "array"
           },
+          "bySource": {
+            "$ref": "#/components/schemas/AppointmentSourceCountsDto"
+          },
           "from": {
             "format": "date",
             "type": "string"
@@ -614,7 +691,7 @@
             "$ref": "#/components/schemas/AppointmentReportTotalsDto"
           }
         },
-        "required": ["from", "to", "timeZone", "totals", "byBranch", "byPerformer"],
+        "required": ["from", "to", "timeZone", "totals", "byBranch", "byPerformer", "bySource"],
         "type": "object"
       },
       "AppointmentReportPerformerDto": {
@@ -707,6 +784,28 @@
         ],
         "type": "object"
       },
+      "AppointmentSourceCountsDto": {
+        "properties": {
+          "booking_link": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "customer_app": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "staff": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "walk_in": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["booking_link", "staff", "customer_app", "walk_in"],
+        "type": "object"
+      },
       "AppointmentStatusCountsDto": {
         "properties": {
           "cancelled": {
@@ -778,13 +877,17 @@
             "maxLength": 200,
             "type": "string"
           },
+          "source": {
+            "enum": ["booking_link", "staff", "customer_app", "walk_in"],
+            "type": "string"
+          },
           "status": {
             "maxLength": 40,
             "minLength": 1,
             "type": "string"
           }
         },
-        "required": ["kind", "id", "at", "serviceName", "status"],
+        "required": ["kind", "id", "at", "serviceName", "status", "source"],
         "type": "object"
       },
       "AppointmentWriteResultDto": {
@@ -1057,6 +1160,28 @@
           }
         },
         "required": ["items", "nextCursor"],
+        "type": "object"
+      },
+      "BalanceAdjustmentDto": {
+        "properties": {
+          "amountVnd": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "branchId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "grantId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "enum": ["open", "voided"],
+            "type": "string"
+          }
+        },
+        "required": ["grantId", "branchId", "amountVnd", "status"],
         "type": "object"
       },
       "BillingGrantDto": {
@@ -2683,7 +2808,7 @@
             "type": "integer"
           },
           "sendWindowEnd": {
-            "description": "Local end, 20:00 or earlier.",
+            "description": "Local end, 21:00 or earlier.",
             "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
             "type": "string"
           },
@@ -4520,6 +4645,44 @@
         "required": ["items"],
         "type": "object"
       },
+      "ConvertCustomerPackageBodyDto": {
+        "properties": {
+          "branchId": {
+            "description": "The branch that grants the balance.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "itemId": {
+            "description": "A line of this package.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Trimmed; 1-300 characters.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sessions": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "valuePerSessionVnd": {
+            "description": "Typed by the spa; sessions x value is at most 42949672940. 0 takes the sessions without granting balance.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "description": "The version being converted.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": ["branchId", "itemId", "sessions", "valuePerSessionVnd", "reason", "version"],
+        "type": "object"
+      },
       "CopyShiftWeekBodyDto": {
         "properties": {
           "repeatWeeks": {
@@ -4981,6 +5144,55 @@
         "required": ["body"],
         "type": "object"
       },
+      "CreateOrderReturnBodyDto": {
+        "properties": {
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/CreateOrderReturnLineDto"
+            },
+            "maxItems": 40,
+            "minItems": 1,
+            "type": "array"
+          },
+          "reason": {
+            "description": "Trimmed; 1-300 characters. Stored, never returned by this route.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": ["reason", "lines"],
+        "type": "object"
+      },
+      "CreateOrderReturnLineDto": {
+        "properties": {
+          "handling": {
+            "description": "Required for a product line: restock (back to the lots it was sold from) or discard (no stock movement). Absent or null for a service line.",
+            "enum": ["restock", "discard"],
+            "nullable": true,
+            "type": "string"
+          },
+          "orderItemId": {
+            "description": "A product or service line of this order.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "quantity": {
+            "description": "How many units come back. Lines naming the same order line add up; with earlier returns the total cannot exceed the quantity bought.",
+            "maximum": 999,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "valueVnd": {
+            "description": "Total value of the whole line in VND, not per unit; granted as balance that never expires and is not paid out in cash. 0: no balance.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["orderItemId", "quantity", "valueVnd"],
+        "type": "object"
+      },
       "CreateProductBodyDto": {
         "properties": {
           "baseUnit": {
@@ -5177,6 +5389,49 @@
         "required": ["allDay"],
         "type": "object"
       },
+      "CreateWalkInDto": {
+        "properties": {
+          "branchId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "customerPackageItemId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "finish": {
+            "enum": ["start", "complete"],
+            "type": "string"
+          },
+          "internalNote": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "overrideOverlap": {
+            "enum": [true],
+            "type": "boolean"
+          },
+          "overrideReasonCode": {
+            "enum": ["customer_request", "parallel_service", "staff_arrangement", "other"],
+            "type": "string"
+          },
+          "performerUserId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "serviceId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["branchId", "serviceId", "finish"],
+        "type": "object"
+      },
       "CreateWarehouseBodyDto": {
         "properties": {
           "branchId": {
@@ -5277,6 +5532,112 @@
           }
         },
         "required": ["userId", "name", "kind"],
+        "type": "object"
+      },
+      "CustomerBalanceReportBranchDto": {
+        "properties": {
+          "branchId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "branchName": {
+            "type": "string"
+          },
+          "closingVnd": {
+            "description": "VND of grant balance.",
+            "type": "integer"
+          },
+          "expiredVnd": {
+            "description": "VND of grant balance.",
+            "type": "integer"
+          },
+          "issuedVnd": {
+            "description": "VND of grant balance.",
+            "type": "integer"
+          },
+          "openingVnd": {
+            "description": "VND of grant balance.",
+            "type": "integer"
+          },
+          "spentVnd": {
+            "description": "Net VND spent on orders; negative when cancellations give more back.",
+            "type": "integer"
+          },
+          "voidedVnd": {
+            "description": "VND of grant balance.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "branchId",
+          "branchName",
+          "openingVnd",
+          "issuedVnd",
+          "spentVnd",
+          "expiredVnd",
+          "voidedVnd",
+          "closingVnd"
+        ],
+        "type": "object"
+      },
+      "CustomerBalanceReportDto": {
+        "properties": {
+          "byBranch": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerBalanceReportBranchDto"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "closingVnd": {
+            "description": "VND of grant balance.",
+            "type": "integer"
+          },
+          "expiredVnd": {
+            "description": "VND of grant balance.",
+            "type": "integer"
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "issuedVnd": {
+            "description": "VND of grant balance.",
+            "type": "integer"
+          },
+          "openingVnd": {
+            "description": "VND of grant balance.",
+            "type": "integer"
+          },
+          "spentVnd": {
+            "description": "Net VND spent on orders; negative when cancellations give more back.",
+            "type": "integer"
+          },
+          "timeZone": {
+            "enum": ["Asia/Ho_Chi_Minh"],
+            "type": "string"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          },
+          "voidedVnd": {
+            "description": "VND of grant balance.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "timeZone",
+          "openingVnd",
+          "issuedVnd",
+          "spentVnd",
+          "expiredVnd",
+          "voidedVnd",
+          "closingVnd",
+          "byBranch"
+        ],
         "type": "object"
       },
       "CustomerClinicalDto": {
@@ -6801,6 +7162,12 @@
             "nullable": true,
             "type": "string"
           },
+          "balanceVnd": {
+            "description": "Balance granted by a 'conversion' row, 0 when it granted none; null on every other kind.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -6814,7 +7181,14 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["auto", "manual_use", "manual_reversal", "expiry"],
+            "enum": [
+              "auto",
+              "manual_use",
+              "manual_reversal",
+              "expiry",
+              "conversion",
+              "conversion_reversal"
+            ],
             "type": "string"
           },
           "reason": {
@@ -6835,7 +7209,7 @@
             "type": "string"
           },
           "sessions": {
-            "description": "Sessions forfeited by an 'expiry' row; null on every other kind.",
+            "description": "Sessions forfeited by an 'expiry' row, converted by a 'conversion' row or given back by a 'conversion_reversal' row; null on every other kind.",
             "maximum": 100,
             "minimum": 0,
             "nullable": true,
@@ -6848,6 +7222,7 @@
           "serviceName",
           "kind",
           "sessions",
+          "balanceVnd",
           "appointmentId",
           "reversesUsageId",
           "reversed",
@@ -7143,6 +7518,12 @@
                 },
                 {
                   "$ref": "#/components/schemas/ClinicalTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/OrderReturnTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/PackageConversionTimelineItemDto"
                 }
               ]
             },
@@ -8542,6 +8923,206 @@
         "required": ["weekday", "opensAt", "closesAt"],
         "type": "object"
       },
+      "OrderReturnDto": {
+        "properties": {
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/OrderReturnLineDto"
+            },
+            "maxItems": 40,
+            "minItems": 1,
+            "type": "array"
+          },
+          "orderId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "totalValueVnd": {
+            "description": "Balance granted by this return; not a cash refund.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["orderId", "totalValueVnd", "lines"],
+        "type": "object"
+      },
+      "OrderReturnEntryDto": {
+        "properties": {
+          "actorName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "handling": {
+            "description": "null for a service line.",
+            "enum": ["restock", "discard"],
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "orderItemId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "quantity": {
+            "maximum": 999,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Raw reason stored; phones masked in the answer.",
+            "type": "string"
+          },
+          "valueVnd": {
+            "description": "Total value of the whole line, not per unit.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "orderItemId",
+          "quantity",
+          "valueVnd",
+          "handling",
+          "reason",
+          "actorName",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "OrderReturnLineDto": {
+        "properties": {
+          "grantId": {
+            "description": "The balance grant of this line; null when valueVnd is 0.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "handling": {
+            "description": "null for a service line.",
+            "enum": ["restock", "discard"],
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "lineNo": {
+            "description": "Position in the request, from 1.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "orderItemId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "quantity": {
+            "maximum": 999,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "valueVnd": {
+            "description": "Total value of the whole line, not per unit.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["id", "lineNo", "orderItemId", "quantity", "valueVnd", "handling", "grantId"],
+        "type": "object"
+      },
+      "OrderReturnListDto": {
+        "properties": {
+          "cancelBlockedBy": {
+            "description": "Why a cancel is refused: a line was returned, or package sessions were turned into balance and not undone. null otherwise, and on a cancelled order.",
+            "enum": ["returned", "converted"],
+            "nullable": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrderReturnEntryDto"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "nextCursor": {
+            "maxLength": 200,
+            "nullable": true,
+            "type": "string"
+          },
+          "returned": {
+            "description": "Over every return of the order, whatever the page; lines never returned are absent.",
+            "items": {
+              "$ref": "#/components/schemas/OrderReturnedLineDto"
+            },
+            "maxItems": 20,
+            "type": "array"
+          }
+        },
+        "required": ["returned", "cancelBlockedBy", "items", "nextCursor"],
+        "type": "object"
+      },
+      "OrderReturnTimelineItemDto": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "handling": {
+            "enum": ["restock", "discard"],
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "itemName": {
+            "description": "Phones always masked.",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["order_return"],
+            "type": "string"
+          },
+          "quantity": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "valueVnd": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["kind", "id", "at", "itemName", "quantity", "valueVnd", "handling"],
+        "type": "object"
+      },
+      "OrderReturnedLineDto": {
+        "properties": {
+          "orderItemId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "quantity": {
+            "description": "Returned so far, over every return.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": ["orderItemId", "quantity"],
+        "type": "object"
+      },
       "OtpResendRequestDto": {
         "properties": {
           "challengeId": {
@@ -8566,6 +9147,56 @@
           }
         },
         "required": ["challengeId", "code"],
+        "type": "object"
+      },
+      "PackageConversionTimelineItemDto": {
+        "properties": {
+          "action": {
+            "enum": ["converted", "reversed"],
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["package_conversion"],
+            "type": "string"
+          },
+          "packageTitle": {
+            "description": "Phones always masked.",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "serviceName": {
+            "description": "Phones always masked.",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "sessions": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "valueVnd": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "at",
+          "action",
+          "serviceName",
+          "packageTitle",
+          "sessions",
+          "valueVnd"
+        ],
         "type": "object"
       },
       "PageDto": {
@@ -10697,6 +11328,138 @@
         ],
         "type": "object"
       },
+      "ReturnsConversionsReportBranchDto": {
+        "properties": {
+          "branchId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "branchName": {
+            "type": "string"
+          },
+          "conversionValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "convertedSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "discardedQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restockedQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "returnValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reversedSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reversedValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "serviceQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "branchId",
+          "branchName",
+          "restockedQuantity",
+          "discardedQuantity",
+          "serviceQuantity",
+          "returnValueVnd",
+          "convertedSessions",
+          "conversionValueVnd",
+          "reversedSessions",
+          "reversedValueVnd"
+        ],
+        "type": "object"
+      },
+      "ReturnsConversionsReportDto": {
+        "properties": {
+          "byBranch": {
+            "items": {
+              "$ref": "#/components/schemas/ReturnsConversionsReportBranchDto"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "conversionValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "convertedSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "discardedQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "restockedQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "returnValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reversedSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reversedValueVnd": {
+            "description": "VND.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "serviceQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "timeZone": {
+            "enum": ["Asia/Ho_Chi_Minh"],
+            "type": "string"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "timeZone",
+          "restockedQuantity",
+          "discardedQuantity",
+          "serviceQuantity",
+          "returnValueVnd",
+          "convertedSessions",
+          "conversionValueVnd",
+          "reversedSessions",
+          "reversedValueVnd",
+          "byBranch"
+        ],
+        "type": "object"
+      },
       "RevenueReportBestSellerDto": {
         "properties": {
           "collectedVnd": {
@@ -10837,6 +11600,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "returnedCostVnd": {
+            "description": "VND; may be negative (reversals).",
+            "type": "integer"
+          },
           "revenueWithCostVnd": {
             "description": "VND; may be negative (reversals).",
             "type": "integer"
@@ -10849,6 +11616,7 @@
         "required": [
           "revenueWithCostVnd",
           "costVnd",
+          "returnedCostVnd",
           "grossProfitVnd",
           "revenueWithoutCostVnd",
           "linesWithoutCost"
@@ -10870,6 +11638,18 @@
           }
         },
         "required": ["userId", "name", "netVnd"],
+        "type": "object"
+      },
+      "ReverseCustomerPackageConversionBodyDto": {
+        "properties": {
+          "reason": {
+            "description": "Trimmed; 1-300 characters.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": ["reason"],
         "type": "object"
       },
       "ReverseCustomerPackageUsageBodyDto": {
@@ -12186,6 +12966,7 @@
             "enum": [
               "receipt",
               "sale_issue",
+              "sale_return",
               "consumption",
               "transfer",
               "stocktake",
@@ -12300,6 +13081,7 @@
             "enum": [
               "receipt",
               "sale_issue",
+              "sale_return",
               "consumption",
               "transfer_out",
               "transfer_in",
@@ -13374,6 +14156,18 @@
         "required": ["itemId", "reason"],
         "type": "object"
       },
+      "VoidBalanceAdjustmentBodyDto": {
+        "properties": {
+          "reason": {
+            "description": "Trimmed; 1-300 characters. Kept in the ledger, never returned.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": ["reason"],
+        "type": "object"
+      },
       "WarehouseDto": {
         "properties": {
           "archivedAt": {
@@ -13869,6 +14663,15 @@
       "get": {
         "operationId": "listAppointmentAvailability",
         "parameters": [
+          {
+            "in": "query",
+            "name": "includeNow",
+            "required": false,
+            "schema": {
+              "enum": ["true"],
+              "type": "string"
+            }
+          },
           {
             "in": "query",
             "name": "excludeAppointmentId",
@@ -30147,6 +30950,285 @@
         "x-route-access": "permission"
       }
     },
+    "/customers/{id}/balance-adjustments": {
+      "post": {
+        "description": "Adds balance to the customer with a reason. The balance never expires and is never paid out in cash; it is not money collected and not revenue. This call is not idempotent: every call adds balance again. A merged profile's balance goes to the kept customer.",
+        "operationId": "adjustCustomerBalance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdjustCustomerBalanceBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BalanceAdjustmentDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.refund or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BRANCH_UNAVAILABLE: the branch is archived or unknown."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.refund",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/balance-adjustments/{gid}/void": {
+      "post": {
+        "description": "Voids a balance adjustment once with a reason, taking all of it back. Only an adjustment that was not spent at all can be voided.",
+        "operationId": "voidCustomerBalanceAdjustment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "gid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoidBalanceAdjustmentBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BalanceAdjustmentDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.refund or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "GRANT_IN_USE (some of it was spent), GRANT_ALREADY_CLOSED, GRANT_NOT_ADJUSTMENT (balance from a voucher, a session conversion or a return)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.refund",
+        "x-route-access": "permission"
+      }
+    },
     "/customers/{id}/billing": {
       "get": {
         "description": "Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND, plus creditAvailableVnd (the whole balance: unallocated cash and open grants), its two sources cashCreditVnd and grantCreditVnd, grantAppliedVnd (grant balance spent on active orders) and every grant; a merged id is followed one step.",
@@ -32543,7 +33625,7 @@
                 }
               }
             },
-            "description": "ORDER_NOT_EDITABLE: the order is already cancelled. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone."
+            "description": "ORDER_NOT_EDITABLE: the order is already cancelled, has a returned line or has package sessions converted to balance and not undone. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone."
           },
           "415": {
             "content": {
@@ -32593,6 +33675,313 @@
         "summary": "",
         "tags": ["customers"],
         "x-permission": "customer.order",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/orders/{oid}/returns": {
+      "get": {
+        "description": "Returns of one order, newest first, at most 50 per page; a merged id is followed one step. returned counts every return of the order, whatever the page. cancelBlockedBy says why a cancel would be refused. Reasons keep phones masked in text.",
+        "operationId": "listCustomerOrderReturns",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "oid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderReturnListDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid query or cursor (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.view",
+        "x-route-access": "permission"
+      },
+      "post": {
+        "description": "Returns part of a fully paid active order in one transaction. valueVnd is the total of each line, not per unit, and is added to the customer's balance: it never expires and is never paid out in cash. Restocked goods go back to the lots they were sold from; discarded goods and services do not touch stock. The order, the money collected and the revenue do not change. Idempotent per user through the required Idempotency-Key. Afterwards the order cannot be cancelled, and one of its payments can be reversed only if the order stays fully paid without it.",
+        "operationId": "createCustomerOrderReturn",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "oid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[\\x21-\\x7e]{1,100}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrderReturnBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderReturnDto"
+                }
+              }
+            },
+            "description": "Idempotent replay: same Idempotency-Key, order and body as an earlier return by the same user; nothing is written."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderReturnDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST). Also 0 or more than 40 lines, a quantity outside 1..999, a value outside 0..2147483647, or an Idempotency-Key that is missing or outside 1..100 printable ASCII."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.refund or customer.view (PERMISSION_DENIED); a restock line also needs inventory.view or inventory.manage (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also a restock line when the caller's inventory coverage lacks the order branch. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "ORDER_NOT_EDITABLE: the order is cancelled. ORDER_RETURN_UNPAID: the order is not fully paid. RETURN_QUANTITY_EXCEEDED: more than was bought, counting earlier returns. IDEMPOTENCY_KEY_REUSED: the key was used for another return."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "RETURN_ITEM_NOT_FOUND: not a line of this order. RETURN_ITEM_NOT_RETURNABLE: a package or voucher line. RETURN_HANDLING_INVALID: a product line without handling or a service line with one. WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: unarchive it first, or discard the goods."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.refund",
         "x-route-access": "permission"
       }
     },
@@ -33399,6 +34788,313 @@
         "x-route-access": "permission"
       }
     },
+    "/customers/{id}/packages/{pid}/conversions/{uid}/reverse": {
+      "post": {
+        "description": "Undoes one conversion, once: every session goes back to the line and the granted balance is voided. Only while none of that balance is spent (else 409 PACKAGE_CONVERSION_BALANCE_USED) and the package is not cancelled or past its last day.",
+        "operationId": "reverseCustomerPackageConversion",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReverseCustomerPackageConversionBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPackageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.refund or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PACKAGE_NOT_ACTIVE, PACKAGE_USAGE_NOT_REVERSIBLE, PACKAGE_USAGE_ALREADY_REVERSED, PACKAGE_CONVERSION_BALANCE_USED"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.refund",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/packages/{pid}/convert": {
+      "post": {
+        "description": "Turns remaining sessions of one line into granted balance, at a value per session the spa types. The package must belong to an active order that is fully paid (else 409 PACKAGE_ORDER_UNPAID, also for a value of 0). Sessions kept for an open appointment that chose this line, or owed to a completed one, cannot be converted (409 PACKAGE_SESSIONS_INSUFFICIENT). Granted balance never expires here and is never paid out in cash. The version makes a repeat answer 409 VERSION_CONFLICT.",
+        "operationId": "convertCustomerPackageSessions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConvertCustomerPackageBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPackageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.refund or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "VERSION_CONFLICT, PACKAGE_NOT_ACTIVE, PACKAGE_NOT_CONVERTIBLE, PACKAGE_SESSIONS_INSUFFICIENT, PACKAGE_ORDER_UNPAID"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BRANCH_UNAVAILABLE"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.refund",
+        "x-route-access": "permission"
+      }
+    },
     "/customers/{id}/packages/{pid}/usages": {
       "get": {
         "description": "Uses and reversals of one package, newest first, at most 50 per page. Reasons keep phones masked in text.",
@@ -34197,7 +35893,7 @@
                 }
               }
             },
-            "description": "PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent). VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone."
+            "description": "PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE (not a payment, or the order has a returned line or package sessions converted to balance and not undone, and would no longer be fully paid), PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent). VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone."
           },
           "415": {
             "content": {
@@ -35574,7 +37270,7 @@
             "name": "kinds",
             "required": false,
             "schema": {
-              "description": "Comma-separated, no repeats; absent: every kind. Of: appointment, assignee, campaign, clinical, consent, conversation_day, customer_note, internal_note, merge, profile_change.",
+              "description": "Comma-separated, no repeats; absent: every kind. Of: appointment, assignee, campaign, clinical, consent, conversation_day, customer_note, internal_note, merge, order_return, package_conversion, profile_change.",
               "maxLength": 200,
               "type": "string"
             }
@@ -35677,6 +37373,150 @@
         "summary": "",
         "tags": ["customers"],
         "x-permission": "customer.view",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/walk-in": {
+      "post": {
+        "operationId": "createCustomerWalkIn",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 8,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWalkInDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppointmentWriteResultDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing appointment.create, customer.view or branch appointment.approve; a package line also needs customer.package and a plan with the customer app. Not a same-origin request (FORBIDDEN). The user lacks the functional permission appointment.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Customer, branch or package line outside scope, or malformed id. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "SLOT_TAKEN, OUTSIDE_OPENING_HOURS, PERFORMER_OFF_SHIFT, PACKAGE_NOT_ACTIVE or PACKAGE_EXHAUSTED."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body or key, OVERLAP_OVERRIDE_DISABLED, IDEMPOTENCY_KEY_REUSED, PERFORMER_NOT_QUALIFIED, RESOURCE_REQUIRED or BRANCH_UNAVAILABLE."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["booking"],
+        "x-permission": "appointment.create",
         "x-route-access": "permission"
       }
     },
@@ -36483,6 +38323,7 @@
                       "enum": [
                         "receipt",
                         "sale_issue",
+                        "sale_return",
                         "consumption",
                         "transfer",
                         "stocktake",
@@ -36520,6 +38361,7 @@
                             "enum": [
                               "receipt",
                               "sale_issue",
+                              "sale_return",
                               "consumption",
                               "transfer_out",
                               "transfer_in",
@@ -36676,6 +38518,7 @@
                       "enum": [
                         "receipt",
                         "sale_issue",
+                        "sale_return",
                         "consumption",
                         "transfer",
                         "stocktake",
@@ -36713,6 +38556,7 @@
                             "enum": [
                               "receipt",
                               "sale_issue",
+                              "sale_return",
                               "consumption",
                               "transfer_out",
                               "transfer_in",
@@ -37608,6 +39452,7 @@
               "enum": [
                 "receipt",
                 "sale_issue",
+                "sale_return",
                 "consumption",
                 "transfer",
                 "stocktake",
@@ -37712,6 +39557,7 @@
                             "enum": [
                               "receipt",
                               "sale_issue",
+                              "sale_return",
                               "consumption",
                               "transfer",
                               "stocktake",
@@ -38067,6 +39913,7 @@
                       "enum": [
                         "receipt",
                         "sale_issue",
+                        "sale_return",
                         "consumption",
                         "transfer",
                         "stocktake",
@@ -38104,6 +39951,7 @@
                             "enum": [
                               "receipt",
                               "sale_issue",
+                              "sale_return",
                               "consumption",
                               "transfer_out",
                               "transfer_in",
@@ -38845,6 +40693,7 @@
               "enum": [
                 "receipt",
                 "sale_issue",
+                "sale_return",
                 "consumption",
                 "transfer_out",
                 "transfer_in",
@@ -38974,6 +40823,7 @@
                             "enum": [
                               "receipt",
                               "sale_issue",
+                              "sale_return",
                               "consumption",
                               "transfer_out",
                               "transfer_in",
@@ -44418,6 +46268,7 @@
                           "enum": [
                             "receipt",
                             "sale_issue",
+                            "sale_return",
                             "consumption",
                             "transfer",
                             "stocktake",
@@ -44455,6 +46306,7 @@
                                 "enum": [
                                   "receipt",
                                   "sale_issue",
+                                  "sale_return",
                                   "consumption",
                                   "transfer_out",
                                   "transfer_in",
@@ -44799,6 +46651,7 @@
                           "enum": [
                             "receipt",
                             "sale_issue",
+                            "sale_return",
                             "consumption",
                             "transfer",
                             "stocktake",
@@ -44836,6 +46689,7 @@
                                 "enum": [
                                   "receipt",
                                   "sale_issue",
+                                  "sale_return",
                                   "consumption",
                                   "transfer_out",
                                   "transfer_in",
@@ -55840,6 +57694,167 @@
         "x-route-access": "public"
       }
     },
+    "/portal/me/balance-history": {
+      "get": {
+        "operationId": "portalMeBalanceHistory",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "amountVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "at": {
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                            "type": "string"
+                          },
+                          "branchName": {
+                            "type": "string"
+                          },
+                          "expiresOn": {
+                            "format": "date",
+                            "nullable": true,
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "kind": {
+                            "enum": ["grant", "spend", "expired", "voided"],
+                            "type": "string"
+                          },
+                          "orderCancelled": {
+                            "type": "boolean"
+                          },
+                          "source": {
+                            "enum": [
+                              "voucher",
+                              "session_conversion",
+                              "service_return",
+                              "product_return",
+                              "adjustment"
+                            ],
+                            "nullable": true,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "kind",
+                          "source",
+                          "amountVnd",
+                          "at",
+                          "branchName",
+                          "expiresOn",
+                          "orderCancelled"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 50,
+                      "type": "array"
+                    },
+                    "nextCursor": {
+                      "nullable": true,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["items", "nextCursor"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BAD_REQUEST"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PORTAL_SESSION_INVALID"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying tenant resolution.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Balance granted, spent, expired and voided for the signed-in customer (phase 2 plan only).",
+        "tags": ["portal-billing"],
+        "x-route-access": "public"
+      }
+    },
     "/portal/me/consents": {
       "get": {
         "operationId": "portalConsentsGet",
@@ -61878,6 +63893,129 @@
         "x-route-access": "authenticated"
       }
     },
+    "/reports/customer-balance": {
+      "get": {
+        "description": "Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Opening and closing are the balance left at the start and end of the period, on grants neither voided nor past their last day; a day still to come expires nothing. Issued is the value of the grants made in the period. spent, expired and voided are the change over the period; spent is net (credit of active orders from grants, cancelled orders give it back) and may be negative. spent is counted at the branch of the order, everything else at the branch of the grant, so opening + issued - spent - expired - voided = closing holds for the whole brand only. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.",
+        "operationId": "getCustomerBalanceReport",
+        "parameters": [
+          {
+            "description": "Comma-separated branch ids (or repeated); only narrows the scope.",
+            "in": "query",
+            "name": "branchIds",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerBalanceReportDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing report.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Grant balance issued, spent, expired, voided and remaining, by Vietnam day.",
+        "tags": ["reports"],
+        "x-permission": "report.view",
+        "x-route-access": "permission"
+      }
+    },
     "/reports/customer-debt": {
       "get": {
         "description": "Active orders minus net payments minus grant balance spent on them. asOf: end of that Vietnam day; default, today or later means now. Branch membership is always current. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.",
@@ -62132,6 +64270,129 @@
           }
         ],
         "summary": "First response times by Zalo account and responder, by Vietnam day.",
+        "tags": ["reports"],
+        "x-permission": "report.view",
+        "x-route-access": "permission"
+      }
+    },
+    "/reports/returns-conversions": {
+      "get": {
+        "description": "Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Each return, conversion and reversal counts in the period it was made. A return is counted at its branch; a conversion and its reversal at the branch of the granted balance, or of the order that sold the package when it granted none. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.",
+        "operationId": "getReturnsConversionsReport",
+        "parameters": [
+          {
+            "description": "Comma-separated branch ids (or repeated); only narrows the scope.",
+            "in": "query",
+            "name": "branchIds",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnsConversionsReportDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing report.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Goods returned and package sessions converted to balance, by Vietnam day.",
         "tags": ["reports"],
         "x-permission": "report.view",
         "x-route-access": "permission"

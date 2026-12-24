@@ -75,13 +75,17 @@ const continuousTriggers = [
   { type: 'new_customer', delayMinutes: 60 },
   { type: 'segment_entry' },
   { type: 'reactivation', inactiveDays: 60 },
+  { type: 'package_expiring', daysBefore: 7 },
 ];
 const continuousSteps = [
   { delayDays: 0, template: 'Chào {ten_khach}' },
   { delayDays: 60, template: 'Hẹn gặp tại {co_so}: {link_dat_lich}' },
 ];
 const continuousConfigs = [
-  ...continuousTriggers.slice(0, 3).map((trigger) => ({ kind: 'event', trigger })),
+  ...[...continuousTriggers.slice(0, 3), continuousTriggers[5]].map((trigger) => ({
+    kind: 'event',
+    trigger,
+  })),
   ...continuousTriggers.slice(0, 4).map((trigger) => ({ kind: 'drip', trigger })),
   { kind: 'reactivation', trigger: continuousTriggers[4] },
 ].map((entry) => ({

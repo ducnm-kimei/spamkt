@@ -45,6 +45,7 @@ const appointment: AppointmentDetail = {
   customer: { id: null, name: null },
   contactName: null,
   contactPhoneE164: '09xx xxx 123',
+  source: 'staff',
   customerNotNotified: false,
   customerNote: null,
   internalNote: null,
@@ -96,6 +97,16 @@ describe('appointment detail', () => {
     expect(within(dialog).getByText(/09xx xxx 123/)).toBeTruthy();
     expect(within(dialog).queryByText('Lịch sử')).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Ghi vật tư đã dùng' })).toBeNull();
+  });
+
+  it.each([
+    ['walk_in', 1],
+    ['staff', 0],
+  ] as const)('labels the source %s with %i walk-in badge', async (source, count) => {
+    mockApi(() => json({ ...appointment, source }));
+    renderScreen(<AppointmentSheet id={appointment.id} onClose={vi.fn()} />);
+    await screen.findByRole('dialog', { name: 'Peel da' });
+    expect(screen.queryAllByText('Tại quầy')).toHaveLength(count);
   });
 
   it('shows a placeholder for a customer with no name at all', async () => {

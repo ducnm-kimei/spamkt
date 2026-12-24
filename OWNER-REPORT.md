@@ -366,3 +366,32 @@
 ## S32-07 (23/12/2026): PR #2656
 
 - Voucher quá hạn thì không ai đảo thu hay hủy đơn được, kể cả Chủ sở hữu (phương án khác: cho Chủ sở hữu đảo thu mà không cấp lại số dư) → đã chọn: giữ chặn 409.
+
+## S32-08 (23/12/2026)
+
+Các điểm dưới đây là **giả định, chưa được chủ dự án xác nhận**:
+
+- Phát hành, hết hạn, hủy, còn lại của số dư cấp tính theo cơ sở bán voucher; đã tiêu tính theo cơ sở của đơn. Voucher bán ở A dùng ở B thì số từng cơ sở không tự cân, tổng toàn thương hiệu luôn cân.
+- "Đã tiêu" là số ròng: hủy đơn ghi giảm vào ngày hủy, có thể âm. Báo cáo có thêm dòng "Đã hủy" ngoài bốn số trong yêu cầu.
+- Hủy đơn sau khi voucher hết hạn: phần số dư mất tính vào "Hết hạn".
+- Công nợ cuối kỳ của một kỳ đã qua lọc cơ sở theo thành viên hiện tại của khách.
+
+## S31-10 (PR #2690, 24/12/2026) — cần chủ dự án quyết cách chạy pinned review
+
+- PR #2690 có code và targeted Docker test xanh, nhưng chưa qua review/cổng task.
+- `dispatch.sh review_pinned` thừa hưởng `WFC_MODEL=sonnet` và `WFC_PROVIDER=claude`, nên chạy `claude/sonnet` dù chính sách `zalo-reviewer` yêu cầu Opus và `never_downgrade=true`. Kết quả không được tính là pinned review hợp lệ.
+- Cần quyết: có bỏ hai override được kế thừa rồi chạy lại reviewer bằng route Opus theo policy không, hay giữ PR chờ nếu override là chủ ý. Khuyến nghị: dùng route Opus; nếu Opus không khả dụng thì giữ chờ, không hạ model.
+- Lane đã dừng ở `needs_owner`; chưa merge PR #2690, chưa chạy task gate. Báo cáo kỹ thuật: `.cook2/lanes/S31-10-state/OWNER-REPORT.md`.
+- **Chủ dự án chốt:** chấp nhận hạ xuống Sonnet cho review này. Chấp nhận báo cáo không phát hiện của `zalo-reviewer` Sonnet trên đúng SHA `b126f84d2f6a6a1b479025c1fc32781b2beed00c` như ngoại lệ một lần; chưa coi đây là cổng task xanh. Mở lại lane để hoàn tất cổng task PR #2690. Lần review sau không tự suy rộng ngoại lệ này.
+
+## S33-02a (PR #2730): trả hàng của đơn chưa trả đủ tiền
+Q-106 chưa nói tới trả hàng. Đã chọn phương án an toàn: S33-03 từ chối cấp số dư khi đơn chưa trả đủ. Cần chủ dự án xác nhận trước khi làm S33-03.
+
+## S33-02b (PR #2732): đảo thanh toán sau khi đã trả hàng
+Hiện vẫn đảo được khoản thu của đơn đã có dòng trả, nên khách có thể lấy lại tiền mà vẫn giữ số dư được cấp do trả hàng (chưa xảy ra được: chưa có màn hình/endpoint trả hàng). Đã chọn phương án an toàn: S33-03 phải từ chối đảo thanh toán khi đơn đã có dòng trả, và từ chối trả hàng lấy số dư khi đơn chưa trả đủ. Cần chủ dự án xác nhận trước khi làm S33-03.
+
+## S33-08 (PR #2811): đua giữa đảo khoản thu và gộp hồ sơ
+Lỗi có từ trước, không do S33-08: lệnh ghi tiền xác định khách trước khi lấy khóa, còn gộp hồ sơ không lấy khóa số dư. Nếu hai việc chạy đúng cùng lúc thì có thể đảo (lấy lại) khoản tiền mà khách đã tiêu; cửa sổ rất hẹp. Đã chọn sửa ở task riêng (issue #2814), không đổi code S33-08. PR #2811 (R3, tiền) đã tự merge, gắn `owner-spot-check`.
+
+## S33-08b (PR #2815): sửa khoản thu gõ nhầm có thể dừng giữa chừng
+Sửa khoản gõ nhầm gồm hai bước rời (ghi khoản đúng, rồi đảo khoản sai); bước đảo vẫn có thể bị từ chối khi phần thu dư đã được dùng cho đơn khác, hoặc khi số đúng nhỏ hơn tổng đơn đã đổi trả/quy đổi buổi. Lúc đó sổ đang thừa đúng khoản vừa ghi; đảo khoản vừa ghi là về như cũ. Câu báo lỗi hiện chưa nói điều này. Đã chọn phương án ít thay đổi nhất: giữ nguyên, sửa câu chữ ở việc theo sau.

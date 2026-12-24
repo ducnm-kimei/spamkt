@@ -1,11 +1,8 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { RevenueReport } from '@spamkt/shared';
-import { Button } from '@/components/ui/button';
-import { Notice } from '@/components/ui/notice';
-import { Skeleton } from '@/components/ui/skeleton';
 import {
   Table,
   TableBody,
@@ -14,54 +11,19 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { ApiError } from '@/lib/api/client';
-import type { Me } from '@/lib/auth/use-me';
 import { formatVnd } from '@/lib/public-booking/model';
-import {
-  billingBlocksAllowed,
-  collectorFilterAllowed,
-  type ReportFilters,
-} from '@/lib/reports/model';
+import { billingBlocksAllowed, collectorFilterAllowed } from '@/lib/reports/model';
 import { useCustomerDebt, useRevenueReport } from '@/lib/reports/queries';
-
-const formatDay = (day: string): string => day.split('-').reverse().join('/');
-
-type BlockProps = Readonly<{ me: Me; filters: ReportFilters }>;
-
-const forbidden = (error: unknown): boolean =>
-  error instanceof ApiError && (error.status === 403 || error.status === 404);
-
-function Heading({ children }: Readonly<{ children: ReactNode }>) {
-  return <h2 className="text-lg font-semibold text-ink">{children}</h2>;
-}
-
-function LoadFailed({ title, retry }: Readonly<{ title: string; retry: () => void }>) {
-  const t = useTranslations('reports');
-  return (
-    <section className="flex flex-col gap-2">
-      <Heading>{title}</Heading>
-      <Notice tone="danger" live>
-        <span className="flex flex-wrap items-center gap-3">
-          {t('loadError')}
-          <Button variant="ghost" onClick={retry}>
-            {t('retry')}
-          </Button>
-        </span>
-      </Notice>
-    </section>
-  );
-}
-
-function Loading({ title }: Readonly<{ title: string }>) {
-  return (
-    <section className="flex flex-col gap-2">
-      <Heading>{title}</Heading>
-      <div role="status">
-        <Skeleton className="h-24" />
-      </div>
-    </section>
-  );
-}
+import { BalanceBlock } from './balance-block';
+import {
+  forbidden,
+  formatDay,
+  Heading,
+  LoadFailed,
+  Loading,
+  type BlockProps,
+} from './billing-block-parts';
+import { ReturnsBlock } from './returns-block';
 
 function AmountTable({
   label,
@@ -145,6 +107,13 @@ function ProfitSummary({
     { key: 'cost', label: t('profitCost'), value: formatVnd(profit.costVnd) },
     { key: 'gross', label: t('profitGross'), value: formatVnd(profit.grossProfitVnd) },
   ];
+  if (profit.returnedCostVnd !== 0) {
+    items.splice(2, 0, {
+      key: 'returned',
+      label: t('profitReturned'),
+      value: formatVnd(profit.returnedCostVnd),
+    });
+  }
   if (profit.linesWithoutCost > 0) {
     items.push({
       key: 'missing',
@@ -188,7 +157,12 @@ function RevenueContent({ me, filters, data }: BlockProps & Readonly<{ data: Rev
       </p>
       {filters.performer ? <p className="text-sm text-ink-muted">{t('performerNote')}</p> : null}
       {data.byBranch.length === 0 ? (
-        <p className="text-sm text-ink-muted">{t('empty')}</p>
+        <>
+          <p className="text-sm text-ink-muted">{t('empty')}</p>
+          {data.productProfit !== undefined && data.productProfit.returnedCostVnd !== 0 ? (
+            <ProfitSummary profit={data.productProfit} />
+          ) : null}
+        </>
       ) : (
         <>
           <AmountTable
@@ -289,12 +263,14 @@ function DebtBlock({ me, filters }: BlockProps) {
       <Heading>{t('title')}</Heading>
       <p className="text-3xl font-semibold text-ink tabular-nums">{formatVnd(data.totalDebtVnd)}</p>
       <p className="text-sm text-ink">{t('count', { count: data.count })}</p>
-      <p className="text-xs text-ink-muted">{t('note')}</p>
+      <p className="text-xs text-ink-muted">
+        {filters.to ? t('noteAsOf', { date: formatDay(filters.to) }) : t('note')}
+      </p>
     </section>
   );
 }
 
-/** Revenue and debt totals. A block is mounted, and so requested, only when the grants cover it. */
+/** Revenue, grant balance, returns and debt totals. A block is mounted, and so requested, only when the grants cover it. */
 export function BillingBlocks({
   me,
   filters,
@@ -305,6 +281,8 @@ export function BillingBlocks({
   return (
     <>
       {allowed.revenue ? <RevenueBlock me={me} filters={filters} /> : null}
+      {allowed.revenue ? <BalanceBlock me={me} filters={filters} /> : null}
+      {allowed.revenue ? <ReturnsBlock me={me} filters={filters} /> : null}
       {allowed.debt ? <DebtBlock me={me} filters={filters} /> : null}
     </>
   );

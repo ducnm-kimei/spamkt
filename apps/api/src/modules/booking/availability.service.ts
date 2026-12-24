@@ -2,6 +2,7 @@
 import { Injectable } from '@nestjs/common';
 import {
   computeAvailableSlots,
+  evaluateNow,
   evaluateSlot,
   explainNoSlots,
   isStartAllowed,
@@ -32,7 +33,12 @@ export class AvailabilityService {
       : calculate(tenantOrTx);
   }
 
-  async getStaffAvailability(tx: Tx, params: AvailabilityParams, slots: readonly Slot[]) {
+  async getStaffAvailability(
+    tx: Tx,
+    params: AvailabilityParams,
+    slots: readonly Slot[],
+    includeNow = false,
+  ) {
     const input = await loadAvailabilityInput(tx, params);
     const startMode = await loadStartMode(tx);
     const candidates = computeAvailableSlots({
@@ -67,6 +73,13 @@ export class AvailabilityService {
           .where(inArray(users.id, performerIds))
       : [];
     const nameById = new Map(names.map(({ userId, name }) => [userId, maskPhonesInText(name)]));
+    // S30-03a: with a chosen performer only that one is reported, as in the slots and `nameById`.
+    const now = includeNow
+      ? evaluateNow({
+          ...input,
+          performers: input.performers.filter(({ userId }) => nameById.has(userId)),
+        })
+      : null;
     const staffSlots = candidates.map((slot) => ({
       startsAt: new Date(slot.startsAt).toISOString(),
       endsAt: new Date(slot.endsAt).toISOString(),
@@ -102,6 +115,19 @@ export class AvailabilityService {
       startMode,
       exactStartAllowed: startMode === 'exact',
       slotStepMinutes: input.slotStepMinutes,
+      ...(now
+        ? {
+            now: {
+              startsAt: new Date(now.startsAt).toISOString(),
+              refusal: now.refusal,
+              performers: now.performers.map((p) => ({
+                ...p,
+                name: nameById.get(p.userId) ?? '',
+              })),
+              freeResourceIds: now.freeResourceIds,
+            },
+          }
+        : {}),
     };
   }
 }

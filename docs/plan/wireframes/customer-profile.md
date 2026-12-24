@@ -331,7 +331,7 @@ Tab mới cạnh "Liệu trình" (S13); xem theo `customer.view`, thao tác theo
 ```
 
 1. Công nợ = tổng đơn `active` − net thu (thu − đảo, kể cả trả chung), tính từ sổ, không cột tay (T3); thu thừa hiển thị "Khách dư X". Card tổng cộng của khách chỉ hiển thị **Đã thanh toán** và **Còn nợ** theo từng đơn hiệu lực (không hiện tổng đơn hiệu lực); khi có tiền chưa gắn đơn hiện thêm **Số dư khách có thể dùng X** và số dư ròng sau bù trừ (**Khách dư sau khi trừ hết công nợ** hoặc **Sau khi dùng hết số dư, còn phải thu**). Mỗi đơn hiệu lực hiện trạng thái **Chưa thanh toán / Thanh toán một phần / Đã thanh toán đủ**, số **Đã thanh toán** và **Còn nợ** (hoặc **Thu thừa**), không hiện dòng tổng của đơn; đơn đã hủy giữ lịch sử **Đã thu**, không hiện còn nợ. Hộp thoại Thu tiền có ô “Dùng số dư khách (có thể dùng X)” khi có tiền chưa gắn đơn; chọn đơn rồi trừ tối đa phần còn nợ của đơn, ghi dòng “Trừ số dư”, đơn chuyển “Đã thanh toán đủ”; lựa chọn đơn hiện số còn nợ của đơn đó.
-2. "Thu tiền" từ card nợ = trả chung (không chọn đơn); từ một đơn = gắn sẵn đơn đó. Đảo thu mở từ lịch sử thu, đúng một phiếu, lý do bắt buộc.
+2. "Thu tiền" từ card nợ = trả chung (không chọn đơn); từ một đơn = gắn sẵn đơn đó. Đảo thu mở từ lịch sử thu, đúng một phiếu, lý do bắt buộc. Đơn đã thu đủ và còn khoản thu đảo được có nút "Ghi khoản thu đúng" (S33-08): ghi khoản đúng gắn đơn đó, rồi đảo khoản gõ nhầm.
 3. Hủy đơn cần lý do (đơn bất biến, giữ dòng lịch sử); nút chỉ hiện với `customer.order`, thu/đảo với `customer.payment`. Đơn có khoản thu gắn đơn chưa đảo và người dùng có `customer.payment` hiện checkbox mặc định bật “Hoàn lại {amount} đã thu cho khách” — gửi `reversePayments: true` để tạo đảo thu trong cùng transaction; bỏ chọn thì khoản thu vẫn tính doanh thu; khoản thu trả chung không tự hoàn.
 4. Tạo đơn: dòng "Dịch vụ" lấy giá đề xuất từ danh mục (chỉnh được), dòng "Gói của khách" chép giá từ gói — snapshot lúc bán (T1); sau S13-01, bán gói tạo gói + đơn cùng luồng (S20-03).
 5. Không thanh toán online, không bán sản phẩm quầy (T1); thiếu `customer.view` thì tab ẩn, không số 0 giả.
@@ -356,3 +356,47 @@ Hộp thoại "Tạo gói liệu trình" (S20-03c), thêm hai khối dưới "Gh
 - "Tạo đơn" mặc định bật; giá bán chép từ giá tham khảo cho tới khi người dùng sửa tay (sau đó không bị ghi đè). Bỏ chọn thì chỉ tạo gói như cũ.
 - "Thu tiền ngay" mặc định tắt, chỉ hiện khi "Tạo đơn" bật; số tiền chép từ giá bán, tối thiểu 1.
 - Hủy đơn có dòng gói: "Gói liệu trình không bị hủy theo đơn."; hủy đơn có khoản thu gắn đơn: checkbox hoàn tiền mặc định bật (cần `customer.payment`, xem quyết định 20/12/2026); hủy gói: "Đơn và tiền đã thu không tự hoàn."
+
+## S30: Khách đến, dùng dịch vụ (tại quầy)
+
+Khách đến không hẹn trước: ghi lịch bắt đầu ngay lúc lưu, trừ buổi của gói khi hoàn thành. Quyết định: [V7](../decisions/2026-12-23-balance-voucher-walkin.md).
+
+```
+┌─ Khách đến, dùng dịch vụ ────────────────────────────────┐
+│ [1] Khách       [ Khách mẫu A                          ] │
+│     Cơ sở       [ Cơ sở mẫu                          ▾ ] │
+│ [2] Gói đã mua                                           │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │ (•) Triệt lông nách                                  │ │
+│ │     Liệu trình triệt lông mẫu                        │ │
+│ │     Còn 4 buổi   Hạn 29/12/2026   [Sắp hết hạn]      │ │
+│ ├──────────────────────────────────────────────────────┤ │
+│ │ ( ) Điều trị nám                                     │ │
+│ │     Liệu trình trẻ hóa mẫu                           │ │
+│ │     Còn 1 buổi   Hạn 31/03/2027                      │ │
+│ ├──────────────────────────────────────────────────────┤ │
+│ │  ×  Gội đầu dưỡng sinh                      (bị mờ)  │ │
+│ │     Còn 3 buổi   Không có hạn                        │ │
+│ │     Chỉ dùng tại Cơ sở Q.7                           │ │
+│ ├──────────────────────────────────────────────────────┤ │
+│ │ ( ) Không chọn gói                                   │ │
+│ │     Khi hoàn thành, gói khớp dịch vụ (nếu có) vẫn    │ │
+│ │     tự trừ 1 buổi, gói gần hết hạn trước.            │ │
+│ └──────────────────────────────────────────────────────┘ │
+│ [3] Dịch vụ         [ Triệt lông nách                  ] │
+│ [4] Người thực hiện [ Tự chọn người đang rảnh        ▾ ] │
+│     Phòng/giường    [ Tự chọn phòng đang rảnh        ▾ ] │
+│ Bắt đầu ngay khi lưu, không cần hẹn trước.               │
+│ [5] ⚠ Người làm hoặc phòng đang bận. Hãy chọn lại.       │
+│ [6]          [Hủy]  [Bắt đầu làm]  [Hoàn thành luôn]     │
+└──────────────────────────────────────────────────────────┘
+```
+
+1. Nút mở hộp thoại nằm ở thẻ "Tổng quan", thẻ "Liệu trình" và lịch hẹn "Theo ngày" ([appointments.md](appointments.md)). Nút chỉ hiện khi có `customer.view` + `appointment.create` + `appointment.approve` phủ ít nhất một cơ sở (mặc định Chủ sở hữu, Quản lý); server kiểm lại. Mở từ hồ sơ thì khách cố định; mở từ lịch thì tìm và chọn khách trước. Ô "Cơ sở" chỉ có các cơ sở được phủ, chỉ có một thì chọn sẵn. Đổi khách hoặc cơ sở thì chọn lại từ đầu.
+2. Dòng gói còn buổi: dùng được xếp trước, rồi gần hết hạn trước. Dòng không dùng được bị mờ, kèm lý do ("Chỉ dùng tại …" hoặc "Cơ sở chưa bật dịch vụ"). Không còn dòng nào dùng được thì tự chọn "Không chọn gói". Thiếu `customer.package` hoặc gói cước không có gói liệu trình: ẩn cả phần gói, vẫn ghi được dịch vụ.
+3. Chọn dòng gói thì dịch vụ theo dòng đó, chỉ đọc; "Không chọn gói" thì chọn trong các dịch vụ cơ sở đang bật.
+4. Để mặc định thì server chọn người và phòng đang rảnh. Danh sách ghi "(đang rảnh)", "(đang bận)"; người không nhận được lúc này thì không chọn được. Ô "Phòng/giường" chỉ hiện khi dịch vụ cần phòng/giường và có `booking.settings` tại cơ sở (quyền đọc tên phòng); thiếu quyền thì server tự chọn.
+5. Trùng lịch theo `overlapPolicy` (Q-105 còn mở, đang dùng mặc định (a)): `block` thì báo như hình; `staff_override` thì mở hộp thoại "Trùng lịch" hỏi lý do rồi mới gửi lại. Lỗi khác (ngoài giờ, không có ca, gói hết buổi…) hiện cùng chỗ.
+6. "Bắt đầu làm" để lịch ở "Đang làm"; "Hoàn thành luôn" đưa lịch tới "Hoàn thành" và trừ buổi. Mất mạng hoặc không rõ đã lưu chưa: khóa form, hai nút này thay bằng "Gửi lại", gửi đúng nội dung cũ với cùng khóa chống trùng nên không tạo hai lịch. Đang gửi thì không đóng được hộp thoại.
+
+Bán gói ở màn "Bán lẻ" ([retail.md](retail.md)) cũng có ô "Dùng buổi đầu ngay" (mặc định tắt, chỉ hiện khi đủ quyền walk-in ở cơ sở bán): bán xong mở hộp thoại này với dòng gói chọn sẵn; đóng hay lỗi thì đơn giữ nguyên. Dịch vụ lẻ chưa có ô.

@@ -100,6 +100,28 @@ const withMe = (keys: string[]) => (call: Call) =>
   call.path === '/me' ? json(meWith(keys)) : undefined;
 
 describe('history tab', () => {
+  it.each([
+    ['walk_in', 1],
+    ['booking_link', 0],
+  ])('labels an appointment from %s with %i walk-in badge', async (source, count) => {
+    script({
+      items: [
+        {
+          kind: 'appointment',
+          id: uid(81),
+          at: '2026-11-13T02:30:00Z',
+          serviceName: 'Gội đầu dưỡng sinh',
+          status: 'completed',
+          source,
+        },
+      ],
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    await screen.findByText(/Gội đầu dưỡng sinh/);
+    expect(screen.queryAllByText('Tại quầy')).toHaveLength(count);
+  });
+
   it('renders appointment time, service and localized status, links to details and filters', async () => {
     const calls = script({
       items: [
@@ -108,6 +130,7 @@ describe('history tab', () => {
           id: uid(80),
           at: '2026-11-13T02:30:00Z',
           serviceName: 'Chăm sóc da',
+          source: 'staff',
           status: 'pending',
         },
       ],
@@ -154,6 +177,7 @@ describe('history tab', () => {
           id: uid(81),
           at: NOW_ISO,
           serviceName: 'Chăm sóc da',
+          source: 'staff',
           status: 'pending',
         },
       ],
@@ -169,6 +193,40 @@ describe('history tab', () => {
     const text = document.body.textContent ?? '';
     expect(text.indexOf('Campaign · Gửi lỗi')).toBeLessThan(text.indexOf('Lịch hẹn · Chăm sóc da'));
     expect(screen.getAllByRole('link', { name: 'Mở lịch hẹn' })).toHaveLength(1);
+    expect(screen.queryByRole('link', { name: 'Mở hộp chat' })).toBeNull();
+  });
+
+  it('renders return and conversion items as sentences, no links', async () => {
+    const returned = { kind: 'order_return', at: NOW_ISO, itemName: 'Serum', quantity: 2 };
+    const conversion = {
+      kind: 'package_conversion',
+      at: NOW_ISO,
+      serviceName: 'Chăm sóc da',
+      packageTitle: 'Gói 10 buổi',
+      sessions: 3,
+      valueVnd: 300_000,
+    };
+    script({
+      items: [
+        { ...returned, id: 'r1', valueVnd: 150_000, handling: 'restock' },
+        { ...returned, id: 'r2', valueVnd: 0, handling: 'discard' },
+        { ...returned, id: 'r3', itemName: 'Massage', valueVnd: 80_000, handling: null },
+        { ...conversion, id: 'q1', action: 'converted' },
+        { ...conversion, id: 'q2', action: 'reversed' },
+      ],
+    });
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await user.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    for (const sentence of [
+      'Trả 2 Serum, nhập lại kho · 150.000đ',
+      'Trả 2 Serum, hủy hàng · 0đ',
+      'Trả dịch vụ Massage × 2 · 80.000đ',
+      'Quy đổi 3 buổi Chăm sóc da (Gói 10 buổi) thành số dư 300.000đ',
+      'Hoàn quy đổi 3 buổi Chăm sóc da (Gói 10 buổi) · 300.000đ',
+    ]) {
+      expect(await screen.findByText(sentence)).toBeTruthy();
+    }
     expect(screen.queryByRole('link', { name: 'Mở hộp chat' })).toBeNull();
   });
 
@@ -200,7 +258,14 @@ describe('history tab', () => {
   it('omits an unrecognized appointment status and keeps the detail link', async () => {
     script({
       items: [
-        { kind: 'appointment', id: uid(80), ...base, serviceName: 'Chăm sóc da', status: 'x' },
+        {
+          kind: 'appointment',
+          id: uid(80),
+          ...base,
+          serviceName: 'Chăm sóc da',
+          status: 'x',
+          source: 'staff',
+        },
       ],
     });
     const user = userEvent.setup();

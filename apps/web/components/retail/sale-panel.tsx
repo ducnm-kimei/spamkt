@@ -35,10 +35,12 @@ import { saleBlockReason } from '@/lib/retail/sale-view';
 import type { ShortageHint } from '@/lib/retail/stock';
 import { cn } from '@/lib/utils';
 import { useVoucherOptions } from '@/lib/vouchers/queries';
+import { canUseAfterSale } from '@/lib/appointments/walk-in';
 import { CartPanel, lockedKeysOf } from './cart-panel';
 import { CheckoutBar, type PaymentMethod } from './checkout-bar';
 import { CustomPackageForm, EMPTY_CUSTOM_DRAFT } from './custom-package-form';
 import { CustomerPicker, type PickedCustomer } from './customer-picker';
+import { FirstUse } from './first-use';
 import { PackageBrowser } from './package-list';
 import { ProductBrowser } from './product-grid';
 import { Receipt } from './receipt';
@@ -54,7 +56,8 @@ export function SalePanel({
   me,
   branchId,
   onShowRecent,
-}: Readonly<{ me: Me; branchId: string; onShowRecent?: () => void }>) {
+  active = true,
+}: Readonly<{ me: Me; branchId: string; onShowRecent?: () => void; active?: boolean }>) {
   const t = useTranslations('retail');
   const availability = useInventoryAvailability(me);
 
@@ -62,7 +65,7 @@ export function SalePanel({
     return <Skeleton role="status" aria-label={t('catalog.loading')} className="h-14 w-full" />;
   }
   if (availability === 'enabled') {
-    return <WithStock me={me} branchId={branchId} onShowRecent={onShowRecent} />;
+    return <WithStock me={me} branchId={branchId} onShowRecent={onShowRecent} active={active} />;
   }
 
   let noticeText: string;
@@ -83,6 +86,7 @@ export function SalePanel({
         me={me}
         branchId={branchId}
         onShowRecent={onShowRecent}
+        active={active}
         productsEnabled={false}
         sellableOf={NO_STOCK}
         defaultWarehouseId={null}
@@ -95,13 +99,15 @@ function WithStock({
   me,
   branchId,
   onShowRecent,
-}: Readonly<{ me: Me; branchId: string; onShowRecent?: () => void }>) {
+  active,
+}: Readonly<{ me: Me; branchId: string; onShowRecent?: () => void; active: boolean }>) {
   const catalog = useRetailCatalog({ branchId, q: '' });
   return (
     <SaleBody
       me={me}
       branchId={branchId}
       onShowRecent={onShowRecent}
+      active={active}
       productsEnabled
       sellableOf={catalog.sellableOf}
       defaultWarehouseId={catalog.defaultWarehouse?.id ?? null}
@@ -113,6 +119,7 @@ function SaleBody({
   me,
   branchId,
   onShowRecent,
+  active,
   productsEnabled,
   sellableOf,
   defaultWarehouseId,
@@ -120,6 +127,7 @@ function SaleBody({
   me: Me;
   branchId: string;
   onShowRecent?: () => void;
+  active: boolean;
   productsEnabled: boolean;
   sellableOf: SellableOf;
   defaultWarehouseId: string | null;
@@ -143,6 +151,7 @@ function SaleBody({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [focusTick, setFocusTick] = useState(0);
   const [mode, setMode] = useState<'order' | 'package'>('order');
+  const [useNow, setUseNow] = useState(false);
   const sale = useRetailSale(me);
   const packageSale = useRetailPackageSale(me);
   const { clearError: clearOrderError } = sale;
@@ -249,6 +258,7 @@ function SaleBody({
     setCustomDraft(EMPTY_CUSTOM_DRAFT);
     setCustomer(null);
     setSheetOpen(false);
+    setUseNow(false);
     setTab(productsEnabled ? 'products' : 'services');
     setFocusTick((n) => n + 1);
   };
@@ -272,6 +282,19 @@ function SaleBody({
           onRetryPay={(m, confirmed) => void sale.retryPayment(m, confirmed)}
           onAgain={again}
         />
+        {/* After the receipt, so the dialog takes the focus last. */}
+        {useNow &&
+        mode === 'package' &&
+        packageSale.sold &&
+        customer &&
+        canUseAfterSale(me, branchId, packageSale.sold.branchId) ? (
+          <FirstUse
+            me={me}
+            active={active}
+            customer={{ id: customer.id, name: customer.name }}
+            preset={{ branchId, itemIds: packageSale.sold.items.map((item) => item.id) }}
+          />
+        ) : null}
       </div>
     );
   }
@@ -457,6 +480,18 @@ function SaleBody({
             canManageTransfer={canManageTransfer}
             onAnnounce={setAnnounce}
           />
+          {hasPackage(cart) && canUseAfterSale(me, branchId, null) ? (
+            <label className="inline-flex min-h-11 w-fit cursor-pointer items-center gap-2 text-sm text-ink">
+              <input
+                type="checkbox"
+                className="size-4 accent-brand"
+                checked={useNow}
+                disabled={pending}
+                onChange={(event) => setUseNow(event.target.checked)}
+              />
+              {t('firstUse.option')}
+            </label>
+          ) : null}
           <CheckoutBar
             total={total}
             count={cart.length}

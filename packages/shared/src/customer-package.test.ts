@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   cancelCustomerPackageBodySchema,
+  convertCustomerPackageBodySchema,
   createCustomerPackageBodySchema,
   customerPackageListQuerySchema,
   customerPackageTemplateListSchema,
@@ -12,13 +13,15 @@ import {
   PACKAGE_EXPIRING_SOON_DAYS,
   PACKAGE_EXPIRING_WINDOWS,
   priceCustomPackage,
+  reverseCustomerPackageConversionBodySchema,
+  suggestedSessionValueVnd,
   summarizeCustomerPackage,
   updateCustomerPackageBodySchema,
   type CustomerPackageDisplayStatus,
   type CustomerPackageStatus,
 } from './customer-package.ts';
 import { customerPackageSaleBodySchema } from './customer-package-sale.ts';
-import { MAX_UNIT_PRICE_VND } from './customer-billing.ts';
+import { MAX_PAYMENT_VND, MAX_UNIT_PRICE_VND } from './customer-billing.ts';
 
 const A = '01900000-0000-7000-8000-00000000000a';
 const B = '01900000-0000-7000-8000-00000000000b';
@@ -329,6 +332,7 @@ describe('an expired package (S31-04)', () => {
       serviceName: 'Massage',
       kind: 'expiry',
       sessions,
+      balanceVnd: null,
       appointmentId: null,
       reversesUsageId: null,
       reversed: false,
@@ -338,6 +342,122 @@ describe('an expired package (S31-04)', () => {
       createdAt: '2026-12-17T00:00:00.000Z',
     };
     expect(customerPackageUsageSchema.safeParse(usage).success).toBe(ok);
+  });
+});
+
+describe('converting sessions to balance (S33-01a)', () => {
+  const summary = (items: { sessionsIncluded: number; used: number; converted?: number }[]) =>
+    summarizeCustomerPackage({
+      kind: 'sessions',
+      status: 'active',
+      expiresOn: null,
+      vnToday: TODAY,
+      items,
+    });
+
+  it('converted sessions are no longer left and are not used', () => {
+    expect(summary([{ sessionsIncluded: 10, used: 2, converted: 5 }])).toEqual({
+      totalSessions: 10,
+      usedSessions: 2,
+      remainingSessions: 3,
+      nearEmpty: false,
+      displayStatus: 'active',
+    });
+    expect(summary([{ sessionsIncluded: 4, used: 0, converted: 3 }])).toMatchObject({
+      usedSessions: 0,
+      remainingSessions: 1,
+      displayStatus: 'near_empty',
+    });
+  });
+
+  const body = {
+    branchId: A,
+    itemId: B,
+    sessions: 3,
+    valuePerSessionVnd: 200_000,
+    reason: 'Khách đổi ý',
+    version: 1,
+  };
+  const ok = (over: object) =>
+    convertCustomerPackageBodySchema.safeParse({ ...body, ...over }).success;
+  // The largest whole value per session whose product with 100 sessions still fits.
+  const top = Math.min(MAX_UNIT_PRICE_VND, Math.floor(MAX_PAYMENT_VND / 100));
+
+  it('lowercases the ids', () => {
+    expect(convertCustomerPackageBodySchema.parse({ ...body, branchId: A.toUpperCase() })).toEqual(
+      body,
+    );
+  });
+
+  it.each<[string, object, boolean]>([
+    ['a plain body', {}, true],
+    ['a zero value', { valuePerSessionVnd: 0 }, true],
+    ['100 sessions', { sessions: 100 }, true],
+    ['0 sessions', { sessions: 0 }, false],
+    ['101 sessions', { sessions: 101 }, false],
+    ['1.5 sessions', { sessions: 1.5 }, false],
+    ['a negative value', { valuePerSessionVnd: -1 }, false],
+    ['a value above the cap', { sessions: 1, valuePerSessionVnd: MAX_UNIT_PRICE_VND + 1 }, false],
+    ['the largest total', { sessions: 100, valuePerSessionVnd: top }, true],
+    ['a total above the cap', { sessions: 100, valuePerSessionVnd: top + 1 }, false],
+    ['a blank reason', { reason: ' ' }, false],
+    ['no version', { version: undefined }, false],
+    ['no branch', { branchId: undefined }, false],
+    ['an unknown key', { grantId: A }, false],
+  ])('%s', (_name, over, expected) => {
+    expect(ok(over)).toBe(expected);
+  });
+
+  it('a reversal takes a reason only', () => {
+    const reverse = (value: object) =>
+      reverseCustomerPackageConversionBodySchema.safeParse(value).success;
+    expect(reverse({ reason: 'Nhầm' })).toBe(true);
+    expect(reverse({})).toBe(false);
+    expect(reverse({ reason: 'Nhầm', version: 1 })).toBe(false);
+  });
+
+  it.each(['conversion', 'conversion_reversal'])('the usage list takes %s rows', (kind) => {
+    const usage = {
+      id: A,
+      itemId: B,
+      serviceName: 'Massage',
+      kind,
+      sessions: 3,
+      balanceVnd: null,
+      appointmentId: null,
+      reversesUsageId: kind === 'conversion' ? null : B,
+      reversed: false,
+      reason: 'Khách đổi ý',
+      actorUserId: A,
+      actorName: null,
+      createdAt: '2026-12-17T00:00:00.000Z',
+    };
+    expect(customerPackageUsageSchema.safeParse(usage).success).toBe(true);
+  });
+
+  it.each<[string, object, boolean]>([
+    ['the granted balance', { balanceVnd: 600_000 }, true],
+    ['0 for a conversion worth nothing', { balanceVnd: 0 }, true],
+    ['null for another kind', { kind: 'manual_use', sessions: null, balanceVnd: null }, true],
+    ['a negative balance', { balanceVnd: -1 }, false],
+    ['no balance field', {}, false],
+  ])('a usage row with %s (S33-05a)', (_name, over, expected) => {
+    const usage = {
+      id: A,
+      itemId: B,
+      serviceName: 'Massage',
+      kind: 'conversion',
+      sessions: 3,
+      appointmentId: null,
+      reversesUsageId: null,
+      reversed: false,
+      reason: null,
+      actorUserId: A,
+      actorName: null,
+      createdAt: '2026-12-24T00:00:00.000Z',
+      ...over,
+    };
+    expect(customerPackageUsageSchema.safeParse(usage).success).toBe(expected);
   });
 });
 
@@ -408,5 +528,69 @@ describe('package expiring reminder windows', () => {
   it('do not overlap', () => {
     const [seven, one] = PACKAGE_EXPIRING_MARKS.map((mark) => PACKAGE_EXPIRING_WINDOWS[mark]);
     expect(one!.max).toBeLessThan(seven!.min);
+  });
+});
+
+describe('suggestedSessionValueVnd (S33-01c)', () => {
+  const line = (sessionsIncluded: number | null, priceVnd: number | null) => ({
+    id: A,
+    serviceId: B,
+    serviceName: 'Peel da',
+    sessionsIncluded,
+    used: 0,
+    remaining: sessionsIncluded,
+    priceVnd,
+  });
+
+  it.each<[string, number | null, number | null, number | null, number | null, number | null]>([
+    // name, line sessions, line price, reference price, total sessions, expected
+    ['line price, rounded down', 3, 1_000_000, 9_000_000, 3, 333_333],
+    ['no line price: reference price over all sessions', 3, null, 1_000_000, 8, 125_000],
+    ['no price at all', 3, null, null, 3, null],
+    ['a time package', null, null, 1_000_000, null, null],
+    ['a time package with a line price', null, 500_000, 1_000_000, null, null],
+    ['a free line stays 0', 3, 0, 1_000_000, 3, 0],
+    ['capped at the unit price limit', 1, null, 42_949_672_940, 1, 2_147_483_647],
+  ])('%s', (_name, sessions, priceVnd, referencePriceVnd, totalSessions, expected) => {
+    const pkg = { referencePriceVnd, totalSessions, items: [line(sessions, priceVnd)] };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(expected);
+  });
+
+  it.each<[string, number, number]>([
+    // name, reference price, expected: one line of 10 sessions sold at 1_000_000 before discount
+    ['a discount scales the line price', 500_000, 50_000],
+    ['a reference equal to the sum keeps the line price', 1_000_000, 100_000],
+    ['a reference above the sum keeps the line price', 2_000_000, 100_000],
+    ['a full discount gives 0', 0, 0],
+  ])('%s', (_name, referencePriceVnd, expected) => {
+    const pkg = { referencePriceVnd, totalSessions: 10, items: [line(10, 1_000_000)] };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(expected);
+  });
+
+  it('gives each line its share of the discounted price, rounded down', () => {
+    const items = [line(3, 1_000_000), { ...line(7, 500_000), id: B }];
+    const pkg = { referencePriceVnd: 1_000_000, totalSessions: 10, items };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(222_222); // 666_666.67 / 3
+    expect(suggestedSessionValueVnd(pkg, B)).toBe(47_619); // 333_333.33 / 7
+  });
+
+  it('keeps the line price when another line has no price', () => {
+    const items = [line(10, 1_000_000), { ...line(5, null), id: B }];
+    const pkg = { referencePriceVnd: 500_000, totalSessions: 15, items };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(100_000);
+  });
+
+  it('stays exact when price times reference exceeds the safe integer range', () => {
+    const pkg = {
+      referencePriceVnd: 2_147_483_646,
+      totalSessions: 1,
+      items: [line(1, 2_147_483_647)],
+    };
+    expect(suggestedSessionValueVnd(pkg, A)).toBe(2_147_483_646);
+  });
+
+  it('is null for a line the package does not have', () => {
+    const pkg = { referencePriceVnd: 1_000_000, totalSessions: 3, items: [line(3, 1_000_000)] };
+    expect(suggestedSessionValueVnd(pkg, B)).toBeNull();
   });
 });

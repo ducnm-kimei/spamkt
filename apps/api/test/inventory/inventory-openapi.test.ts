@@ -220,13 +220,14 @@ describe('committed inventory OpenAPI acceptance contracts', () => {
     },
   );
 
-  it('rejects sale_issue and balance overwrite fields in every reachable write input', () => {
+  it('rejects sale_issue, sale_return and balance overwrite fields in every reachable write input', () => {
     for (const { method, path, operation } of operations) {
       if (method === 'GET') continue;
       visit(operation.requestBody, (node) => {
-        if (Array.isArray(node.enum))
-          expect(node.enum, `${method} ${path}`).not.toContain('sale_issue');
-        expect(node.const, `${method} ${path}`).not.toBe('sale_issue');
+        for (const kind of ['sale_issue', 'sale_return']) {
+          if (Array.isArray(node.enum)) expect(node.enum, `${method} ${path}`).not.toContain(kind);
+          expect(node.const, `${method} ${path}`).not.toBe(kind);
+        }
         for (const name of Object.keys(object(node.properties) ?? {})) {
           expect(name, `${method} ${path}`).not.toMatch(
             /^(?:balance|stockBalance|stockQuantity|currentStock|onHand|onHandQuantity)$/i,
@@ -257,7 +258,10 @@ describe('committed inventory OpenAPI acceptance contracts', () => {
     expect(write.names).toContain('countedQuantity');
     expect(write.enums).toContain('stocktake');
     expect(write.enums).not.toContain('sale_issue');
+    expect(write.enums).not.toContain('sale_return');
     expect(properties('/inventory/products', 'POST', 'requestBody').enums).toContain('retail');
-    expect(properties('/inventory/movements', 'GET', 'responses').enums).toContain('sale_issue');
+    const movementKinds = properties('/inventory/movements', 'GET', 'responses').enums;
+    expect(movementKinds).toContain('sale_issue');
+    expect(movementKinds).toContain('sale_return');
   });
 });

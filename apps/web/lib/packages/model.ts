@@ -2,6 +2,13 @@
 // sends displayStatus.
 import { createCustomerPackageBodySchema, updateCustomerPackageBodySchema } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
+import { todayInVietnam } from '@/lib/appointments/model';
+import {
+  orderMoney,
+  splitPayments,
+  type CustomerOrder,
+  type CustomerPayment,
+} from '@/lib/billing/model';
 import { parseVnd } from '@/lib/billing/mutations';
 
 export type CustomerPackage = components['schemas']['CustomerPackageDto'];
@@ -39,7 +46,58 @@ export const canUseSession = (pkg: Pick<CustomerPackage, 'displayStatus'>) =>
 export const canReversePackage = (pkg: Pick<CustomerPackage, 'status' | 'usedSessions'>) =>
   pkg.status !== 'cancelled' && pkg.status !== 'expired' && pkg.usedSessions > 0;
 
-/** Usages that can still be reversed: a use (not a reversal or expiry row) not yet reversed. */
+/** "Quy đổi buổi" (S33-05b): a live package sold by sessions with a session left. */
+export const canConvertPackage = (
+  pkg: Pick<CustomerPackage, 'kind' | 'displayStatus' | 'items'>,
+): boolean =>
+  pkg.kind === 'sessions' &&
+  canUseSession(pkg) &&
+  pkg.items.some((item) => item.remaining !== null && item.remaining > 0);
+
+/** "Hoàn quy đổi" (S33-05e): sessions neither used nor remaining were converted. An expired package
+ * also has such sessions (forfeited), but nothing can be undone on it. The last day is checked here
+ * because a completed package keeps displayStatus 'completed' after it. */
+export const canUndoConversion = (
+  pkg: Pick<
+    CustomerPackage,
+    | 'status'
+    | 'displayStatus'
+    | 'totalSessions'
+    | 'usedSessions'
+    | 'remainingSessions'
+    | 'expiresOn'
+  >,
+  today = todayInVietnam(),
+): boolean =>
+  pkg.totalSessions !== null &&
+  pkg.remainingSessions !== null &&
+  pkg.totalSessions - pkg.usedSessions - pkg.remainingSessions > 0 &&
+  pkg.status !== 'cancelled' &&
+  pkg.status !== 'expired' &&
+  pkg.displayStatus !== 'expired' &&
+  (pkg.expiresOn === null || pkg.expiresOn >= today);
+
+export type PackageOrderState = 'paid' | 'unpaid' | 'unsold' | 'unknown';
+
+/** The payment state of the active order that sold a package (at most one). `loaded`: every page
+ * was read; `unknown` when the pages read so far cannot tell. */
+export function packageOrderState(
+  packageId: string,
+  orders: readonly CustomerOrder[],
+  payments: readonly CustomerPayment[],
+  loaded: { orders: boolean; payments: boolean },
+): PackageOrderState {
+  const order = orders.find(
+    (o) => o.status === 'active' && o.items.some((item) => item.customerPackageId === packageId),
+  );
+  if (!order) return loaded.orders ? 'unsold' : 'unknown';
+  if (!loaded.payments) return 'unknown';
+  const linked = splitPayments(payments).byOrder.get(order.id) ?? [];
+  return orderMoney(order, linked).remainingVnd > 0 ? 'unpaid' : 'paid';
+}
+
+/** Usages that "Hoàn 1 buổi" can still reverse: only a use, not yet reversed. The server refuses
+ * every other kind (409 PACKAGE_USAGE_NOT_REVERSIBLE). */
 export const reversibleUsages = <
   T extends Pick<PackageUsage, 'kind' | 'reversed' | 'reversesUsageId'>,
 >(
@@ -47,11 +105,15 @@ export const reversibleUsages = <
 ): T[] =>
   list.filter(
     (u) =>
-      u.kind !== 'manual_reversal' &&
-      u.kind !== 'expiry' &&
+      (u.kind === 'auto' || u.kind === 'manual_use') &&
       !u.reversed &&
       (u.reversesUsageId ?? null) === null,
   );
+
+/** Conversions that "Hoàn quy đổi" can still undo; the server refuses one whose balance is spent. */
+export const undoableConversions = <T extends Pick<PackageUsage, 'kind' | 'reversed'>>(
+  list: T[],
+): T[] => list.filter((u) => u.kind === 'conversion' && !u.reversed);
 
 /** The form as typed: every field is text, `branchId` `''` is every branch. */
 export interface PackageForm {

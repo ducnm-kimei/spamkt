@@ -86,6 +86,15 @@ export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
   'GET /customers/:id/consents': { target: 'customer', check: 'consentView' },
   // S19-03b: the order list joins the customer profile routes; a merged id follows one step.
   'GET /customers/:id/orders': { target: 'customer', check: 'view', followsMerge: true },
+  // S33-05a: the return history of one order; the matrix has no order to fill :oid with.
+  'GET /customers/:id/orders/:oid/returns': {
+    target: 'customer',
+    check: 'view',
+    followsMerge: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'the literal :oid is no order (404 after the permission and scope gates). Cases: test/customer/customer-order-returns-http.test.ts.',
+  },
   // S13-01b: one package, read with customer.view coverage only (permissions.md §7.12).
   'GET /customers/:id/packages/:pid': {
     target: 'customer',
@@ -210,15 +219,23 @@ export const CUSTOMER_PORTAL_ROUTES: ReadonlySet<string> = new Set([
   'POST /conversations/:id/portal-code', // S24-03a3
 ]);
 
+/** S30-02a: an appointment write under a customer path (appointment.create, not customer.*). Its
+ * scope cases are in test/booking/appointment-walk-in-http.test.ts; the customer matrix checks it
+ * still declares appointment.create. */
+export const CUSTOMER_APPOINTMENT_WRITE_ROUTES: ReadonlySet<string> = new Set([
+  'POST /customers/:id/walk-in',
+]);
+
 /** A mounted customer route (read or write): permission customer.* or a path under /customer*,
- * the settings, import, export and portal routes aside. */
+ * the settings, import, export, portal and appointment write routes aside. */
 export const isCustomerRoute = (r: RouteLike): boolean =>
   (r.permission?.startsWith('customer.') === true ||
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
   !CUSTOMER_SETTINGS_ROUTES.has(r.route) &&
   !CUSTOMER_IMPORT_ROUTES.has(r.route) &&
   !CUSTOMER_EXPORT_ROUTES.has(r.route) &&
-  !CUSTOMER_PORTAL_ROUTES.has(r.route);
+  !CUSTOMER_PORTAL_ROUTES.has(r.route) &&
+  !CUSTOMER_APPOINTMENT_WRITE_ROUTES.has(r.route);
 
 /** Mounted customer routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerRoutes = (

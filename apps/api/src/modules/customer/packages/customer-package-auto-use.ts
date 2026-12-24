@@ -12,16 +12,20 @@ import { type Tx, withTenant } from '../../../platform/db/index.js';
 import type { EventSubscription } from '../../../platform/outbox/subscriber.js';
 import { enqueue, type JobHandlers, type JobRunner } from '../../../platform/queue/index.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
-import { applyAutoUsage, packageMatchSql } from './customer-package-ledger.repository.js';
+import {
+  applyAutoUsage,
+  type AutoUsageResult,
+  packageMatchSql,
+  RECONCILE_WINDOW_MS,
+} from './customer-package-ledger.repository.js';
 
 const audit = new AuditWriter();
-const RECONCILE_WINDOW_MS = 48 * 3_600_000;
 const RECONCILE_BATCH = 200;
 
 /** Auto-use of one completed appointment; the system audit entry only when a session was taken. */
-export async function autoUseAndAudit(tx: Tx, appointmentId: string): Promise<void> {
+export async function autoUseAndAudit(tx: Tx, appointmentId: string): Promise<AutoUsageResult> {
   const result = await applyAutoUsage(tx, appointmentId);
-  if (result.status !== 'used') return;
+  if (result.status !== 'used') return result;
   await audit.record(tx, {
     action: 'customer.package_auto_used',
     actor: { kind: 'system' },
@@ -34,6 +38,7 @@ export async function autoUseAndAudit(tx: Tx, appointmentId: string): Promise<vo
       completed: result.completed,
     },
   });
+  return result;
 }
 
 /** Some active package that has not expired (Asia/Ho_Chi_Minh): a reason to keep the catch-up on. */

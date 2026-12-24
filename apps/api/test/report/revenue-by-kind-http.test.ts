@@ -457,6 +457,7 @@ describe('product profit', () => {
     expect(report.productProfit).toEqual({
       revenueWithCostVnd: 100_000,
       costVnd: 45_000,
+      returnedCostVnd: 0,
       grossProfitVnd: 55_000,
       revenueWithoutCostVnd: 0,
       linesWithoutCost: 0,
@@ -475,6 +476,7 @@ describe('product profit', () => {
     expect(report.productProfit).toEqual({
       revenueWithCostVnd: 0,
       costVnd: 0,
+      returnedCostVnd: 0,
       grossProfitVnd: 0,
       revenueWithoutCostVnd: 50_000,
       linesWithoutCost: 1,
@@ -492,6 +494,7 @@ describe('product profit', () => {
     const hidden = {
       revenueWithCostVnd: 0,
       costVnd: 0,
+      returnedCostVnd: 0,
       grossProfitVnd: 0,
       revenueWithoutCostVnd: 150_000,
       linesWithoutCost: 1,
@@ -507,6 +510,7 @@ describe('product profit', () => {
     expect(owner.productProfit).toEqual({
       revenueWithCostVnd: 150_000,
       costVnd: 90_000,
+      returnedCostVnd: 0,
       grossProfitVnd: 60_000,
       revenueWithoutCostVnd: 0,
       linesWithoutCost: 0,
@@ -605,6 +609,7 @@ describe('access and tenant isolation', () => {
     expect(report.productProfit).toEqual({
       revenueWithCostVnd: 0,
       costVnd: 0,
+      returnedCostVnd: 0,
       grossProfitVnd: 0,
       revenueWithoutCostVnd: 0,
       linesWithoutCost: 0,

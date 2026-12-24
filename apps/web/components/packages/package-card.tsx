@@ -49,7 +49,13 @@ function UsageHistory({
           <li key={row.id} className="flex flex-col gap-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span>{billingDate(row.createdAt)}</span>
-              <Badge tone={row.kind === 'manual_reversal' ? 'warning' : 'neutral'}>
+              <Badge
+                tone={
+                  row.kind === 'manual_reversal' || row.kind === 'conversion_reversal'
+                    ? 'warning'
+                    : 'neutral'
+                }
+              >
                 {t(`kind.${row.kind}`)}
               </Badge>
               <span className="break-words">{row.serviceName}</span>
@@ -57,6 +63,15 @@ function UsageHistory({
               {row.reversed ? <Badge>{t('reversed')}</Badge> : null}
               {row.kind === 'expiry' && row.sessions !== null && row.sessions > 0 ? (
                 <span>{t('forfeited', { count: row.sessions })}</span>
+              ) : null}
+              {row.kind === 'conversion' && row.sessions !== null ? (
+                <span>{t('converted', { count: row.sessions })}</span>
+              ) : null}
+              {row.kind === 'conversion' && row.balanceVnd !== null ? (
+                <span>{t('balance', { amount: formatVnd(row.balanceVnd) })}</span>
+              ) : null}
+              {row.kind === 'conversion_reversal' && row.sessions !== null ? (
+                <span>{t('conversionReturned', { count: row.sessions })}</span>
               ) : null}
             </div>
             {row.reason ? (

@@ -33,6 +33,7 @@ import {
   readCancelRelease,
   spendBalance,
 } from './customer-balance-ledger.repository.js';
+import { orderHasOpenConversion } from './package-conversion-order.repository.js';
 import { planSale, postSale, type PlanSaleResult } from './sale-issue.repository.js';
 
 const uuid = z.uuid();
@@ -377,6 +378,19 @@ export async function cancelOrder(
   );
   await requireWritable(tx, access, kept, order.branchId);
   if (order.status !== 'active') return { ok: false, code: 'ORDER_NOT_EDITABLE' };
+  // Owner's rule (Q-106, 2026-12-24), permanent: an order with a returned line can never be
+  // cancelled, or the customer would get back more than they paid. Read after the order row lock.
+  const returned = await list<{ found: boolean }>(
+    tx,
+    sql`SELECT EXISTS (SELECT 1 FROM customer_order_returns r
+      JOIN customer_order_items i ON i.tenant_id = r.tenant_id AND i.id = r.order_item_id
+      WHERE i.order_id = ${input.orderId}::uuid) AS found`,
+  );
+  if (returned[0]?.found !== false) return { ok: false, code: 'ORDER_NOT_EDITABLE' };
+  // Q-106 (3), the owner's rule, permanent: nor can an order whose package has sessions converted
+  // to balance, until every conversion is undone. A conversion holds the same billing lock.
+  if (await orderHasOpenConversion(tx, input.orderId))
+    return { ok: false, code: 'ORDER_NOT_EDITABLE' };
   // S32-02c: what the cancel gives back is read while the order still counts as active; nothing is
   // written to the ledger (credits count only for active orders).
   const release = await readCancelRelease(tx, kept, input.orderId);
@@ -610,9 +624,34 @@ export async function reversePayment(
   await requireWritable(tx, access, kept, original.branchId);
   const refusal = shared.reversalRefusal(original.kind, original.reversed);
   if (refusal !== null) return { ok: false, code: refusal };
+  // Q-107: an order with a returned line, or with package sessions converted to balance and not
+  // undone, must stay fully paid. The customer already got balance for that money, so a reversal may
+  // only take back what was collected on top (a mistyped payment). A return holds the same billing
+  // lock, so the two run one after the other.
+  let mustStayPaid = false;
+  if (original.orderId !== null) {
+    // The order row lock comes after the billing lock, as everywhere. A merge that commits between
+    // two requests gives them different kept customers, so different billing locks: this row is then
+    // what makes a reversal and a conversion or return of the same order wait for each other.
+    await tx.execute(
+      sql`SELECT id FROM customer_orders WHERE id = ${original.orderId}::uuid FOR UPDATE`,
+    );
+    const returned = await list<{ found: boolean }>(
+      tx,
+      sql`SELECT EXISTS (SELECT 1 FROM customer_order_returns r
+        JOIN customer_order_items i ON i.tenant_id = r.tenant_id AND i.id = r.order_item_id
+        WHERE i.order_id = ${original.orderId}::uuid) AS found`,
+    );
+    mustStayPaid =
+      returned[0]?.found !== false || (await orderHasOpenConversion(tx, original.orderId));
+  }
+  // Read after the order row lock: it must see a reversal that committed while this one waited.
   const state = await readBalanceState(tx, kept);
   const amountVnd = shared.vndFromText(original.amountVnd);
-  if (shared.reversalStrandsCredit(state, original.orderId?.toLowerCase() ?? null, amountVnd))
+  const orderId = original.orderId?.toLowerCase() ?? null;
+  if (mustStayPaid && orderId !== null && shared.reversalUnderpaysOrder(state, orderId, amountVnd))
+    return { ok: false, code: 'PAYMENT_NOT_REVERSIBLE' };
+  if (shared.reversalStrandsCredit(state, orderId, amountVnd))
     return { ok: false, code: 'PAYMENT_CREDIT_IN_USE' };
   const reversalId = uuidv7();
   const inserted = await list<{

@@ -303,6 +303,20 @@ describe('undoing an unspent sale', () => {
     expect((await grantsOf(customerId)).map((g) => g.closeReason)).toEqual([null]);
     expect(await closedAudits(customerId)).toBe(0);
   });
+
+  it('reversing a mistyped payment after the right one keeps the spent grant open', async () => {
+    const customerId = await newCustomer();
+    const sold = await sell(customerId);
+    const wrong = await pay(customerId, sold.orderId, 70 * M);
+    await spend(customerId, 3 * M);
+    await pay(customerId, sold.orderId, 7 * M);
+    await reverse(customerId, wrong.id);
+    expect((await grantsOf(customerId)).map((g) => g.closeReason)).toEqual([null]);
+    expect(await granted(customerId)).toBe(1);
+    expect(await closedAudits(customerId)).toBe(0);
+    expect(await revenueOf(customerId)).toBe(7 * M);
+    expect((await payments.balance(owner(), customerId)).grantCreditVnd).toBe(7 * M);
+  });
 });
 
 describe('undoing a sale whose balance was spent', () => {

@@ -16,6 +16,7 @@
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
 import { sql } from 'drizzle-orm';
 import {
+  APPOINTMENT_SOURCES,
   DEFAULT_MEDIA_MAX_BYTES,
   MESSAGE_ORIGINS,
   sendErrorCodeSchema,
@@ -1964,6 +1965,11 @@ export const channelContacts = pgTable(
     aliasSyncedAt: timestamp('alias_synced_at', { withTimezone: true }),
     // When the gateway last saw the alias change: the most recent one names the customer.
     aliasChangedAt: timestamp('alias_changed_at', { withTimezone: true }),
+    // Migration 0141: E.164 phone from the friend list (gateway); the API stamps phone_synced_at
+    // equal to phone_changed_at once it offered the phone to the linked customer.
+    phone: text('phone'),
+    phoneChangedAt: timestamp('phone_changed_at', { withTimezone: true }),
+    phoneSyncedAt: timestamp('phone_synced_at', { withTimezone: true }),
     globalId: text('global_id'),
     isFriend: boolean('is_friend'),
     memberCount: integer('member_count'),
@@ -1999,6 +2005,10 @@ export const channelContacts = pgTable(
     check(
       'channel_contacts_alias_name_length',
       sql`${t.aliasName} IS NULL OR (char_length(${t.aliasName}) BETWEEN 1 AND 200 AND btrim(${t.aliasName}) <> '')`,
+    ),
+    check(
+      'channel_contacts_phone',
+      sql`${t.phone} IS NULL OR (${t.kind} = 'user' AND ${t.phone} ~ '^\\+[1-9][0-9]{6,14}$')`,
     ),
     check('channel_contacts_global_id', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
     check('channel_contacts_member_count', sql`${t.memberCount} >= 0`),
@@ -4234,7 +4244,6 @@ export const APPOINTMENT_STATUSES = [
   'cancelled',
   'no_show',
 ] as const;
-export const APPOINTMENT_SOURCES = ['booking_link', 'staff', 'customer_app'] as const;
 export const APPOINTMENT_ACTOR_KINDS = ['user', 'customer', 'system'] as const;
 const performerFk = (
   name: string,
@@ -4284,6 +4293,9 @@ export const appointments = pgTable(
     ...timestamps(),
     performerAckAt: timestamp('performer_ack_at', { withTimezone: true }),
     performerAckBy: uuid('performer_ack_by'),
+    // Package line chosen for a walk-in. customer_package_items has no Drizzle schema, so the FK
+    // appointments_package_item_fk (ON DELETE SET NULL of this column) exists only in migration 0139.
+    customerPackageItemId: uuid('customer_package_item_id'),
   },
   (t): PgTableExtraConfigValue[] => [
     unique('appointments_tenant_id_id_key').on(t.tenantId, t.id),
@@ -4325,7 +4337,11 @@ export const appointments = pgTable(
     ),
     check(
       'appointments_source_creator',
-      sql`(${t.source} = 'staff') = (${t.createdBy} IS NOT NULL)`,
+      sql`(${t.source} IN ('staff','walk_in')) = (${t.createdBy} IS NOT NULL)`,
+    ),
+    check(
+      'appointments_package_item_source',
+      sql`${t.customerPackageItemId} IS NULL OR ${t.source} = 'walk_in'`,
     ),
     check('appointments_customer_note_length', sql`char_length(${t.customerNote}) <= 500`),
     check('appointments_internal_note_length', sql`char_length(${t.internalNote}) <= 1000`),
@@ -4386,6 +4402,9 @@ export const appointments = pgTable(
     index('appointments_performer_ack_by_idx')
       .on(t.tenantId, t.performerAckBy)
       .where(sql`${t.performerAckBy} IS NOT NULL`),
+    index('appointments_package_item_idx')
+      .on(t.tenantId, t.customerPackageItemId)
+      .where(sql`${t.customerPackageItemId} IS NOT NULL`),
     index('appointments_resource_idx')
       .on(t.tenantId, t.resourceId, t.startsAt)
       .where(sql`${t.resourceId} IS NOT NULL`),
@@ -5737,7 +5756,7 @@ export const stockDocuments = pgTable(
     check('stock_documents_code_length', sql`char_length(${t.code}) BETWEEN 1 AND 30`),
     check(
       'stock_documents_kind',
-      sql`${t.kind} IN ('receipt', 'sale_issue', 'consumption', 'transfer', 'stocktake', 'disposal', 'reversal')`,
+      sql`${t.kind} IN ('receipt', 'sale_issue', 'sale_return', 'consumption', 'transfer', 'stocktake', 'disposal', 'reversal')`,
     ),
     check(
       'stock_documents_source',
@@ -5769,7 +5788,7 @@ export const stockDocuments = pgTable(
     ),
     check(
       'stock_documents_sale_order_rule',
-      sql`(${t.kind} = 'sale_issue') = (${t.customerOrderId} IS NOT NULL)`,
+      sql`(${t.kind} IN ('sale_issue', 'sale_return')) = (${t.customerOrderId} IS NOT NULL)`,
     ),
     check(
       'stock_documents_idempotency_key_length',
@@ -5799,6 +5818,9 @@ export const stockDocuments = pgTable(
     uniqueIndex('stock_documents_sale_order_key')
       .on(t.tenantId, t.customerOrderId)
       .where(sql`${t.kind} = 'sale_issue'`),
+    index('stock_documents_sale_return_idx')
+      .on(t.tenantId, t.customerOrderId)
+      .where(sql`${t.kind} = 'sale_return'`),
     uniqueIndex('stock_documents_idempotency_key')
       .on(t.tenantId, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} IS NOT NULL`),
@@ -6175,10 +6197,12 @@ export const purchaseOrderLines = pgTable(
 ).enableRLS();
 
 // S8-04b, migration 0082: append-only ledger lines. The product lock, reversal validation,
-// transfer pairing, base-unit guard, and S8-04c balance functions/triggers are SQL-only and maintained in migrations.
+// transfer pairing, base-unit guard, sale-return guard (0140), and S8-04c balance functions/triggers
+// are SQL-only and maintained in migrations.
 export const STOCK_MOVEMENT_KINDS = [
   'receipt',
   'sale_issue',
+  'sale_return',
   'consumption',
   'transfer_out',
   'transfer_in',
@@ -6270,7 +6294,7 @@ export const stockMovements = pgTable(
     check('stock_movements_source', sql`${t.source} IN (${inList(STOCK_MOVEMENT_SOURCES)})`),
     check(
       'stock_movements_quantity_sign',
-      sql`${t.quantity} <> 0 AND CASE WHEN ${t.kind} IN ('receipt', 'transfer_in') THEN ${t.quantity} > 0 WHEN ${t.kind} IN ('sale_issue', 'consumption', 'transfer_out', 'disposal') THEN ${t.quantity} < 0 ELSE true END`,
+      sql`${t.quantity} <> 0 AND CASE WHEN ${t.kind} IN ('receipt', 'transfer_in', 'sale_return') THEN ${t.quantity} > 0 WHEN ${t.kind} IN ('sale_issue', 'consumption', 'transfer_out', 'disposal') THEN ${t.quantity} < 0 ELSE true END`,
     ),
     check(
       'stock_movements_counted_rule',

@@ -61,7 +61,7 @@ BEGIN
  END LOOP;
  SELECT string_agg(tgname, ',' ORDER BY tgname COLLATE "C") INTO got FROM pg_trigger
   WHERE tgrelid='public.stock_movements'::regclass AND NOT tgisinternal AND tgenabled='O';
- IF got IS DISTINCT FROM 'append_only,apply,no_truncate,prepare,product_lock,reversal_guard,transfer_pair' THEN
+ IF got IS DISTINCT FROM 'append_only,apply,no_truncate,prepare,product_lock,reversal_guard,sale_return_guard,transfer_pair' THEN
   RAISE EXCEPTION 'stock movement triggers are %', got;
  END IF;
  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='public.stock_movements'::regclass

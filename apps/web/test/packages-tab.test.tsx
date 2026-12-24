@@ -3,7 +3,9 @@
 import { summarizeCustomerPackage } from '@spamkt/shared';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CustomerProfile } from '../components/customers/customer-profile';
 import { PackagesTab } from '../components/packages/packages-tab';
 import {
   json,
@@ -15,6 +17,15 @@ import {
   uid,
   type Call,
 } from './helpers/api-harness';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}));
+vi.mock('next/link', () => ({
+  default: ({ href, children }: { href: string; children: ReactNode }) => (
+    <a href={href}>{children}</a>
+  ),
+}));
 
 beforeAll(polyfillDialog);
 afterEach(() => {
@@ -82,6 +93,7 @@ const usage = (n: number, over: Record<string, unknown> = {}) => ({
   reversed: false,
   reason: null,
   sessions: null,
+  balanceVnd: null,
   actorUserId: uid(1),
   actorName: 'Lan',
   createdAt: '2026-12-10T03:00:00.000Z',
@@ -105,7 +117,7 @@ function setup(options: Options = {}) {
     if (/\/packages\/[^/]+\/usages$/.test(c.path)) return options.usages?.(c) ?? page([]);
     return undefined;
   });
-  renderScreen(<PackagesTab customerId={ID} />);
+  renderScreen(<PackagesTab customerId={ID} onWalkIn={() => {}} />);
   return calls;
 }
 const text = () => document.body.textContent ?? '';
@@ -320,7 +332,7 @@ describe('packages tab: list and filters', () => {
           : page([pkg({ title: 'Gói đầu', lines: [['Peel da', 6, 1]] })], 'p2');
       return undefined;
     });
-    renderScreen(<PackagesTab customerId={ID} />);
+    renderScreen(<PackagesTab customerId={ID} onWalkIn={() => {}} />);
     await waitFor(() => expect(calls.some((c) => c.search.includes('cursor=p2'))).toBe(true));
     expect(screen.getByRole('status')).toBeTruthy();
     expect(text()).not.toContain('Gói đầu');
@@ -395,6 +407,51 @@ describe('packages tab: usage history', () => {
     await userEvent.click(await screen.findByRole('button', { name: /Lượt dùng/ }));
     expect(await screen.findByText('Không tải được lượt dùng.')).toBeTruthy();
   });
+
+  const openHistory = async (...rows: ReturnType<typeof usage>[]) => {
+    setup({
+      list: () => page([pkg({ lines: [['Peel da', 6, 1]] })]),
+      usages: () => page(rows),
+    });
+    await userEvent.click(await screen.findByRole('button', { name: /Lượt dùng/ }));
+  };
+
+  it.each([
+    ['conversion', 'Đổi thành số dư', 'Đổi 3 buổi'],
+    ['conversion_reversal', 'Hoàn quy đổi', 'Trả lại 3 buổi'],
+  ])('a %s row names its kind and its sessions (S33-01c)', async (kind, label, sessions) => {
+    await openHistory(usage(45, { kind, sessions: 3 }));
+    expect(await screen.findByText(label)).toBeTruthy();
+    expect(screen.getByText(sessions)).toBeTruthy();
+    expect(screen.queryByText('Đã hoàn')).toBeNull();
+  });
+
+  it('marks a reversed conversion "Đã hoàn"', async () => {
+    await openHistory(usage(46, { kind: 'conversion', sessions: 3, reversed: true }));
+    expect(await screen.findByText('Đã hoàn')).toBeTruthy();
+    expect(screen.getByText('Đổi 3 buổi')).toBeTruthy();
+  });
+
+  it('shows no converted sessions on a plain use', async () => {
+    await openHistory(usage(47));
+    expect(await screen.findByText('Tự động')).toBeTruthy();
+    expect(text()).not.toMatch(/(Đổi|Trả lại) .*buổi/);
+    expect(text()).not.toContain('Cộng số dư');
+  });
+
+  it.each([
+    [600_000, 'Cộng số dư 600.000đ'],
+    [0, 'Cộng số dư 0đ'],
+  ])('a conversion that granted %i names the balance (S33-05e)', async (balanceVnd, label) => {
+    await openHistory(usage(48, { kind: 'conversion', sessions: 3, balanceVnd }));
+    expect(await screen.findByText(label)).toBeTruthy();
+    expect(screen.getByText('Đổi 3 buổi')).toBeTruthy();
+  });
+
+  it('says so when the package has no usage', async () => {
+    await openHistory();
+    expect(await screen.findByText('Chưa có lượt nào.')).toBeTruthy();
+  });
 });
 
 describe('packages tab: a time package (S31-03)', () => {
@@ -434,5 +491,82 @@ describe('packages tab: a time package (S31-03)', () => {
     });
     await userEvent.click(await screen.findByRole('button', { name: 'Trừ 1 buổi' }));
     expect(screen.getByRole('option', { name: 'Peel da (không giới hạn)' })).toBeTruthy();
+  });
+});
+
+describe('packages tab: the walk-in button (S30-03c)', () => {
+  const ALL = ownerMe.permissions['tenant.settings'];
+  const walkIn = { 'customer.view': ALL, 'appointment.create': ALL, 'appointment.approve': ALL };
+  const name = 'Khách đến, dùng dịch vụ';
+
+  it('is shown next to the list and in the empty state with the three permissions', async () => {
+    setup({ list: () => page([pkg({ lines: [['Peel da', 6, 1]] })]), permissions: walkIn });
+    expect(await screen.findByRole('button', { name })).toBeTruthy();
+    cleanup();
+    setup({ permissions: walkIn });
+    await screen.findByText('Chưa có gói liệu trình');
+    expect(await screen.findByRole('button', { name })).toBeTruthy();
+  });
+
+  it('is absent with customer.package alone', async () => {
+    setup({
+      list: () => page([pkg({ lines: [['Peel da', 6, 1]] })]),
+      permissions: { 'customer.package': ALL },
+    });
+    expect(await screen.findByRole('button', { name: 'Trừ 1 buổi' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name })).toBeNull();
+  });
+
+  it('keeps the dialog and its key when the list fails to refetch after an uncertain send', async () => {
+    let down = false;
+    const bought = pkg({ lines: [['Peel da', 6, 1]] });
+    const serviceId = bought.items[0]!.serviceId;
+    const calls = mockApi((c) => {
+      if (c.path === '/me')
+        return json({ ...ownerMe, permissions: { ...walkIn, 'customer.package': ALL } });
+      if (c.path.endsWith('/services'))
+        return json({
+          items: [
+            { enabled: true, service: { id: serviceId, name: 'Peel da', resourceKind: null } },
+          ],
+        });
+      if (c.path.endsWith('/availability'))
+        return json({ performers: [], slots: [], reason: null });
+      if (c.path.endsWith('/walk-in')) {
+        down = true;
+        return problem(500, 'INTERNAL');
+      }
+      if (c.path === `/customers/${ID}`)
+        return json({
+          id: ID,
+          fullName: 'Ngọc',
+          displayName: 'Ngọc',
+          nickname: null,
+          phone: null,
+          tier: 'loyal',
+          stage: 'consulting',
+          source: 'zalo',
+          tags: [],
+          assignees: [],
+          identities: [],
+          conversations: [],
+          canEdit: false,
+          canRevealPhone: false,
+          avatarUrl: null,
+          optedOut: false,
+        });
+      if (!c.path.endsWith('/packages')) return undefined;
+      return down ? problem(500, 'INTERNAL') : page([bought]);
+    });
+    renderScreen(<CustomerProfile id={ID} initialTab="packages" />);
+    await userEvent.click(await screen.findByRole('button', { name }));
+    await userEvent.selectOptions(screen.getByLabelText('Cơ sở'), uid(2));
+    await userEvent.click(await screen.findByRole('radio', { name: /Peel da/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Hoàn thành luôn' }));
+    expect(await screen.findByText('Không tải được liệu trình.')).toBeTruthy();
+    await userEvent.click(await screen.findByRole('button', { name: 'Gửi lại' }));
+    const sent = () => calls.filter((c) => c.method === 'POST');
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1]!.headers['idempotency-key']).toBe(sent()[0]!.headers['idempotency-key']);
   });
 });

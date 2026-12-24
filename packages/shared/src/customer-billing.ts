@@ -22,16 +22,21 @@ export const CUSTOMER_GRANT_SOURCES = [
   'adjustment',
 ] as const;
 export const CUSTOMER_GRANT_CLOSE_REASONS = ['expired', 'voided'] as const;
+/** S33-02: where returned goods go: back to stock, or thrown away. A returned service has none. */
+export const CUSTOMER_RETURN_HANDLINGS = ['restock', 'discard'] as const;
 
 export type CustomerOrderStatus = (typeof CUSTOMER_ORDER_STATUSES)[number];
 export type CustomerPaymentKind = (typeof CUSTOMER_PAYMENT_KINDS)[number];
 export type CustomerPaymentMethod = (typeof CUSTOMER_PAYMENT_METHODS)[number];
 export type CustomerPaymentRecordMethod = (typeof CUSTOMER_PAYMENT_RECORD_METHODS)[number];
+export type CustomerReturnHandling = (typeof CUSTOMER_RETURN_HANDLINGS)[number];
 
 export const ORDER_ITEMS_MIN = 1;
 export const ORDER_ITEMS_MAX = 20;
 export const MAX_UNIT_PRICE_VND = 2_147_483_647;
 export const ORDER_ITEM_QUANTITY_MAX = 999;
+/** Every order line can be split once: part restocked, part discarded. */
+export const ORDER_RETURN_LINES_MAX = 2 * ORDER_ITEMS_MAX;
 export const MAX_PAYMENT_VND = ORDER_ITEMS_MAX * MAX_UNIT_PRICE_VND;
 export const BILLING_REASON_MAX = 300;
 export const ORDER_PAGE_DEFAULT = 30;
@@ -55,6 +60,11 @@ export const CUSTOMER_ORDER_ERROR_CODES = {
   VOUCHER_IN_USE: 'VOUCHER_IN_USE',
   VOUCHER_VOIDED: 'VOUCHER_VOIDED',
   VOUCHER_EXPIRED: 'VOUCHER_EXPIRED',
+  ORDER_RETURN_UNPAID: 'ORDER_RETURN_UNPAID',
+  RETURN_ITEM_NOT_FOUND: 'RETURN_ITEM_NOT_FOUND',
+  RETURN_ITEM_NOT_RETURNABLE: 'RETURN_ITEM_NOT_RETURNABLE',
+  RETURN_HANDLING_INVALID: 'RETURN_HANDLING_INVALID',
+  RETURN_QUANTITY_EXCEEDED: 'RETURN_QUANTITY_EXCEEDED',
 } as const;
 
 /** Idempotency-Key header of order creation: 1..100 printable ASCII characters, no space
@@ -70,6 +80,13 @@ export const CUSTOMER_PAYMENT_ERROR_CODES = {
   VOUCHER_IN_USE: 'VOUCHER_IN_USE',
   VOUCHER_VOIDED: 'VOUCHER_VOIDED',
   VOUCHER_EXPIRED: 'VOUCHER_EXPIRED',
+} as const;
+
+/** S33-04: refusals of voiding a balance adjustment. */
+export const CUSTOMER_BALANCE_ERROR_CODES = {
+  GRANT_IN_USE: 'GRANT_IN_USE',
+  GRANT_ALREADY_CLOSED: 'GRANT_ALREADY_CLOSED',
+  GRANT_NOT_ADJUSTMENT: 'GRANT_NOT_ADJUSTMENT',
 } as const;
 
 const uuid = z.uuid().transform((id) => id.toLowerCase());
@@ -178,6 +195,26 @@ export const cancelCustomerOrderBodySchema = z.strictObject({
   reason: billingReasonSchema,
   reversePayments: z.boolean().optional(),
 });
+/** S33-03: returns part of an order. `valueVnd` is the balance given for the whole line, not per
+ * unit. `handling` is required for a product line and must be absent or null for a service line (the
+ * server checks it against the order: 422 RETURN_HANDLING_INVALID). */
+export const createOrderReturnBodySchema = z.strictObject({
+  reason: billingReasonSchema,
+  lines: z
+    .array(
+      z.strictObject({
+        orderItemId: uuid,
+        quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+        valueVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND),
+        handling: z
+          .enum(CUSTOMER_RETURN_HANDLINGS)
+          .nullish()
+          .transform((handling) => handling ?? null),
+      }),
+    )
+    .min(1)
+    .max(ORDER_RETURN_LINES_MAX),
+});
 export const recordCustomerPaymentBodySchema = z
   .strictObject({
     branchId: uuid,
@@ -192,6 +229,23 @@ export const recordCustomerPaymentBodySchema = z
 export const reverseCustomerPaymentBodySchema = z.strictObject({
   reason: billingReasonSchema,
 });
+/** S33-04: adds balance by hand. No expiry: an adjustment never expires. */
+export const adjustCustomerBalanceBodySchema = z.strictObject({
+  branchId: uuid,
+  amountVnd: paymentAmountSchema,
+  reason: billingReasonSchema,
+});
+export const voidBalanceAdjustmentBodySchema = z.strictObject({
+  reason: billingReasonSchema,
+});
+/** Reply of both adjustment routes. No reason. */
+export const balanceAdjustmentSchema = z.strictObject({
+  grantId: z.uuid(),
+  branchId: z.uuid(),
+  amountVnd: z.int().min(1),
+  status: z.enum(['open', 'voided']),
+});
+export type BalanceAdjustment = z.infer<typeof balanceAdjustmentSchema>;
 export const customerOrderListQuerySchema = z.strictObject({
   cursor: z.string().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(ORDER_PAGE_MAX).default(ORDER_PAGE_DEFAULT),
@@ -251,6 +305,46 @@ export const customerOrderSchema = z.strictObject({
   createdAt: z.iso.datetime(),
   totalVnd: z.int().min(0),
   items: z.array(customerOrderItemSchema),
+});
+/** S33-03: one recorded return. No reason and no cost. */
+export const orderReturnSchema = z.strictObject({
+  orderId: z.uuid(),
+  totalValueVnd: z.int().min(0),
+  lines: z
+    .array(
+      z.strictObject({
+        id: z.uuid(),
+        lineNo: z.int().min(1),
+        orderItemId: z.uuid(),
+        quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+        valueVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND),
+        handling: z.enum(CUSTOMER_RETURN_HANDLINGS).nullable(),
+        grantId: z.uuid().nullable(),
+      }),
+    )
+    .min(1)
+    .max(ORDER_RETURN_LINES_MAX),
+});
+/** S33-05a: one line of the return history. No grant id and no cost. */
+export const orderReturnEntrySchema = z.strictObject({
+  id: z.uuid(),
+  orderItemId: z.uuid(),
+  quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+  valueVnd: z.int().min(0),
+  handling: z.enum(CUSTOMER_RETURN_HANDLINGS).nullable(),
+  reason: z.string(),
+  actorName: z.string().nullable(),
+  createdAt: z.string(),
+});
+export const orderReturnListSchema = z.strictObject({
+  /** Over the whole ledger, whatever the page. Lines never returned are absent. */
+  returned: z
+    .array(z.strictObject({ orderItemId: z.uuid(), quantity: z.int().min(1) }))
+    .max(ORDER_ITEMS_MAX),
+  /** Why a cancel is refused (Q-106); null when it is not, or on a cancelled order. */
+  cancelBlockedBy: z.enum(['returned', 'converted']).nullable(),
+  items: z.array(orderReturnEntrySchema).max(ORDER_PAGE_MAX),
+  nextCursor: z.string().nullable(),
 });
 export const customerOrderListSchema = z.strictObject({
   items: z.array(customerOrderSchema).max(ORDER_PAGE_MAX),
@@ -325,6 +419,9 @@ export const recordedCustomerPaymentSchema = customerPaymentSchema.extend({
 export type CustomerOrderItem = z.infer<typeof customerOrderItemSchema>;
 export type CustomerOrder = z.infer<typeof customerOrderSchema>;
 export type CustomerOrderList = z.infer<typeof customerOrderListSchema>;
+export type OrderReturn = z.infer<typeof orderReturnSchema>;
+export type OrderReturnEntry = z.infer<typeof orderReturnEntrySchema>;
+export type OrderReturnList = z.infer<typeof orderReturnListSchema>;
 export type BranchOrder = z.infer<typeof branchOrderSchema>;
 export type BranchOrderList = z.infer<typeof branchOrderListSchema>;
 export type CustomerPayment = z.infer<typeof customerPaymentSchema>;

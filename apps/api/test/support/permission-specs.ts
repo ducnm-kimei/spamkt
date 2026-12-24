@@ -125,6 +125,7 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
   'GET /portal/me': { status: 401 },
   'GET /portal/me/orders': { status: 401 },
   'GET /portal/me/payments': { status: 401 },
+  'GET /portal/me/balance-history': { status: 401 },
   'GET /portal/me/treatment-history': { status: 401 },
   'GET /portal/me/appointments': { status: 401 },
   'GET /portal/me/appointments/:id': { status: 401 },
@@ -449,6 +450,15 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     }),
     note: 'The matrix driver does not send Idempotency-Key; the write route rejects the request after the permission gate.',
   },
+  // S30-02a: like POST /appointments, the key is missing here; the four cases (scopes, package line,
+  // branch approval) are in test/booking/appointment-walk-in-http.test.ts.
+  'POST /customers/:id/walk-in': {
+    kind: 'none',
+    ok: 422,
+    okCode: 'BAD_REQUEST',
+    body: () => ({ branchId: uuidv7(), serviceId: uuidv7(), finish: 'start' }),
+    note: 'The matrix driver does not send Idempotency-Key; the write route rejects the request after the permission gate.',
+  },
   'PATCH /appointments/:id': {
     kind: 'none',
     anyOf: ['appointment.approve'],
@@ -525,6 +535,10 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /reports/appointments': { kind: 'none' },
   // S19-05a: cash-basis revenue aggregates; out of scope is not counted (200). Cases: test/report/revenue-report-http.test.ts.
   'GET /reports/revenue': { kind: 'none' },
+  // S32-08b: grant balance aggregates; out of scope is not counted (200). Cases: test/report/customer-balance-report-http.test.ts.
+  'GET /reports/customer-balance': { kind: 'none' },
+  // S33-06b: returns and conversions aggregates; out of scope is not counted (200). Cases: test/report/returns-conversions-report-http.test.ts.
+  'GET /reports/returns-conversions': { kind: 'none' },
   // S19-05b: customer debt list; owns scope answers empty, needs customer.view too. Cases: test/report/customer-debt-report-http.test.ts.
   'GET /reports/customer-debt': { kind: 'none', allOf: ['customer.view'] },
   'GET /reports/campaigns': {
@@ -755,6 +769,25 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Four cases: test/customer/customer-orders-http.test.ts.',
   },
+  // S33-05a: the return history of one order, read like the order list.
+  'GET /customers/:id/orders/:oid/returns': {
+    kind: 'customer',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Cases: test/customer/customer-order-returns-http.test.ts.',
+  },
+  // S33-03c: the key header is required (400 without it), so the driver sends a fresh one per call.
+  'POST /customers/:id/orders/:oid/returns': {
+    kind: 'customer',
+    request: () => ({ headers: { 'idempotency-key': uuidv7() } }),
+    body: () => ({
+      reason: 'Matrix',
+      lines: [{ orderItemId: uuidv7(), quantity: 1, valueVnd: 0 }],
+    }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Cases: test/customer/customer-order-returns-http.test.ts.',
+  },
   // S13-01b: the package routes (permissions.md §7.12). The fresh service id is no service (422
   // PACKAGE_SERVICE_UNAVAILABLE after the permission, plan and scope gates); callRoute fills :id
   // only, so the literal :pid is no package (404 NOT_FOUND). Cases: test/customer/customer-packages-http.test.ts.
@@ -829,6 +862,44 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :pid and :uid are no package or usage (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
+  },
+  // S33-01b: customer.refund (permissions.md §7.14).
+  'POST /customers/:id/packages/:pid/convert': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => ({
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+      itemId: uuidv7(),
+      sessions: 1,
+      valuePerSessionVnd: 1_000,
+      reason: 'Matrix',
+      version: 1,
+    }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :pid is no package (404 after the permission and scope gates). Cases: test/customer/customer-package-conversion-http.test.ts.',
+  },
+  'POST /customers/:id/packages/:pid/conversions/:uid/reverse': {
+    kind: 'customer',
+    body: () => ({ reason: 'Matrix' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :pid and :uid are no package or conversion (404 after the permission and scope gates). Cases: test/customer/customer-package-conversion-http.test.ts.',
+  },
+  // S33-04a: customer.refund (permissions.md §7.14).
+  'POST /customers/:id/balance-adjustments': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => ({
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+      amountVnd: 1,
+      reason: 'Matrix',
+    }),
+  },
+  'POST /customers/:id/balance-adjustments/:gid/void': {
+    kind: 'customer',
+    body: () => ({ reason: 'Matrix' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :gid is no grant (404 after the permission and scope gates). Cases: test/customer/customer-balance-adjustment-http.test.ts.',
   },
   // S19-04b: the payment routes (permissions.md §7.14). The fresh order id is no order of the
   // customer (422 ORDER_CUSTOMER_MISMATCH after the permission and scope gates); callRoute fills

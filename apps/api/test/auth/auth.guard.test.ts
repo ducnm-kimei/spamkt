@@ -645,6 +645,8 @@ describe('route access metadata', () => {
           'GET /customers/:id/orders': 'permission:customer.view', // S19-03b
           'POST /customers/:id/orders': 'permission:customer.order',
           'POST /customers/:id/orders/:oid/cancel': 'permission:customer.order',
+          'GET /customers/:id/orders/:oid/returns': 'permission:customer.view', // S33-05a
+          'POST /customers/:id/orders/:oid/returns': 'permission:customer.refund', // S33-03c
           'GET /customers/:id/packages': 'permission:customer.view', // S13-01c
           'POST /customers/:id/packages': 'permission:customer.package', // S13-01b
           'POST /customers/:id/package-sales': 'permission:customer.package', // S20-03b
@@ -654,10 +656,15 @@ describe('route access metadata', () => {
           'GET /customers/:id/packages/:pid/usages': 'permission:customer.view', // S13-01c
           'POST /customers/:id/packages/:pid/usages': 'permission:customer.package',
           'POST /customers/:id/packages/:pid/usages/:uid/reverse': 'permission:customer.package',
+          'POST /customers/:id/packages/:pid/convert': 'permission:customer.refund', // S33-01b
+          'POST /customers/:id/packages/:pid/conversions/:uid/reverse':
+            'permission:customer.refund',
           'PATCH /customers/:id/packages/:pid': 'permission:customer.package',
           'POST /customers/:id/packages/:pid/cancel': 'permission:customer.package',
           'GET /customers/:id/payments': 'permission:customer.view', // S20-01a
           'GET /customers/:id/billing': 'permission:customer.view',
+          'POST /customers/:id/balance-adjustments': 'permission:customer.refund', // S33-04a
+          'POST /customers/:id/balance-adjustments/:gid/void': 'permission:customer.refund',
           'POST /customers/:id/payments': 'permission:customer.payment', // S19-04b
           'POST /customers/:id/payments/:pid/reverse': 'permission:customer.payment',
           'POST /appointments/:id/confirm': 'authenticated', // service rechecks the appointment permission
@@ -698,6 +705,7 @@ describe('route access metadata', () => {
           'GET /portal/me/consents': 'public',
           'POST /portal/me/consents': 'public',
           'POST /portal/me/holds': 'public',
+          'GET /portal/me/balance-history': 'public', // S33-06e
           'GET /portal/me/orders': 'public', // S20-04a
           'GET /portal/me/payments': 'public', // S20-04b
           'GET /portal/me/treatment-history': 'public', // S20-04 treatment history
@@ -713,6 +721,7 @@ describe('route access metadata', () => {
           'POST /public/booking/:token/requests': 'public',
           'POST /public/booking/:token/proposal/confirm': 'public',
           'GET /customers/:id/appointments': 'permission:customer.view',
+          'POST /customers/:id/walk-in': 'permission:appointment.create', // S30-02a
           'GET /branches/:branchId/booking-settings': 'permission:booking.settings',
           'GET /branches/:branchId/booking-settings/checklist': 'permission:booking.settings',
           'GET /branches/:branchId/booking-settings/shift-coverage': 'permission:booking.settings',
@@ -810,6 +819,8 @@ describe('route access metadata', () => {
           'GET /reports/appointments': 'permission:report.view', // S5-11a
           'GET /reports/revenue': 'permission:report.view', // S19-05a
           'GET /reports/customer-debt': 'permission:report.view', // S19-05b
+          'GET /reports/customer-balance': 'permission:report.view', // S32-08b
+          'GET /reports/returns-conversions': 'permission:report.view', // S33-06b
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
           'GET /customers/:id/portal': 'permission:customer.view', // S11-06a
           'POST /customers/:id/portal/code': 'permission:customer.portal_invite',
