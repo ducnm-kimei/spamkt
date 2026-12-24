@@ -14,6 +14,7 @@ import {
   REVENUE_REPORT_MAX_DAYS,
   REVENUE_REPORT_MAX_ROWS,
   REVENUE_REPORT_TIME_ZONE,
+  type ReturnsConversionsReport,
   type RevenueReport,
   revenueReportQuerySchema,
 } from '@spamkt/shared';
@@ -123,6 +124,39 @@ export class CustomerBalanceReportDto implements CustomerBalanceReport {
   byBranch!: CustomerBalanceReportBranchDto[];
 }
 
+const COUNT = { type: 'integer', minimum: 0 } as const;
+const EXCHANGE_VND = { ...COUNT, description: 'VND.' } as const;
+
+export class ReturnsConversionsReportBranchDto {
+  @ApiProperty({ format: 'uuid' }) branchId!: string;
+  @ApiProperty() branchName!: string;
+  @ApiProperty(COUNT) restockedQuantity!: number;
+  @ApiProperty(COUNT) discardedQuantity!: number;
+  @ApiProperty(COUNT) serviceQuantity!: number;
+  @ApiProperty(EXCHANGE_VND) returnValueVnd!: number;
+  @ApiProperty(COUNT) convertedSessions!: number;
+  @ApiProperty(EXCHANGE_VND) conversionValueVnd!: number;
+  @ApiProperty(COUNT) reversedSessions!: number;
+  @ApiProperty(EXCHANGE_VND) reversedValueVnd!: number;
+}
+
+export class ReturnsConversionsReportDto implements ReturnsConversionsReport {
+  @ApiProperty({ format: 'date' }) from!: string;
+  @ApiProperty({ format: 'date' }) to!: string;
+  @ApiProperty({ enum: [REVENUE_REPORT_TIME_ZONE] })
+  timeZone!: typeof REVENUE_REPORT_TIME_ZONE;
+  @ApiProperty(COUNT) restockedQuantity!: number;
+  @ApiProperty(COUNT) discardedQuantity!: number;
+  @ApiProperty(COUNT) serviceQuantity!: number;
+  @ApiProperty(EXCHANGE_VND) returnValueVnd!: number;
+  @ApiProperty(COUNT) convertedSessions!: number;
+  @ApiProperty(EXCHANGE_VND) conversionValueVnd!: number;
+  @ApiProperty(COUNT) reversedSessions!: number;
+  @ApiProperty(EXCHANGE_VND) reversedValueVnd!: number;
+  @ApiProperty({ type: [ReturnsConversionsReportBranchDto], maxItems: REVENUE_REPORT_MAX_ROWS })
+  byBranch!: ReturnsConversionsReportBranchDto[];
+}
+
 export class CustomerDebtItemDto {
   @ApiProperty({ format: 'uuid' }) customerId!: string;
   @ApiProperty({
@@ -154,6 +188,8 @@ export const BILLING_REPORT_MODELS = {
   RevenueReportDto,
   CustomerBalanceReportBranchDto,
   CustomerBalanceReportDto,
+  ReturnsConversionsReportBranchDto,
+  ReturnsConversionsReportDto,
   CustomerDebtItemDto,
   CustomerDebtReportDto,
 };
@@ -229,6 +265,40 @@ export class BillingReportController {
     if (!query.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     const access = scopeAccessOf(req, 'report.view', branchFilter);
     return guarded(this.billing.customerBalance(actorOf(req), access, query.data));
+  }
+
+  @Get('returns-conversions')
+  @RequirePermission('report.view')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'getReturnsConversionsReport',
+    summary: 'Goods returned and package sessions converted to balance, by Vietnam day.',
+    description: `Days in ${REVENUE_REPORT_TIME_ZONE}; default the last ${REVENUE_REPORT_DEFAULT_DAYS} days to today, at most ${REVENUE_REPORT_MAX_DAYS}. Each return, conversion and reversal counts in the period it was made. A return is counted at its branch; a conversion and its reversal at the branch of the granted balance, or of the package when it granted none. Not revenue. Out-of-scope data is not counted. No customer name, phone or id.`,
+  })
+  @ApiQuery({ name: 'from', required: false, schema: { type: 'string', format: 'date' } })
+  @ApiQuery({ name: 'to', required: false, schema: { type: 'string', format: 'date' } })
+  @ApiQuery({
+    name: 'branchIds',
+    required: false,
+    description: 'Comma-separated branch ids (or repeated); only narrows the scope.',
+    schema: { type: 'string' },
+  })
+  @ApiOkResponse({ type: ReturnsConversionsReportDto })
+  @ApiProblemResponse(
+    400,
+    `Unknown key, malformed day, from after to or more than ${REVENUE_REPORT_MAX_DAYS} days (${API_ERROR_CODES.BAD_REQUEST}), or malformed branchIds (${INVALID_BRANCH_FILTER}).`,
+  )
+  @ApiProblemResponse(401, 'Not signed in (AUTH_UNAUTHENTICATED).')
+  @ApiProblemResponse(403, 'Missing report.view (PERMISSION_DENIED).')
+  async getReturnsConversionsReport(@Req() req: Request): Promise<ReturnsConversionsReport> {
+    const raw = (req.query ?? {}) as Record<string, unknown>;
+    const branchFilter = parseBranchFilter(raw);
+    const { branchIds: _ignored, ...rest } = raw;
+    void _ignored;
+    const query = revenueReportQuerySchema.safeParse(rest);
+    if (!query.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const access = scopeAccessOf(req, 'report.view', branchFilter);
+    return guarded(this.billing.returnsConversions(actorOf(req), access, query.data));
   }
 
   @Get('customer-debt')
