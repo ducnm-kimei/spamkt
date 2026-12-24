@@ -5308,6 +5308,7 @@
       "actions": {
         "use": "Trừ 1 buổi",
         "reverse": "Hoàn 1 buổi",
+        "convert": "Quy đổi buổi",
         "cancel": "Hủy gói"
       },
       "reason": {
@@ -5335,6 +5336,21 @@
         "confirm": "Xác nhận hủy",
         "saved": "Đã hủy gói",
         "orderWarning": "Đơn và tiền đã thu không tự hoàn."
+      },
+      "convert": {
+        "title": "Quy đổi buổi thành số dư",
+        "line": "Dịch vụ",
+        "sessions": "Số buổi",
+        "value": "Giá mỗi buổi (đ)",
+        "suggested": "Gợi ý theo giá gói: {amount}",
+        "total": "Cộng vào số dư: {amount}",
+        "zero": "Giá 0đ: chỉ trừ buổi, không cộng số dư.",
+        "noCash": "Số dư chỉ dùng để mua tại spa, không hoàn tiền mặt.",
+        "locksOrder": "Sau khi quy đổi, đơn của gói không hủy được nữa, trừ khi hoàn quy đổi.",
+        "unpaid": "Đơn của gói chưa trả đủ tiền nên chưa quy đổi được.",
+        "unsold": "Gói không thuộc đơn nào đang hiệu lực nên không quy đổi được.",
+        "confirm": "Xác nhận quy đổi",
+        "saved": "Đã quy đổi buổi"
       },
       "form": {
         "create": "Tạo gói",
@@ -5399,7 +5415,10 @@
         "ORDER_PACKAGE_UNAVAILABLE": "Gói này đã hủy, không bán được.",
         "ORDER_PACKAGE_ALREADY_SOLD": "Gói này đã nằm trong một đơn đang hiệu lực.",
         "PACKAGE_USAGE_ALREADY_REVERSED": "Lượt này đã được hoàn.",
-        "PACKAGE_USAGE_NOT_REVERSIBLE": "Lượt này không hoàn được."
+        "PACKAGE_USAGE_NOT_REVERSIBLE": "Lượt này không hoàn được.",
+        "PACKAGE_ORDER_UNPAID": "Chỉ quy đổi được gói thuộc đơn đã trả đủ tiền.",
+        "PACKAGE_NOT_CONVERTIBLE": "Gói này không quy đổi được.",
+        "PACKAGE_SESSIONS_INSUFFICIENT": "Không đủ buổi để quy đổi (đã trừ buổi giữ cho lịch hẹn)."
       }
     },
     "billing": {

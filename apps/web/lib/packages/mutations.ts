@@ -12,6 +12,7 @@ import { PACKAGE_KEYS } from '@/lib/packages/queries';
 type CreateBody = components['schemas']['CreateCustomerPackageBodyDto'];
 type SaleBody = components['schemas']['CustomerPackageSaleBodyDto'];
 type UpdateBody = components['schemas']['UpdateCustomerPackageBodyDto'];
+type ConvertBody = components['schemas']['ConvertCustomerPackageBodyDto'];
 
 const CODES = [
   'BRANCH_UNAVAILABLE',
@@ -22,6 +23,9 @@ const CODES = [
   'PACKAGE_NOT_ACTIVE',
   'PACKAGE_USAGE_ALREADY_REVERSED',
   'PACKAGE_USAGE_NOT_REVERSIBLE',
+  'PACKAGE_ORDER_UNPAID',
+  'PACKAGE_NOT_CONVERTIBLE',
+  'PACKAGE_SESSIONS_INSUFFICIENT',
   'VERSION_CONFLICT',
   'ORDER_PACKAGE_UNAVAILABLE',
   'ORDER_PACKAGE_ALREADY_SOLD',
@@ -131,4 +135,26 @@ export function useReverseUsage(id: string) {
         }),
       ),
   );
+}
+
+/** S33-05b: sessions become balance, so the billing reads and the timeline are refetched too, after
+ * success and failure alike. */
+export function useConvertSessions(id: string) {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ packageId, body }: { packageId: string; body: ConvertBody }): Promise<unknown> =>
+      unwrap(
+        session.api().POST('/customers/{id}/packages/{pid}/convert', {
+          params: { path: { id, pid: packageId } },
+          body,
+        }),
+      ),
+    retry: false,
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: PACKAGE_KEYS.all(id) });
+      void client.invalidateQueries({ queryKey: BILLING_KEYS.all(id) });
+      void client.invalidateQueries({ queryKey: ['customers', 'timeline', id] });
+    },
+  });
 }

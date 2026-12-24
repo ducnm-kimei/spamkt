@@ -29,3 +29,14 @@ export const can = (me: Pick<Me, 'permissions'>, permission: Permission): boolea
     scope !== undefined && (scope.all || scope.assigned || scope.own || scope.branchIds.length > 0)
   );
 };
+
+/** Whether the permission reaches this branch (display only): the whole tenant or the branch
+ * itself; an assigned or own scope covers no branch. */
+export const permissionCovers = (
+  me: Pick<Me, 'permissions'>,
+  permission: Permission,
+  branchId: string,
+): boolean => {
+  const scope = me.permissions[permission];
+  return scope !== undefined && (scope.all || scope.branchIds.includes(branchId.toLowerCase()));
+};
