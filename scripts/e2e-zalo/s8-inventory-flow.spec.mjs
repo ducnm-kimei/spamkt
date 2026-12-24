@@ -430,7 +430,9 @@ test('S8 inventory: partial PO receipt, extra consumption, normal completion and
         .find((p) => p.id === packageId)?.items.find((i) => i.id === itemId);
       expect(item?.used).toBe(1);
       expect(item?.remaining).toBe(1);
-      await owner.goto(at(`/lich-hen?date=${h.date}`));
+      // The walk-in starts now, which may be a later Vietnam day (UTC+7) than the setup's h.date.
+      const walkInDate = new Date(Date.parse(walkIn.startsAt) + 7 * 3_600_000).toISOString().slice(0, 10);
+      await owner.goto(at(`/lich-hen?date=${walkInDate}`));
       await expect(owner.locator(`[href*="${walkIn.id}"]`).first()).toContainText('Tại quầy', wait);
       // ktv is not assigned to this walk-in (own scope).
       expect((await api(h.host, 'GET', `/appointments/${walkIn.id}`, undefined, ktvToken)).status).toBe(404);
