@@ -2154,6 +2154,25 @@ export interface components {
     ConversationQuickReplyListDto: {
       items: components['schemas']['ConversationQuickReplyDto'][];
     };
+    ConvertCustomerPackageBodyDto: {
+      /**
+       * Format: uuid
+       * @description The branch that grants the balance.
+       */
+      branchId: string;
+      /**
+       * Format: uuid
+       * @description A line of this package.
+       */
+      itemId: string;
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
+      sessions: number;
+      /** @description Typed by the spa; sessions x value is at most 42949672940. 0 takes the sessions without granting balance. */
+      valuePerSessionVnd: number;
+      /** @description The version being converted. */
+      version: number;
+    };
     CopyShiftWeekBodyDto: {
       repeatWeeks: number;
       /**
@@ -3055,7 +3074,7 @@ export interface components {
       /** Format: uuid */
       reversesUsageId: string | null;
       serviceName: string;
-      /** @description Sessions forfeited by an 'expiry' row; null on every other kind. */
+      /** @description Sessions forfeited by an 'expiry' row, converted by a 'conversion' row or given back by a 'conversion_reversal' row; null on every other kind. */
       sessions: number | null;
     };
     CustomerPackageUsageListDto: {
@@ -4530,6 +4549,10 @@ export interface components {
       netVnd: number;
       /** Format: uuid */
       userId: string;
+    };
+    ReverseCustomerPackageConversionBodyDto: {
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
     };
     ReverseCustomerPackageUsageBodyDto: {
       /** @description Trimmed; 1-300 characters. */

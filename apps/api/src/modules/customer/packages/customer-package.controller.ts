@@ -22,6 +22,7 @@ import { ApiProblemResponse } from '../../../platform/openapi/dto.js';
 import { RequirePermission } from '../../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../../rbac/permission.guard.js';
+import { CustomerPackageConversionService } from './customer-package-conversion.service.js';
 import { CustomerPackageService } from './customer-package.service.js';
 
 const UUID = { format: 'uuid' } as const;
@@ -232,7 +233,8 @@ export class CustomerPackageUsageDto implements shared.CustomerPackageUsage {
     nullable: true,
     minimum: 0,
     maximum: shared.PACKAGE_SESSIONS_MAX,
-    description: "Sessions forfeited by an 'expiry' row; null on every other kind.",
+    description:
+      "Sessions forfeited by an 'expiry' row, converted by a 'conversion' row or given back by a 'conversion_reversal' row; null on every other kind.",
   })
   sessions!: number | null;
   @ApiProperty({ ...UUID, type: String, nullable: true }) appointmentId!: string | null;
@@ -275,6 +277,39 @@ export class ReverseCustomerPackageUsageBodyDto {
   reason!: string;
 }
 
+export class ConvertCustomerPackageBodyDto implements shared.ConvertCustomerPackageBody {
+  @ApiProperty({ ...UUID, description: 'The branch that grants the balance.' }) branchId!: string;
+  @ApiProperty({ ...UUID, description: 'A line of this package.' }) itemId!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.PACKAGE_SESSIONS_MAX })
+  sessions!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: shared.MAX_UNIT_PRICE_VND,
+    description: `Typed by the spa; sessions x value is at most ${shared.MAX_PAYMENT_VND}. 0 takes the sessions without granting balance.`,
+  })
+  valuePerSessionVnd!: number;
+  @ApiProperty({
+    minLength: 1,
+    maxLength: shared.BILLING_REASON_MAX,
+    description: 'Trimmed; 1-300 characters.',
+  })
+  reason!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, description: 'The version being converted.' })
+  version!: number;
+}
+
+export class ReverseCustomerPackageConversionBodyDto
+  implements shared.ReverseCustomerPackageConversionBody
+{
+  @ApiProperty({
+    minLength: 1,
+    maxLength: shared.BILLING_REASON_MAX,
+    description: 'Trimmed; 1-300 characters.',
+  })
+  reason!: string;
+}
+
 export const CUSTOMER_PACKAGE_MODELS = {
   CustomerPackageItemDto,
   CustomerPackageDto,
@@ -283,6 +318,8 @@ export const CUSTOMER_PACKAGE_MODELS = {
   CustomerPackageUsageListDto,
   UseCustomerPackageBodyDto,
   ReverseCustomerPackageUsageBodyDto,
+  ConvertCustomerPackageBodyDto,
+  ReverseCustomerPackageConversionBodyDto,
   CustomerPackageItemInputDto,
   CreateCustomerPackageBodyDto,
   UpdateCustomerPackageBodyDto,
@@ -292,7 +329,11 @@ export const CUSTOMER_PACKAGE_MODELS = {
 @ApiTags('customers')
 @Controller('customers')
 export class CustomerPackageController {
-  constructor(@Inject(CustomerPackageService) private readonly packages: CustomerPackageService) {}
+  constructor(
+    @Inject(CustomerPackageService) private readonly packages: CustomerPackageService,
+    @Inject(CustomerPackageConversionService)
+    private readonly conversions: CustomerPackageConversionService,
+  ) {}
 
   @Post(':id/packages')
   @HttpCode(201)
@@ -545,6 +586,84 @@ export class CustomerPackageController {
     scopeAccessOf(req, 'customer.package');
     return guarded(
       this.packages.reverse(actorOf(req), id, pid, uid, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Post(':id/packages/:pid/convert')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.refund')
+  @ApiOperation({
+    operationId: 'convertCustomerPackageSessions',
+    description: `Turns remaining sessions of one line into granted balance, at a value per session the spa types. The package must belong to an active order that is fully paid (else 409 ${C.PACKAGE_ORDER_UNPAID}, also for a value of 0). Granted balance never expires here and is never paid out in cash. The version makes a repeat answer 409 ${C.VERSION_CONFLICT}.`,
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(PID_PARAM)
+  @ApiBody({ type: ConvertCustomerPackageBodyDto })
+  @ApiCreatedResponse({ type: CustomerPackageDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(
+    403,
+    `Missing customer.refund or customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`,
+  )
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(
+    409,
+    `${C.VERSION_CONFLICT}, ${C.PACKAGE_NOT_ACTIVE}, ${C.PACKAGE_NOT_CONVERTIBLE}, ${C.PACKAGE_SESSIONS_INSUFFICIENT}, ${C.PACKAGE_ORDER_UNPAID}`,
+  )
+  @ApiProblemResponse(422, C.BRANCH_UNAVAILABLE)
+  async convertCustomerPackageSessions(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+  ): Promise<shared.CustomerPackage> {
+    scopeAccessOf(req, 'customer.refund');
+    return guarded(
+      this.conversions.convert(actorOf(req), id, pid, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Post(':id/packages/:pid/conversions/:uid/reverse')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.refund')
+  @ApiOperation({
+    operationId: 'reverseCustomerPackageConversion',
+    description: `Undoes one conversion, once: every session goes back to the line and the granted balance is voided. Only while none of that balance is spent (else 409 ${C.PACKAGE_CONVERSION_BALANCE_USED}) and the package is not cancelled or past its last day.`,
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(PID_PARAM)
+  @ApiParam(UID_PARAM)
+  @ApiBody({ type: ReverseCustomerPackageConversionBodyDto })
+  @ApiCreatedResponse({ type: CustomerPackageDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(
+    403,
+    `Missing customer.refund or customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`,
+  )
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(
+    409,
+    `${C.PACKAGE_NOT_ACTIVE}, ${C.PACKAGE_USAGE_NOT_REVERSIBLE}, ${C.PACKAGE_USAGE_ALREADY_REVERSED}, ${C.PACKAGE_CONVERSION_BALANCE_USED}`,
+  )
+  async reverseCustomerPackageConversion(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+    @Param('uid') uid: string,
+  ): Promise<shared.CustomerPackage> {
+    scopeAccessOf(req, 'customer.refund');
+    return guarded(
+      this.conversions.reverse(
+        actorOf(req),
+        id,
+        pid,
+        uid,
+        req.body as unknown,
+        auditContextOf(req),
+      ),
     );
   }
 }

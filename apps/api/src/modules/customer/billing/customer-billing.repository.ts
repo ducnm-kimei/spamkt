@@ -628,6 +628,12 @@ export async function reversePayment(
   // balance for it, so reversing the payment too would pay them back twice. A return holds the same
   // billing lock, so the two run one after the other.
   if (original.orderId !== null) {
+    // The order row lock comes after the billing lock, as everywhere. A merge that commits between
+    // two requests gives them different kept customers, so different billing locks: this row is then
+    // what makes a reversal and a conversion or return of the same order wait for each other.
+    await tx.execute(
+      sql`SELECT id FROM customer_orders WHERE id = ${original.orderId}::uuid FOR UPDATE`,
+    );
     const returned = await list<{ found: boolean }>(
       tx,
       sql`SELECT EXISTS (SELECT 1 FROM customer_order_returns r

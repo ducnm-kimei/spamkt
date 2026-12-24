@@ -94,7 +94,8 @@ function priced(
 
 const masked = (text: string | null) => (text === null ? null : shared.maskPhonesInText(text));
 
-function present(pkg: shared.CustomerPackage): shared.CustomerPackage {
+/** The package as every route answers it: phones masked in its texts. */
+export function present(pkg: shared.CustomerPackage): shared.CustomerPackage {
   return shared.customerPackageSchema.parse({
     ...pkg,
     title: shared.maskPhonesInText(pkg.title),

@@ -873,6 +873,41 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
     note: 'callRoute fills :id only; the literal :uid is no usage (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
     prepare: async (w, c) => ({ param: await addPackage(w, c), body: { reason: 'Ma tran' } }),
   },
+  // S33-01b: customer.refund within customer.view (permissions.md §7.14); the package of the copy
+  // is on no order, so nobody has paid for it.
+  'POST /customers/:id/packages/:pid/convert': {
+    check: 'refund',
+    param: ':pid',
+    ok: 409,
+    okCode: 'PACKAGE_ORDER_UNPAID',
+    note: 'the package of the copy is on no order (409 after the permission and scope gates); the 201s: test/customer/customer-package-conversion-http.test.ts',
+    prepare: async (w, c) => {
+      const packageId = await addPackage(w, c);
+      const [item] = await inTenantOf<{ id: string }>(
+        tenantIdOf(w, c),
+        sql`SELECT id FROM customer_package_items WHERE package_id = ${packageId}`,
+      );
+      return {
+        param: packageId,
+        body: {
+          branchId: orderBranchOf(w, c),
+          itemId: item!.id,
+          sessions: 1,
+          valuePerSessionVnd: 1_000,
+          reason: 'Ma tran',
+          version: 1,
+        },
+      };
+    },
+  },
+  'POST /customers/:id/packages/:pid/conversions/:uid/reverse': {
+    check: 'refund',
+    param: ':pid',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :uid is no usage (404 after the permission and scope gates). Cases: test/customer/customer-package-conversion-http.test.ts.',
+    prepare: async (w, c) => ({ param: await addPackage(w, c), body: { reason: 'Ma tran' } }),
+  },
   // S19-04b: customer.payment within customer.view (permissions.md §7.14); a merged copy follows
   // merged_into_id one hop and uses the kept fixture's branch.
   'POST /customers/:id/payments': {

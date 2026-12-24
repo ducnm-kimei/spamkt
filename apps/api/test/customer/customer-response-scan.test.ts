@@ -63,6 +63,9 @@ const WRITES = [
   // package lists join the read scan.
   'POST /customers/:id/packages/:pid/usages',
   'POST /customers/:id/packages/:pid/usages/:uid/reverse',
+  // S33-01b: a conversion and its undo answer the package only.
+  'POST /customers/:id/packages/:pid/convert',
+  'POST /customers/:id/packages/:pid/conversions/:uid/reverse',
   // S19-04b: payment writes answer ids, names, VND amounts and a masked reason only.
   'POST /customers/:id/payments',
   'POST /customers/:id/payments/:pid/reverse',

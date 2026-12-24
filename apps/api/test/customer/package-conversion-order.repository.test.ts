@@ -2,7 +2,8 @@
 // RLS. Conversions here are worth 0 (postGrant returns null): the locks must hold for those too.
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { lockCustomerBilling } from '../../src/modules/customer/billing/customer-balance-ledger.repository.js';
 import {
   applyCredit,
   cancelOrder,
@@ -19,7 +20,7 @@ import {
   reverseConversion,
   useSession,
 } from '../../src/modules/customer/packages/customer-package-ledger.repository.js';
-import { closeDatabase } from '../../src/platform/db/index.js';
+import { closeDatabase, type Tx } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import {
   type BalanceWorld,
@@ -359,6 +360,81 @@ describe('a conversion racing the money of its order', () => {
         sql`SELECT count(*)::int AS n FROM customer_package_usages WHERE package_id = ${p.id}`,
       );
       expect(usage!.n).toBe(conversion.ok ? 1 : 0);
+    }
+  });
+
+  /** Runs `work` in a transaction that then stays open until `release`. */
+  async function hold<T>(w: BalanceWorld, work: (tx: Tx) => Promise<T>) {
+    let release!: () => void;
+    let ready!: (pid: number) => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const held = new Promise<number>((resolve) => (ready = resolve));
+    const done = inTenant(w, async (tx) => {
+      const result = await work(tx);
+      const pid = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      ready(pid.rows[0]!.pid);
+      await released;
+      return result;
+    });
+    const pid = await Promise.race([
+      held,
+      done.then((): never => {
+        throw new Error('the transaction ended before it was held');
+      }),
+    ]);
+    return { pid, release, done };
+  }
+  const blockedBy = (w: BalanceWorld, pid: number) =>
+    vi.waitFor(
+      async () => {
+        const [row] = await rows<{ n: number }>(
+          w,
+          sql`SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE usename = current_user AND wait_event_type = 'Lock'
+              AND ${pid}::int = ANY(pg_blocking_pids(pid))`,
+        );
+        expect(row!.n).toBeGreaterThan(0);
+      },
+      { timeout: 5000, interval: 20 },
+    );
+
+  it('makes a reversal wait for a conversion when a merge gave them different billing locks', async () => {
+    const w = await balanceWorld();
+    const p = await pack(w, w.merged);
+    const orderId = await sell(w, p, PRICE, w.merged);
+    const paymentId = await cash(w, orderId, PRICE, w.merged);
+    // The reversal has resolved its customer before the merge and waits for that billing lock.
+    const gate = await hold(w, (tx) => lockCustomerBilling(tx, w.merged));
+    const reversal = inTenant(w, (tx) =>
+      reversePayment(tx, w.access, { customerId: w.merged, paymentId, reason: 'Mistake' }),
+    );
+    const open: (() => void)[] = [gate.release];
+    try {
+      await blockedBy(w, gate.pid);
+      await mergeIntoKept(w);
+      // The conversion runs for the kept customer, under the other billing lock.
+      const conversion = await hold(w, (tx) =>
+        convertSessions(tx, {
+          packageId: p.id,
+          itemId: p.itemId,
+          sessions: 1,
+          reason: 'Convert',
+          actorUserId: w.userId,
+          postGrant: async () => {
+            expect(await packageOrderPaid(tx, w.kept, p.id)).toBe(true);
+            return null;
+          },
+        }),
+      );
+      open.push(conversion.release);
+      gate.release();
+      await blockedBy(w, conversion.pid);
+      conversion.release();
+      expect(await conversion.done).toMatchObject({ ok: true });
+      expect(await reversal).toEqual({ ok: false, code: 'PAYMENT_NOT_REVERSIBLE' });
+    } finally {
+      for (const release of open) release();
+      await Promise.allSettled([gate.done, reversal]);
     }
   });
 });
