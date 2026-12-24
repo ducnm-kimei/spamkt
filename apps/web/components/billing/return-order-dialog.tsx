@@ -1,9 +1,9 @@
 'use client';
-// S33-05d; invariants 9, 11: return part of an order for balance, never for cash. After an unknown
-// result the form stays locked and the very same request is sent again: rebuilding it from the
-// refetched counts would lose the Idempotency-Key and could add the balance twice.
+// S33-05d; invariants 9, 11: return part of an order for balance, never for cash. While
+// the result of a return is unknown, the form (also a newly opened one) is locked, shows the stored
+// request and sends exactly that again: a rebuilt one could add the balance twice.
 import { BILLING_REASON_MAX } from '@spamkt/shared';
-import { useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { BillingDialog, SelectField } from '@/components/billing/billing-dialog';
 import { orderItemName } from '@/components/billing/order-card';
@@ -19,10 +19,15 @@ import {
   returnBody,
   suggestedReturnVnd,
   type CustomerOrder,
-  type OrderReturnBody,
   type ReturnDraft,
 } from '@/lib/billing/model';
-import { billingErrorKey, parseVnd, useReturnOrder } from '@/lib/billing/mutations';
+import {
+  billingErrorKey,
+  parseVnd,
+  provesNotSaved,
+  useReturnOrder,
+  type PendingReturn,
+} from '@/lib/billing/mutations';
 import { useOrderReturns } from '@/lib/billing/queries';
 import { formatVnd } from '@/lib/booking/services';
 
@@ -37,6 +42,19 @@ const emptyRow = (orderItemId: string): Row => ({
   handling: '',
   valueDirty: false,
 });
+const sentRows = (body: PendingReturn['body']): Record<string, Row> =>
+  Object.fromEntries(
+    body.lines.map((line) => [
+      line.orderItemId,
+      {
+        orderItemId: line.orderItemId,
+        quantity: String(line.quantity),
+        value: String(line.valueVnd),
+        handling: line.handling ?? '',
+        valueDirty: true,
+      },
+    ]),
+  );
 
 export function ReturnOrderDialog({
   customerId,
@@ -55,25 +73,27 @@ export function ReturnOrderDialog({
   const tOrder = useTranslations('customers.billing.order');
   const baseId = useId();
   const returns = useOrderReturns(customerId, order.id, true);
-  const mutation = useReturnOrder(customerId);
-  const sent = useRef<{ orderId: string; body: OrderReturnBody } | null>(null);
-  const [rows, setRows] = useState<Record<string, Row>>({});
-  const [reason, setReason] = useState('');
+  const { mutation, pending } = useReturnOrder(customerId, order.id);
+  const [typedRows, setRows] = useState<Record<string, Row>>({});
+  const [typedReason, setReason] = useState('');
 
-  // `billingErrorKey` reads "no error" as unknown too, hence `isError`.
-  const uncertain = mutation.isError && billingErrorKey(mutation.error) === 'unknown';
-  const locked = mutation.isPending || uncertain;
+  const uncertain = pending !== null && !mutation.isPending;
+  const locked = pending !== null || mutation.isPending;
+  const rows = pending ? sentRows(pending.body) : typedRows;
+  const reason = pending ? pending.body.reason : typedReason;
   // The server counts these over every return, so the first page is enough.
   const returned = returns.data?.pages[0]?.returned;
-  const lines = returned
-    ? returnableItems(order).map((item) => {
-        const row = rows[item.id] ?? emptyRow(item.id);
-        const left = returnableQuantity(item, returned);
-        // A locked line stays on screen even when the refetched count leaves nothing to return.
-        const editable = left > 0 || (locked && !isBlankQuantity(row.quantity));
-        return { item, row, left, editable };
-      })
-    : [];
+  // A locked form shows what was sent, with or without the counts.
+  const lines =
+    returned || locked
+      ? returnableItems(order).map((item) => {
+          const row = rows[item.id] ?? emptyRow(item.id);
+          const left = returnableQuantity(item, returned ?? []);
+          // A locked line stays on screen even when the refetched count leaves nothing to return.
+          const editable = left > 0 || (locked && !isBlankQuantity(row.quantity));
+          return { item, row, left, editable };
+        })
+      : [];
   const drafts = lines.filter((line) => line.editable).map((line) => line.row);
   const values = drafts
     .filter((row) => !isBlankQuantity(row.quantity))
@@ -95,19 +115,23 @@ export function ReturnOrderDialog({
       submitLabel={uncertain ? t('resend') : t('submit')}
       savedTitle={t('saved')}
       invalidText={t('invalid')}
-      disabled={(!returned || returns.isError) && !locked}
+      disabled={!locked && (!returned || returns.isError || drafts.length === 0)}
       mutation={mutation}
       onClose={onClose}
       errorText={(error) => {
         const key = billingErrorKey(error);
-        return key === 'unknown' ? t('retryHint') : tBilling(`errors.${key}`);
+        // Empty while the result is unknown: the retry hint below says it all.
+        return provesNotSaved(error) || key === 'forbidden' ? tBilling(`errors.${key}`) : '';
       }}
       buildBody={() => {
-        if (uncertain) return sent.current;
+        if (pending) {
+          // A refusal of this resend opens the form up with what was sent.
+          setRows(rows);
+          setReason(reason);
+          return pending;
+        }
         const body = returned ? returnBody(order, returned, drafts, reason) : null;
-        if (body === null) return null;
-        sent.current = { orderId: order.id, body };
-        return sent.current;
+        return body && { key: crypto.randomUUID(), body };
       }}
     >
       {returns.isError ? (
@@ -141,9 +165,11 @@ export function ReturnOrderDialog({
               <legend className="mb-1 font-medium break-words">
                 {orderItemName(item, tOrder)}
               </legend>
-              <p id={`${fieldId}-counts`} className="text-sm text-ink-muted">
-                {t('counts', { quantity: item.quantity, returned: item.quantity - left, left })}
-              </p>
+              {returned ? (
+                <p id={`${fieldId}-counts`} className="text-sm text-ink-muted">
+                  {t('counts', { quantity: item.quantity, returned: item.quantity - left, left })}
+                </p>
+              ) : null}
               {left === 0 ? <p className="text-sm">{t('allReturned')}</p> : null}
               {editable ? (
                 <>
@@ -153,7 +179,7 @@ export function ReturnOrderDialog({
                   <Input
                     id={`${fieldId}-quantity`}
                     inputMode="numeric"
-                    aria-describedby={`${fieldId}-counts`}
+                    aria-describedby={returned ? `${fieldId}-counts` : undefined}
                     value={row.quantity}
                     onChange={(e) => {
                       const next = parseReturnQuantity(e.target.value, left);
@@ -189,7 +215,7 @@ export function ReturnOrderDialog({
                       }
                     >
                       <option value="">{t('pickHandling')}</option>
-                      {canRestock ? (
+                      {canRestock || row.handling === 'restock' ? (
                         <option value="restock">{tBilling('returns.handling.restock')}</option>
                       ) : null}
                       <option value="discard">{tBilling('returns.handling.discard')}</option>
@@ -222,6 +248,11 @@ export function ReturnOrderDialog({
       <p aria-live="polite" className="text-right font-semibold">
         {total === null ? null : t('total', { amount: formatVnd(total) })}
       </p>
+      {uncertain ? (
+        <Notice tone="danger" live>
+          <p>{t('retryHint')}</p>
+        </Notice>
+      ) : null}
     </BillingDialog>
   );
 }

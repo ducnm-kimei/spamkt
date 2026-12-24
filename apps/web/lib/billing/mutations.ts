@@ -1,8 +1,14 @@
 'use client';
 // S20-01c; invariants 2, 8: order and payment writes of the "Đơn & thu" tab. The API checks the
 // permission and writes the audit row; nothing is retried, so one click sends at most one write.
-import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
-import { useRef } from 'react';
+import {
+  skipToken,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryKey,
+  type UseMutationOptions,
+} from '@tanstack/react-query';
 import { ApiError, unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
@@ -77,9 +83,14 @@ function useBillingMutation<TBody>(
   customerId: string,
   send: (body: TBody) => Promise<unknown>,
   alsoStale: readonly QueryKey[] = [],
+  callbacks: Pick<
+    UseMutationOptions<unknown, Error, TBody>,
+    'onMutate' | 'onSuccess' | 'onError'
+  > = {},
 ) {
   const client = useQueryClient();
   return useMutation({
+    ...callbacks,
     mutationFn: send,
     retry: false,
     onSettled: () => {
@@ -130,33 +141,62 @@ export function useReversePayment(id: string) {
   );
 }
 
-const randomKey = () => crypto.randomUUID();
+/** One return request as first sent: the server replays the stored answer of a key it knows. */
+export interface PendingReturn {
+  key: string;
+  body: ReturnBody;
+}
+
+const PENDING_RETURNS = ['billing-pending-return'] as const;
+
+/** The server looks the key up before any business check, so these prove nothing was saved. */
+const NOT_SAVED_STATUSES = new Set([400, 404, 409, 422]);
+export const provesNotSaved = (error: unknown) =>
+  error instanceof ApiError && NOT_SAVED_STATUSES.has(error.status);
 
 /**
- * S33-05d; invariant 11: returns order lines for balance. The same order and body keep their
- * Idempotency-Key, so sending again after an unknown result never adds the balance twice; any
- * other content gets a new key.
+ * S33-05d; invariant 11: returns order lines for balance. `pending` is the request whose result is
+ * not known. It is stored before sending and lives in the query cache, not in the dialog: closing
+ * the dialog or losing the whole tab must not lose the key, or the balance could be added twice.
+ * `resetQueryCache` drops it with the session. While it exists, send exactly it again.
  */
-export function useReturnOrder(id: string, makeKey: () => string = randomKey) {
+export function useReturnOrder(id: string, orderId: string) {
   const session = useAuthSession();
-  const intent = useRef<{ fingerprint: string; key: string } | null>(null);
-  return useBillingMutation(
+  const client = useQueryClient();
+  const queryKey = [...PENDING_RETURNS, orderId];
+  const pending = useQuery<PendingReturn | null>({
+    queryKey,
+    queryFn: skipToken,
+    gcTime: Infinity,
+  }).data;
+  // A late answer to an older request must not drop a newer one.
+  const forget = (sent: PendingReturn) =>
+    client.setQueryData<PendingReturn | null>(queryKey, (current) =>
+      current?.key === sent.key ? null : current,
+    );
+  const mutation = useBillingMutation(
     id,
-    ({ orderId, body }: { orderId: string; body: ReturnBody }) => {
-      const fingerprint = JSON.stringify({ orderId, body });
-      if (intent.current?.fingerprint !== fingerprint) {
-        intent.current = { fingerprint, key: makeKey() };
-      }
-      return unwrap(
+    ({ key, body }: PendingReturn) =>
+      unwrap(
         session.api().POST('/customers/{id}/orders/{oid}/returns', {
-          params: {
-            path: { id, oid: orderId },
-            header: { 'Idempotency-Key': intent.current.key },
-          },
+          params: { path: { id, oid: orderId }, header: { 'Idempotency-Key': key } },
           body,
         }),
-      );
-    },
+      ),
     [['customers', 'timeline', id], STOCK_KEY],
+    {
+      onMutate: (sent) => {
+        // Without an observer an entry is otherwise collected after 5 minutes.
+        client.setQueryDefaults(PENDING_RETURNS, { gcTime: Infinity });
+        client.setQueryData<PendingReturn | null>(queryKey, sent);
+      },
+      onSuccess: (_data, sent) => {
+        forget(sent);
+      },
+      onError: (error, sent) => {
+        if (provesNotSaved(error)) forget(sent);
+      },
+    },
   );
+  return { mutation, pending: pending ?? null };
 }

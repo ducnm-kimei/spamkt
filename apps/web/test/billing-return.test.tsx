@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 // S33-05d; invariants 2, 11: returning order lines for balance, against a scripted API. A resend
 // after an unknown result must repeat the same key and body, so the balance is never added twice.
+import { QueryClient } from '@tanstack/react-query';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BillingTab } from '../components/billing/billing-tab';
+import { resetQueryCache } from '../lib/query-provider';
 import {
   json,
   mockApi,
@@ -91,6 +94,19 @@ interface Options {
   post?: () => Response | Promise<Response>;
   /** While true every read fails like a dropped connection. */
   offline?: () => boolean;
+  client?: QueryClient;
+}
+/** Stands for the customer profile, which drops the whole tab when one of its reads fails. */
+function Profile() {
+  const [shown, setShown] = useState(true);
+  return (
+    <>
+      <button type="button" onClick={() => setShown(!shown)}>
+        Bật tắt tab
+      </button>
+      {shown ? <BillingTab customerId={ID} customerName="Chị Hà" /> : null}
+    </>
+  );
 }
 function setup(options: Options = {}) {
   const calls = mockApi((c) => {
@@ -141,7 +157,7 @@ function setup(options: Options = {}) {
     }
     return undefined;
   });
-  renderScreen(<BillingTab customerId={ID} customerName="Chị Hà" />);
+  renderScreen(<Profile />, options.client);
   return calls;
 }
 type Calls = ReturnType<typeof setup>;
@@ -453,5 +469,191 @@ describe('return order dialog', () => {
     await dialog().findByLabelText('Số lượng trả');
     expect(button('Xác nhận đổi trả').disabled).toBe(false);
     expect(posts(calls)).toHaveLength(0);
+  });
+});
+
+describe('an unconfirmed return', () => {
+  const lost = () => {
+    throw new TypeError('network');
+  };
+  /** Answers each POST in turn, then 201. */
+  const script = (...answers: (() => Response | Promise<Response>)[]) => {
+    let tries = 0;
+    return () => (answers[tries++] ?? (() => json({}, 201)))();
+  };
+  // Hidden while the dialog is open: a modal dialog in a browser, not in jsdom.
+  const toggleTab = () => fireEvent.click(screen.getByText('Bật tắt tab'));
+  const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  async function sendLost() {
+    await openReady();
+    fillProduct('2');
+    fill('Giá trị đổi (đ)', '250.000');
+    await press('Xác nhận đổi trả');
+    await dialog().findByRole('button', { name: 'Gửi lại' });
+  }
+  async function expectLocked() {
+    expect(await dialog().findByText(RETRY_HINT)).toBeTruthy();
+    const values = {
+      'Số lượng trả': '2',
+      'Giá trị đổi (đ)': '250000',
+      'Xử lý hàng': 'discard',
+      'Lý do': 'Khách dị ứng',
+    };
+    for (const [label, value] of Object.entries(values)) {
+      expect(field(label).matches(':disabled')).toBe(true);
+      expect(field(label).value).toBe(value);
+    }
+    expect(button('Gửi lại').disabled).toBe(false);
+  }
+  async function expectFresh() {
+    await dialog().findByLabelText('Số lượng trả');
+    expect(field('Số lượng trả').value).toBe('');
+    expect(field('Lý do').value).toBe('');
+    expect(field('Số lượng trả').matches(':disabled')).toBe(false);
+    expect(dialog().queryByText(RETRY_HINT)).toBeNull();
+    expect(button('Xác nhận đổi trả')).toBeTruthy();
+  }
+  function expectSameRequest(calls: Calls, count: number) {
+    expect(posts(calls)).toHaveLength(count);
+    expect(keys(calls)[0]).toBeTruthy();
+    expect(new Set(keys(calls)).size).toBe(1);
+    for (const call of posts(calls)) expect(call.body).toEqual(posts(calls)[0]!.body);
+  }
+
+  it.each([
+    [429, 'RATE_LIMITED'],
+    [408, 'INTERNAL_ERROR'],
+    [403, 'FORBIDDEN'],
+  ])('stays locked when the resend is answered %i', async (status, code) => {
+    // The first try was saved: everything is returned by the time the counts are read again.
+    let returned = 0;
+    const calls = setup({
+      returned: () => returned,
+      post: script(
+        () => {
+          returned = 3;
+          return lost();
+        },
+        () => problem(status, code),
+      ),
+    });
+    await sendLost();
+    await dialog().findByText('Đã mua 3, đã trả 3, còn trả được 0');
+    await press('Gửi lại');
+    await waitFor(() => expect(posts(calls)).toHaveLength(2));
+    await dialog().findByRole('button', { name: 'Gửi lại' });
+    await expectLocked();
+    await press('Gửi lại');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expectSameRequest(calls, 3);
+  });
+
+  it.each([
+    ['cancel', () => press('Hủy')],
+    [
+      'Escape',
+      () => {
+        // The browser then closes the element itself, jsdom does not.
+        const element = screen.getByRole<HTMLDialogElement>('dialog');
+        if (fireEvent(element, new Event('cancel', { cancelable: true }))) element.close();
+      },
+    ],
+    ['the × button', () => press('Đóng')],
+  ])('survives closing the dialog with %s, then a fresh form follows', async (_name, close) => {
+    const client = newClient();
+    const calls = setup({ client, post: script(lost) });
+    await sendLost();
+    await close();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(
+      client.getQueryCache().find({ queryKey: ['billing-pending-return', ORDER] })?.gcTime,
+    ).toBe(Infinity);
+    await open();
+    await expectLocked();
+    await press('Gửi lại');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expectSameRequest(calls, 2);
+
+    await open();
+    await expectFresh();
+  });
+
+  it('survives the tab being unmounted and works while the returns fail to load', async () => {
+    let down = false;
+    const calls = setup({
+      returns: () =>
+        down
+          ? problem(500, 'INTERNAL_ERROR')
+          : json({ returned: [], cancelBlockedBy: null, items: [], nextCursor: null }),
+      post: script(() => {
+        down = true;
+        return lost();
+      }),
+    });
+    await sendLost();
+    toggleTab();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    toggleTab();
+    await open();
+    await expectLocked();
+    await press('Gửi lại');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expectSameRequest(calls, 2);
+  });
+
+  it('is kept while its first request is still in flight, and dropped by its late answer', async () => {
+    let resolve!: (response: Response) => void;
+    const calls = setup({ post: () => new Promise<Response>((done) => (resolve = done)) });
+    await openReady();
+    fillProduct('2');
+    fill('Giá trị đổi (đ)', '250.000');
+    await press('Xác nhận đổi trả');
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    toggleTab();
+    toggleTab();
+    await open();
+    await expectLocked();
+    resolve(json({}, 201));
+    await dialog().findByRole('button', { name: 'Xác nhận đổi trả' });
+    await expectFresh();
+  });
+
+  it('is dropped by a refusal: the form opens up and the next POST has a new key', async () => {
+    const calls = setup({
+      post: script(lost, () => problem(409, 'RETURN_QUANTITY_EXCEEDED')),
+    });
+    await sendLost();
+    await press('Hủy');
+    await open();
+    await expectLocked();
+    await press('Gửi lại');
+    expect(await dialog().findByText('Số lượng trả nhiều hơn số còn trả được.')).toBeTruthy();
+    expect(dialog().queryByText(RETRY_HINT)).toBeNull();
+    expect(field('Số lượng trả').matches(':disabled')).toBe(false);
+    expect(field('Số lượng trả').value).toBe('2');
+    fill('Số lượng trả', '1');
+    await press('Xác nhận đổi trả');
+    await waitFor(() => expect(posts(calls)).toHaveLength(3));
+    expect(posts(calls)[2]!.body.lines).toMatchObject([{ quantity: 1 }]);
+    expect(keys(calls)[1]).toBe(keys(calls)[0]);
+    expect(keys(calls)[2]).not.toBe(keys(calls)[0]);
+  });
+
+  it('is dropped with the session', async () => {
+    const client = newClient();
+    setup({ client, post: script(lost) });
+    await sendLost();
+    toggleTab();
+    resetQueryCache(client);
+    toggleTab();
+    await open();
+    await expectFresh();
+  });
+
+  it('is not needed to see that nothing is left: the submit is disabled', async () => {
+    setup({ returned: () => 3 });
+    await open();
+    await dialog().findByText('Đã trả hết');
+    expect(button('Xác nhận đổi trả').disabled).toBe(true);
   });
 });
