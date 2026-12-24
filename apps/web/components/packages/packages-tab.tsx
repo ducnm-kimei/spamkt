@@ -2,6 +2,7 @@
 // S13-02a; invariants 2, 7: the read-only "Liệu trình" tab. Any failed read hides every number.
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { WalkInButton } from '@/components/appointments/walk-in-button';
 import {
   CancelPackageDialog,
   ReverseSessionDialog,
@@ -13,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
+import { walkInBranches } from '@/lib/appointments/walk-in';
 import { can, useMe } from '@/lib/auth/use-me';
 import {
   canEditPackage,
@@ -25,7 +27,10 @@ import {
 } from '@/lib/packages/model';
 import { useCustomerPackages } from '@/lib/packages/queries';
 
-export function PackagesTab({ customerId }: Readonly<{ customerId: string }>) {
+export function PackagesTab({
+  customerId,
+  onWalkIn,
+}: Readonly<{ customerId: string; onWalkIn: () => void }>) {
   const t = useTranslations('customers.packages');
   const packages = useCustomerPackages(customerId);
   const me = useMe();
@@ -39,6 +44,14 @@ export function PackagesTab({ customerId }: Readonly<{ customerId: string }>) {
   const createButton = canWrite ? (
     <Button onClick={() => setDialog({ kind: 'create' })}>{t('form.create')}</Button>
   ) : null;
+  const canWalkIn = me.data !== undefined && walkInBranches(me.data).length > 0;
+  const toolbarActions =
+    canWrite || canWalkIn ? (
+      <>
+        <WalkInButton me={me.data} onOpen={onWalkIn} />
+        {createButton}
+      </>
+    ) : null;
   const close = () => setDialog(null);
   let dialogs = null;
   if (dialog?.kind === 'cancel') {
@@ -80,11 +93,7 @@ export function PackagesTab({ customerId }: Readonly<{ customerId: string }>) {
   if (list.length === 0) {
     return (
       <>
-        <EmptyState
-          title={t('emptyTitle')}
-          description={t('empty')}
-          actions={createButton ?? undefined}
-        />
+        <EmptyState title={t('emptyTitle')} description={t('empty')} actions={toolbarActions} />
         {dialogs}
       </>
     );
@@ -105,7 +114,7 @@ export function PackagesTab({ customerId }: Readonly<{ customerId: string }>) {
             </Button>
           ))}
         </div>
-        {createButton}
+        {toolbarActions ? <div className="flex flex-wrap gap-2">{toolbarActions}</div> : null}
       </div>
       {shown.length === 0 ? (
         <p className="text-sm text-ink-muted">{t('emptyFilter')}</p>

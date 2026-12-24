@@ -9,6 +9,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { WalkInDialog, type WalkInCustomer } from '@/components/appointments/walk-in-dialog';
 import { PackagesTab } from '@/components/packages/packages-tab';
 import { BillingTab } from '@/components/billing/billing-tab';
 import { ClinicalTab } from '@/components/customers/clinical-tab';
@@ -38,7 +39,41 @@ const TABS = [
 ] as const;
 type TabKey = (typeof TABS)[number];
 
+/** Holds the walk-in dialog above the profile: a failed summary refetch replaces the whole profile,
+ * and an unmounted dialog would lose the key it needs to resend an uncertain write. */
 export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initialTab?: string }>) {
+  const me = useMe();
+  const [walkIn, setWalkIn] = useState<{ routeId: string; customer: WalkInCustomer } | null>(null);
+  // Another profile closes the dialog for good: coming back must not reopen it.
+  if (walkIn && walkIn.routeId !== id) setWalkIn(null);
+  return (
+    <>
+      <ProfileView
+        id={id}
+        initialTab={initialTab}
+        onWalkIn={(customer) => setWalkIn({ routeId: id, customer })}
+      />
+      {walkIn?.routeId === id && me.data && can(me.data, 'customer.view') ? (
+        <WalkInDialog
+          key={id}
+          me={me.data}
+          customer={walkIn.customer}
+          onClose={() => setWalkIn(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function ProfileView({
+  id,
+  initialTab,
+  onWalkIn,
+}: Readonly<{
+  id: string;
+  initialTab?: string;
+  onWalkIn: (customer: WalkInCustomer) => void;
+}>) {
   const t = useTranslations('customers');
   const router = useRouter();
   const panelId = useId();
@@ -96,6 +131,8 @@ export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initi
     );
   }
   if (profile.id !== id) return null;
+  const customerName = profile.nickname ?? profile.fullName ?? profile.displayName;
+  const openWalkIn = () => onWalkIn({ id: profile.id, name: customerName });
   const items = TABS.map((key) => ({
     value: key,
     label: t(`tabs.${key}`),
@@ -114,20 +151,15 @@ export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initi
       />
       <div role="tabpanel" id={`${panelId}-${tab}`} aria-label={t(`tabs.${tab}`)} tabIndex={0}>
         {tab === 'overview' ? (
-          <OverviewTab profile={profile} />
+          <OverviewTab profile={profile} onWalkIn={openWalkIn} />
         ) : tab === 'history' ? (
           <TimelineTab customerId={profile.id} />
         ) : tab === 'conversations' ? (
           <ConversationsTab conversations={profile.conversations} />
         ) : tab === 'packages' ? (
-          <PackagesTab customerId={profile.id} />
+          <PackagesTab customerId={profile.id} onWalkIn={openWalkIn} />
         ) : tab === 'billing' ? (
-          <BillingTab
-            customerId={profile.id}
-            customerName={
-              profile.nickname ?? profile.fullName ?? profile.displayName ?? t('unnamed')
-            }
-          />
+          <BillingTab customerId={profile.id} customerName={customerName ?? t('unnamed')} />
         ) : tab === 'consent' ? (
           <ConsentTab customerId={profile.id} />
         ) : tab === 'clinical' ? (

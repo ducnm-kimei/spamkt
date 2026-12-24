@@ -78,7 +78,7 @@ function setup(options: Options = {}) {
       return json({ items: options.packages ?? [], nextCursor: null });
     return undefined;
   });
-  renderScreen(<PackagesTab customerId={ID} />);
+  renderScreen(<PackagesTab customerId={ID} onWalkIn={() => {}} />);
   return calls;
 }
 type Calls = ReturnType<typeof setup>;

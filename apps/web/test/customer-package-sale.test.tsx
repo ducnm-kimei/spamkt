@@ -66,7 +66,7 @@ function setup(tab: 'packages' | 'billing', options: Options = {}) {
   });
   renderScreen(
     tab === 'packages' ? (
-      <PackagesTab customerId={ID} />
+      <PackagesTab customerId={ID} onWalkIn={() => {}} />
     ) : (
       <BillingTab customerId={ID} customerName="Chị Hà" />
     ),
@@ -478,7 +478,7 @@ describe('editing a priced package', () => {
         return json({ items: [priced], nextCursor: null });
       return undefined;
     });
-    renderScreen(<PackagesTab customerId={ID} />);
+    renderScreen(<PackagesTab customerId={ID} onWalkIn={() => {}} />);
     await userEvent.click(await screen.findByRole('button', { name: 'Sửa' }));
     await dialog().findByRole('option', { name: 'Peel da' });
     expect(input('Dịch vụ dòng 1').disabled).toBe(true);
