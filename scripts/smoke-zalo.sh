@@ -48,6 +48,7 @@
 #   63 s6-campaign, 64 s6-approve, 65 s6-send, 66 s6-reply, 67 s6-stop, 68 s6-label.
 #   S7-20c: 70 S7 setup; 71 s7-login, 72 s7-campaign, 73 s7-approve, 74 s7-complete,
 #   75 s7-send, 76 s7-reply, 77 s7-import, 78 s7-export; 79 advance watcher, 80 XLSX verify.
+#   S8: 90 S8 setup; 91-99 the s8-* inventory steps; S30-05c: 100 s8-walkin.
 #   S12-06a: 110 S12 setup; S12-06b: 111 s12-login, 112 s12-push-optin, 113 s12-book, 114 s12-pending,
 #   115 s12-approve, 116 s12-status, 117 s12-notice, 118 s12-push, 119 s12-deeplink (customer app spec);
 #   S12-06c: 120 s12-propose, 121 s12-nonotice, 122 s12-reject, 123 s12-token.
@@ -456,6 +457,7 @@ case "$step" in
   s8-complete) code=97 ;;
   s8-dashboard) code=98 ;;
   s8-navigation) code=99 ;;
+  s8-walkin) code=100 ;;
   s12-setup) code=110 ;;
   s12-login) code=111 ;;
   s12-push-optin) code=112 ;;
