@@ -3,11 +3,13 @@
 import type { CustomerImportPreview } from '@spamkt/shared';
 import { useId, useState, type ChangeEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import { MatchImport } from '@/components/customers/match-import';
 import { ImportErrorRows, ImportPreview } from '@/components/customers/import-preview';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
+import { Tabs } from '@/components/ui/tabs';
 import {
   checkImportFile,
   importProblem,
@@ -23,19 +25,49 @@ export function ImportDialog({
   onOpenChange,
 }: Readonly<{ open: boolean; onOpenChange: (open: boolean) => void }>) {
   const t = useTranslations('customers.import');
+  const panelId = useId();
+  const [mode, setMode] = useState('create');
+  // Mounted at the first visit and only hidden afterwards: switching keeps a preview or progress.
+  const [matchVisited, setMatchVisited] = useState(false);
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
       title={t('title')}
-      className="max-w-2xl max-h-[90dvh] overflow-y-auto"
+      className="max-w-3xl max-h-[90dvh] overflow-y-auto"
       footer={
         <Button variant="outline" onClick={() => onOpenChange(false)}>
           {t('close')}
         </Button>
       }
     >
-      {open ? <ImportBody /> : null}
+      {open ? (
+        <div className="flex flex-col gap-4">
+          <Tabs
+            label={t('mode.label')}
+            items={(['create', 'match'] as const).map((value) => ({
+              value,
+              label: t(`mode.${value}`),
+              panelId,
+            }))}
+            value={mode}
+            onChange={(value) => {
+              setMode(value);
+              if (value === 'match') setMatchVisited(true);
+            }}
+          />
+          <div id={panelId} role="tabpanel" aria-label={t(`mode.${mode as 'create' | 'match'}`)}>
+            <div hidden={mode === 'match'}>
+              <ImportBody />
+            </div>
+            {matchVisited ? (
+              <div hidden={mode !== 'match'}>
+                <MatchImport />
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </Dialog>
   );
 }

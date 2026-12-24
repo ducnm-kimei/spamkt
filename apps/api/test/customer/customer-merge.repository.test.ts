@@ -219,6 +219,14 @@ async function fixture() {
       await tx.execute(
         sql`INSERT INTO customer_clinical_photos (id,tenant_id,customer_id,kind,storage_key,mime_type,size_bytes,uploaded_by) VALUES (${uuidv7()},${tenantId},${id},'before',${`tenants/${tenantId}/clinical/${id}/${uuidv7()}.jpg`},'image/jpeg',1024,${u1})`,
       );
+      // A match import row keeps the customer it was matched to.
+      const importId = uuidv7();
+      await tx.execute(
+        sql`INSERT INTO customer_imports (id,tenant_id,created_by,kind,file_key,file_bytes,row_count,branch_ids,preview_valid,preview_duplicate,preview_invalid,file_expires_at) VALUES (${importId},${tenantId},${u1},'match',${`tenants/${tenantId}/imports/${importId}.xlsx`},1,1,ARRAY[${b}]::uuid[],1,0,0,now()+interval '1 hour')`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customer_import_rows (tenant_id,import_id,row_number,outcome,matched_by,customer_id) VALUES (${tenantId},${importId},2,'matched','code_name',${id})`,
+      );
       // S15-09a: conflict rows stay on their lineage customer; `third` is outside the merge.
       await tx.execute(
         sql`INSERT INTO customer_identity_conflicts (id,tenant_id,kind,customer_id,other_customer_id) VALUES (${uuidv7()},${tenantId},'phone',${id},${third})`,

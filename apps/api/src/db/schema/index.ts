@@ -32,6 +32,11 @@ import {
   CUSTOMER_GRANT_SOURCES,
   CUSTOMER_LEDGER_KINDS,
   CUSTOMER_LEDGER_METHODS,
+  CUSTOMER_MATCH_FIELDS,
+  CUSTOMER_MATCH_KINDS,
+  CUSTOMER_MATCH_OUTCOMES,
+  CUSTOMER_MATCH_REASONS,
+  CUSTOMER_MATCH_WARNINGS,
 } from '@spamkt/shared';
 import {
   bigint,
@@ -1674,6 +1679,9 @@ export const customerImports = pgTable(
     createdBy: uuid('created_by').notNull(),
     confirmedBy: uuid('confirmed_by'),
     confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    kind: text('kind', { enum: ['create', 'match'] })
+      .notNull()
+      .default('create'),
     status: text('status', { enum: CUSTOMER_IMPORT_STATUSES }).notNull().default('previewed'),
     fileKey: text('file_key').notNull(),
     fileBytes: integer('file_bytes').notNull(),
@@ -1714,6 +1722,7 @@ export const customerImports = pgTable(
       'customer_imports_confirmed_by_creator',
       sql`${t.confirmedBy} IS NULL OR ${t.confirmedBy} = ${t.createdBy}`,
     ),
+    check('customer_imports_kind', sql`${t.kind} IN ('create', 'match')`),
     check('customer_imports_status', sql`${t.status} IN (${inList(CUSTOMER_IMPORT_STATUSES)})`),
     check(
       'customer_imports_confirmed_state',
@@ -1770,6 +1779,87 @@ export const customerImports = pgTable(
     index('customer_imports_creator_idx').on(t.tenantId, t.createdBy, t.createdAt),
     tenantIsolation(),
   ],
+).enableRLS();
+
+/** One decision per file row of a match import (migration 0143): ids, codes and field names only. */
+export const customerImportRows = pgTable(
+  'customer_import_rows',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    importId: uuid('import_id').notNull(),
+    rowNumber: integer('row_number').notNull(),
+    outcome: text('outcome', { enum: CUSTOMER_MATCH_OUTCOMES }).notNull(),
+    matchedBy: text('matched_by', { enum: CUSTOMER_MATCH_KINDS }),
+    reason: text('reason', { enum: CUSTOMER_MATCH_REASONS }),
+    customerId: uuid('customer_id'),
+    hintCustomerId: uuid('hint_customer_id'),
+    filledFields: text('filled_fields').array().notNull().default([]),
+    keptFields: text('kept_fields').array().notNull().default([]),
+    warning: text('warning', { enum: CUSTOMER_MATCH_WARNINGS }),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => {
+    const matched = sql`(${t.outcome} = 'matched')`;
+    const fields = sql.raw(`ARRAY[${CUSTOMER_MATCH_FIELDS.map((f) => `'${f}'`).join(', ')}]`);
+    return [
+      primaryKey({
+        name: 'customer_import_rows_pkey',
+        columns: [t.tenantId, t.importId, t.rowNumber],
+      }),
+      foreignKey({
+        name: 'customer_import_rows_import_fk',
+        columns: [t.tenantId, t.importId],
+        foreignColumns: [customerImports.tenantId, customerImports.id],
+      }),
+      foreignKey({
+        name: 'customer_import_rows_customer_fk',
+        columns: [t.tenantId, t.customerId],
+        foreignColumns: [customers.tenantId, customers.id],
+      }),
+      foreignKey({
+        name: 'customer_import_rows_hint_fk',
+        columns: [t.tenantId, t.hintCustomerId],
+        foreignColumns: [customers.tenantId, customers.id],
+      }),
+      check('customer_import_rows_row_number', sql`${t.rowNumber} BETWEEN 2 AND 1048576`),
+      check(
+        'customer_import_rows_outcome',
+        sql`${t.outcome} IN (${inList(CUSTOMER_MATCH_OUTCOMES)})`,
+      ),
+      check(
+        'customer_import_rows_matched_by',
+        sql`${t.matchedBy} IN (${inList(CUSTOMER_MATCH_KINDS)})`,
+      ),
+      check('customer_import_rows_reason', sql`${t.reason} IN (${inList(CUSTOMER_MATCH_REASONS)})`),
+      check(
+        'customer_import_rows_matched_shape',
+        sql`${matched} = (${t.matchedBy} IS NOT NULL) AND ${matched} = (${t.customerId} IS NOT NULL) AND ${matched} = (${t.reason} IS NULL)`,
+      ),
+      check(
+        'customer_import_rows_hint_shape',
+        sql`${t.hintCustomerId} IS NULL OR ${t.outcome} = 'unmatched'`,
+      ),
+      check(
+        'customer_import_rows_applied_shape',
+        sql`${t.appliedAt} IS NULL OR ${t.outcome} = 'matched'`,
+      ),
+      check('customer_import_rows_filled_fields', sql`${t.filledFields} <@ ${fields}`),
+      check('customer_import_rows_kept_fields', sql`${t.keptFields} <@ ${fields}`),
+      check(
+        'customer_import_rows_warning',
+        sql`${t.warning} IN (${inList(CUSTOMER_MATCH_WARNINGS)})`,
+      ),
+      index('customer_import_rows_outcome_idx').on(t.tenantId, t.importId, t.outcome, t.rowNumber),
+      index('customer_import_rows_customer_idx')
+        .on(t.tenantId, t.customerId)
+        .where(sql`${t.customerId} IS NOT NULL`),
+      index('customer_import_rows_hint_idx')
+        .on(t.tenantId, t.hintCustomerId)
+        .where(sql`${t.hintCustomerId} IS NOT NULL`),
+      tenantIsolation(),
+    ];
+  },
 ).enableRLS();
 
 export const CUSTOMER_EXPORT_STATUSES = [

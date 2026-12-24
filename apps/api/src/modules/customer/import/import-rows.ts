@@ -87,8 +87,12 @@ function calendarDate(year: string, month: string, day: string): string | undefi
 }
 
 /** undefined: invalid; null: empty cell. */
-function birthDateOf(row: XlsxRow, today: string): string | null | undefined {
-  const cell = row.cells[COLUMN['Ngày sinh']];
+export function birthDateCell(
+  row: XlsxRow,
+  column: number,
+  today: string,
+): string | null | undefined {
+  const cell = row.cells[column];
   const text = cell?.text.trim() ?? '';
   if (!cell || cell.kind === 'empty' || text === '') return null;
   let iso: string | undefined;
@@ -101,14 +105,20 @@ function birthDateOf(row: XlsxRow, today: string): string | null | undefined {
   return iso !== undefined && iso >= '1900-01-01' && iso <= today ? iso : undefined;
 }
 
-const textOf = (row: XlsxRow, column: number): string => {
+export const cellText = (row: XlsxRow, column: number): string => {
   const cell = row.cells[column];
   return cell === undefined || cell.kind === 'empty' ? '' : cell.text;
 };
 
+/** `unknown`: empty cell; undefined: invalid. */
+export function genderCell(text: string): ImportGender | undefined {
+  const key = importKey(text);
+  return key === '' ? 'unknown' : GENDERS.get(key);
+}
+
 /** undefined: invalid; null: empty cell. */
 function phoneOf(row: XlsxRow): string | null | undefined {
-  const phoneText = textOf(row, COLUMN['SĐT']).trim();
+  const phoneText = cellText(row, COLUMN['SĐT']).trim();
   return phoneText === '' ? null : normalizePhone(phoneText);
 }
 
@@ -122,7 +132,7 @@ export function parseImportRow(
   ctx: ImportContext,
   claimedPhones?: ReadonlySet<string>,
 ): ImportRowResult {
-  const fullName = textOf(row, COLUMN['Họ tên']).trim();
+  const fullName = cellText(row, COLUMN['Họ tên']).trim();
   if (fullName === '') return fail('name_required');
   if ([...fullName].length > NAME_MAX || !isWellFormedText(fullName) || fullName.includes('\u0000'))
     return fail('name_invalid');
@@ -131,15 +141,14 @@ export function parseImportRow(
   if (e164 === undefined) return fail('phone_invalid');
   if (e164 !== null && claimedPhones?.has(e164)) return fail('phone_duplicate_file');
 
-  const birthDate = birthDateOf(row, ctx.today);
+  const birthDate = birthDateCell(row, COLUMN['Ngày sinh'], ctx.today);
   if (birthDate === undefined) return fail('birth_date_invalid');
 
-  const genderKey = importKey(textOf(row, COLUMN['Giới tính']));
-  const gender = genderKey === '' ? 'unknown' : GENDERS.get(genderKey);
+  const gender = genderCell(cellText(row, COLUMN['Giới tính']));
   if (gender === undefined) return fail('gender_invalid');
 
   const tagIds: string[] = [];
-  for (const part of textOf(row, COLUMN['Nhãn']).split(',')) {
+  for (const part of cellText(row, COLUMN['Nhãn']).split(',')) {
     const key = importKey(part);
     if (key === '') continue;
     const tagId = lookup(ctx.tagsByName, key);
@@ -147,7 +156,7 @@ export function parseImportRow(
     if (!tagIds.includes(tagId)) tagIds.push(tagId);
   }
 
-  const branchKey = importKey(textOf(row, COLUMN['Cơ sở chính']));
+  const branchKey = importKey(cellText(row, COLUMN['Cơ sở chính']));
   if (branchKey === '') return fail('branch_required');
   const branchId = lookup(ctx.branchesByName, branchKey);
   if (branchId === undefined) return fail('branch_invalid');

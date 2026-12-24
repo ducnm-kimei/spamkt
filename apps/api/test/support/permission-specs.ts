@@ -657,6 +657,39 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // ADR 0003 M6), revocation and the other tenant: test/customer-import/import-preview-http.test.ts.
   // The matrix sends no file and system roles are unchanged (only the owner holds it, at all).
   'GET /customers/imports/template': { kind: 'none' },
+  'GET /customers/match-imports/template': { kind: 'none' },
+  'POST /customers/match-imports': {
+    kind: 'none',
+    body: () => ({}),
+    ok: 422,
+    okCode: 'IMPORT_FILE_INVALID',
+    note: 'JSON is not an .xlsx body; four cases: test/customer-import/match-import.test.ts',
+  },
+  'GET /customers/match-imports/:id': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Creator-only; dedicated cases: test/customer-import/match-import.test.ts',
+  },
+  'POST /customers/match-imports/:id/confirm': {
+    kind: 'none',
+    body: () => ({}),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Creator-only; dedicated cases: test/customer-import/match-import.test.ts',
+  },
+  'GET /customers/match-imports/:id/rows': {
+    kind: 'none',
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+    note: 'Creator-only; dedicated cases: test/customer-import/match-import.test.ts',
+  },
+  'GET /customers/match-imports/:id/rows/download': {
+    kind: 'none',
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+    note: 'Creator-only; dedicated cases: test/customer-import/match-import.test.ts',
+  },
   'POST /customers/imports': {
     kind: 'none',
     body: () => ({}),

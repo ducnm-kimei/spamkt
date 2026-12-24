@@ -28,9 +28,10 @@ export const XLSX_MEDIA_TYPE = 'application/vnd.openxmlformats-officedocument.sp
 export const IMPORT_PREVIEWS_PER_DAY = 20;
 const ERRORS_MAX = 500;
 const CODES = shared.CUSTOMER_IMPORT_ERROR_CODES;
-const fileInvalid = (detail: string) => new AppException(422, CODES.IMPORT_FILE_INVALID, detail);
-const limitReached = () => new AppException(409, CODES.IMPORT_LIMIT);
-const notFound = () => new AppException(404, shared.API_ERROR_CODES.NOT_FOUND);
+export const fileInvalid = (detail: string) =>
+  new AppException(422, CODES.IMPORT_FILE_INVALID, detail);
+export const limitReached = () => new AppException(409, CODES.IMPORT_LIMIT);
+export const notFound = () => new AppException(404, shared.API_ERROR_CODES.NOT_FOUND);
 const importExpired = () => new AppException(409, CODES.IMPORT_EXPIRED);
 
 function isConstraintViolation(error: unknown, constraint: string): boolean {
@@ -215,39 +216,37 @@ export class ImportService {
   }
 
   async confirm(actor: Actor, id: string): Promise<shared.CustomerImportStatus> {
-    try {
-      const answer = await withTenant(actor.tenantId, async (tx) => {
-        const row = await repo.lockForConfirm(tx, id, actor.userId);
-        if (row === undefined) throw notFound();
+    await confirmRun(actor, id, 'create');
+    return this.status(actor, id);
+  }
+}
 
-        // ADR 0003 M6 (S15-06a): customer.import is usable only at all; branch counts as not granted.
-        const scope = scopeIn(await permissionsOf(tx, actor.userId), 'customer.import');
-        if (scope === undefined || !scope.all) throw new AppException(403, PERMISSION_DENIED);
+/** Starts the creator's previewed import and its job; already confirmed is a no-op. */
+export async function confirmRun(actor: Actor, id: string, kind: repo.ImportKind): Promise<void> {
+  try {
+    await withTenant(actor.tenantId, async (tx) => {
+      const row = await repo.lockForConfirm(tx, id, actor.userId, kind);
+      if (row === undefined) throw notFound();
 
-        if (row.status === 'running' || row.status === 'completed' || row.status === 'failed') {
-          const current = await repo.statusOf(tx, id, actor.userId);
-          if (current === undefined) throw notFound();
-          return current;
-        }
-        if (row.expired) throw importExpired();
-        if ((await repo.countConfirmationsToday(tx)) >= 3) throw limitReached();
+      // ADR 0003 M6 (S15-06a): customer.import is usable only at all; branch counts as not granted.
+      const scope = scopeIn(await permissionsOf(tx, actor.userId), 'customer.import');
+      if (scope === undefined || !scope.all) throw new AppException(403, PERMISSION_DENIED);
 
-        await repo.confirmImport(tx, id, actor.userId);
-        await enqueue(
-          tx,
-          { tenantId: actor.tenantId, type: 'customer.import', version: 1, data: { importId: id } },
-          undefined,
-          { jobId: uuidv5(`${id}/run`, uuidv5.URL) },
-        );
-        const current = await repo.statusOf(tx, id, actor.userId);
-        if (current === undefined) throw notFound();
-        return current;
-      });
-      return shared.customerImportStatusSchema.parse(answer);
-    } catch (error) {
-      if (isConstraintViolation(error, 'customer_imports_one_running'))
-        throw new AppException(409, CODES.IMPORT_IN_PROGRESS);
-      throw error;
-    }
+      if (row.status === 'running' || row.status === 'completed' || row.status === 'failed') return;
+      if (row.expired) throw importExpired();
+      if ((await repo.countConfirmationsToday(tx)) >= 3) throw limitReached();
+
+      await repo.confirmImport(tx, id, actor.userId);
+      await enqueue(
+        tx,
+        { tenantId: actor.tenantId, type: 'customer.import', version: 1, data: { importId: id } },
+        undefined,
+        { jobId: uuidv5(`${id}/run`, uuidv5.URL) },
+      );
+    });
+  } catch (error) {
+    if (isConstraintViolation(error, 'customer_imports_one_running'))
+      throw new AppException(409, CODES.IMPORT_IN_PROGRESS);
+    throw error;
   }
 }

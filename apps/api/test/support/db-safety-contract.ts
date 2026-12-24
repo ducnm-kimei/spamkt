@@ -1574,6 +1574,24 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // Match import, migration 0143: a row's decision and what it filled; no DELETE.
+    'public.customer_import_rows': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'applied_at',
+          'customer_id',
+          'filled_fields',
+          'hint_customer_id',
+          'kept_fields',
+          'matched_by',
+          'outcome',
+          'reason',
+          'updated_at',
+          'warning',
+        ],
+      },
+    },
     'public.customer_exports': {
       table: ['SELECT', 'INSERT'],
       columns: {

@@ -106,10 +106,12 @@ export async function statusOf(
       to_char(confirmed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "confirmedAt",
       to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "completedAt",
       to_char(file_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "fileExpiresAt"
-    FROM customer_imports WHERE id = ${id}::uuid AND created_by = ${createdBy}::uuid`);
+    FROM customer_imports
+    WHERE id = ${id}::uuid AND created_by = ${createdBy}::uuid AND kind = 'create'`);
   return rows[0];
 }
 
+export type ImportKind = 'create' | 'match';
 export type ConfirmRow = {
   status: PurgeRow['status'];
   branchIds: string[];
@@ -121,12 +123,13 @@ export async function lockForConfirm(
   tx: Tx,
   id: string,
   createdBy: string,
+  kind: ImportKind,
 ): Promise<ConfirmRow | undefined> {
   const { rows } =
     await tx.execute<ConfirmRow>(sql`SELECT status, branch_ids::text[] AS "branchIds",
       (status = 'expired' OR file_expires_at <= now()) AS "expired"
     FROM customer_imports
-    WHERE id = ${id}::uuid AND created_by = ${createdBy}::uuid
+    WHERE id = ${id}::uuid AND created_by = ${createdBy}::uuid AND kind = ${kind}
     FOR UPDATE`);
   return rows[0];
 }
@@ -149,6 +152,7 @@ export async function confirmImport(tx: Tx, id: string, userId: string): Promise
 }
 
 export type RunningImport = {
+  kind: ImportKind;
   status: PurgeRow['status'];
   fileKey: string;
   rowCount: number;
@@ -163,7 +167,7 @@ export type RunningImport = {
 
 /** Running import state, locked for one independently committed batch. */
 export async function lockForRun(tx: Tx, id: string): Promise<RunningImport | undefined> {
-  const { rows } = await tx.execute<RunningImport>(sql`SELECT status, file_key AS "fileKey",
+  const { rows } = await tx.execute<RunningImport>(sql`SELECT kind, status, file_key AS "fileKey",
       row_count AS "rowCount", processed_rows AS "processedRows",
       branch_ids::text[] AS "branchIds", confirmed_by::text AS "confirmedBy",
       created_count AS "created", duplicate_count AS "duplicate", invalid_count AS "invalid", errors
@@ -233,6 +237,7 @@ export async function finishImport(
 }
 
 export interface PurgeRow {
+  kind: ImportKind;
   status: 'previewed' | 'running' | 'completed' | 'failed' | 'expired';
   fileKey: string;
   fileExpiresAt: Date;
@@ -246,6 +251,7 @@ export interface PurgeRow {
 /** The import row locked for the purge (FOR UPDATE), or undefined (absent or another tenant). */
 export async function lockForPurge(tx: Tx, id: string): Promise<PurgeRow | undefined> {
   const { rows } = await tx.execute<{
+    kind: ImportKind;
     status: PurgeRow['status'];
     fileKey: string;
     expiresMs: string;
@@ -254,7 +260,7 @@ export async function lockForPurge(tx: Tx, id: string): Promise<PurgeRow | undef
     created: number;
     duplicate: number;
     invalid: number;
-  }>(sql`SELECT status, file_key AS "fileKey",
+  }>(sql`SELECT kind, status, file_key AS "fileKey",
       (extract(epoch FROM file_expires_at) * 1000)::bigint::text AS "expiresMs",
       file_deleted_at IS NOT NULL AS "fileDeleted", confirmed_by::text AS "confirmedBy",
       created_count AS "created", duplicate_count AS "duplicate", invalid_count AS "invalid"

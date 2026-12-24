@@ -809,6 +809,12 @@ describe('route access metadata', () => {
           'POST /customers/imports': 'permission:customer.import',
           'GET /customers/imports/:id': 'permission:customer.import',
           'POST /customers/imports/:id/confirm': 'permission:customer.import',
+          'GET /customers/match-imports/template': 'permission:customer.import', // S33-10
+          'POST /customers/match-imports': 'permission:customer.import',
+          'GET /customers/match-imports/:id': 'permission:customer.import',
+          'POST /customers/match-imports/:id/confirm': 'permission:customer.import',
+          'GET /customers/match-imports/:id/rows': 'permission:customer.import',
+          'GET /customers/match-imports/:id/rows/download': 'permission:customer.import',
           'POST /customers/exports': 'permission:customer.export', // S7-15c
           'GET /customers/exports/:id': 'permission:customer.export',
           'GET /customers/exports/:id/download': 'permission:customer.export',

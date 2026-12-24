@@ -62,6 +62,7 @@ export * from './media-fetch.ts';
 export * from './zalo-avatar.ts';
 export * from './zalo-display-name.ts';
 export * from './customers.ts';
+export * from './customer-match-import.ts';
 export * from './customer-settings.ts';
 export * from './customer-timeline.ts';
 export * from './customer-clinical.ts';

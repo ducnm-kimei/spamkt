@@ -27,6 +27,7 @@ import {
   CUSTOMER_PAYMENT_RECORD_METHODS,
   CUSTOMER_RETURN_HANDLINGS,
   CUSTOMER_STAGES,
+  CUSTOMER_MATCH_OUTCOMES,
   CUSTOMER_TIERS,
   INVENTORY_SETTINGS_FIELDS,
   ORDER_ITEM_QUANTITY_MAX,
@@ -507,6 +508,17 @@ export const AUDIT_ACTIONS = Object.freeze({
     created: count,
     duplicate: count,
     invalid: count,
+  }),
+  // Match import: matched = customers it was applied to. The per-row result is customer_import_rows.
+  'customer.match_imported': define('customer_import', BY_USER, REQUIRED, {
+    status: z.enum(['completed', 'failed']),
+    matched: count,
+    unmatched: count,
+  }),
+  // A result list of a match import downloaded as .xlsx.
+  'customer.import_downloaded': define('customer_import', BY_USER, REQUIRED, {
+    outcome: z.enum(CUSTOMER_MATCH_OUTCOMES),
+    rowCount: count,
   }),
   'conversation.deleted': define('conversation', BY_USER, REQUIRED, {
     branchId: uuid,

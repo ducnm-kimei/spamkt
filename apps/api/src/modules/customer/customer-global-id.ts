@@ -52,7 +52,10 @@ const blockingRow = (table: string, id: SQL): SQL => {
         ? sql`customer_id = ${id} AND source <> 'self_first_reply'`
         : table === 'customer_identity_conflicts'
           ? sql`(customer_id = ${id} OR other_customer_id = ${id})`
-          : sql`customer_id = ${id}`;
+          : table === 'customer_import_rows'
+            ? // A match import that filled something; a preview alone changes no profile.
+              sql`customer_id = ${id} AND cardinality(filled_fields) > 0`
+            : sql`customer_id = ${id}`;
   return sql`EXISTS (SELECT 1 FROM ${sql.identifier(table)} WHERE ${where})`;
 };
 

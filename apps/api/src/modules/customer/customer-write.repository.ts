@@ -61,6 +61,7 @@ export async function updateCustomer(
   id: string,
   version: number,
   patch: CustomerPatch,
+  options: { keepProvisional?: boolean } = {},
 ): Promise<boolean> {
   const sets: SQL[] = [];
   const plain: Exclude<Column, 'custom_fields' | 'birth_date'>[] = [
@@ -80,7 +81,9 @@ export async function updateCustomer(
       - ${sql.param(unset)}::text[]`);
   }
   // S15-14 (A17): a staff edit makes an ingest-created provisional profile a real one.
-  sets.push(sql`provisional = false`, sql`version = version + 1`, sql`updated_at = now()`);
+  // A list import keeps it: a filled profile is no new customer for campaigns.
+  if (options.keepProvisional !== true) sets.push(sql`provisional = false`);
+  sets.push(sql`version = version + 1`, sql`updated_at = now()`);
   const { rows } = await tx.execute(sql`UPDATE customers SET ${sql.join(sets, sql`, `)}
     WHERE id = ${id}::uuid AND version = ${version} RETURNING id`);
   return rows.length === 1;

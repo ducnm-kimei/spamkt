@@ -63,20 +63,25 @@ export function useImportTemplate() {
     mutationFn: async () => {
       // The JSON-only API client rejects this binary response, so use the same session directly.
       const res = await session.fetch(`${API_BASE_URL}/customers/imports/template`);
-      if (!res.ok) throw ApiError.fromResponse(res, await res.json().catch(() => null));
-      const url = URL.createObjectURL(await res.blob());
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = 'mau-nhap-khach.xlsx';
-      try {
-        document.body.append(anchor);
-        anchor.click();
-      } finally {
-        anchor.remove();
-        URL.revokeObjectURL(url);
-      }
+      await saveXlsx(res, 'mau-nhap-khach.xlsx');
     },
   });
+}
+
+/** Saves a binary answer as `name`. */
+export async function saveXlsx(res: Response, name: string): Promise<void> {
+  if (!res.ok) throw ApiError.fromResponse(res, await res.json().catch(() => null));
+  const url = URL.createObjectURL(await res.blob());
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  try {
+    document.body.append(anchor);
+    anchor.click();
+  } finally {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
 }
 
 export function useImportPreview() {

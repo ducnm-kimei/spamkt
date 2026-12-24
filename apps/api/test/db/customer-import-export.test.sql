@@ -162,7 +162,7 @@ BEGIN
   RAISE EXCEPTION 'cross-tenant rows visible';
  END IF;
  PERFORM set_config('app.tenant_id', tenant::text, true);
- BEGIN TRUNCATE customer_imports; RAISE EXCEPTION 'expected no_truncate'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN TRUNCATE customer_imports CASCADE; RAISE EXCEPTION 'expected no_truncate'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN TRUNCATE customer_exports; RAISE EXCEPTION 'expected no_truncate'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END
 $suite$;
