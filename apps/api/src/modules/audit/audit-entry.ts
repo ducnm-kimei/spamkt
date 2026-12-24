@@ -25,9 +25,12 @@ import {
   CUSTOMER_ORDER_STATUSES,
   CUSTOMER_PAYMENT_METHODS,
   CUSTOMER_PAYMENT_RECORD_METHODS,
+  CUSTOMER_RETURN_HANDLINGS,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
   INVENTORY_SETTINGS_FIELDS,
+  ORDER_ITEM_QUANTITY_MAX,
+  ORDER_RETURN_LINES_MAX,
   OVERLAP_OVERRIDE_REASON_CODES,
   REMINDER_KINDS,
   SEGMENT_FILTER_FIELDS,
@@ -739,6 +742,25 @@ export const AUDIT_ACTIONS = Object.freeze({
     creditReleasedVnd: z.int().min(0).optional(),
     grantReturnedVnd: z.int().min(0).optional(),
     grantLostVnd: z.int().min(0).optional(),
+  }),
+  // S33-03c: a partial return; ids, quantities, VND and the handling only, never the reason or a cost.
+  'customer.order_returned': define('customer_order', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid,
+    totalValueVnd: z.int().min(0),
+    stockDocumentId: uuid.optional(),
+    lines: z
+      .array(
+        z.strictObject({
+          orderItemId: uuid,
+          quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+          valueVnd: z.int().min(0),
+          handling: z.enum(CUSTOMER_RETURN_HANDLINGS).nullable(),
+          grantId: uuid.nullable(),
+        }),
+      )
+      .min(1)
+      .max(ORDER_RETURN_LINES_MAX),
   }),
   // S19-04a: customer payments; ids, method and VND amount only, never a reason or phone.
   'customer.payment_recorded': define('customer_payment', BY_USER, REQUIRED, {

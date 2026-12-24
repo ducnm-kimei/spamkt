@@ -2349,6 +2349,27 @@ export interface components {
        */
       mentionUserIds: string[];
     };
+    CreateOrderReturnBodyDto: {
+      lines: components['schemas']['CreateOrderReturnLineDto'][];
+      /** @description Trimmed; 1-300 characters. Stored, never returned by this route. */
+      reason: string;
+    };
+    CreateOrderReturnLineDto: {
+      /**
+       * @description Required for a product line: restock (back to the lots it was sold from) or discard (no stock movement). Absent or null for a service line.
+       * @enum {string|null}
+       */
+      handling?: 'restock' | 'discard' | null;
+      /**
+       * Format: uuid
+       * @description A product or service line of this order.
+       */
+      orderItemId: string;
+      /** @description How many units come back. Lines naming the same order line add up; with earlier returns the total cannot exceed the quantity bought. */
+      quantity: number;
+      /** @description Total value of the whole line in VND, not per unit; granted as balance that never expires and is not paid out in cash. 0: no balance. */
+      valueVnd: number;
+    };
     CreateProductBodyDto: {
       baseUnit: string;
       category?: string;
@@ -3647,6 +3668,34 @@ export interface components {
       opensAt: string;
       /** @description ISO, 1 = Monday. */
       weekday: number;
+    };
+    OrderReturnDto: {
+      lines: components['schemas']['OrderReturnLineDto'][];
+      /** Format: uuid */
+      orderId: string;
+      /** @description Balance granted by this return; not a cash refund. */
+      totalValueVnd: number;
+    };
+    OrderReturnLineDto: {
+      /**
+       * Format: uuid
+       * @description The balance grant of this line; null when valueVnd is 0.
+       */
+      grantId: string | null;
+      /**
+       * @description null for a service line.
+       * @enum {string|null}
+       */
+      handling: 'restock' | 'discard' | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Position in the request, from 1. */
+      lineNo: number;
+      /** Format: uuid */
+      orderItemId: string;
+      quantity: number;
+      /** @description Total value of the whole line, not per unit. */
+      valueVnd: number;
     };
     OtpResendRequestDto: {
       /** Format: uuid */

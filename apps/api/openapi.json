@@ -4977,6 +4977,55 @@
         "required": ["body"],
         "type": "object"
       },
+      "CreateOrderReturnBodyDto": {
+        "properties": {
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/CreateOrderReturnLineDto"
+            },
+            "maxItems": 40,
+            "minItems": 1,
+            "type": "array"
+          },
+          "reason": {
+            "description": "Trimmed; 1-300 characters. Stored, never returned by this route.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": ["reason", "lines"],
+        "type": "object"
+      },
+      "CreateOrderReturnLineDto": {
+        "properties": {
+          "handling": {
+            "description": "Required for a product line: restock (back to the lots it was sold from) or discard (no stock movement). Absent or null for a service line.",
+            "enum": ["restock", "discard"],
+            "nullable": true,
+            "type": "string"
+          },
+          "orderItemId": {
+            "description": "A product or service line of this order.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "quantity": {
+            "description": "How many units come back. Lines naming the same order line add up; with earlier returns the total cannot exceed the quantity bought.",
+            "maximum": 999,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "valueVnd": {
+            "description": "Total value of the whole line in VND, not per unit; granted as balance that never expires and is not paid out in cash. 0: no balance.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["orderItemId", "quantity", "valueVnd"],
+        "type": "object"
+      },
       "CreateProductBodyDto": {
         "properties": {
           "baseUnit": {
@@ -8685,6 +8734,71 @@
           }
         },
         "required": ["weekday", "opensAt", "closesAt"],
+        "type": "object"
+      },
+      "OrderReturnDto": {
+        "properties": {
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/OrderReturnLineDto"
+            },
+            "maxItems": 40,
+            "minItems": 1,
+            "type": "array"
+          },
+          "orderId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "totalValueVnd": {
+            "description": "Balance granted by this return; not a cash refund.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["orderId", "totalValueVnd", "lines"],
+        "type": "object"
+      },
+      "OrderReturnLineDto": {
+        "properties": {
+          "grantId": {
+            "description": "The balance grant of this line; null when valueVnd is 0.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "handling": {
+            "description": "null for a service line.",
+            "enum": ["restock", "discard"],
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "lineNo": {
+            "description": "Position in the request, from 1.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "orderItemId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "quantity": {
+            "maximum": 999,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "valueVnd": {
+            "description": "Total value of the whole line, not per unit.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["id", "lineNo", "orderItemId", "quantity", "valueVnd", "handling", "grantId"],
         "type": "object"
       },
       "OtpResendRequestDto": {
@@ -32740,6 +32854,181 @@
         "summary": "",
         "tags": ["customers"],
         "x-permission": "customer.order",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/orders/{oid}/returns": {
+      "post": {
+        "description": "Returns part of a fully paid active order in one transaction. valueVnd is the total of each line, not per unit, and is added to the customer's balance: it never expires and is never paid out in cash. Restocked goods go back to the lots they were sold from; discarded goods and services do not touch stock. The order, the money collected and the revenue do not change. Idempotent per user through the required Idempotency-Key. Afterwards the order cannot be cancelled and its payments cannot be reversed.",
+        "operationId": "createCustomerOrderReturn",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "oid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[\\x21-\\x7e]{1,100}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrderReturnBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderReturnDto"
+                }
+              }
+            },
+            "description": "Idempotent replay: same Idempotency-Key, order and body as an earlier return by the same user; nothing is written."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderReturnDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST). Also 0 or more than 40 lines, a quantity outside 1..999, a value outside 0..2147483647, or an Idempotency-Key that is missing or outside 1..100 printable ASCII."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.refund or customer.view (PERMISSION_DENIED); a restock line also needs inventory.view or inventory.manage (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.refund at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also a restock line when the caller's inventory coverage lacks the order branch. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "ORDER_NOT_EDITABLE: the order is cancelled. ORDER_RETURN_UNPAID: the order is not fully paid. RETURN_QUANTITY_EXCEEDED: more than was bought, counting earlier returns. IDEMPOTENCY_KEY_REUSED: the key was used for another return."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "RETURN_ITEM_NOT_FOUND: not a line of this order. RETURN_ITEM_NOT_RETURNABLE: a package or voucher line. RETURN_HANDLING_INVALID: a product line without handling or a service line with one. WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: unarchive it first, or discard the goods."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.refund",
         "x-route-access": "permission"
       }
     },

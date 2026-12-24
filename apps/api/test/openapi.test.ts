@@ -366,6 +366,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/opt-out',
       '/customers/{id}/orders', // S19-03b
       '/customers/{id}/orders/{oid}/cancel',
+      '/customers/{id}/orders/{oid}/returns', // S33-03c
       '/customers/{id}/package-sales', // S20-03b
       '/customers/{id}/packages', // S13-01b
       '/customers/{id}/packages/{pid}',
@@ -1901,6 +1902,58 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(text(cancel, '403')).toMatch(/PERMISSION_DENIED/);
   expect(text(cancel, '404')).toMatch(/NOT_FOUND/);
   expect(text(cancel, '409')).toMatch(/ORDER_NOT_EDITABLE/);
+});
+
+it('documents the customer order return route (S33-03c)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/{id}/orders/{oid}/returns'] ?? {})).toEqual(['post']);
+  const op = doc.paths['/customers/{id}/orders/{oid}/returns']?.post;
+  expect(op?.operationId).toBe('createCustomerOrderReturn');
+  expect(op).toHaveProperty('x-permission', 'customer.refund');
+  expect(op?.description).toMatch(/total of each line.*never paid out in cash/s);
+  expect(op?.parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+    ]),
+  );
+  expect(Object.keys(op?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '201', '400', '401', '403', '404', '409', '422']),
+  );
+  const text = (status: string) => {
+    const response = op?.responses?.[status];
+    return response && 'description' in response ? response.description : '';
+  };
+  expect(text('403')).toMatch(/customer\.refund.*PERMISSION_DENIED/s);
+  expect(text('404')).toMatch(/NOT_FOUND/);
+  for (const code of [
+    'ORDER_NOT_EDITABLE',
+    'ORDER_RETURN_UNPAID',
+    'RETURN_QUANTITY_EXCEEDED',
+    'IDEMPOTENCY_KEY_REUSED',
+  ])
+    expect(text('409')).toContain(code);
+  for (const code of [
+    'RETURN_ITEM_NOT_FOUND',
+    'RETURN_ITEM_NOT_RETURNABLE',
+    'RETURN_HANDLING_INVALID',
+    'WAREHOUSE_ARCHIVED',
+    'PRODUCT_ARCHIVED',
+  ])
+    expect(text('422')).toContain(code);
+  expect(Object.keys(schemaOf(doc, 'OrderReturnDto')?.properties ?? {}).sort()).toEqual([
+    'lines',
+    'orderId',
+    'totalValueVnd',
+  ]);
+  expect(Object.keys(schemaOf(doc, 'OrderReturnLineDto')?.properties ?? {}).sort()).toEqual([
+    'grantId',
+    'handling',
+    'id',
+    'lineNo',
+    'orderItemId',
+    'quantity',
+    'valueVnd',
+  ]);
 });
 
 it('documents the customer payment routes (S19-04b)', async () => {

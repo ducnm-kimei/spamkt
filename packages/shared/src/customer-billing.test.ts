@@ -18,11 +18,13 @@ import {
   ORDER_PAGE_DEFAULT,
   ORDER_IDEMPOTENCY_KEY_PATTERN,
   ORDER_PAGE_MAX,
+  ORDER_RETURN_LINES_MAX,
   billingReasonSchema,
   branchOrderListQuerySchema,
   branchOrderSchema,
   cancelCustomerOrderBodySchema,
   createCustomerOrderBodySchema,
+  createOrderReturnBodySchema,
   availableCreditVnd,
   billingGrantSchema,
   billingSummarySchema,
@@ -38,6 +40,7 @@ import {
   orderItemsSchema,
   customerOrderItemSchema,
   orderPaidVnd,
+  orderReturnSchema,
   orderShortageDetailsSchema,
   orderTotalVnd,
   paymentAmountSchema,
@@ -208,8 +211,13 @@ describe('CUSTOMER_ORDER_ERROR_CODES and paging', () => {
       VOUCHER_IN_USE: 'VOUCHER_IN_USE',
       VOUCHER_VOIDED: 'VOUCHER_VOIDED',
       VOUCHER_EXPIRED: 'VOUCHER_EXPIRED',
+      ORDER_RETURN_UNPAID: 'ORDER_RETURN_UNPAID',
+      RETURN_ITEM_NOT_FOUND: 'RETURN_ITEM_NOT_FOUND',
+      RETURN_ITEM_NOT_RETURNABLE: 'RETURN_ITEM_NOT_RETURNABLE',
+      RETURN_HANDLING_INVALID: 'RETURN_HANDLING_INVALID',
+      RETURN_QUANTITY_EXCEEDED: 'RETURN_QUANTITY_EXCEEDED',
     });
-    expect(Object.keys(CUSTOMER_ORDER_ERROR_CODES)).toHaveLength(17);
+    expect(Object.keys(CUSTOMER_ORDER_ERROR_CODES)).toHaveLength(22);
     expect(ORDER_PAGE_DEFAULT).toBe(30);
     expect(ORDER_PAGE_MAX).toBe(50);
   });
@@ -289,6 +297,89 @@ describe('createCustomerOrderBodySchema warehouseId (S25-03a)', () => {
     expect(
       createCustomerOrderBodySchema.safeParse({ ...withProduct, warehouseId: 'bad' }).success,
     ).toBe(false);
+  });
+});
+
+describe('createOrderReturnBodySchema (S33-03c)', () => {
+  const ITEM_ID = 'f7777777-7777-4777-8777-777777777777';
+  const returnLine = (over: Record<string, unknown> = {}) => ({
+    orderItemId: ITEM_ID,
+    quantity: 1,
+    valueVnd: 120_000,
+    handling: 'restock',
+    ...over,
+  });
+  const body = (lines: unknown[], over: Record<string, unknown> = {}) => ({
+    reason: 'Khách đổi ý',
+    lines,
+    ...over,
+  });
+  const accepts = (input: unknown) => createOrderReturnBodySchema.safeParse(input).success;
+
+  it('takes 1 to 40 lines, twice the lines of an order', () => {
+    expect(ORDER_RETURN_LINES_MAX).toBe(40);
+    const lines = (n: number) => Array.from({ length: n }, () => returnLine());
+    expect([0, 1, 40, 41].map((n) => accepts(body(lines(n))))).toEqual([false, true, true, false]);
+  });
+
+  it.each([
+    { name: 'quantity 0', over: { quantity: 0 }, ok: false },
+    { name: 'quantity 999', over: { quantity: 999 }, ok: true },
+    { name: 'quantity 1000', over: { quantity: 1000 }, ok: false },
+    { name: 'quantity 1.5', over: { quantity: 1.5 }, ok: false },
+    { name: 'value -1', over: { valueVnd: -1 }, ok: false },
+    { name: 'value 0', over: { valueVnd: 0 }, ok: true },
+    { name: 'the maximum value', over: { valueVnd: MAX_UNIT_PRICE_VND }, ok: true },
+    { name: 'above the maximum value', over: { valueVnd: MAX_UNIT_PRICE_VND + 1 }, ok: false },
+    { name: 'discard', over: { handling: 'discard' }, ok: true },
+    { name: 'an unknown handling', over: { handling: 'resell' }, ok: false },
+    { name: 'a malformed item id', over: { orderItemId: 'bad' }, ok: false },
+    { name: 'an unknown line field', over: { unitPriceVnd: 1 }, ok: false },
+  ])('$name -> $ok', ({ over, ok }) => {
+    expect(accepts(body([returnLine(over)]))).toBe(ok);
+  });
+
+  it('rejects a blank or missing reason and an unknown field', () => {
+    expect(accepts(body([returnLine()], { reason: '   ' }))).toBe(false);
+    expect(accepts({ lines: [returnLine()] })).toBe(false);
+    expect(accepts(body([returnLine()], { branchId: BRANCH_ID }))).toBe(false);
+  });
+
+  it('turns a missing handling into null, trims the reason and lower-cases the id', () => {
+    const bare = { orderItemId: ITEM_ID.toUpperCase(), quantity: 1, valueVnd: 120_000 };
+    expect(
+      createOrderReturnBodySchema.parse(
+        body([bare, returnLine({ handling: null })], { reason: ' Lỗi ' }),
+      ),
+    ).toEqual({
+      reason: 'Lỗi',
+      lines: [returnLine({ handling: null }), returnLine({ handling: null })],
+    });
+  });
+});
+
+describe('orderReturnSchema (S33-03c)', () => {
+  const answer = {
+    orderId: BRANCH_ID,
+    totalValueVnd: 0,
+    lines: [
+      {
+        id: SERVICE_ID,
+        lineNo: 1,
+        orderItemId: PRODUCT_ID,
+        quantity: 1,
+        valueVnd: 0,
+        handling: null,
+        grantId: null,
+      },
+    ],
+  };
+
+  it('has no room for the reason or a cost', () => {
+    expect(orderReturnSchema.parse(answer)).toEqual(answer);
+    expect(orderReturnSchema.safeParse({ ...answer, reason: 'x' }).success).toBe(false);
+    const costed = { ...answer, lines: [{ ...answer.lines[0], costTotalVnd: 1 }] };
+    expect(orderReturnSchema.safeParse(costed).success).toBe(false);
   });
 });
 
