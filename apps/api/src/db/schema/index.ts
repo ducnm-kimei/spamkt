@@ -5747,7 +5747,7 @@ export const stockDocuments = pgTable(
     check('stock_documents_code_length', sql`char_length(${t.code}) BETWEEN 1 AND 30`),
     check(
       'stock_documents_kind',
-      sql`${t.kind} IN ('receipt', 'sale_issue', 'consumption', 'transfer', 'stocktake', 'disposal', 'reversal')`,
+      sql`${t.kind} IN ('receipt', 'sale_issue', 'sale_return', 'consumption', 'transfer', 'stocktake', 'disposal', 'reversal')`,
     ),
     check(
       'stock_documents_source',
@@ -5779,7 +5779,7 @@ export const stockDocuments = pgTable(
     ),
     check(
       'stock_documents_sale_order_rule',
-      sql`(${t.kind} = 'sale_issue') = (${t.customerOrderId} IS NOT NULL)`,
+      sql`(${t.kind} IN ('sale_issue', 'sale_return')) = (${t.customerOrderId} IS NOT NULL)`,
     ),
     check(
       'stock_documents_idempotency_key_length',
@@ -5809,6 +5809,9 @@ export const stockDocuments = pgTable(
     uniqueIndex('stock_documents_sale_order_key')
       .on(t.tenantId, t.customerOrderId)
       .where(sql`${t.kind} = 'sale_issue'`),
+    index('stock_documents_sale_return_idx')
+      .on(t.tenantId, t.customerOrderId)
+      .where(sql`${t.kind} = 'sale_return'`),
     uniqueIndex('stock_documents_idempotency_key')
       .on(t.tenantId, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} IS NOT NULL`),
@@ -6185,10 +6188,12 @@ export const purchaseOrderLines = pgTable(
 ).enableRLS();
 
 // S8-04b, migration 0082: append-only ledger lines. The product lock, reversal validation,
-// transfer pairing, base-unit guard, and S8-04c balance functions/triggers are SQL-only and maintained in migrations.
+// transfer pairing, base-unit guard, sale-return guard (0140), and S8-04c balance functions/triggers
+// are SQL-only and maintained in migrations.
 export const STOCK_MOVEMENT_KINDS = [
   'receipt',
   'sale_issue',
+  'sale_return',
   'consumption',
   'transfer_out',
   'transfer_in',
@@ -6280,7 +6285,7 @@ export const stockMovements = pgTable(
     check('stock_movements_source', sql`${t.source} IN (${inList(STOCK_MOVEMENT_SOURCES)})`),
     check(
       'stock_movements_quantity_sign',
-      sql`${t.quantity} <> 0 AND CASE WHEN ${t.kind} IN ('receipt', 'transfer_in') THEN ${t.quantity} > 0 WHEN ${t.kind} IN ('sale_issue', 'consumption', 'transfer_out', 'disposal') THEN ${t.quantity} < 0 ELSE true END`,
+      sql`${t.quantity} <> 0 AND CASE WHEN ${t.kind} IN ('receipt', 'transfer_in', 'sale_return') THEN ${t.quantity} > 0 WHEN ${t.kind} IN ('sale_issue', 'consumption', 'transfer_out', 'disposal') THEN ${t.quantity} < 0 ELSE true END`,
     ),
     check(
       'stock_movements_counted_rule',

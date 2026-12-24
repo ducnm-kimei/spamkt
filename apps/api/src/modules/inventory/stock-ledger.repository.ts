@@ -55,6 +55,12 @@ type PreparedLine = Omit<LedgerLine, 'enteredUnit'> & {
   quantity: string;
   unitFactor: string;
 };
+/** Movement kinds that add stock; a `sale_return` goes back to the sold lot and never carries a cost. */
+const INBOUND_KINDS: ReadonlySet<StockMovementKind> = new Set([
+  'receipt',
+  'transfer_in',
+  'sale_return',
+]);
 const fail = (status: number, code: string) => new AppException(status, code);
 const costAllowed = (cov: Coverage) =>
   cov.all ? sql`true` : sql`w.branch_id = ANY(${sql.param(cov.branchIds)}::uuid[])`;
@@ -183,8 +189,7 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
   if (
     input.lines.some(
       (line) =>
-        archivedProductIds.has(line.productId.toLowerCase()) &&
-        (line.kind === 'receipt' || line.kind === 'transfer_in'),
+        archivedProductIds.has(line.productId.toLowerCase()) && INBOUND_KINDS.has(line.kind),
     )
   )
     throw fail(422, INVENTORY_ERROR_CODES.PRODUCT_ARCHIVED);
@@ -227,10 +232,7 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
       warehouseId: line.warehouseId.toLowerCase(),
       productId,
       enteredUnit,
-      quantity:
-        line.kind === 'receipt' || line.kind === 'transfer_in'
-          ? converted.quantity
-          : `-${converted.quantity}`,
+      quantity: INBOUND_KINDS.has(line.kind) ? converted.quantity : `-${converted.quantity}`,
       unitFactor: factor,
     };
   });

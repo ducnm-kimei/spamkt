@@ -242,6 +242,7 @@ export class StockDocumentsService {
         if (
           original.kind === 'reversal' ||
           original.kind === 'sale_issue' ||
+          original.kind === 'sale_return' ||
           original.source === 'purchase_receipt' ||
           original.lines.length === 0
         )

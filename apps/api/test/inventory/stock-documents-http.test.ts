@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, userBranchRoles } from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { postDocument } from '../../src/modules/inventory/stock-ledger.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { insertSubscription } from '../support/bare-tenant-fixture.js';
@@ -1073,6 +1074,82 @@ describe('stock document HTTP posting', () => {
     ).toBe('422 QUANTITY_INVALID');
   });
 
+  it('posts a sale_return into the sold lot, refuses its manual reversal and an archived product', async () => {
+    const soldProduct = await addProduct();
+    await posted(
+      body('receipt', [
+        { productId: soldProduct, enteredUnit: 'ea', enteredQuantity: '5', lotCode: 'RET' },
+      ]),
+    );
+    const customerId = uuidv7();
+    const orderId = uuidv7();
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+        VALUES (${customerId}::uuid, current_setting('app.tenant_id')::uuid, 'manual')`);
+      await tx.execute(sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
+        VALUES (${orderId}::uuid, current_setting('app.tenant_id')::uuid, ${customerId}::uuid,
+          ${branchA}::uuid, ${actors.owner.userId}::uuid)`);
+    });
+    const postLinked = (kind: 'sale_issue' | 'sale_return', enteredQuantity: string) =>
+      withTenant(ta, (tx) =>
+        postDocument(tx, {
+          kind,
+          source: 'manual',
+          warehouseId: warehouseA,
+          destWarehouseId: null,
+          customerOrderId: orderId,
+          actorUserId: actors.owner.userId,
+          idempotencyKey: null,
+          requestHash: null,
+          reasonCode: kind === 'sale_return' ? 'customer_return' : null,
+          note: null,
+          lines: [
+            {
+              lineNo: 1,
+              kind,
+              warehouseId: warehouseA,
+              productId: soldProduct,
+              enteredUnit: 'ea',
+              enteredQuantity,
+              lotCode: 'RET',
+              expiryDate: null,
+            },
+          ],
+        }),
+      );
+    await postLinked('sale_issue', '3');
+    const returnId = await postLinked('sale_return', '2');
+    const state = () =>
+      withTenant(ta, async (tx) => {
+        const rows = await tx.execute<{ balance: string; code: string; quantity: string }>(sql`
+          SELECT b.quantity::text AS balance, d.code, m.quantity::text AS quantity
+          FROM stock_documents d
+          JOIN stock_movements m ON m.document_id = d.id
+          JOIN stock_balances b ON b.warehouse_id = m.warehouse_id
+            AND b.product_id = m.product_id AND b.lot_code = m.lot_code
+          WHERE d.id = ${returnId}::uuid`);
+        return rows.rows;
+      });
+    const before = await state();
+    expect(before).toEqual([
+      {
+        balance: '4.000',
+        code: expect.stringMatching(/^TH-\d{6}-[A-Z2-7]{4}$/),
+        quantity: '2.000',
+      },
+    ]);
+    expect(codeOf(await reverseCall('owner', returnId))).toBe('409 REVERSAL_NOT_ALLOWED');
+
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`UPDATE products SET status = 'archived', archived_at = now()
+        WHERE id = ${soldProduct}::uuid`),
+    );
+    await expect(postLinked('sale_return', '1')).rejects.toMatchObject({
+      code: 'PRODUCT_ARCHIVED',
+    });
+    expect(await state()).toEqual(before);
+  });
+
   it('rejects duplicate product-lot lines, unsupported kinds and extra quantity fields', async () => {
     const duplicate = await call(
       'owner',
@@ -1083,7 +1160,7 @@ describe('stock document HTTP posting', () => {
       uuidv7(),
     );
     expect(codeOf(duplicate)).toBe('400 BAD_REQUEST');
-    for (const kind of ['sale_issue', 'consumption', 'reversal'])
+    for (const kind of ['sale_issue', 'sale_return', 'consumption', 'reversal'])
       expect(codeOf(await call('owner', body(kind), uuidv7()))).toBe('400 BAD_REQUEST');
     expect(codeOf(await call('owner', { ...body(), quantity: '3' }, uuidv7()))).toBe(
       '400 BAD_REQUEST',
