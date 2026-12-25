@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { needsReconnect } from './messaging.js';
+import { needsReconnect } from './messaging.ts';
 
 describe('needsReconnect', () => {
   it.each([
