@@ -3369,6 +3369,17 @@ export interface components {
       /** @description Phones in the text masked without customer.phone.full. */
       zaloName: string | null;
     };
+    CustomerZaloLookupAccountDto: {
+      /** Format: uuid */
+      channelAccountId: string;
+      /** @description Account name, phones masked. */
+      displayName: string | null;
+      /** @description The account needs a new QR scan before it can send. */
+      needsReconnect: boolean;
+    };
+    CustomerZaloLookupAccountListDto: {
+      items: components['schemas']['CustomerZaloLookupAccountDto'][];
+    };
     CustomerZaloLookupBodyDto: {
       /** Format: uuid */
       channelAccountId: string;

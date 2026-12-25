@@ -3,7 +3,7 @@
 // code of a lookup links the person found and opens the conversation; it sends nothing. The guard is
 // customer.view; the service also requires chat.send, a chat read permission and, for a typed phone,
 // customer.edit. No answer ever holds the uid, the globalId or the phone; no-store.
-import { Controller, Header, HttpCode, Inject, Post, Req } from '@nestjs/common';
+import { Controller, Get, Header, HttpCode, Inject, Post, Req } from '@nestjs/common';
 import {
   ApiBody,
   ApiOkResponse,
@@ -16,8 +16,11 @@ import {
   API_ERROR_CODES,
   type ConfirmCustomerZaloLookupResult,
   CUSTOMER_ERROR_CODES,
+  CUSTOMER_ZALO_ACCOUNTS_MAX,
   CUSTOMER_OUTREACH_ERROR_CODES,
   CUSTOMER_ZALO_LOOKUP_STATUSES,
+  type CustomerZaloLookupAccount,
+  type CustomerZaloLookupAccountList,
   type CustomerZaloLookupResult,
 } from '@spamkt/shared';
 import type { Request } from 'express';
@@ -89,7 +92,20 @@ export class ConfirmCustomerZaloLookupResultDto implements ConfirmCustomerZaloLo
   @ApiProperty({ format: 'uuid' }) customerId!: string;
   @ApiProperty({ description: 'A new customer was created by this request.' }) created!: boolean;
 }
+export class CustomerZaloLookupAccountDto implements CustomerZaloLookupAccount {
+  @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
+  @ApiProperty({ type: String, nullable: true, description: 'Account name, phones masked.' })
+  displayName!: string | null;
+  @ApiProperty({ description: 'The account needs a new QR scan before it can send.' })
+  needsReconnect!: boolean;
+}
+export class CustomerZaloLookupAccountListDto implements CustomerZaloLookupAccountList {
+  @ApiProperty({ type: [CustomerZaloLookupAccountDto], maxItems: CUSTOMER_ZALO_ACCOUNTS_MAX })
+  items!: CustomerZaloLookupAccountDto[];
+}
 export const PHONE_LOOKUP_MODELS = {
+  CustomerZaloLookupAccountDto,
+  CustomerZaloLookupAccountListDto,
   CustomerZaloLookupBodyDto,
   CustomerZaloLookupResultDto,
   ConfirmCustomerZaloLookupBodyDto,
@@ -104,6 +120,25 @@ const { CUSTOMER_PHONE_MISSING, ZALO_IDENTITY_CONFLICT, ZALO_LOOKUP_EXPIRED } =
 @Controller('customers/zalo-lookups')
 export class PhoneLookupController {
   constructor(@Inject(PhoneLookupService) private readonly lookups: PhoneLookupService) {}
+
+  @Get('accounts')
+  @RequirePermission('customer.view')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'listZaloLookupAccounts',
+    summary: 'List the Zalo accounts a typed phone may be looked up on.',
+    description: 'Read only: spends no lookup and writes nothing.',
+  })
+  @ApiOkResponse({ type: CustomerZaloLookupAccountListDto })
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(
+    403,
+    'Missing customer.view, customer.edit, chat.send or a chat read permission (PERMISSION_DENIED).',
+  )
+  async accounts(@Req() req: Request): Promise<CustomerZaloLookupAccountList> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.lookups.accounts(actorOf(req)));
+  }
 
   @Post()
   @HttpCode(200)

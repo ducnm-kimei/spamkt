@@ -23,6 +23,18 @@ export const customerZaloAccountListSchema = z.strictObject({
 });
 export type CustomerZaloAccountList = z.infer<typeof customerZaloAccountListSchema>;
 
+/** S34-03: one Zalo account a typed phone (no customer yet) may be looked up on. */
+export const customerZaloLookupAccountSchema = z.strictObject({
+  channelAccountId: z.uuid(),
+  displayName: z.string().nullable(),
+  needsReconnect: z.boolean(),
+});
+export type CustomerZaloLookupAccount = z.infer<typeof customerZaloLookupAccountSchema>;
+export const customerZaloLookupAccountListSchema = z.strictObject({
+  items: z.array(customerZaloLookupAccountSchema).max(CUSTOMER_ZALO_ACCOUNTS_MAX),
+});
+export type CustomerZaloLookupAccountList = z.infer<typeof customerZaloLookupAccountListSchema>;
+
 export const openCustomerConversationBodySchema = z.strictObject({
   channelAccountId: z.uuid().transform((id) => id.toLowerCase()),
 });
