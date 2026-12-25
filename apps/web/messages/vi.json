@@ -4806,6 +4806,50 @@
     }
   },
   "customers": {
+    "zaloOutreach": {
+      "button": "Nhắn Zalo",
+      "title": "Nhắn Zalo",
+      "pick": "Chọn tài khoản Zalo",
+      "unnamedAccount": "Tài khoản chưa đặt tên",
+      "unknownName": "Không lấy được tên",
+      "loading": "Đang tải tài khoản Zalo…",
+      "loadError": "Không tải được danh sách tài khoản Zalo.",
+      "retry": "Thử lại",
+      "quota": "Mỗi lượt tìm tính vào hạn mức 30 lượt/giờ của tài khoản.",
+      "empty": "Không có tài khoản Zalo nào bạn được gửi cho khách này.",
+      "reach": {
+        "conversation": "Đã có hội thoại",
+        "known": "Đã biết Zalo của khách",
+        "unknown": "Chưa liên hệ, cần tìm theo SĐT",
+        "reconnect": "Cần quét lại QR",
+        "noPhone": "Khách chưa có SĐT"
+      },
+      "open": "Mở hội thoại",
+      "lookup": "Tìm trên Zalo",
+      "searching": "Đang tìm…",
+      "question": "Có đúng người này không?",
+      "confirm": "Xác nhận và nhắn",
+      "status": {
+        "not_found": "Không tìm thấy tài khoản Zalo với số này.",
+        "blocked": "Người dùng này không cho tìm qua số điện thoại.",
+        "rate_limited": "Tài khoản này đã hết lượt tìm trong giờ. Thử lại sau hoặc chọn tài khoản khác.",
+        "not_connected": "Tài khoản Zalo đang mất kết nối.",
+        "failed": "Chưa tìm được. Vui lòng thử lại sau."
+      },
+      "error": {
+        "expired": "Kết quả tìm đã hết hạn. Vui lòng tìm lại.",
+        "conflict": "Người Zalo này đã thuộc một hồ sơ khác. Nhờ quản lý kiểm tra.",
+        "identityUnknown": "Chưa biết Zalo của khách trên tài khoản này.",
+        "noPhone": "Khách chưa có SĐT để tìm.",
+        "phoneExists": "Số này đã thuộc một khách trong spa.",
+        "disconnected": "Tài khoản Zalo đang mất kết nối. Hãy quét lại QR.",
+        "removed": "Tài khoản Zalo này đã được gỡ.",
+        "phoneInvalid": "Số điện thoại của khách không hợp lệ.",
+        "forbidden": "Bạn không có quyền thực hiện việc này.",
+        "gone": "Không còn tìm thấy khách hoặc tài khoản này. Hãy tải lại trang.",
+        "generic": "Chưa thực hiện được. Vui lòng thử lại sau."
+      }
+    },
     "optOut": {
       "label": "Không nhận campaign",
       "reason": "Lý do",
