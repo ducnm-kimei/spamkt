@@ -2004,6 +2004,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers/zalo-lookups/confirm': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Link the person a lookup found and open their conversation.
+     * @description In one transaction: links the Zalo person to the looked-up customer, or creates the customer of a typed phone with the caller as sale, then opens the 1-1 conversation. Sends nothing. Confirming again gives the same conversation; each confirm writes one customer.zalo_link audit row.
+     */
+    post: operations['confirmCustomerZaloLookup'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}': {
     parameters: {
       query?: never;
@@ -7094,6 +7114,20 @@ export interface components {
       /** Format: uuid */
       resourceId?: string;
       version: number;
+    };
+    ConfirmCustomerZaloLookupBodyDto: {
+      /** @description Name of the customer to create; unused when the customer already exists. */
+      fullName?: string;
+      /** @description The lookupId of the caller's own lookup, valid for 10 minutes. */
+      lookupId: string;
+    };
+    ConfirmCustomerZaloLookupResultDto: {
+      /** Format: uuid */
+      conversationId: string;
+      /** @description A new customer was created by this request. */
+      created: boolean;
+      /** Format: uuid */
+      customerId: string;
     };
     ConsentEntryDto: {
       /**
@@ -22225,6 +22259,96 @@ export interface operations {
         };
       };
       /** @description The typed phone belongs to a customer (PHONE_EXISTS, no id); the customer has no phone (CUSTOMER_PHONE_MISSING); the account needs a new QR scan (CHANNEL_ACCOUNT_DISCONNECTED) or was removed (CHANNEL_ACCOUNT_REMOVED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  confirmCustomerZaloLookup: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ConfirmCustomerZaloLookupBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ConfirmCustomerZaloLookupResultDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view, chat.send or a chat read permission; for a typed phone also customer.edit (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description An unknown code or one of another user or tenant, or a customer or account now out of the caller's scope (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The lookup is too old or the phone changed hands (ZALO_LOOKUP_EXPIRED); the Zalo person belongs to another customer (ZALO_IDENTITY_CONFLICT); the typed phone or the person belongs to a customer the caller may not edit (PHONE_EXISTS, no id); the account needs a new QR scan (CHANNEL_ACCOUNT_DISCONNECTED) or was removed (CHANNEL_ACCOUNT_REMOVED). */
       409: {
         headers: {
           [name: string]: unknown;

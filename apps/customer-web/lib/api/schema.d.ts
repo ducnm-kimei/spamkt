@@ -1989,6 +1989,20 @@ export interface components {
       resourceId?: string;
       version: number;
     };
+    ConfirmCustomerZaloLookupBodyDto: {
+      /** @description Name of the customer to create; unused when the customer already exists. */
+      fullName?: string;
+      /** @description The lookupId of the caller's own lookup, valid for 10 minutes. */
+      lookupId: string;
+    };
+    ConfirmCustomerZaloLookupResultDto: {
+      /** Format: uuid */
+      conversationId: string;
+      /** @description A new customer was created by this request. */
+      created: boolean;
+      /** Format: uuid */
+      customerId: string;
+    };
     ConsentEntryDto: {
       /**
        * Format: uuid

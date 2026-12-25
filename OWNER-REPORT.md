@@ -404,3 +404,13 @@ Nhân viên mở hội thoại từ hồ sơ khách (chưa nhắn gì) làm khá
 
 ## S34-01b (PR #2842): API mở hội thoại Zalo từ hồ sơ khách
 Cần chủ dự án xác nhận (đang chọn phương án an toàn hơn): (1) role tùy chỉnh có chat.send phạm vi "được giao", không có quyền hàng chờ, chỉ mở được cho khách đã được giao; (2) KTV/bác sỹ đã phụ trách khách giữ nguyên vai, không thành sale; (3) chủ/quản lý mở khách chưa ai phụ trách thì thành sale (đúng W2).
+
+## S34-02: tra SĐT trên Zalo và mở hội thoại cho nhân viên
+Cần chủ dự án xác nhận (đang chọn phương án an toàn hơn):
+1. Tra SĐT gõ tay đòi quyền sửa khách (`customer.edit`), vì bước sau sẽ tạo khách. Bác sỹ và KTV mặc định không có quyền này nên không dùng được; họ vẫn tra được SĐT của khách mình xem được.
+2. Ai tạo khách qua Zalo thì luôn thành người phụ trách (`sale`) của khách đó, kể cả chủ spa và quản lý (đúng W2).
+3. Tên và ảnh Zalo ở bước xem trước thường trống, vì làn tra hồ sơ chỉ cho một lượt mỗi 10 phút. Hệ thống tự điền sau khi mở hội thoại.
+4. Zalo thật có thể trả `failed` thay vì `not_found` khi SĐT không có Zalo. Cần kiểm bằng tài khoản Zalo thử nghiệm.
+5. Chưa có trần số lượt tra theo từng nhân viên: một người có thể dùng hết lượt của cả tài khoản. Đang giữ 30 lượt/giờ chung cho mỗi tài khoản theo quyết định 25/12/2026.
+6. Sale chỉ sửa được khách của mình: nếu người Zalo vừa tra đã là một hồ sơ do đồng bộ danh bạ tạo, chưa ai phụ trách, Sale nhận `PHONE_EXISTS` và không mở được hội thoại từ màn này. Đang giữ như vậy (an toàn hơn).
+7. Người Zalo đó là khách đã có SĐT khác: SĐT vừa gõ không được lưu thêm và chưa có thông báo. Đang giữ như vậy.

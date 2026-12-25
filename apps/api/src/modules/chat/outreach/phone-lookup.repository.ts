@@ -8,6 +8,7 @@ import {
   CUSTOMER_OUTREACH_ERROR_CODES,
   type CustomerZaloLookupBody,
   normalizePhone,
+  type Scope,
   scopeOf,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -43,12 +44,13 @@ export interface LookupQuestion {
 export type LookupPlan = { readonly kind: 'known' } | LookupQuestion;
 
 /** A typed phone ends in a new customer: the caller must be able to create one and read it back
- * (as CustomerWriteService.create). */
-function assertCanCreate({ effective }: OutreachCaller): void {
-  editScopeOf(effective);
+ * (as CustomerWriteService.create). Returns their customer.edit scope. */
+export function assertCanCreate({ effective }: OutreachCaller): Scope {
+  const edit = editScopeOf(effective);
   const view = scopeOf(effective, 'customer.view');
   if (view === undefined || (!view.all && !view.assigned))
     throw new AppException(403, PERMISSION_DENIED);
+  return edit;
 }
 
 /** The E.164 phone of the customer: the picked identity (404 when it is not theirs), else the

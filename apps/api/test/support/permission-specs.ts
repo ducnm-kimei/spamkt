@@ -546,6 +546,15 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'a random customer: 404 after the permission gates. Other cases: test/chat/phone-lookup-http.test.ts',
   },
+  // S34-02c: the same gates, then the caller's own code.
+  'POST /customers/zalo-lookups/confirm': {
+    kind: 'none',
+    anyOf: ['chat.send'],
+    body: () => ({ lookupId: 'A'.repeat(43) }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'an unknown code: 404 after the permission gates. Other cases: test/chat/phone-lookup-confirm-http.test.ts',
+  },
   // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).
   'GET /customers/duplicates': { kind: 'none' },
   // S3-16e: aggregates; out of scope is not counted (200). Four cases: test/report/response-times-http.test.ts.
