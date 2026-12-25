@@ -600,9 +600,9 @@ it(
       SELECT id, ${w.tenant}, 'manual', ${canary('reactivation-customer')}, false
       FROM unnest(${sql.param(customers)}::uuid[]) AS ids(id) RETURNING id
     ) INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
-      thread_type, thread_id, status, status_at, last_message_at)
+      thread_type, thread_id, status, status_at, last_message_at, last_message_id)
     SELECT gen_random_uuid(), ${w.tenant}, ${w.branchQ1}, ${w.account}, id, 'user',
-      'thr-' || id::text, 'done', now() - interval '61 days', now() - interval '61 days'
+      'thr-' || id::text, 'done', now() - interval '61 days', now() - interval '61 days', gen_random_uuid()
     FROM people`);
     const serviceId = await service();
     await asOwnerTenant(w.tenant, (client) =>

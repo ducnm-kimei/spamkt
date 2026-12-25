@@ -115,10 +115,10 @@ export async function linkCustomerToCampaignAccount(
   const ids = typeof customerIds === 'string' ? [customerIds] : [...customerIds];
   await withTenant(tenantId, (tx) =>
     tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_inbound_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_inbound_at, last_message_id)
       SELECT link.id, a.tenant_id, a.branch_id, a.id, link.customer, 'user',
         'thread-' || link.customer::text, 'done', now() - interval '3 days',
-        now() - interval '3 days', now() - interval '3 days'
+        now() - interval '3 days', now() - interval '3 days', gen_random_uuid()
       FROM channel_accounts a CROSS JOIN unnest(${sql.param(ids)}::uuid[],
         ${sql.param(ids.map(() => uuidv7()))}::uuid[]) AS link(customer, id)
       WHERE a.id = ${channelAccountId}::uuid`),
@@ -237,10 +237,10 @@ export async function buildCampaignE2eWorld() {
           VALUES (${id}, ${tenant}, 'manual', ${`Khách ${kind} ${i}`}, false)`);
         if (conversation !== null) {
           await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-              customer_id, thread_type, thread_id, status, status_at, last_message_at, last_inbound_at)
+              customer_id, thread_type, thread_id, status, status_at, last_message_at, last_inbound_at, last_message_id)
             VALUES (${conversation}, ${tenant}, ${branch}, ${channel}, ${id}, 'user', ${threadId},
               ${kind === 'open' ? 'open' : 'done'}, ${iso(at('10:00') - 3 * DAY)}::timestamptz,
-              ${iso(at('10:00') - 3 * DAY)}::timestamptz, ${iso(at('10:00') - 3 * DAY)}::timestamptz)`);
+              ${iso(at('10:00') - 3 * DAY)}::timestamptz, ${iso(at('10:00') - 3 * DAY)}::timestamptz, ${uuidv7()})`);
           await tx.execute(sql`INSERT INTO customer_identities
             (id, tenant_id, customer_id, channel_account_id, kind, value)
             VALUES (${uuidv7()}, ${tenant}, ${id}, ${channel}, 'zalo_uid', ${threadId})`);

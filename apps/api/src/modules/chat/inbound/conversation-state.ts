@@ -82,8 +82,9 @@ export function nextConversation(
   if (!current) return next;
   const sent = Date.parse(msg.sentAt);
   // S34-01a: a thread opened by staff has no message yet and last_message_at is its open time, so
-  // its first message may be older (backfill) and is still the last one, and a customer message
-  // still answers it while it waits.
+  // its first message may be older (backfill) and is still the last one. While it waits, that
+  // message also sets the status and its time, so later backfilled messages compare with a message
+  // and not with the opening.
   const empty = current.lastMessageId === null;
   if (
     empty ||
@@ -100,14 +101,14 @@ export function nextConversation(
     (current.lastInboundAt === null || sent > Date.parse(current.lastInboundAt))
   )
     next.lastInboundAt = msg.sentAt;
-  const newer = sent > Date.parse(current.statusAt);
-  if (newer || (empty && current.status === 'waiting')) {
+  const firstOfWaiting = empty && current.status === 'waiting';
+  if (firstOfWaiting || sent > Date.parse(current.statusAt)) {
     if (msg.origin === 'staff' || msg.origin === 'other_device') next.status = 'waiting';
     else if (msg.origin === 'customer') {
       if (current.status === 'done') next.status = 'new';
       else if (current.status === 'waiting') next.status = 'open';
     }
-    if (newer && next.status !== current.status) next.statusAt = msg.sentAt;
+    if (firstOfWaiting || next.status !== current.status) next.statusAt = msg.sentAt;
   }
   return Object.keys(next).some(
     (key) => next[key as keyof ConversationState] !== current[key as keyof ConversationState],

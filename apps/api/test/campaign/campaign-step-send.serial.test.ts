@@ -368,9 +368,9 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
       VALUES (${customerId}, ${w.tenant}, 'manual', ${customerName})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${conversationId}, ${w.tenant}, ${w.A}, ${w.accA}, ${customerId}, 'user',
-        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days')`);
+        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days', ${uuidv7()})`);
     await tx.execute(sql`INSERT INTO campaign_enrollments (id, tenant_id, campaign_id, customer_id,
         source_key, trigger_type, anchor_at, status, stop_reason, current_step, ended_at)
       VALUES (${enrollmentId}, ${w.tenant}, ${campaignId}, ${customerId}, ${sourceKey},
@@ -442,9 +442,9 @@ it('keeps the broadcast UUID key unchanged', async () => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
       VALUES (${customerId}, ${w.tenant}, 'manual', 'Broadcast canary')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${conversationId}, ${w.tenant}, ${w.A}, ${w.accA}, ${customerId}, 'user',
-        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days')`);
+        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days', ${uuidv7()})`);
     await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
         channel_account_id, customer_id, conversation_id, status, queued_at)
       VALUES (${recipientId}, ${w.tenant}, ${c.id}, ${w.accA}, ${customerId}, ${conversationId},
@@ -512,9 +512,9 @@ it('broadcast completed retains campaign_completed', async () => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
       VALUES (${customerId}, ${w.tenant}, 'manual', 'Broadcast complete canary')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${conversationId}, ${w.tenant}, ${w.A}, ${w.accA}, ${customerId}, 'user',
-        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days')`);
+        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days', ${uuidv7()})`);
     await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
         channel_account_id, customer_id, conversation_id, status, queued_at)
       VALUES (${recipientId}, ${w.tenant}, ${c.id}, ${w.accA}, ${customerId}, ${conversationId},
@@ -883,9 +883,9 @@ it('a recipient of tenant B is unchanged by a job scoped to tenant A', async () 
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
       VALUES (${customerId}, ${w.otherTenant}, 'manual', 'Foreign canary')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${conversationId}, ${w.otherTenant}, ${c.branch}, ${c.account}, ${customerId}, 'user',
-        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days')`);
+        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days', ${uuidv7()})`);
     await tx.execute(sql`INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind,
         name, status, segment_id, template, trigger, steps, starts_at, ends_at, created_by,
         filter_snapshot, filter_version, rules_snapshot, approved_by, approved_at)
