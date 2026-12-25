@@ -1984,6 +1984,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers/zalo-lookups': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Look a phone up on Zalo from one of the spa accounts.
+     * @description Spends one of the account's hourly lookups unless the same phone was just not found. Sends and creates nothing; each lookup writes one customer.zalo_lookup audit row.
+     */
+    post: operations['lookupCustomerZalo'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}': {
     parameters: {
       query?: never;
@@ -8440,6 +8460,38 @@ export interface components {
       kind: 'CustomerZaloIdentityDto';
       /** @description Phones in the text masked without customer.phone.full. */
       zaloName: string | null;
+    };
+    CustomerZaloLookupBodyDto: {
+      /** Format: uuid */
+      channelAccountId: string;
+      /**
+       * Format: uuid
+       * @description Look up a phone of this customer. Exactly one of customerId and phone.
+       */
+      customerId?: string;
+      /** @description A phone as typed, of nobody in the CRM yet. Exactly one of customerId and phone. */
+      phone?: string;
+      /**
+       * Format: uuid
+       * @description With customerId only: which of their phones; the oldest when absent.
+       */
+      phoneIdentityId?: string;
+    };
+    CustomerZaloLookupResultDto: {
+      /** @description A short-lived signed link or an inline WebP image. */
+      avatarUrl: string | null;
+      /** @description Zalo name, phones masked. */
+      displayName: string | null;
+      /** Format: date-time */
+      expiresAt: string | null;
+      /** @description Code only the caller can confirm with. */
+      lookupId: string | null;
+      /**
+       * @description found: the other fields are set; known: the customer is already reachable on the account, open the conversation instead; every other status: nothing to confirm.
+       * @enum {string}
+       */
+      status:
+        'found' | 'known' | 'not_found' | 'blocked' | 'rate_limited' | 'not_connected' | 'failed';
     };
     DashboardCardsDto: {
       affectedAppointments?: components['schemas']['AffectedCardDto'];
@@ -22093,6 +22145,96 @@ export interface operations {
       };
       /** @description IMPORT_EXPIRED: the uploaded file is already deleted. */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  lookupCustomerZalo: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CustomerZaloLookupBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerZaloLookupResultDto'];
+        };
+      };
+      /** @description Invalid body or phone (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view, chat.send or a chat read permission; for a typed phone also customer.edit (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, merged, out of scope or another tenant's customer or phone, or an account the caller may not message from (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The typed phone belongs to a customer (PHONE_EXISTS, no id); the customer has no phone (CUSTOMER_PHONE_MISSING); the account needs a new QR scan (CHANNEL_ACCOUNT_DISCONNECTED) or was removed (CHANNEL_ACCOUNT_REMOVED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
         headers: {
           [name: string]: unknown;
         };

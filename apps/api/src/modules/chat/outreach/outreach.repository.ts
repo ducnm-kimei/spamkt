@@ -1,5 +1,5 @@
-// S34-01a; US-CUS-21; permissions.md §7.1 items 2b-2e; ADR 0003 M3, M4; CLAUDE.md invariants 1, 2,
-// 5, 6, 8. Staff open a customer's 1-1 Zalo conversation from the profile. Every function runs
+// S34-01a, S34-02b; US-CUS-21, US-CUS-22; permissions.md §7.1 items 2b-2e; ADR 0003 M3, M4; CLAUDE.md
+// invariants 1, 2, 5, 6, 8. Staff open a customer's 1-1 Zalo conversation from the profile. Every function runs
 // inside the caller's withTenant (RLS underneath).
 // - A caller may open exactly where they could send (sendScopeWhere), plus an empty thread on an
 //   account they work at. Opening sends nothing: the first message goes through the send queue.
@@ -59,7 +59,7 @@ export interface OutreachCaller {
   readonly effective: EffectivePermissions;
 }
 
-type AccountRow = {
+export type AccountRow = {
   accountId: string;
   displayName: string | null;
   lifecycle: string;
@@ -73,7 +73,11 @@ type AccountRow = {
 
 const isUuid = (value: string) => z.uuid().safeParse(value).success;
 
-function accessOf(caller: OutreachCaller): { customer: CustomerAccess; send: SendAccess } {
+/** customer.view and chat.send, both required (403). */
+export function accessOf(caller: OutreachCaller): {
+  customer: CustomerAccess;
+  send: SendAccess;
+} {
   const { effective } = caller;
   const userId = caller.userId.toLowerCase();
   const send = scopeOf(effective, 'chat.send');
@@ -85,7 +89,7 @@ function accessOf(caller: OutreachCaller): { customer: CustomerAccess; send: Sen
 }
 
 /** The unmerged customer `id` within customer.view (lowercase id), or the scoped 404. */
-async function requireCustomer(tx: Tx, access: CustomerAccess, id: string): Promise<string> {
+export async function requireCustomer(tx: Tx, access: CustomerAccess, id: string): Promise<string> {
   if (!isUuid(id)) throw scopedNotFound();
   const customerId = id.toLowerCase();
   foundInScope(
@@ -100,20 +104,25 @@ async function requireCustomer(tx: Tx, access: CustomerAccess, id: string): Prom
 
 /** The personal Zalo accounts the caller may message `customerId` from, or only `accountId` (then
  * a removed one too: the caller answers 409). The scope is sendScopeWhere's, per account: with no
- * thread yet, an assignee must work at one of the account's branches. */
-async function accountRows(
+ * thread yet, an assignee must work at one of the account's branches. A null `customerId` is a
+ * customer still to be created, whose creator will be the assignee. */
+export async function accountRows(
   tx: Tx,
   access: SendAccess,
-  customerId: string,
+  customerId: string | null,
   accountId?: string,
 ): Promise<AccountRow[]> {
   const { userId, send, queueReach } = access;
   const branchIn = (ids: readonly string[]) => accountInBranches(channelAccounts.id, ids);
-  const assignedTo = (user: string): SQL => sql`EXISTS (SELECT 1 FROM customer_assignees a
+  const worksAtAccount = (user: string): SQL =>
+    staffAtAccountBranches(sql`${user}::uuid`, channelAccounts.id);
+  const assignedTo = (user: string): SQL =>
+    customerId === null
+      ? worksAtAccount(user)
+      : sql`EXISTS (SELECT 1 FROM customer_assignees a
       WHERE a.tenant_id = ${channelAccounts.tenantId} AND a.customer_id = ${customerId}::uuid
         AND a.user_id = ${user}::uuid)
-    AND (thread.id IS NOT NULL
-      OR ${staffAtAccountBranches(sql`${user}::uuid`, channelAccounts.id)})`;
+    AND (thread.id IS NOT NULL OR ${worksAtAccount(user)})`;
   const sendPart = scopePredicate({ branchIn, assignedTo }, { userId, scope: send });
   const queuePart = scopePredicate({ branchIn }, { userId, scope: queueReach });
   // The queue is per customer: no `sale` yet (unassignedUserThread).

@@ -108,6 +108,7 @@ import { CHANNEL_HEALTH_MODELS } from '../src/modules/channel/channel-health.con
 import { INBOX_MODELS } from '../src/modules/chat/inbox.dto.js';
 import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.controller.js';
 import { OUTREACH_MODELS } from '../src/modules/chat/outreach/outreach.controller.js';
+import { PHONE_LOOKUP_MODELS } from '../src/modules/chat/outreach/phone-lookup.controller.js';
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
@@ -356,6 +357,7 @@ describe('OpenAPI generation', () => {
       '/customers/match-imports/{id}/confirm',
       '/customers/match-imports/{id}/rows',
       '/customers/match-imports/{id}/rows/download',
+      '/customers/zalo-lookups', // S34-02b
       '/customers/{id}', // S3-10b
       '/customers/{id}/appointments', // S4-07c
       '/customers/{id}/balance-adjustments', // S33-04a
@@ -991,6 +993,7 @@ describe('pagination schemas', () => {
         ...Object.keys(OUTBOUND_MODELS),
         ...Object.keys(ASSIGNEE_MODELS),
         ...Object.keys(OUTREACH_MODELS), // S34-01b
+        ...Object.keys(PHONE_LOOKUP_MODELS), // S34-02b
         ...Object.keys(NOTE_MODELS),
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
@@ -2409,6 +2412,25 @@ it('documents opening a Zalo conversation from a customer, without any uid (S34-
     expect(schema?.properties).toBeDefined();
     expect(schema?.properties).not.toHaveProperty('uid');
   }
+});
+
+it('documents the staff phone lookup, without any uid or globalId (S34-02b)', async () => {
+  const doc = await createOpenApiDocument();
+  const path = doc.paths['/customers/zalo-lookups'];
+  expect(Object.keys(path ?? {})).toEqual(['post']);
+  expect(path?.post?.operationId).toBe('lookupCustomerZalo');
+  expect(path?.post).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(path?.post?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403', '404', '409']),
+  );
+  expect(path?.post?.responses).not.toHaveProperty('201');
+  for (const name of Object.keys(PHONE_LOOKUP_MODELS)) {
+    const schema = schemaOf(doc, name);
+    expect(schema?.properties).toBeDefined();
+    expect(schema?.properties).not.toHaveProperty('uid');
+    expect(schema?.properties).not.toHaveProperty('globalId');
+  }
+  expect(schemaOf(doc, 'CustomerZaloLookupBodyDto')?.required).toEqual(['channelAccountId']);
 });
 
 it('documents shift swap list query parameters (S5-06c)', async () => {

@@ -3355,6 +3355,38 @@ export interface components {
       /** @description Phones in the text masked without customer.phone.full. */
       zaloName: string | null;
     };
+    CustomerZaloLookupBodyDto: {
+      /** Format: uuid */
+      channelAccountId: string;
+      /**
+       * Format: uuid
+       * @description Look up a phone of this customer. Exactly one of customerId and phone.
+       */
+      customerId?: string;
+      /** @description A phone as typed, of nobody in the CRM yet. Exactly one of customerId and phone. */
+      phone?: string;
+      /**
+       * Format: uuid
+       * @description With customerId only: which of their phones; the oldest when absent.
+       */
+      phoneIdentityId?: string;
+    };
+    CustomerZaloLookupResultDto: {
+      /** @description A short-lived signed link or an inline WebP image. */
+      avatarUrl: string | null;
+      /** @description Zalo name, phones masked. */
+      displayName: string | null;
+      /** Format: date-time */
+      expiresAt: string | null;
+      /** @description Code only the caller can confirm with. */
+      lookupId: string | null;
+      /**
+       * @description found: the other fields are set; known: the customer is already reachable on the account, open the conversation instead; every other status: nothing to confirm.
+       * @enum {string}
+       */
+      status:
+        'found' | 'known' | 'not_found' | 'blocked' | 'rate_limited' | 'not_connected' | 'failed';
+    };
     DashboardCardsDto: {
       affectedAppointments?: components['schemas']['AffectedCardDto'];
       appointmentsPending?: number;
