@@ -3,6 +3,7 @@
 // S3-06b: the assignees of a conversation's customer. S3-07a: internal notes. S3-07c: the bell.
 // S3-08b: quick reply management. S3-08c: the list and the composer's replies of a conversation.
 // S3-09b: the original content of a recalled message (chat.recalled.view, audited).
+// S34-01: a customer's Zalo accounts and opening the 1-1 conversation from the profile.
 import { Module } from '@nestjs/common';
 import { API_CONFIG, type ApiConfig } from '../../platform/config/config.module.js';
 import { MediaStorage } from '../../platform/storage/media-storage.js';
@@ -17,6 +18,8 @@ import { NotesController } from './notes/notes.controller.js';
 import { NotesService } from './notes/notes.service.js';
 import { NotificationsController } from './notifications/notifications.controller.js';
 import { NotificationsService } from './notifications/notifications.service.js';
+import { OutreachController } from './outreach/outreach.controller.js';
+import { OutreachService } from './outreach/outreach.service.js';
 import { ConversationQuickRepliesController } from './quick-replies/conversation-quick-replies.controller.js';
 import { QuickRepliesController } from './quick-replies/quick-replies.controller.js';
 import { QuickRepliesService } from './quick-replies/quick-replies.service.js';
@@ -38,12 +41,14 @@ export const INBOX_MEDIA_STORAGE = Symbol('INBOX_MEDIA_STORAGE');
     QuickRepliesController,
     ConversationQuickRepliesController,
     RecalledController,
+    OutreachController,
   ],
   providers: [
     AssigneesService,
     NotesService,
     NotificationsService,
     QuickRepliesService,
+    OutreachService,
     {
       provide: INBOX_MEDIA_STORAGE,
       inject: [API_CONFIG],
