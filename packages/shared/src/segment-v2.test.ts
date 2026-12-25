@@ -108,13 +108,27 @@ describe('v2 limits and field codes', () => {
 
   it('lists the new codes last in SEGMENT_FILTER_FIELDS and reports their changes', () => {
     expect(changedFilterFields({}, { includeCustomerIds: [U1] })).toEqual(['includeCustomerIds']);
-    expect(SEGMENT_FILTER_FIELDS).toHaveLength(14);
-    expect(SEGMENT_FILTER_FIELDS.slice(-3)).toEqual([
+    expect(SEGMENT_FILTER_FIELDS).toHaveLength(15);
+    expect(SEGMENT_FILTER_FIELDS.slice(-4)).toEqual([
       'includeCustomerIds',
       'excludeCustomerIds',
       'onlyIncluded',
+      'importId',
     ]);
   });
+});
+
+it('an uploaded list stands alone, except for customers taken out', () => {
+  const importId = '01890000-0000-7000-8000-000000000001';
+  const other = '01890000-0000-7000-8000-000000000002';
+  expect(parseSegmentFilter(2, { importId }).ok).toBe(true);
+  expect(parseSegmentFilter(2, { importId, excludeCustomerIds: [other] }).ok).toBe(true);
+  for (const mixed of [
+    { tiers: ['vip'] },
+    { includeCustomerIds: [other], onlyIncluded: true },
+    { onlyIncluded: true },
+  ])
+    expect(parseSegmentFilter(2, { importId, ...mixed }).ok).toBe(false);
 });
 
 describe('buildSegmentWhere v2', () => {

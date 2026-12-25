@@ -16,6 +16,11 @@ import type { AuditContext } from '../../audit/audit-entry.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
 import { PERMISSION_DENIED } from '../../rbac/permission.guard.js';
 import { permissionsOf, scopeIn } from '../customer.service.js';
+import { phoneBlindIndex } from '../customer-write.service.js';
+import { lockGlobalId } from '../customer-global-id.js';
+import { lockProfilePhone } from '../zalo-profile-link.js';
+import { createListed, mergeListed } from './import-lookup.job.js';
+import { lockRow, lockSegmentImport, reviewRows } from './import-lookup.repository.js';
 import { countPreviewsToday, localToday } from './import.repository.js';
 import { cellText } from './import-rows.js';
 import {
@@ -33,6 +38,8 @@ import * as repo from './match-import.repository.js';
 import { parseMatchRow } from './match-rules.js';
 
 type Actor = { tenantId: string; userId: string };
+const rowChanged = () =>
+  new AppException(409, shared.CUSTOMER_IMPORT_ERROR_CODES.IMPORT_ROW_CHANGED);
 const fileGone = () => new AppException(409, shared.CUSTOMER_IMPORT_ERROR_CODES.IMPORT_EXPIRED);
 
 /** customer.import is usable only at `all` (ADR 0003 M6). */
@@ -113,15 +120,13 @@ export class MatchImportService {
     const query = shared.customerMatchRowsQuerySchema.safeParse(rawQuery);
     if (!query.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
     const size = shared.CUSTOMER_MATCH_PAGE_SIZE;
-    const { file, permissions, listed } = await withTenant(actor.tenantId, async (tx) => {
+    const { file, permissions, listed, reviews } = await withTenant(actor.tenantId, async (tx) => {
       const permissions = await importerPermissions(tx, actor);
       const file = await repo.matchFileOf(tx, id, actor.userId);
       if (file === undefined) throw notFound();
-      return {
-        file,
-        permissions,
-        listed: await repo.listRows(tx, id, { ...query.data, limit: size + 1 }),
-      };
+      const listed = await repo.listRows(tx, id, { ...query.data, limit: size + 1 });
+      const open = listed.filter((r) => r.reason === 'needs_review').map((r) => r.row);
+      return { file, permissions, listed, reviews: await reviewRows(tx, id, open) };
     });
     const cells = file.fileAvailable ? await this.cellsOf(actor, file.fileKey) : undefined;
     const page = listed.slice(0, size);
@@ -141,12 +146,85 @@ export class MatchImportService {
             r.customerId === null
               ? null
               : { id: r.customerId, name: this.customerName(r, permissions) },
+          zaloName: maskedText(reviews.get(r.row)?.zaloName ?? ''),
+          candidates: (reviews.get(r.row)?.candidates ?? []).map((c) => {
+            const shown = (text: string | null) =>
+              !permissions.seesCustomers || text === null
+                ? null
+                : permissions.fullPhone
+                  ? text
+                  : shared.maskPhonesInText(text);
+            return {
+              id: c.id,
+              alias: shown(c.alias),
+              fullName: shown(c.fullName),
+              zaloName: shown(c.zaloName),
+              code: shown(c.code),
+            };
+          }),
           filled: r.filled,
           kept: r.kept,
           warning: r.warning,
         };
       }),
       nextCursor: listed.length > size ? page.at(-1)!.row : null,
+    });
+  }
+
+  /** Staff settle a needs_review row: this customer, or a new one (segment-import-spec.md §3). */
+  async decideRow(
+    actor: Actor,
+    id: string,
+    rowNumber: number,
+    raw: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerMatchImport> {
+    const body = shared.matchRowDecisionSchema.safeParse(raw);
+    if (!body.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
+    const { tenantId, userId } = actor;
+    const { file, today } = await withTenant(tenantId, async (tx) => {
+      await importerPermissions(tx, actor);
+      const file = await repo.matchFileOf(tx, id, userId);
+      if (file === undefined) throw notFound();
+      return { file, today: await localToday(tx) };
+    });
+    if (!file.fileAvailable) throw fileGone();
+    const cells = (await this.cellsOf(actor, file.fileKey))?.get(rowNumber);
+    if (cells === undefined) throw fileGone();
+    const row = parseMatchRow(cells, today);
+    return withTenant(tenantId, async (tx) => {
+      await importerPermissions(tx, actor);
+      const [accountId] = await lockSegmentImport(tx, id, userId);
+      if (accountId === undefined) throw notFound();
+      const open = await lockRow(tx, id, rowNumber, 'needs_review');
+      if (open === undefined) throw rowChanged();
+      const review = (await reviewRows(tx, id, [rowNumber])).get(rowNumber);
+      const found =
+        open.uid === null
+          ? null
+          : { uid: open.uid, globalId: open.globalId, name: review?.zaloName ?? null };
+      if (found?.globalId != null) await lockGlobalId(tx, found.globalId);
+      const bidx =
+        row.phone === null
+          ? undefined
+          : await phoneBlindIndex(this.crypto, tx, tenantId, row.phone);
+      if (bidx !== undefined) await lockProfilePhone(tx, bidx);
+      const input = { importId: id, row, accountId, userId, bidx };
+      let customerId: string;
+      if (body.data.action === 'create') customerId = await createListed(tx, input, found, 'staff');
+      else {
+        customerId = body.data.customerId;
+        if (review?.candidates.some((c) => c.id === customerId) !== true) throw rowChanged();
+        if (!(await mergeListed(tx, input, { customerId, by: 'staff' }, found))) throw rowChanged();
+      }
+      await this.audit.record(tx, {
+        action: 'customer.import_row_decided',
+        actor: { kind: 'user', id: userId },
+        objectId: id,
+        after: { decision: body.data.action, customerId },
+        ...(context === undefined ? {} : { context }),
+      });
+      return this.statusIn(tx, actor, id);
     });
   }
 

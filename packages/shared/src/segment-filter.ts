@@ -2,6 +2,7 @@
 // skin/health fields (invariant 7).
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
+import { campaignAudienceOptionsSchema } from './campaign-rules.ts';
 import {
   CUSTOMER_GENDERS,
   type CUSTOMER_SOURCES,
@@ -108,6 +109,9 @@ export const segmentFilterV2Schema = z
     includeCustomerIds: customerIds.optional(),
     excludeCustomerIds: customerIds.optional(),
     onlyIncluded: z.literal(true).optional(),
+    /** The customers an uploaded list matched or created; grows while its lookups run. Set by the
+     * server when the list is confirmed, never by a client. */
+    importId: z.uuid().optional(),
   })
   .refine(createdRange, { message: 'createdTo before createdFrom' })
   .refine(
@@ -120,6 +124,12 @@ export const segmentFilterV2Schema = z
   .refine((v) => v.onlyIncluded !== true || !hasSegmentConditions(v), {
     message: 'onlyIncluded excludes conditions',
   })
+  .refine(
+    (v) =>
+      v.importId === undefined ||
+      (!hasSegmentConditions(v) && !v.includeCustomerIds && !v.onlyIncluded),
+    { message: 'importId excludes conditions and listed customers' },
+  )
   // D4: ids with no conditions and no flag would mean "the whole tenant plus these ids".
   .refine(
     (v) => v.includeCustomerIds === undefined || hasSegmentConditions(v) || v.onlyIncluded === true,
@@ -134,6 +144,7 @@ export const SEGMENT_FILTER_FIELDS = [
   'includeCustomerIds',
   'excludeCustomerIds',
   'onlyIncluded',
+  'importId',
 ] as const satisfies readonly (keyof SegmentFilter)[];
 
 export type ParsedSegmentFilter =
@@ -175,7 +186,7 @@ export const SEGMENT_ERROR_CODES = {
 } as const;
 export const SEGMENT_API_STATUSES = ['active', 'archived'] as const;
 
-const segmentName = z
+export const segmentName = z
   .string()
   .refine((s) => !s.includes('\u0000') && isWellFormedText(s), 'NUL or lone surrogate')
   .transform((s) => s.trim())
@@ -230,6 +241,7 @@ export const segmentPreviewBodySchema = z
     segmentId: z.uuid().optional(),
     filterVersion: z.literal(SEGMENT_FILTER_VERSIONS).optional(),
     filter: filterBody.optional(),
+    audienceOptions: campaignAudienceOptionsSchema.optional(),
   })
   .refine(
     (v) =>

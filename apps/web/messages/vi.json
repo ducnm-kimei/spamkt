@@ -680,6 +680,9 @@
       "campaign_completed": "Campaign đã kết thúc",
       "campaign_ended": "Campaign đã kết thúc",
       "send_expired": "Quá hạn gửi",
+      "zalo_not_found": "SĐT không có Zalo",
+      "zalo_conflict": "Zalo của SĐT thuộc khách khác",
+      "lookup_failed": "Không tìm được Zalo theo SĐT",
       "unknown": "Bỏ qua"
     },
     "error": {
@@ -863,10 +866,23 @@
       "rejection": "Lý do từ chối",
       "view": "Xem chi tiết"
     },
+    "audienceOptions": {
+      "legend": "Gửi cả cho khách (không bắt buộc)",
+      "messageFirst": "Chưa có hội thoại trên hệ thống",
+      "messageFirstHint": "Khách đã có Zalo trên tài khoản gửi nhưng hệ thống chưa ghi nhận tin nhắn nào, có thể đã trò chuyện trên Zalo từ trước.",
+      "lookupUnknown": "Chỉ có SĐT, chưa biết Zalo",
+      "lookupUnknownHint": "Hệ thống tìm Zalo theo SĐT, tối đa 25 khách mỗi giờ trên mỗi tài khoản Zalo, tìm thấy thì gửi.",
+      "includeOpenConversations": "Đang có hội thoại mới hoặc đang mở",
+      "includeOpenConversationsHint": "Tin campaign có thể xen vào lúc nhân viên đang tư vấn.",
+      "includeRecentContacts": "Vừa nhắn qua lại trong 24 giờ",
+      "includeRecentContactsHint": "Khách có thể nhận tin campaign ngay sau khi trò chuyện."
+    },
     "guardrails": {
       "window": "Gửi trong khung {start}–{end}",
       "perCustomer": "Tối đa {n} tin mỗi khách trong 7 ngày",
       "openConversation": "Bỏ qua khách đang có hội thoại mở hoặc liên hệ trong 24 giờ",
+      "openOnly": "Bỏ qua khách đang có hội thoại mở",
+      "recentOnly": "Bỏ qua khách liên hệ trong 24 giờ",
       "optOut": "Loại khách trong danh sách không nhận",
       "unfriended": "Hạn mức thấp hơn cho khách chưa kết bạn",
       "autoPause": "Tự tạm dừng khi lỗi vượt {pct}%",
@@ -998,6 +1014,40 @@
         "noAccount": "Cơ sở này chưa có tài khoản Zalo.",
         "connect": "Kết nối Zalo",
         "fixFilter": "Sửa bộ lọc để xem số khách."
+      },
+      "upload": {
+        "open": "Tải lên danh sách",
+        "title": "Tạo segment từ danh sách khách",
+        "intro": "Tải lên file khách của spa. Khách đã có trên hệ thống vào segment ngay. SĐT chưa có sẽ được tra trên Zalo rồi gộp vào khách cũ hoặc tạo khách mới.",
+        "account": "Zalo dùng để tra SĐT",
+        "disconnected": "Zalo này đang mất kết nối. SĐT chỉ được tra tiếp khi Zalo kết nối lại.",
+        "matchFailed": "Ghép file không thành công nên chưa tra SĐT. Tải lên lại danh sách để thử lại.",
+        "noCandidate": "Không thấy khách cũ nào trùng. Bạn có thể tạo khách mới.",
+        "accountHelp": "Khoảng {count} dòng chưa rõ là khách nào sẽ được tra dần, 25 SĐT mỗi giờ, mất chừng {hours} giờ. Segment nhận thêm khách trong lúc tra.",
+        "noLookups": "Không có dòng nào cần tra SĐT.",
+        "confirm": "Tạo segment",
+        "back": "Chọn file khác",
+        "panel": "Danh sách đã tải lên",
+        "uploaderOnly": "Segment này lấy từ danh sách đã tải lên. Chỉ người tải lên xem được tiến độ và dòng cần xác nhận.",
+        "inSegment": "Đã vào segment",
+        "waiting": "Đang chờ tra",
+        "review": "Cần xác nhận",
+        "left": "Không vào segment",
+        "matching": "Đang ghép file với khách trên hệ thống…",
+        "lookingUp": "Đang tra dần {count} SĐT trên Zalo, còn khoảng {hours} giờ.",
+        "stopped": "Đã dừng tra SĐT vì file hết hạn, Zalo đã gỡ hoặc bạn không còn quyền nhập khách. Tải lên lại các dòng còn thiếu để tra tiếp.",
+        "details": "Xem từng dòng",
+        "reviewTitle": "Dòng cần bạn xác nhận",
+        "reviewHelp": "Hệ thống chưa chắc đây là khách nào. Hãy chọn khách cũ để gộp hoặc tạo khách mới.",
+        "more": "Xem thêm",
+        "inFile": "Dòng {row} trong file:",
+        "zaloFound": "Tên Zalo tra được:",
+        "noName": "Không có tên",
+        "candidate": "Tên gợi nhớ: {alias} · Họ tên: {fullName} · Tên Zalo: {zaloName} · Mã: {code}",
+        "merge": "Gộp vào khách này",
+        "mergeInto": "Gộp vào {name}",
+        "create": "Khách mới",
+        "createFor": "Tạo khách mới cho dòng {row}"
       }
     },
     "wizard": {
@@ -1123,6 +1173,7 @@
         "segment": "Segment",
         "audience": "Số khách xem trước",
         "count": "{count} khách",
+        "alsoSend": "Gửi cả khách",
         "start": "Bắt đầu",
         "trigger": "Kích hoạt",
         "end": "Kết thúc",
@@ -5016,7 +5067,8 @@
         "expired": "File xem trước đã hết hạn. Hãy chọn file lại.",
         "inProgress": "Spa đang có một lần nhập khác chạy. Hãy chờ xong rồi thử lại.",
         "forbidden": "Bạn không có quyền nhập khách.",
-        "generic": "Chưa nhập được. Hãy thử lại."
+        "generic": "Chưa nhập được. Hãy thử lại.",
+        "rowChanged": "Dòng này đã được xử lý hoặc khách vừa thay đổi. Hãy xem lại danh sách."
       },
       "rowError": {
         "name_required": "Thiếu họ tên",
@@ -5884,7 +5936,11 @@
       "by": {
         "phone_name": "SĐT và tên",
         "code_name": "Mã và tên",
-        "unique_name": "Tên duy nhất"
+        "unique_name": "Tên duy nhất",
+        "zalo_id": "Đúng tài khoản Zalo",
+        "zalo_name": "Tên Zalo duy nhất",
+        "staff": "Nhân viên chọn",
+        "created": "Khách mới"
       },
       "field": {
         "customer_code": "mã KH",
@@ -5897,7 +5953,8 @@
       "warning": {
         "phone_invalid": "SĐT trong file không hợp lệ",
         "field_invalid": "Địa chỉ, ngày sinh hoặc giới tính trong file không hợp lệ",
-        "phone_taken": "SĐT đang thuộc khách khác"
+        "phone_taken": "SĐT đang thuộc khách khác",
+        "zalo_renamed": "Tên Zalo khác tên đang lưu, nên xem lại"
       },
       "reason": {
         "not_found": "Không tìm thấy khách có mã, SĐT hoặc tên này",
@@ -5912,7 +5969,11 @@
         "customer_claimed_twice": "Hai dòng trong file cùng khớp một khách",
         "name_only": "Tên gần giống, cần kiểm tra",
         "row_invalid": "Thiếu tên, hoặc thiếu cả mã và SĐT hợp lệ",
-        "changed": "Khách đã thay đổi sau khi xem trước"
+        "changed": "Khách đã thay đổi sau khi xem trước",
+        "lookup_waiting": "Đang chờ tra SĐT trên Zalo",
+        "needs_review": "Cần nhân viên chọn: gộp hay khách mới",
+        "zalo_not_found": "SĐT không có Zalo, hoặc Zalo chặn tìm bằng SĐT",
+        "lookup_failed": "Không tra được SĐT trên Zalo"
       }
     }
   },

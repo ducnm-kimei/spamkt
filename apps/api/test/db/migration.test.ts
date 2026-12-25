@@ -1080,8 +1080,12 @@ describe('migrations 0000-0003: tenant tables', () => {
           'campaigns.ends_at',
           'campaigns.filter_snapshot',
           'campaigns.filter_version',
+          'campaigns.include_open_conversations',
+          'campaigns.include_recent_contacts',
           'campaigns.last_tick_at',
           'campaigns.link_origin',
+          'campaigns.lookup_unknown',
+          'campaigns.message_first',
           'campaigns.name',
           'campaigns.pause_reason',
           'campaigns.paused_at',
@@ -1108,6 +1112,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           // never campaign, account, customer, enrollment, step or due time.
           'campaign_recipients.conversation_id',
           'campaign_recipients.decided_at',
+          'campaign_recipients.lookup_at',
+          'campaign_recipients.lookup_attempts',
           'campaign_recipients.message_id',
           'campaign_recipients.message_sent_at',
           'campaign_recipients.queued_at',
@@ -1129,6 +1135,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'customer_imports.completed_at',
           'customer_imports.version',
           'customer_imports.updated_at',
+          'customer_imports.lookup_account_id',
+          'customer_imports.segment_id',
+          'customer_imports.lookup_status',
+          'customer_imports.file_expires_at',
           // Match import, migration 0143.
           'customer_import_rows.applied_at',
           'customer_import_rows.customer_id',
@@ -1140,6 +1150,11 @@ describe('migrations 0000-0003: tenant tables', () => {
           'customer_import_rows.reason',
           'customer_import_rows.updated_at',
           'customer_import_rows.warning',
+          'customer_import_rows.lookup_at',
+          'customer_import_rows.lookup_attempts',
+          'customer_import_rows.found_uid',
+          'customer_import_rows.found_global_id',
+          'customer_import_rows.found_name',
           'customer_exports.status',
           'customer_exports.file_key',
           'customer_exports.file_expires_at',
@@ -3837,6 +3852,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S33-01a: FK of the new nullable customer_package_usages.grant_id (NULL on every row) to
   // customer_payments; SELECT revoked/restored around validation, as in 0108.
   '0142_s33_package_conversion.sql': ['customer_package_usages_grant_fk'],
+  // Segment upload: FKs of the new nullable customer_imports.lookup_account_id and segment_id (NULL on
+  // every row); SELECT revoked/restored around validation, as in 0142.
+  '0145_segment_upload.sql': ['customer_imports_lookup_account_fk', 'customer_imports_segment_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
@@ -4277,6 +4295,21 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     expect(text).toMatch(/^-- Rollback\b/m);
     expect(text).not.toMatch(/\bCONCURRENTLY\b/i);
     expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toEqual([]);
+  });
+
+  it('0145 validates its FKs without a FORCE RLS join', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0145_segment_upload.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text).map((s) => s.trim());
+    const fk = statements.findIndex((s) => s.includes('"customer_imports_lookup_account_fk"'));
+    expect(statements[fk + 1]).toContain('"customer_imports_segment_fk"');
+    expect(statements[fk - 1]).toMatch(
+      /REVOKE SELECT ON TABLE "customer_imports" FROM spa_migrator$/,
+    );
+    expect(statements[fk + 2]).toMatch(/GRANT SELECT ON TABLE "customer_imports" TO spa_migrator$/);
+    expect(text).toMatch(/^-- Rollback\b/m);
   });
 
   it('0097 re-creates the campaign and recipient FKs without a FORCE RLS join', () => {

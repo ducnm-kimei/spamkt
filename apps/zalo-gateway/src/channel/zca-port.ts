@@ -23,7 +23,12 @@
 //   Errors and every other event carry stable codes only (no SDK text or payload; invariant 7).
 import { LoginQRCallbackEventType, ThreadType, Zalo, type Credentials } from 'zca-js';
 import { z } from 'zod';
-import { externalIdSchema, type SendCommand, type SendImageMimeType } from '@spamkt/shared';
+import {
+  externalIdSchema,
+  normalizeZaloDisplayName,
+  type SendCommand,
+  type SendImageMimeType,
+} from '@spamkt/shared';
 import { AUXILIARY_EVENTS, type AuxiliaryEvent } from './ingest-types.js';
 import { SyncRecorder, syncCause, tapSocket, type SyncDiag } from './sync-diag.js';
 import type { SentIds } from './origin.js';
@@ -117,8 +122,15 @@ const lookupIdentitySchema = z.object({
     z.string().trim().min(1).max(128).nullable(),
   ),
 });
+/** The Zalo name of a `findUser` answer, in the order the profile parser uses. */
+const lookupName = (raw: unknown): { name?: string } => {
+  const user = raw as { display_name?: unknown; zalo_name?: unknown };
+  const name =
+    normalizeZaloDisplayName(user.display_name) ?? normalizeZaloDisplayName(user.zalo_name);
+  return name === null ? {} : { name };
+};
 type PortLookupResult =
-  | ({ status: 'found' } & z.infer<typeof lookupIdentitySchema>)
+  | ({ status: 'found'; name?: string } & z.infer<typeof lookupIdentitySchema>)
   | { status: 'not_connected' }
   | { status: 'failed'; reason: 'provider_error' | 'malformed_result' };
 
@@ -421,9 +433,10 @@ export class ZcaPort {
   async findUser(digits: string): Promise<PortLookupResult> {
     if (!this.#open || this.#stopped || !this.#api) return { status: 'not_connected' };
     try {
-      const parsed = lookupIdentitySchema.safeParse(await this.#api.findUser(digits));
+      const raw = await this.#api.findUser(digits);
+      const parsed = lookupIdentitySchema.safeParse(raw);
       return parsed.success
-        ? { status: 'found', ...parsed.data }
+        ? { status: 'found', ...parsed.data, ...lookupName(raw) }
         : { status: 'failed', reason: 'malformed_result' };
     } catch {
       // Allowlist deliberately empty, including 216. Never forward SDK error text or objects.

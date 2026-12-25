@@ -14,6 +14,7 @@ import { AUDIENCE_PRESETS, findAudienceSegment } from '@/lib/campaign/presets';
 import { useCreateSegment, useSegmentList } from '@/lib/campaign/segment-queries';
 import type { WizardAction, WizardDraft, WizardError } from '@/lib/campaign/wizard';
 import { SEGMENT_SELECT } from './segment-filter-fields';
+import { WizardAudienceOptions } from './wizard-audience-options';
 import { SegmentPreview } from './segment-preview';
 import { FieldError } from './wizard-step-basics';
 
@@ -177,6 +178,9 @@ export function WizardStepAudience({
           </Link>
         </Button>
       </div>
+      {draft.continuous === undefined ? (
+        <WizardAudienceOptions draft={draft} dispatch={dispatch} />
+      ) : null}
       {preview !== undefined ? (
         preview
       ) : chosen === undefined ? null : (
@@ -185,6 +189,7 @@ export function WizardStepAudience({
           branchId={draft.branchId}
           source={{ segmentId: chosen.id }}
           channelAccountId={draft.channelAccountId}
+          audienceOptions={draft.audienceOptions}
           auto
           onResult={onPreview}
         />

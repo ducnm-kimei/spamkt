@@ -4,7 +4,7 @@
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import type { SegmentPreviewDto } from '@spamkt/shared';
+import type { CampaignAudienceOptions, SegmentPreviewDto } from '@spamkt/shared';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -22,6 +22,7 @@ import { SEGMENT_SELECT } from './segment-filter-fields';
 
 interface RunnerProps {
   source: PreviewSource;
+  audienceOptions?: CampaignAudienceOptions | undefined;
   auto?: boolean;
   onResult?: (dto: SegmentPreviewDto) => void;
 }
@@ -115,6 +116,7 @@ function AccountPicker({
 function PreviewRunner({
   channelAccountId,
   source,
+  audienceOptions,
   auto = false,
   onResult,
 }: Readonly<RunnerProps & { channelAccountId: string }>) {
@@ -125,7 +127,7 @@ function PreviewRunner({
   const preview = useSegmentPreview();
   const [shown, setShown] = useState<{ key: string; dto: SegmentPreviewDto } | null>(null);
   const requested = useRef<string | null>(null);
-  const body = previewBody(channelAccountId, source);
+  const body = previewBody(channelAccountId, source, audienceOptions);
   const key = JSON.stringify(body);
 
   const run = () => {

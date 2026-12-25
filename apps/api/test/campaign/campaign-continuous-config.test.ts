@@ -1121,12 +1121,23 @@ describe('OpenAPI: strict continuous request bodies', () => {
           'trigger',
           'steps',
           'endsAt',
+          'audienceOptions',
         ],
       ],
       [
         '/campaigns/{id}',
         'patch',
-        ['version', 'name', 'segmentId', 'template', 'startsAt', 'trigger', 'steps', 'endsAt'],
+        [
+          'version',
+          'name',
+          'segmentId',
+          'template',
+          'startsAt',
+          'trigger',
+          'steps',
+          'endsAt',
+          'audienceOptions',
+        ],
       ],
     ] as const) {
       const found = objects(doc, bodyOf(doc, path, method));
@@ -1140,6 +1151,12 @@ describe('OpenAPI: strict continuous request bodies', () => {
         ['daysBefore', 'delayMinutes', 'inactiveDays', 'serviceIds', 'type'].sort(),
       );
       expect([...keysUnder(found, 'steps')].sort(), path).toEqual(['delayDays', 'template']);
+      expect([...keysUnder(found, 'audienceOptions')].sort(), path).toEqual([
+        'includeOpenConversations',
+        'includeRecentContacts',
+        'lookupUnknown',
+        'messageFirst',
+      ]);
       const types = found
         .filter(([v]) => v === 'trigger')
         .flatMap(([, s]) => (deref(doc, s.properties?.['type'] ?? {}).enum ?? []) as string[]);

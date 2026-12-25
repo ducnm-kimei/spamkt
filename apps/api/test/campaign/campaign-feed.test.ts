@@ -10,6 +10,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import '../support/low-campaign-quota.js';
 import {
+  type CampaignLookupFn,
   createCampaignDispatchHandlers,
   FEED_FULL_RETRY_MS,
   FEED_TICK_MS,
@@ -51,11 +52,14 @@ class Delayed extends Error {
  * `failAfter`, the job context throws instead of opening transaction number failAfter + 1. */
 async function run(
   campaignId: string,
-  opts: { now?: number; tenantId?: string; failAfter?: number } = {},
+  opts: { now?: number; tenantId?: string; failAfter?: number; lookup?: CampaignLookupFn } = {},
 ): Promise<number | null> {
   const now = opts.now ?? NOW;
   const tenantId = opts.tenantId ?? w.tenant;
-  const handler = createCampaignDispatchHandlers({ now: () => now })['campaign.dispatch']?.[1];
+  const handler = createCampaignDispatchHandlers({
+    now: () => now,
+    ...(opts.lookup ? { lookup: opts.lookup } : {}),
+  })['campaign.dispatch']?.[1];
   let calls = 0;
   try {
     await (handler as JobRunner).run(
@@ -119,8 +123,8 @@ const customers = async (day: Day, n: number) => {
 };
 
 /** A branch-A campaign on account A forced to scheduled (due) with `filter`. */
-async function scheduled(filter: object): Promise<Campaign> {
-  const c = await w.create('ma');
+async function scheduled(filter: object, who: 'ma' | 'mc' = 'ma'): Promise<Campaign> {
+  const c = await w.create(who);
   await w.exec(
     `UPDATE campaigns SET status = 'scheduled', starts_at = now() - interval '1 minute',
        filter_snapshot = $2::jsonb, filter_version = 1, rules_snapshot = '{}'::jsonb,
@@ -401,6 +405,302 @@ it('skips an open conversation and a staff message 2 hours ago', async () => {
   expect(rows.find((r) => r.customer === recent.id)).toMatchObject({
     status: 'skipped',
     reason: 'recent_contact',
+  });
+});
+
+/** Turns on the given option columns of a campaign. */
+const lift = (id: string, ...columns: string[]) =>
+  w.exec(`UPDATE campaigns SET ${columns.map((c) => `${c} = true`).join(', ')} WHERE id = $1`, [
+    id,
+  ]);
+const knownUid = (customerId: string, account: string) =>
+  withTenant(w.tenant, async (tx) => {
+    const uid = `uid-${uuidv7()}`;
+    await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind,
+        channel_account_id, value)
+      VALUES (${uuidv7()}, ${w.tenant}, ${customerId}, 'zalo_uid', ${account}, ${uid})`);
+    return uid;
+  });
+const threadsOf = (customerId: string) =>
+  w.rows<{ uid: string; account: string; status: string }>(sql`SELECT thread_id AS uid,
+      channel_account_id::text AS account, status
+    FROM conversations WHERE customer_id = ${customerId}::uuid`);
+
+it('messageFirst opens the thread of a uid known on the sending account only', async () => {
+  const day = freshDay();
+  const known = await customer(day, { thread: false });
+  const elsewhere = await customer(day, { thread: false });
+  const unknown = await customer(day, { thread: false });
+  const uid = await knownUid(known.id, w.accA);
+  await knownUid(elsewhere.id, w.accB);
+  const c = await scheduled(day.filter);
+  await lift(c.id, 'message_first');
+  await run(c.id);
+  const rows = await recipients(c.id);
+  expect(rows.find((r) => r.customer === known.id)).toMatchObject({ status: 'queued' });
+  for (const x of [elsewhere, unknown])
+    expect(rows.find((r) => r.customer === x.id)).toMatchObject({
+      status: 'skipped',
+      reason: 'no_thread',
+    });
+  expect(await threadsOf(known.id)).toEqual([{ uid, account: w.accA, status: 'waiting' }]);
+  expect(await threadsOf(elsewhere.id)).toEqual([]);
+  expect(await sendJobs(c.id)).toHaveLength(1);
+});
+
+it('without messageFirst a known uid is still skipped no_thread and no thread is opened', async () => {
+  const day = freshDay();
+  const x = await customer(day, { thread: false });
+  await knownUid(x.id, w.accA);
+  const c = await scheduled(day.filter);
+  await run(c.id);
+  expect(await recipients(c.id)).toEqual([
+    expect.objectContaining({ status: 'skipped', reason: 'no_thread' }),
+  ]);
+  expect(await threadsOf(x.id)).toEqual([]);
+});
+
+it('messageFirst waits for the send window before it opens a thread', async () => {
+  const day = freshDay();
+  const x = await customer(day, { thread: false });
+  await knownUid(x.id, w.accA);
+  const c = await scheduled(day.filter);
+  await lift(c.id, 'message_first');
+  expect(await run(c.id, { now: NIGHT })).not.toBeNull();
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
+  expect(await threadsOf(x.id)).toEqual([]);
+});
+
+it('messageFirst never reaches an opted-out customer', async () => {
+  const day = freshDay();
+  const x = await customer(day, { thread: false });
+  await knownUid(x.id, w.accA);
+  await withTenant(w.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO opt_outs (tenant_id, customer_id, status, source, changed_by, changed_at)
+      VALUES (${w.tenant}, ${x.id}, 'opted_out', 'staff', ${w.actors.owner.userId}, now())`),
+  );
+  const c = await scheduled(day.filter);
+  await lift(c.id, 'message_first', 'include_open_conversations', 'include_recent_contacts');
+  await run(c.id);
+  expect(await recipients(c.id)).toEqual([
+    expect.objectContaining({ status: 'skipped', reason: 'opted_out' }),
+  ]);
+  expect(await threadsOf(x.id)).toEqual([]);
+});
+
+/** A phone-only customer; the fake Zalo answers by phone, never the real one. */
+const phoneOf = (customerId: string) =>
+  withTenant(w.tenant, async (tx) => {
+    const phone = `+849${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
+    await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value,
+        value_bidx)
+      VALUES (${uuidv7()}, ${w.tenant}, ${customerId}, 'phone', ${phone},
+        sha256(convert_to(${phone}, 'UTF8')))`);
+    return phone;
+  });
+type Answer =
+  { status: 'found'; uid: string } | { status: 'not_found' | 'rate_limited' | 'failed' };
+function fakeZalo(answers: Record<string, Answer>) {
+  const asked: string[] = [];
+  const lookup: CampaignLookupFn = async (input) => {
+    asked.push(input.phone);
+    const a = answers[input.phone] ?? { status: 'not_found' as const };
+    if (a.status === 'found') return { ...input, ...a, globalId: null };
+    if (a.status === 'failed') return { ...input, status: 'failed', reason: 'provider_error' };
+    return { ...input, status: a.status };
+  };
+  return { asked, lookup };
+}
+/** The account's last lookup becomes old enough for the next turn. */
+const nextTurn = () =>
+  w.exec(`UPDATE campaign_recipients SET lookup_at = lookup_at - interval '145 seconds'
+    WHERE lookup_at IS NOT NULL`);
+
+it('lookupUnknown finds the Zalo of a phone, then opens the thread and queues', async () => {
+  await nextTurn();
+  const day = freshDay();
+  const x = await customer(day, { thread: false });
+  const phone = await phoneOf(x.id);
+  const zalo = fakeZalo({ [phone]: { status: 'found', uid: `uid-${uuidv7()}` } });
+  const c = await scheduled(day.filter);
+  await lift(c.id, 'message_first', 'lookup_unknown');
+  await run(c.id, { lookup: zalo.lookup });
+  expect(zalo.asked).toEqual([phone]);
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
+  await run(c.id, { lookup: zalo.lookup });
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['queued']);
+  expect(await threadsOf(x.id)).toHaveLength(1);
+  expect(zalo.asked).toHaveLength(1);
+});
+
+it('asks for one phone per two minutes on an account and never holds back known customers', async () => {
+  await nextTurn();
+  const day = freshDay();
+  const phones = [];
+  for (let i = 0; i < 2; i += 1)
+    phones.push(await phoneOf((await customer(day, { thread: false })).id));
+  const threaded = await customer(day);
+  const zalo = fakeZalo({});
+  const c = await scheduled(day.filter);
+  await lift(c.id, 'message_first', 'lookup_unknown');
+  await run(c.id, { lookup: zalo.lookup });
+  expect((await recipients(c.id)).find((r) => r.customer === threaded.id)).toMatchObject({
+    status: 'queued',
+  });
+  expect(zalo.asked).toHaveLength(1);
+  await run(c.id, { lookup: zalo.lookup });
+  expect(zalo.asked).toHaveLength(1);
+  await nextTurn();
+  await run(c.id, { lookup: zalo.lookup });
+  expect([...zalo.asked].sort()).toEqual([...phones].sort());
+  expect((await recipients(c.id)).filter((r) => r.reason === 'zalo_not_found')).toHaveLength(2);
+});
+
+it('never opens a thread or looks a phone up for a customer the creator does not see', async () => {
+  await nextTurn();
+  const day = freshDay();
+  const [byUid, byPhone] = [
+    await customer(day, { thread: false }),
+    await customer(day, { thread: false }),
+  ];
+  await knownUid(byUid.id, w.accA);
+  const phone = await phoneOf(byPhone.id);
+  const threaded = await customer(day);
+  const zalo = fakeZalo({ [phone]: { status: 'found', uid: `uid-${uuidv7()}` } });
+  // A custom role: campaigns and customers of branch A only.
+  await w.exec(
+    `INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+     SELECT tenant_id, role_id, 'customer.view', 'branch' FROM user_branch_roles WHERE user_id = $1`,
+    [w.actors.mc.userId],
+  );
+  const c = await scheduled(day.filter, 'mc');
+  await lift(c.id, 'message_first', 'lookup_unknown');
+  await run(c.id, { lookup: zalo.lookup });
+  const rows = await recipients(c.id);
+  expect(rows.find((r) => r.customer === threaded.id)).toMatchObject({ status: 'queued' });
+  for (const x of [byUid, byPhone])
+    expect(rows.find((r) => r.customer === x.id)).toMatchObject({
+      status: 'skipped',
+      reason: 'no_thread',
+    });
+  // Also when the customer left the creator's sight after the snapshot.
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'pending', reason_code = NULL, decided_at = NULL
+     WHERE campaign_id = $1 AND reason_code = 'no_thread'`,
+    [c.id],
+  );
+  await run(c.id, { lookup: zalo.lookup });
+  expect((await recipients(c.id)).filter((r) => r.reason === 'no_thread')).toHaveLength(2);
+  expect(zalo.asked).toEqual([]);
+  expect(await threadsOf(byUid.id)).toEqual([]);
+});
+
+it('never messages a second profile of a Zalo that belongs to another customer', async () => {
+  await nextTurn();
+  const day = freshDay();
+  const [owner, twin] = [
+    await customer(freshDay(), { thread: false }),
+    await customer(day, { thread: false }),
+  ];
+  const globalId = `G${uuidv7()}`;
+  await withTenant(w.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO customer_global_ids (tenant_id, global_id, customer_id,
+        source_channel_account_id) VALUES (${w.tenant}, ${globalId}, ${owner.id}, ${w.accB})`),
+  );
+  const phone = await phoneOf(twin.id);
+  const uid = `uid-${uuidv7()}`;
+  const c = await scheduled(day.filter);
+  await lift(c.id, 'message_first', 'lookup_unknown');
+  await run(c.id, {
+    lookup: async (i) => {
+      expect(i.phone).toBe(phone);
+      return { ...i, status: 'found', uid, globalId };
+    },
+  });
+  expect(await recipients(c.id)).toMatchObject([{ status: 'skipped', reason: 'zalo_conflict' }]);
+  expect(await threadsOf(twin.id)).toEqual([]);
+  expect(await w.rows(sql`SELECT 1 FROM customer_identities WHERE value = ${uid}`)).toEqual([]);
+});
+
+it('a refused lookup is tried again; one without an answer is skipped after two tries', async () => {
+  await nextTurn();
+  const day = freshDay();
+  const x = await customer(day, { thread: false });
+  const phone = await phoneOf(x.id);
+  const c = await scheduled(day.filter);
+  await lift(c.id, 'message_first', 'lookup_unknown');
+  const status = async (answer: Answer) => {
+    await run(c.id, { lookup: fakeZalo({ [phone]: answer }).lookup });
+    await nextTurn();
+    return (await recipients(c.id)).map((r) => r.reason ?? r.status);
+  };
+  for (let i = 0; i < 3; i += 1)
+    expect(await status({ status: 'rate_limited' })).toEqual(['pending']);
+  expect(await status({ status: 'failed' })).toEqual(['pending']);
+  expect(await status({ status: 'failed' })).toEqual(['lookup_failed']);
+});
+
+it('a Zalo that is another customer of the spa is never messaged for this phone', async () => {
+  await nextTurn();
+  const day = freshDay();
+  const other = await customer(freshDay(), { thread: false });
+  await w.exec(`UPDATE customers SET source = 'manual' WHERE id = $1`, [other.id]);
+  const uid = await knownUid(other.id, w.accA);
+  const x = await customer(day, { thread: false });
+  const phone = await phoneOf(x.id);
+  const c = await scheduled(day.filter);
+  await lift(c.id, 'message_first', 'lookup_unknown');
+  await run(c.id, { lookup: fakeZalo({ [phone]: { status: 'found', uid } }).lookup });
+  expect(await recipients(c.id)).toEqual([
+    expect.objectContaining({ status: 'skipped', reason: 'zalo_conflict' }),
+  ]);
+  expect(await threadsOf(x.id)).toEqual([]);
+  expect(await threadsOf(other.id)).toEqual([]);
+});
+
+it('no phone is looked up without the option, at night, or for an opted-out customer', async () => {
+  await nextTurn();
+  const zalo = fakeZalo({});
+  const day = freshDay();
+  const x = await customer(day, { thread: false });
+  await phoneOf(x.id);
+  const off = await scheduled(day.filter);
+  await lift(off.id, 'message_first');
+  await run(off.id, { lookup: zalo.lookup });
+  expect((await recipients(off.id)).map((r) => r.reason)).toEqual(['no_thread']);
+  const on = await scheduled(day.filter);
+  await lift(on.id, 'message_first', 'lookup_unknown');
+  await run(on.id, { now: NIGHT, lookup: zalo.lookup });
+  expect((await recipients(on.id)).map((r) => r.status)).toEqual(['pending']);
+  await withTenant(w.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO opt_outs (tenant_id, customer_id, status, source, changed_by, changed_at)
+      VALUES (${w.tenant}, ${x.id}, 'opted_out', 'staff', ${w.actors.owner.userId}, now())`),
+  );
+  await run(on.id, { lookup: zalo.lookup });
+  expect((await recipients(on.id)).map((r) => r.reason)).toEqual(['opted_out']);
+  expect(zalo.asked).toEqual([]);
+});
+
+it('includeOpenConversations and includeRecentContacts queue those customers', async () => {
+  const day = freshDay();
+  const open = await customer(day, { status: 'open' });
+  const recent = await customer(day);
+  await w.exec(`UPDATE conversations SET last_inbound_at = $2 WHERE id = $1`, [
+    recent.conversation,
+    iso(NOW - 2 * 60 * MIN),
+  ]);
+  const c = await scheduled(day.filter);
+  await lift(c.id, 'include_open_conversations');
+  await run(c.id);
+  const first = await recipients(c.id);
+  expect(first.find((r) => r.customer === open.id)).toMatchObject({ status: 'queued' });
+  expect(first.find((r) => r.customer === recent.id)).toMatchObject({ reason: 'recent_contact' });
+  // Switched on and approved again: the snapshot brings the skipped customer back.
+  await lift(c.id, 'include_recent_contacts');
+  await w.exec(`UPDATE campaigns SET status = 'scheduled' WHERE id = $1`, [c.id]);
+  await run(c.id);
+  expect((await recipients(c.id)).find((r) => r.customer === recent.id)).toMatchObject({
+    status: 'queued',
   });
 });
 

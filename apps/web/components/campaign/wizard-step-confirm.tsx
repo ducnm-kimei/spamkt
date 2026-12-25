@@ -8,7 +8,12 @@ import { dayDiagram, daysLeft } from '@/lib/campaign/continuous';
 import { branchNameOf, formatCampaignTime } from '@/lib/campaign/model';
 import { accountOptions } from '@/lib/campaign/preview';
 import { useSegmentList } from '@/lib/campaign/segment-queries';
-import { previewMessage, type WizardDraft } from '@/lib/campaign/wizard';
+import {
+  audienceOptionsOf,
+  chosenAudienceOptions,
+  previewMessage,
+  type WizardDraft,
+} from '@/lib/campaign/wizard';
 import type { CampaignDraft } from '@/lib/campaign/settings';
 import { useChannelHealth } from '@/lib/channel/queries';
 import { WizardStepGuardrails } from './wizard-step-guardrails';
@@ -70,6 +75,7 @@ export function WizardStepConfirm({
         .filter((part) => part !== null)
         .join(' · ')
     : '';
+  const chosen = c ? [] : chosenAudienceOptions(audienceOptionsOf(draft));
   const diagram = c ? dayDiagram(c.steps) : null;
   const rows = [
     ['name', draft.name],
@@ -88,6 +94,9 @@ export function WizardStepConfirm({
           ? t('wizard.summary.count', { count: preview.afterExclusions })
           : '—',
     ],
+    ...(chosen.length > 0
+      ? [['alsoSend', chosen.map((key) => t(`audienceOptions.${key}`)).join(' · ')] as const]
+      : []),
     ['start', c ? t('wizard.summary.startOnApproval') : formatCampaignTime(startsAt)],
     ...(c
       ? [
@@ -154,6 +163,7 @@ export function WizardStepConfirm({
               rules={rules}
               isDefault={rulesAreDefault}
               continuous={draft.continuous !== undefined}
+              options={c ? undefined : draft.audienceOptions}
             />
           </div>
         </details>

@@ -20,7 +20,7 @@ BEGIN
   ('public.segments'::regclass,
    'archived_at:spa_app:UPDATE,filter:spa_app:UPDATE,filter_version:spa_app:UPDATE,name:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE'),
   ('public.campaigns'::regclass,
-   'approved_at:spa_app:UPDATE,approved_by:spa_app:UPDATE,cancelled_at:spa_app:UPDATE,completed_at:spa_app:UPDATE,edited_since_approval:spa_app:UPDATE,ends_at:spa_app:UPDATE,filter_snapshot:spa_app:UPDATE,filter_version:spa_app:UPDATE,last_tick_at:spa_app:UPDATE,link_origin:spa_app:UPDATE,name:spa_app:UPDATE,pause_reason:spa_app:UPDATE,paused_at:spa_app:UPDATE,paused_by:spa_app:UPDATE,rejection_reason:spa_app:UPDATE,rules_snapshot:spa_app:UPDATE,segment_baseline_at:spa_app:UPDATE,segment_id:spa_app:UPDATE,starts_at:spa_app:UPDATE,status:spa_app:UPDATE,steps:spa_app:UPDATE,template:spa_app:UPDATE,trigger:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE')
+   'approved_at:spa_app:UPDATE,approved_by:spa_app:UPDATE,cancelled_at:spa_app:UPDATE,completed_at:spa_app:UPDATE,edited_since_approval:spa_app:UPDATE,ends_at:spa_app:UPDATE,filter_snapshot:spa_app:UPDATE,filter_version:spa_app:UPDATE,include_open_conversations:spa_app:UPDATE,include_recent_contacts:spa_app:UPDATE,last_tick_at:spa_app:UPDATE,link_origin:spa_app:UPDATE,lookup_unknown:spa_app:UPDATE,message_first:spa_app:UPDATE,name:spa_app:UPDATE,pause_reason:spa_app:UPDATE,paused_at:spa_app:UPDATE,paused_by:spa_app:UPDATE,rejection_reason:spa_app:UPDATE,rules_snapshot:spa_app:UPDATE,segment_baseline_at:spa_app:UPDATE,segment_id:spa_app:UPDATE,starts_at:spa_app:UPDATE,status:spa_app:UPDATE,steps:spa_app:UPDATE,template:spa_app:UPDATE,trigger:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE')
  ) AS v(tbl, column_acl) LOOP
   tbl := r.tbl;
   IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = tbl AND relrowsecurity AND relforcerowsecurity
@@ -102,7 +102,7 @@ BEGIN
  END;
  BEGIN
   -- Include the referencing table so the FK check reaches the TRUNCATE guard.
-    TRUNCATE segments, campaigns, campaign_channel_accounts, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics;
+    TRUNCATE segments, campaigns, customer_imports, customer_import_rows, campaign_channel_accounts, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics;
   RAISE EXCEPTION 'expected no_truncate guard on segments';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
@@ -192,6 +192,7 @@ BEGIN
  END IF;
  draft := jsonb_build_object('tenant_id', tenant, 'branch_id', branch, 'channel_account_id', account, 'kind', 'broadcast',
   'name', 'Campaign', 'status', 'draft', 'segment_id', segment, 'template', 'Hello', 'created_by', marketer,
+  'message_first', false, 'include_open_conversations', false, 'include_recent_contacts', false, 'lookup_unknown', false,
   'edited_since_approval', false, 'version', 1, 'created_at', now(), 'updated_at', now());
  sched := draft || jsonb_build_object('status', 'scheduled', 'starts_at', '2030-01-07T03:00:00Z', 'filter_snapshot', '{}'::jsonb,
   'filter_version', 1, 'rules_snapshot', '{}'::jsonb, 'approved_by', marketer, 'approved_at', now());
@@ -225,6 +226,7 @@ BEGIN
   (draft || '{"template": ""}', '23514', 'campaigns_template'),
   (draft || jsonb_build_object('template', repeat('t', 1001)), '23514', 'campaigns_template'),
   (draft || '{"version": 0}', '23514', 'campaigns_version'),
+  (draft || '{"lookup_unknown": true}', '23514', 'campaigns_lookup_unknown'),
   -- 0097: an account of another branch of the tenant is accepted; an unknown account is not.
   (draft || jsonb_build_object('channel_account_id', gen_random_uuid()), '23503', 'campaigns_channel_account_fk'),
   (draft || jsonb_build_object('segment_id', gen_random_uuid()), '23503', 'campaigns_segment_fk'),

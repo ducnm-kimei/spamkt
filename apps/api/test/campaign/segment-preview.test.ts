@@ -311,6 +311,51 @@ describe('segments preview: numbers', () => {
     expect(ids.sort()).toEqual([e, f].sort());
   });
 
+  it('counts the customers the audience options add', async () => {
+    const w = nextDay();
+    const [known, unknown, open, recent] = [
+      await customer(w),
+      await customer(w),
+      await customer(w),
+      await customer(w),
+    ];
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind,
+          channel_account_id, value)
+        VALUES (${uuidv7()}, ${tenant}, ${known}, 'zalo_uid', ${accountA}, ${`uid-${uuidv7()}`})`),
+    );
+    await thread(open, { status: 'open' });
+    await thread(recent, { status: 'done', inboundAgo: [1, 0] });
+    const off = {
+      messageFirst: false,
+      includeOpenConversations: false,
+      includeRecentContacts: false,
+      lookupUnknown: false,
+    };
+    const sample = async (options: object) => {
+      const r = await call('owner', {
+        channelAccountId: accountA,
+        filterVersion: 1,
+        filter: w.filter,
+        audienceOptions: { ...off, ...options },
+      });
+      const body = JSON.parse(r.text) as { sample: { id: string }[] };
+      return body.sample.map((s) => s.id).sort();
+    };
+    expect(await sample({})).toEqual([]);
+    expect(await sample({ messageFirst: true })).toEqual([known]);
+    expect(await sample({ includeOpenConversations: true })).toEqual([open]);
+    expect(await sample({ includeRecentContacts: true, lookupUnknown: false })).toEqual([recent]);
+    const everyone = {
+      messageFirst: true,
+      includeOpenConversations: true,
+      includeRecentContacts: true,
+      lookupUnknown: false,
+    };
+    expect(await sample(everyone)).toEqual([known, open, recent].sort());
+    expect(await sample(everyone)).not.toContain(unknown);
+  });
+
   it('counts a staff message within 24 hours as recent contact', async () => {
     const w = nextDay();
     const [g, h] = [await customer(w), await customer(w)];

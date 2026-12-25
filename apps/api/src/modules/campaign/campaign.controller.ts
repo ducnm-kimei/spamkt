@@ -38,7 +38,7 @@ import { CampaignEligibilityService } from './campaign-eligibility.service.js';
 import { CampaignRecipientsService } from './campaign-recipients.service.js';
 import { CampaignTransitionService } from './campaign-transition.service.js';
 import { CampaignService } from './campaign.service.js';
-import { SegmentPreviewSampleDto } from './segment.controller.js';
+import { CampaignAudienceOptionsDto, SegmentPreviewSampleDto } from './segment.controller.js';
 
 const STATUS = { type: String, enum: [...shared.CAMPAIGN_STATUSES] };
 const KIND = { type: String, enum: ['broadcast', 'event', 'drip', 'reactivation'] };
@@ -127,6 +127,8 @@ export class CreateCampaignBodyDto {
   @ApiPropertyOptional({ ...timeOrNull, description: 'Broadcast only (required there).' })
   startsAt?: string | null;
   @ApiPropertyOptional({ type: String, maxLength: 40, enum: KIND.enum }) kind?: string;
+  @ApiPropertyOptional({ type: CampaignAudienceOptionsDto, description: 'Broadcast only.' })
+  audienceOptions?: CampaignAudienceOptionsDto;
   @ApiPropertyOptional(TRIGGER_INPUT) trigger?: CampaignTriggerInputDto;
   @ApiPropertyOptional(STEPS_INPUT) steps?: CampaignStepInputDto[];
   @ApiPropertyOptional(ENDS_AT) endsAt?: string;
@@ -145,6 +147,8 @@ export class PatchCampaignBodyDto extends CampaignActionBodyDto {
   segmentId?: string | null;
   @ApiPropertyOptional({ type: String, maxLength: 4000 }) template?: string;
   @ApiPropertyOptional(timeOrNull) startsAt?: string | null;
+  @ApiPropertyOptional({ type: CampaignAudienceOptionsDto, description: 'Broadcast only.' })
+  audienceOptions?: CampaignAudienceOptionsDto;
   @ApiPropertyOptional(TRIGGER_INPUT) trigger?: CampaignTriggerInputDto;
   @ApiPropertyOptional(STEPS_INPUT) steps?: CampaignStepInputDto[];
   @ApiPropertyOptional(ENDS_AT) endsAt?: string;
@@ -235,6 +239,8 @@ export class CampaignDto {
   @ApiProperty(STATUS) status!: string;
   @ApiProperty({ ...uuidOrNull }) segmentId!: string | null;
   @ApiProperty({ type: String, nullable: true }) template!: string | null;
+  @ApiPropertyOptional({ type: CampaignAudienceOptionsDto, description: 'Broadcast only.' })
+  audienceOptions?: CampaignAudienceOptionsDto;
   @ApiPropertyOptional(OBJECT) trigger?: shared.CampaignTrigger | null;
   @ApiPropertyOptional({ type: 'array', items: { type: 'object' }, nullable: true })
   steps?: shared.CampaignStep[] | null;

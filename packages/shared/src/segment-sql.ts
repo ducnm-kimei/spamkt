@@ -35,7 +35,12 @@ export function buildSegmentParts(filter: SegmentFilter, startIndex = 1): Segmen
   const startOf = (d: string) => new Date(localDayUtcRange(d)[0]).toISOString();
   const endOf = (d: string) => new Date(localDayUtcRange(d)[1]).toISOString();
 
-  if (!onlyIncluded) {
+  if (filter.importId) {
+    // Uploaded by the spa on purpose, so friend-list customers count (invariant 6 names the source).
+    parts.push(
+      `c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customer_import_rows r JOIN customers m ON m.tenant_id = r.tenant_id AND m.id = r.customer_id WHERE r.tenant_id = c.tenant_id AND r.import_id = ${add(filter.importId)}::uuid AND r.applied_at IS NOT NULL)`,
+    );
+  } else if (!onlyIncluded) {
     if (filter.tagIdsAny) parts.push(tag(false, filter.tagIdsAny));
     if (filter.tagIdsNone) parts.push(tag(true, filter.tagIdsNone));
     if (filter.tiers) parts.push(`c.tier = ANY(${add(filter.tiers)}::text[])`);

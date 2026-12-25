@@ -34,6 +34,7 @@ import {
   CUSTOMER_LEDGER_METHODS,
   CUSTOMER_MATCH_FIELDS,
   CUSTOMER_MATCH_KINDS,
+  SEGMENT_UPLOAD_LOOKUP_STATUSES,
   CUSTOMER_MATCH_OUTCOMES,
   CUSTOMER_MATCH_REASONS,
   CUSTOMER_MATCH_WARNINGS,
@@ -1701,6 +1702,10 @@ export const customerImports = pgTable(
     completedAt: timestamp('completed_at', { withTimezone: true }),
     version: integer('version').notNull().default(1),
     ...timestamps(),
+    // Migration 0145 (segment-import-spec.md): the segment this list feeds, and its phone lookups.
+    lookupAccountId: uuid('lookup_account_id'),
+    segmentId: uuid('segment_id'),
+    lookupStatus: text('lookup_status', { enum: SEGMENT_UPLOAD_LOOKUP_STATUSES }),
   },
   (t) => [
     unique('customer_imports_tenant_id_id_key').on(t.tenantId, t.id),
@@ -1722,6 +1727,19 @@ export const customerImports = pgTable(
       'customer_imports_confirmed_by_creator',
       sql`${t.confirmedBy} IS NULL OR ${t.confirmedBy} = ${t.createdBy}`,
     ),
+    // customer_imports_lookup_account_fk and customer_imports_segment_fk are in migration 0145 only:
+    // both tables are declared further down.
+    check(
+      'customer_imports_lookup_status',
+      sql`${t.lookupStatus} IN (${inList(SEGMENT_UPLOAD_LOOKUP_STATUSES)})`,
+    ),
+    check(
+      'customer_imports_segment_shape',
+      sql`(${t.segmentId} IS NULL) = (${t.lookupStatus} IS NULL) AND (${t.segmentId} IS NULL) = (${t.lookupAccountId} IS NULL) AND (${t.segmentId} IS NULL OR ${t.kind} = 'match')`,
+    ),
+    index('customer_imports_segment_idx')
+      .on(t.tenantId, t.segmentId)
+      .where(sql`${t.segmentId} IS NOT NULL`),
     check('customer_imports_kind', sql`${t.kind} IN ('create', 'match')`),
     check('customer_imports_status', sql`${t.status} IN (${inList(CUSTOMER_IMPORT_STATUSES)})`),
     check(
@@ -1761,7 +1779,7 @@ export const customerImports = pgTable(
     ),
     check(
       'customer_imports_file_expiry',
-      sql`${t.fileExpiresAt} > ${t.createdAt} AND ${t.fileExpiresAt} <= ${t.createdAt} + interval '168 hours'`,
+      sql`${t.fileExpiresAt} > ${t.createdAt} AND ${t.fileExpiresAt} <= ${t.createdAt} + CASE WHEN ${t.segmentId} IS NULL THEN interval '168 hours' ELSE interval '720 hours' END`,
     ),
     check(
       'customer_imports_file_deleted_state',
@@ -1798,6 +1816,13 @@ export const customerImportRows = pgTable(
     warning: text('warning', { enum: CUSTOMER_MATCH_WARNINGS }),
     appliedAt: timestamp('applied_at', { withTimezone: true }),
     ...timestamps(),
+    lookupAt: timestamp('lookup_at', { withTimezone: true }),
+    lookupAttempts: smallint('lookup_attempts').notNull().default(0),
+    // What Zalo answered, only while a person decides (needs_review).
+    foundUid: text('found_uid'),
+    foundGlobalId: text('found_global_id'),
+    foundName: text('found_name'),
+    candidateIds: uuid('candidate_ids').array(),
   },
   (t) => {
     const matched = sql`(${t.outcome} = 'matched')`;
@@ -1850,6 +1875,21 @@ export const customerImportRows = pgTable(
         'customer_import_rows_warning',
         sql`${t.warning} IN (${inList(CUSTOMER_MATCH_WARNINGS)})`,
       ),
+      check(
+        'customer_import_rows_candidates',
+        sql`cardinality(${t.candidateIds}) BETWEEN 2 AND 10 AND array_position(${t.candidateIds}, NULL) IS NULL`,
+      ),
+      check(
+        'customer_import_rows_found_shape',
+        sql`${t.foundUid} IS NULL OR ${t.reason} = 'needs_review'`,
+      ),
+      check(
+        'customer_import_rows_found_pair',
+        sql`${t.foundUid} IS NOT NULL OR (${t.foundGlobalId} IS NULL AND ${t.foundName} IS NULL)`,
+      ),
+      index('customer_import_rows_lookup_idx')
+        .on(t.tenantId, t.lookupAt)
+        .where(sql`${t.lookupAt} IS NOT NULL`),
       index('customer_import_rows_outcome_idx').on(t.tenantId, t.importId, t.outcome, t.rowNumber),
       index('customer_import_rows_customer_idx')
         .on(t.tenantId, t.customerId)
@@ -5037,6 +5077,11 @@ export const campaigns = pgTable(
     cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
     // S6-09a (migration 0071): origin of the approve/schedule request, for campaign booking links.
     linkOrigin: text('link_origin'),
+    // Migration 0144: broadcast choices that lift a protection (CampaignAudienceOptions).
+    messageFirst: boolean('message_first').notNull().default(false),
+    includeOpenConversations: boolean('include_open_conversations').notNull().default(false),
+    includeRecentContacts: boolean('include_recent_contacts').notNull().default(false),
+    lookupUnknown: boolean('lookup_unknown').notNull().default(false),
     version: integer('version').notNull().default(1),
     ...timestamps(),
   },
@@ -5082,6 +5127,11 @@ export const campaigns = pgTable(
     }).onDelete('restrict'),
     check('campaigns_kind', sql`${t.kind} IN (${inList(CAMPAIGN_KINDS)})`),
     check('campaigns_status', sql`${t.status} IN (${inList(CAMPAIGN_STATUSES)})`),
+    check(
+      'campaigns_audience_options',
+      sql`${t.kind} = 'broadcast' OR NOT (${t.messageFirst} OR ${t.includeOpenConversations} OR ${t.includeRecentContacts})`,
+    ),
+    check('campaigns_lookup_unknown', sql`${t.messageFirst} OR NOT ${t.lookupUnknown}`),
     check('campaigns_name', sql`char_length(${t.name}) BETWEEN 1 AND 120`),
     check('campaigns_template', sql`char_length(${t.template}) BETWEEN 1 AND 1000`),
     check(
@@ -5413,6 +5463,9 @@ export const campaignRecipients = pgTable(
     decidedAt: timestamp('decided_at', { withTimezone: true }),
     repliedAt: timestamp('replied_at', { withTimezone: true }),
     ...timestamps(),
+    // Migration 0144 (lookupUnknown): when the feed last asked Zalo for the phone, failed answers.
+    lookupAt: timestamp('lookup_at', { withTimezone: true }),
+    lookupAttempts: smallint('lookup_attempts').notNull().default(0),
   },
   (t) => [
     unique('campaign_recipients_tenant_id_id_key').on(t.tenantId, t.id),
@@ -5473,8 +5526,7 @@ export const campaignRecipients = pgTable(
     ),
     check(
       'campaign_recipients_conversation_required',
-      sql`${t.status} = 'skipped' OR ${t.conversationId} IS NOT NULL OR
-        (${t.status} = 'pending' AND ${t.enrollmentId} IS NOT NULL)`,
+      sql`${t.status} IN ('pending', 'skipped') OR ${t.conversationId} IS NOT NULL`,
     ),
     check(
       'campaign_recipients_reason_required',

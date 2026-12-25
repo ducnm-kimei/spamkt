@@ -39,6 +39,8 @@ type BroadcastRow = Extract<Row, { kind: 'broadcast' }>;
 type Changed = Extract<CampaignTransitionAudit, { action: 'campaign.config_changed' }>['after'];
 const C = shared.CAMPAIGN_ERROR_CODES;
 const fail = (status: number, code: string) => new AppException(status, code);
+const optionsOf = (row: { audienceOptions?: shared.CampaignAudienceOptions }) =>
+  row.audienceOptions ?? shared.CAMPAIGN_AUDIENCE_DEFAULTS;
 const sameId = (a: string | null, b: string) => a !== null && a.toLowerCase() === b.toLowerCase();
 /** campaigns.link_origin: the request origin when it fits CHECK campaigns_link_origin_format. */
 const LINK_ORIGIN = /^https?:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/;
@@ -129,6 +131,7 @@ export class CampaignTransitionService {
     userId: string,
     row: Row,
     id: string,
+    options: shared.CampaignAudienceOptions,
   ) {
     const segment = await repo.segmentForCampaign(
       tx,
@@ -144,6 +147,7 @@ export class CampaignTransitionService {
       filter.filter,
       row.channelAccountIds,
       await creatorAudienceWhere(tx, row.createdBy),
+      options,
     );
     if (n > shared.CAMPAIGN_LIMITS.recipientsPerCampaign) throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
     return segment.id;
@@ -155,7 +159,9 @@ export class CampaignTransitionService {
     p: shared.EffectivePermissions,
     userId: string,
     row: Row,
-    next: repo.CampaignContent,
+    next: Omit<repo.CampaignContent, 'audienceOptions'> & {
+      audienceOptions?: shared.CampaignAudienceOptions;
+    },
   ): Promise<string> {
     await this.startAllowed(tx, next.startsAt);
     if (!(await repo.campaignAccountsUsable(tx, row.id)))
@@ -164,7 +170,7 @@ export class CampaignTransitionService {
     if (!(await selectableAccounts(tx, p, row.channelAccountIds)))
       throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
     if (!shared.validateCampaignTemplate(next.template).ok) throw fail(422, C.TEMPLATE_INVALID);
-    return this.audience(tx, p, userId, row, next.segmentId);
+    return this.audience(tx, p, userId, row, next.segmentId, optionsOf(next));
   }
 
   edit(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
@@ -184,6 +190,7 @@ export class CampaignTransitionService {
           segmentId: b.segmentId ?? row.segmentId,
           template: b.template ?? row.template,
           startsAt: b.startsAt === undefined ? row.startsAt : b.startsAt,
+          audienceOptions: b.audienceOptions ?? optionsOf(row),
         };
         const after: Changed = {};
         if (next.name !== row.name) after.name = 'changed';
@@ -191,6 +198,13 @@ export class CampaignTransitionService {
         if (!sameId(next.segmentId, row.segmentId)) after.audience = 'changed';
         const ms = (t: string | null) => (t === null ? null : Date.parse(t));
         if (ms(next.startsAt) !== ms(row.startsAt)) after.startsAt = 'changed';
+        const stored = optionsOf(row);
+        if (
+          (Object.keys(stored) as (keyof typeof stored)[]).some(
+            (k) => stored[k] !== next.audienceOptions[k],
+          )
+        )
+          after.audienceOptions = 'changed';
         if (Object.keys(after).length === 0) return row;
         const toApproval = row.status === 'paused' || row.status === 'auto_paused';
         if (toApproval) next.segmentId = await this.ready(tx, p, actor.userId, row, next);
@@ -204,7 +218,14 @@ export class CampaignTransitionService {
           if (next.startsAt === null ? row.status !== 'draft' : after.startsAt)
             await this.startAllowed(tx, next.startsAt);
           if (after.audience)
-            next.segmentId = await this.audience(tx, p, actor.userId, row, next.segmentId);
+            next.segmentId = await this.audience(
+              tx,
+              p,
+              actor.userId,
+              row,
+              next.segmentId,
+              next.audienceOptions,
+            );
         }
         const audit: CampaignTransitionAudit = { action: 'campaign.config_changed', after };
         if (!toApproval) {
@@ -337,6 +358,7 @@ export class CampaignTransitionService {
       filter.filter,
       row.channelAccountIds,
       await creatorAudienceWhere(tx, row.createdBy),
+      optionsOf(row),
     );
     if (n > shared.CAMPAIGN_LIMITS.recipientsPerCampaign) throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
     await active.lockActive(tx, row.branchId);

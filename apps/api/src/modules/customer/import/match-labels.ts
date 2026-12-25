@@ -21,11 +21,19 @@ export const REASON_LABELS: Record<CustomerMatchReason, string> = {
   name_only: 'Tên gần giống, cần kiểm tra',
   row_invalid: 'Thiếu tên, hoặc thiếu cả mã và SĐT hợp lệ',
   changed: 'Khách đã thay đổi sau khi xem trước',
+  lookup_waiting: 'Đang chờ tra SĐT trên Zalo',
+  needs_review: 'Cần nhân viên chọn: gộp hay khách mới',
+  zalo_not_found: 'SĐT không có Zalo, hoặc Zalo chặn tìm bằng SĐT',
+  lookup_failed: 'Không tra được SĐT trên Zalo',
 };
 export const KIND_LABELS: Record<CustomerMatchKind, string> = {
   phone_name: 'SĐT và tên',
   code_name: 'Mã và tên',
   unique_name: 'Tên duy nhất',
+  zalo_id: 'Đúng tài khoản Zalo',
+  zalo_name: 'Tên Zalo duy nhất',
+  staff: 'Nhân viên chọn',
+  created: 'Khách mới',
 };
 export const FIELD_LABELS: Record<CustomerMatchField, string> = {
   customer_code: 'Mã KH',
@@ -39,4 +47,5 @@ export const WARNING_LABELS: Record<CustomerMatchWarning, string> = {
   phone_invalid: 'SĐT trong file không hợp lệ',
   field_invalid: 'Địa chỉ, ngày sinh hoặc giới tính trong file không hợp lệ',
   phone_taken: 'SĐT đang thuộc khách khác',
+  zalo_renamed: 'Tên Zalo khác tên đang lưu, nên xem lại',
 };

@@ -174,13 +174,24 @@ export function canCancel(c: Pick<Campaign, 'status'>, me: Actor): boolean {
 }
 
 export type GuardrailItem = {
-  key: 'window' | 'perCustomer' | 'openConversation' | 'optOut' | 'unfriended' | 'autoPause';
+  key:
+    | 'window'
+    | 'perCustomer'
+    | 'openConversation'
+    | 'openOnly'
+    | 'recentOnly'
+    | 'optOut'
+    | 'unfriended'
+    | 'autoPause';
   params: Record<string, string | number>;
 };
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export function guardrailItems(rules: Campaign['rulesSnapshot']): GuardrailItem[] {
+export function guardrailItems(
+  rules: Campaign['rulesSnapshot'],
+  options: Campaign['audienceOptions'] = undefined,
+): GuardrailItem[] {
   if (!rules) return [];
   const items: GuardrailItem[] = [];
   const { sendWindowStart: start, sendWindowEnd: end } = rules;
@@ -189,11 +200,15 @@ export function guardrailItems(rules: Campaign['rulesSnapshot']): GuardrailItem[
   const n = rules.maxPerCustomer7d;
   if (typeof n === 'number' && Number.isFinite(n))
     items.push({ key: 'perCustomer', params: { n } });
-  items.push(
-    { key: 'openConversation', params: {} },
-    { key: 'optOut', params: {} },
-    { key: 'unfriended', params: {} },
-  );
+  // A protection the campaign lifts is not listed as one.
+  const open = options?.includeOpenConversations !== true;
+  const recent = options?.includeRecentContacts !== true;
+  if (open || recent)
+    items.push({
+      key: open && recent ? 'openConversation' : open ? 'openOnly' : 'recentOnly',
+      params: {},
+    });
+  items.push({ key: 'optOut', params: {} }, { key: 'unfriended', params: {} });
   const pct = rules.autoPauseErrorPct;
   if (typeof pct === 'number' && Number.isFinite(pct))
     items.push({ key: 'autoPause', params: { pct } });

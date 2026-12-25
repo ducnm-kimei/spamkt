@@ -232,6 +232,8 @@ export async function finishImport(
 ): Promise<void> {
   await tx.execute(sql`UPDATE customer_imports SET status = ${status},
       failure_code = ${failureCode ?? null}, completed_at = now(), version = version + 1,
+      lookup_status = CASE WHEN ${status} = 'failed' AND lookup_status IS NOT NULL THEN 'stopped'
+        ELSE lookup_status END,
       updated_at = now()
     WHERE id = ${id}::uuid`);
 }

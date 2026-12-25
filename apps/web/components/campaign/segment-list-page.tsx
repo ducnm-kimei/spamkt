@@ -27,6 +27,7 @@ import {
 } from '@/lib/campaign/segment';
 import { usePatchSegment, useSegmentList } from '@/lib/campaign/segment-queries';
 import { SegmentEditor } from './segment-editor';
+import { canUploadSegment, SegmentUpload } from './segment-upload';
 
 const TABS: readonly SegmentStatus[] = ['active', 'archived'];
 
@@ -54,9 +55,16 @@ export function SegmentListPage({ me }: Readonly<{ me: Me }>) {
           title={t('segment.title')}
           actions={
             canCreate ? (
-              <Button asChild>
-                <Link href="/campaign/segment?sua=moi">+ {t('segment.form.new')}</Link>
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                {canUploadSegment(me) ? (
+                  <Button asChild variant="outline">
+                    <Link href="/campaign/segment?sua=tai-len">{t('segment.upload.open')}</Link>
+                  </Button>
+                ) : null}
+                <Button asChild>
+                  <Link href="/campaign/segment?sua=moi">+ {t('segment.form.new')}</Link>
+                </Button>
+              </div>
             ) : null
           }
         />
@@ -132,9 +140,17 @@ export function SegmentListPage({ me }: Readonly<{ me: Me }>) {
       {editing ? (
         <section aria-labelledby="segment-editor-title" className="flex flex-col gap-4">
           <h2 id="segment-editor-title" className="text-xl font-semibold text-ink">
-            {editing === 'moi' ? t('segment.form.createTitle') : t('segment.form.editTitle')}
+            {editing === 'moi'
+              ? t('segment.form.createTitle')
+              : editing === 'tai-len'
+                ? t('segment.upload.title')
+                : t('segment.form.editTitle')}
           </h2>
-          <SegmentEditor key={editing} me={me} id={editing} />
+          {editing === 'tai-len' ? (
+            <SegmentUpload me={me} />
+          ) : (
+            <SegmentEditor key={editing} me={me} id={editing} />
+          )}
         </section>
       ) : null}
     </div>

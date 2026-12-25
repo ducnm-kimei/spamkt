@@ -4,16 +4,12 @@
 // deterministic key). The payload holds ids and enums only; the phone and uid never leave this file
 // (no log, audit, error or return value carries them).
 import { sql } from 'drizzle-orm';
-import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
+import { v5 as uuidv5 } from 'uuid';
 import type { PhoneLookupResult } from '@spamkt/shared';
 import type { Tx } from '../../platform/db/index.js';
 import { enqueue, JobError, type JobHandlers, type JobRunner } from '../../platform/queue/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
-import {
-  absorbSyncedStranger,
-  applyGlobalId,
-  lockGlobalId,
-} from '../customer/customer-global-id.js';
+import { linkFoundUid } from '../customer/found-uid-link.js';
 import { queueAppointmentNotice, rejectNoticeReason } from './appointment-notice.js';
 import { resolveNoticeTarget } from './notice-target.repository.js';
 
@@ -233,64 +229,13 @@ export async function processNoticeLookup(
       }
       return 'retry';
     }
-    // The uid owner on this account (effective customer), or undefined.
-    const uidOwner = async () =>
-      (
-        await tx.execute<{ id: string }>(sql`SELECT COALESCE(c.merged_into_id, c.id)::text AS id
-          FROM customer_identities ci
-          JOIN customers c ON c.tenant_id = ci.tenant_id AND c.id = ci.customer_id
-          WHERE ci.channel_account_id = ${first.accountId}::uuid AND ci.kind = 'zalo_uid'
-            AND ci.value = ${result.uid}
-          LIMIT 1`)
-      ).rows[0]?.id;
-    const early = await uidOwner();
-    if (early !== undefined && early !== target.customerId) {
-      // cgid before the customer locks (M17); applyGlobalId below re-takes it.
-      if (result.globalId !== null) await lockGlobalId(tx, result.globalId);
-      const joined = await absorbSyncedStranger(tx, {
-        keptId: target.customerId,
-        strangerId: early,
-        accountId: first.accountId,
-        globalId: result.globalId,
-      });
-      if (!joined) {
-        await fail(tx, data);
-        return 'not_notified';
-      }
-    }
-    // applyGlobalId first: it takes the g advisory lock and then the customer locks itself, so we
-    // hold no customer lock yet (it may merge a clean provisional owner into the g owner).
-    let eff = target.customerId;
-    if (result.globalId !== null) {
-      eff = (
-        await applyGlobalId(tx, {
-          globalId: result.globalId,
-          accountId: first.accountId,
-          uidOwner: eff,
-          audit: new AuditWriter(),
-        })
-      ).customerId;
-    }
-    // Lock the effective customer; follow a merge that happened meanwhile until stable.
-    for (let hops = 0; ; hops += 1) {
-      const row = (
-        await tx.execute<{ merged: string | null }>(sql`SELECT merged_into_id::text AS merged
-          FROM customers WHERE id = ${eff}::uuid FOR NO KEY UPDATE`)
-      ).rows[0];
-      if (row === undefined || hops > 8) {
-        await fail(tx, data);
-        return 'not_notified';
-      }
-      if (row.merged === null) break;
-      eff = row.merged;
-    }
-    await tx.execute(sql`INSERT INTO customer_identities
-      (id, tenant_id, customer_id, kind, value, channel_account_id)
-      VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${eff}::uuid,
-        'zalo_uid', ${result.uid}, ${first.accountId}::uuid)
-      ON CONFLICT (tenant_id, channel_account_id, value) WHERE kind = 'zalo_uid' DO NOTHING`);
-    const owner = await uidOwner();
-    if (owner !== eff) {
+    const linked = await linkFoundUid(tx, {
+      customerId: target.customerId,
+      accountId: first.accountId,
+      uid: result.uid,
+      globalId: result.globalId,
+    });
+    if (linked === null) {
       await fail(tx, data);
       return 'not_notified';
     }

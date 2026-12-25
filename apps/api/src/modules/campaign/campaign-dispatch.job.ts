@@ -27,6 +27,7 @@ import {
   HOUR_MS,
   type CampaignRules,
   isInSendWindow,
+  type PhoneLookupResult,
   nextWindowStart,
   WINDOW_CLOSED_RETRY_MS,
 } from '@spamkt/shared';
@@ -47,8 +48,10 @@ import {
   feedOne,
   feedRules,
   hasUnfinishedRecipients,
+  nextLookupRecipientId,
   pendingRecipientIds,
 } from './campaign-feed.repository.js';
+import { settleLookup } from './campaign-lookup.repository.js';
 import {
   advanceCandidates,
   advanceEnrollment,
@@ -78,6 +81,12 @@ export const CONTINUOUS_MAX_DELAY_MS = 60_000;
 
 type Job = Parameters<JobRunner['run']>[1];
 type Clock = () => number;
+/** Asks Zalo who has a phone, through the gateway's own hourly limit. */
+export type CampaignLookupFn = (input: {
+  tenantId: string;
+  channelAccountId: string;
+  phone: string;
+}) => Promise<PhoneLookupResult>;
 type Step =
   | { next: 'done' }
   | { next: 'delay'; ms: number }
@@ -88,12 +97,18 @@ type Tick =
   | { next: 'done' }
   | { next: 'complete' }
   | { next: 'delay'; ms: number; reconcile?: boolean }
-  | { next: 'feed'; rules: CampaignRules; ids: string[] };
+  | { next: 'feed'; rules: CampaignRules; ids: string[]; lookupId: string | null };
 
 /** One feed tick of a running campaign; always ends in a delay, unless nothing is left to feed
  * (no pending recipient, none queued without a message, none whose message is unsettled): then the
  * campaign completes and the job ends. */
-async function feed(campaignId: string, job: Job, now: Clock, logger: AppLogger): Promise<void> {
+async function feed(
+  campaignId: string,
+  job: Job,
+  now: Clock,
+  logger: AppLogger,
+  lookup: CampaignLookupFn | undefined,
+): Promise<void> {
   const tick = await job.inTenant(async (tx): Promise<Tick> => {
     const row = await loadForDispatch(tx, campaignId);
     if (row?.status !== 'running') return { next: 'done' };
@@ -124,14 +139,15 @@ async function feed(campaignId: string, job: Job, now: Clock, logger: AppLogger)
     // Nothing pending: one statement over pending and queued-without-message decides whether to
     // look again (a recipient campaign.send just sent back to pending); then a queued recipient
     // whose message has no final result yet keeps the job alive; else the campaign completes.
-    if (ids.length === 0) {
+    const lookupId = await nextLookupRecipientId(tx, campaignId);
+    if (ids.length === 0 && lookupId === null) {
       if (await hasUnfinishedRecipients(tx, campaignId))
         return { next: 'delay', ms: FEED_FULL_RETRY_MS, reconcile: true };
       if (await hasUnsettledRecipients(tx, campaignId))
         return { next: 'delay', ms: FEED_FULL_RETRY_MS, reconcile: true };
       return { next: 'complete' };
     }
-    return { next: 'feed', rules, ids };
+    return { next: 'feed', rules, ids, lookupId };
   });
   if (tick.next === 'complete' || (tick.next === 'delay' && tick.reconcile))
     await reconcileReplies((fn) => job.inTenant(fn), 100, logger).catch(() => {
@@ -145,16 +161,67 @@ async function feed(campaignId: string, job: Job, now: Clock, logger: AppLogger)
     if ((await job.inTenant((tx) => evaluateCampaign(tx, campaignId))) !== 'none') return;
     return job.delay(FEED_FULL_RETRY_MS);
   }
+  let wait = tick.ids.length > 0 ? FEED_TICK_MS : FEED_FULL_RETRY_MS;
   for (const recipientId of tick.ids) {
     const t = now();
     const result = await job.inTenant((tx) =>
       feedOne(tx, { campaignId, recipientId, rules: tick.rules, now: t }),
     );
     if (result === 'stopped') return;
-    if (result === 'full') return job.delay(FEED_FULL_RETRY_MS);
-    if (typeof result === 'object') return job.delay(Math.max(1_000, result.defer - t));
+    if (result === 'full') {
+      wait = FEED_FULL_RETRY_MS;
+      break;
+    }
+    if (typeof result === 'object' && 'defer' in result) {
+      wait = Math.max(1_000, result.defer - t);
+      break;
+    }
   }
-  return job.delay(FEED_TICK_MS);
+  // Lookups have a pace of their own: a full message queue or quota does not hold them back.
+  if (tick.lookupId !== null) {
+    const next = await lookUpOne(campaignId, tick.lookupId, tick.rules, job, now, lookup);
+    if (next === 'stopped') return;
+    wait = Math.min(wait, next);
+  }
+  return job.delay(wait);
+}
+
+/** Looks one recipient's phone up when the account's turn has come; answers when to tick again. */
+async function lookUpOne(
+  campaignId: string,
+  recipientId: string,
+  rules: CampaignRules,
+  job: Job,
+  now: Clock,
+  lookup: CampaignLookupFn | undefined,
+): Promise<number | 'stopped'> {
+  const t = now();
+  const result = await job.inTenant((tx) =>
+    feedOne(tx, { campaignId, recipientId, rules, now: t }),
+  );
+  if (result === 'stopped') return 'stopped';
+  if (typeof result !== 'object') return FEED_TICK_MS;
+  if ('defer' in result) return Math.max(1_000, result.defer - t);
+  if ('lookupIn' in result) return Math.max(1_000, Math.ceil(result.lookupIn));
+  const { account, phone } = result.lookup;
+  const binding = { tenantId: job.tenantId, channelAccountId: account, phone };
+  // Outside any transaction: the gateway round trip. An error may quote the phone, so it is dropped.
+  const answer: PhoneLookupResult =
+    lookup === undefined
+      ? { ...binding, status: 'not_connected' }
+      : await lookup(binding).catch(() => ({
+          ...binding,
+          status: 'failed' as const,
+          reason: 'provider_error' as const,
+        }));
+  try {
+    await job.inTenant((tx) => settleLookup(tx, recipientId, result.lookup, answer));
+  } catch {
+    // Written by someone else meanwhile: a try of this recipient, never the end of the campaign.
+    const failed = { ...binding, status: 'failed', reason: 'provider_error' } as const;
+    await job.inTenant((tx) => settleLookup(tx, recipientId, result.lookup, failed));
+  }
+  return FEED_TICK_MS;
 }
 
 type ContinuousTick =
@@ -222,7 +289,7 @@ async function feedContinuous(campaignId: string, job: Job, now: Clock): Promise
     );
     if (result === 'stopped') return;
     if (result === 'full') return job.delay(CONTINUOUS_MAX_DELAY_MS);
-    if (typeof result === 'object')
+    if (typeof result === 'object' && 'defer' in result)
       return job.delay(Math.max(1_000, Math.min(CONTINUOUS_MAX_DELAY_MS, result.defer - t)));
     if (result === 'queued' || result === 'skipped') didWork = true;
   }
@@ -234,6 +301,7 @@ async function dispatch(
   job: Job,
   now: Clock,
   logger: AppLogger,
+  lookup: CampaignLookupFn | undefined,
   again: boolean,
 ): Promise<void> {
   const step = await job.inTenant(async (tx): Promise<Step> => {
@@ -255,7 +323,7 @@ async function dispatch(
   if (step.next === 'delay') return job.delay(step.ms);
   if (step.next === 'done') return;
   if (step.next === 'continuous') return feedContinuous(campaignId, job, now);
-  if (step.next === 'feed') return feed(campaignId, job, now, logger);
+  if (step.next === 'feed') return feed(campaignId, job, now, logger, lookup);
   const { row } = step;
   try {
     await job.inTenant(async (tx) => {
@@ -274,22 +342,22 @@ async function dispatch(
   } catch (error) {
     // Another runner, a pause or a cancel won: re-read once and follow the committed state.
     if (!again && error instanceof AppException && error.code === 'VERSION_CONFLICT')
-      return dispatch(campaignId, job, now, logger, true);
+      return dispatch(campaignId, job, now, logger, lookup, true);
     throw error;
   }
   return row.kind === 'broadcast'
-    ? feed(campaignId, job, now, logger)
+    ? feed(campaignId, job, now, logger, lookup)
     : feedContinuous(campaignId, job, now);
 }
 
 export function createCampaignDispatchHandlers(
-  deps: { now?: () => number; logger?: AppLogger } = {},
+  deps: { now?: () => number; logger?: AppLogger; lookup?: CampaignLookupFn } = {},
 ): JobHandlers {
   const now = deps.now ?? Date.now;
   const logger = deps.logger ?? createLogger('warn');
   const runner: JobRunner = {
     async run(data, job) {
-      await dispatch(String(data.campaignId), job, now, logger, false);
+      await dispatch(String(data.campaignId), job, now, logger, deps.lookup, false);
     },
   };
   return { 'campaign.dispatch': { 1: runner } };

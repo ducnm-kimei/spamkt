@@ -21,6 +21,7 @@ import {
 import { scopeIn } from '../customer.service.js';
 import { lockProfilePhone, phoneOwner } from '../zalo-profile-link.js';
 import { failRunningImport, finish } from './import-finish.js';
+import { startLookups } from './import-lookup.repository.js';
 import { localToday, lockForRun, type RunningImport } from './import.repository.js';
 import { decide, phoneIndexes, readMatchFile } from './match-evidence.js';
 import * as repo from './match-import.repository.js';
@@ -37,7 +38,7 @@ const BATCH_SIZE = 100;
 const audit = new AuditWriter();
 
 /** Fills what the locked customer lacks; a value it already has is never replaced. */
-async function applyRow(
+export async function applyRow(
   tx: Tx,
   importId: string,
   row: MatchRow,
@@ -204,6 +205,7 @@ export async function runMatchImport(
       await repo.advance(tx, id, next);
       if (next < rows.length) return true;
       await finish(tx, id, current, 'completed');
+      await startLookups(tx, job.tenantId, id, rows);
       return false;
     });
   }

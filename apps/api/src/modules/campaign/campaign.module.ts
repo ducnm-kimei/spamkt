@@ -13,6 +13,8 @@ import { CampaignService } from './campaign.service.js';
 import { SegmentController } from './segment.controller.js';
 import { SegmentPreviewService } from './segment-preview.service.js';
 import { SegmentService } from './segment.service.js';
+import { SegmentUploadController } from './segment-upload.controller.js';
+import { SegmentUploadService } from './segment-upload.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule],
@@ -20,6 +22,7 @@ import { SegmentService } from './segment.service.js';
     CampaignController,
     CampaignSettingsController,
     SegmentController,
+    SegmentUploadController,
     CampaignReportController,
   ],
   providers: [
@@ -31,6 +34,7 @@ import { SegmentService } from './segment.service.js';
     CampaignSettingsService,
     SegmentService,
     SegmentPreviewService,
+    SegmentUploadService,
   ],
 })
 export class CampaignModule {}

@@ -59,7 +59,7 @@ BEGIN
 
  -- Owner, forced RLS, exact tenant policy, table/column ACL, and no other-role privileges.
  FOR r IN SELECT * FROM (VALUES
-  (imports, 'completed_at:spa_app:UPDATE,confirmed_at:spa_app:UPDATE,confirmed_by:spa_app:UPDATE,created_count:spa_app:UPDATE,duplicate_count:spa_app:UPDATE,errors:spa_app:UPDATE,failure_code:spa_app:UPDATE,file_deleted_at:spa_app:UPDATE,invalid_count:spa_app:UPDATE,processed_rows:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE'),
+  (imports, 'completed_at:spa_app:UPDATE,confirmed_at:spa_app:UPDATE,confirmed_by:spa_app:UPDATE,created_count:spa_app:UPDATE,duplicate_count:spa_app:UPDATE,errors:spa_app:UPDATE,failure_code:spa_app:UPDATE,file_deleted_at:spa_app:UPDATE,file_expires_at:spa_app:UPDATE,invalid_count:spa_app:UPDATE,lookup_account_id:spa_app:UPDATE,lookup_status:spa_app:UPDATE,processed_rows:spa_app:UPDATE,segment_id:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE'),
   (exports, 'completed_at:spa_app:UPDATE,failure_code:spa_app:UPDATE,file_deleted_at:spa_app:UPDATE,file_expires_at:spa_app:UPDATE,file_key:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE')
  ) AS v(tbl, columns_acl) LOOP
   IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = r.tbl AND relrowsecurity AND relforcerowsecurity

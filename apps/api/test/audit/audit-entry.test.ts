@@ -111,6 +111,8 @@ describe('audit action catalogue', () => {
       'customer.exported',
       'customer.identity_changed',
       'customer.import_downloaded', // match import
+      'customer.import_row_decided', // segment upload
+      'customer.import_segmented', // segment upload
       'customer.imported', // S7-14b
       'customer.match_imported', // match import
       'customer.merged',
@@ -2244,19 +2246,19 @@ describe('segment audit action (S6-07a)', () => {
   });
 
   // S18-06a: filter v2 adds three field codes; name + status + 14 filter codes = 16.
-  it('accepts the v2 field codes and all 16 codes, rejecting a 17th and an id value', () => {
+  it('accepts the v2 field codes and all 17 codes, rejecting an 18th and an id value', () => {
     const entry = {
       action: 'segment.changed',
       actor: user(),
       objectId: uuidv7(),
       after: { change: 'updated', branchId: null, fieldCodes: ['includeCustomerIds'] },
     };
-    for (const code of ['includeCustomerIds', 'excludeCustomerIds', 'onlyIncluded']) {
+    for (const code of ['includeCustomerIds', 'excludeCustomerIds', 'onlyIncluded', 'importId']) {
       const after = { ...entry.after, fieldCodes: [code] };
       expect(sanitizeAuditEntry({ ...entry, after })).toMatchObject({ after });
     }
     const all = [...SEGMENT_CHANGED_FIELDS];
-    expect(all).toHaveLength(16);
+    expect(all).toHaveLength(17);
     expect(
       sanitizeAuditEntry({ ...entry, after: { ...entry.after, fieldCodes: all } }),
     ).toMatchObject({

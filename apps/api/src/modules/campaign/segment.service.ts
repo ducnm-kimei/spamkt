@@ -105,6 +105,7 @@ export class SegmentService {
       const b = parsed.data;
       if (b.branchId !== null && !(await repo.branchActive(tx, b.branchId))) throw scopedNotFound();
       const filter = validFilter(b.filterVersion, b.filter);
+      if (filter.importId !== undefined) throw badRequest(); // made by SegmentUploadService only
       await requireListedCustomersVisible(tx, p, actor.userId, filter);
       const row = await repo.insertSegment(tx, actor.userId, { ...b, filter });
       await this.record(tx, actor, row, 'created', ['name', ...(Object.keys(filter) as Code[])], c);
@@ -122,6 +123,7 @@ export class SegmentService {
       if (b.version !== current.version) throw fail(409, C.VERSION_CONFLICT);
       const oldFilter = validFilter(current.filterVersion, current.filter);
       const filter = b.filter === undefined ? oldFilter : validFilter(b.filterVersion!, b.filter);
+      if (filter.importId !== oldFilter.importId) throw badRequest();
       if (b.filter !== undefined) await requireListedCustomersVisible(tx, p, actor.userId, filter);
       const codes: Code[] = [
         ...(b.name !== undefined && b.name !== current.name ? (['name'] as const) : []),

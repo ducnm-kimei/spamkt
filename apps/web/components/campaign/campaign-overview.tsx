@@ -16,6 +16,7 @@ import {
   pauseNotice,
   type Campaign,
 } from '@/lib/campaign/model';
+import { audienceOptionsOf, chosenAudienceOptions } from '@/lib/campaign/wizard';
 import { useCampaignHistory } from '@/lib/campaign/queries';
 import { CampaignStats } from './campaign-card';
 import { CampaignFlow } from './campaign-flow';
@@ -26,7 +27,8 @@ export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign
   const guardId = useId();
   const history = useCampaignHistory(campaign.id);
   const counts = countsOf(campaign);
-  const guardrails = guardrailItems(campaign.rulesSnapshot);
+  const guardrails = guardrailItems(campaign.rulesSnapshot, campaign.audienceOptions);
+  const alsoSend = chosenAudienceOptions(audienceOptionsOf(campaign));
   const pause = pauseNotice(campaign);
   const cards = (
     <div className="grid grid-cols-2 gap-4 phone:grid-cols-1">
@@ -44,6 +46,12 @@ export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign
             <h2 id={guardId} className="text-base font-semibold text-ink">
               {t('detail.guardrails')}
             </h2>
+            {alsoSend.length > 0 ? (
+              <Notice tone="warning">
+                {t('wizard.summary.alsoSend')}:{' '}
+                {alsoSend.map((key) => t(`audienceOptions.${key}`)).join(' · ')}
+              </Notice>
+            ) : null}
             {guardrails.length === 0 ? (
               <p className="text-sm text-ink-muted">{t('guardrails.none')}</p>
             ) : (

@@ -147,6 +147,8 @@ export const phoneLookupResultSchema = z.discriminatedUnion('status', [
     status: z.literal('found'),
     uid: z.string().trim().min(1).max(128),
     globalId: z.string().trim().min(1).max(128).nullable(),
+    /** The Zalo name, when the answer has one: getUserInfo is far too scarce to ask for each phone. */
+    name: z.string().trim().min(1).max(200).nullable().optional().catch(null),
   }),
   z.object({ ...phoneLookupBinding, status: z.literal('not_found') }),
   z.object({ ...phoneLookupBinding, status: z.literal('blocked') }),

@@ -1984,6 +1984,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers/match-imports/{id}/rows/{row}/decision': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Settles a needs_review row of a list uploaded into a segment: merge it into one of its candidates, or create a customer. Only empty fields are filled. */
+    post: operations['decideCustomerMatchRow'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/match-imports/{id}/segment': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Confirms the creator’s previewed list into a new segment; also needs campaign.create. Matched customers join at once. Phones of unfound rows are looked up on the account, 25 an hour, and join an existing customer or become a new one. */
+    post: operations['createSegmentFromMatchImport'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/zalo-lookups': {
     parameters: {
       query?: never;
@@ -6357,6 +6391,16 @@ export interface components {
     CampaignActionBodyDto: {
       version: number;
     };
+    CampaignAudienceOptionsDto: {
+      /** @description Also customers with a new or open conversation. */
+      includeOpenConversations: boolean;
+      /** @description Also customers in contact in the last 24 hours. */
+      includeRecentContacts: boolean;
+      /** @description With messageFirst: also customers known only by phone, looked up 25 an hour. */
+      lookupUnknown: boolean;
+      /** @description Also customers without a conversation, when their Zalo on the account is known. */
+      messageFirst: boolean;
+    };
     CampaignBookingsCardDto: {
       bookings: number;
       completed: number;
@@ -6366,6 +6410,8 @@ export interface components {
       approvedAt: string | null;
       /** Format: uuid */
       approvedBy: string | null;
+      /** @description Broadcast only. */
+      audienceOptions?: components['schemas']['CampaignAudienceOptionsDto'];
       /** Format: uuid */
       branchId: string;
       /** Format: date-time */
@@ -7455,6 +7501,8 @@ export interface components {
       sortOrder?: number;
     };
     CreateCampaignBodyDto: {
+      /** @description Broadcast only. */
+      audienceOptions?: components['schemas']['CampaignAudienceOptionsDto'];
       /** Format: uuid */
       branchId: string;
       /**
@@ -8112,6 +8160,14 @@ export interface components {
       /** @description Always masked, including for customer.phone.full holders. */
       phone: string | null;
     };
+    CustomerMatchCandidateDto: {
+      alias: string | null;
+      code: string | null;
+      fullName: string | null;
+      /** Format: uuid */
+      id: string;
+      zaloName: string | null;
+    };
     CustomerMatchCustomerDto: {
       /** Format: uuid */
       id: string;
@@ -8137,8 +8193,12 @@ export interface components {
       /** @description Matched rows by evidence; absent when 0. */
       matchedBy: {
         code_name?: number;
+        created?: number;
         phone_name?: number;
+        staff?: number;
         unique_name?: number;
+        zalo_id?: number;
+        zalo_name?: number;
       };
       processedRows: number;
       /** @description Unmatched rows by reason; absent when 0. */
@@ -8148,21 +8208,28 @@ export interface components {
         code_phone_conflict?: number;
         customer_claimed_twice?: number;
         duplicate_in_file?: number;
+        lookup_failed?: number;
+        lookup_waiting?: number;
         name_conflict?: number;
         name_duplicate_in_file?: number;
         name_many?: number;
         name_mismatch?: number;
         name_only?: number;
+        needs_review?: number;
         not_found?: number;
         phone_many?: number;
         row_invalid?: number;
+        zalo_not_found?: number;
       };
       rowCount: number;
+      segment: components['schemas']['MatchImportSegmentDto'] | null;
       /** @enum {string} */
       status: 'previewed' | 'running' | 'completed' | 'failed' | 'expired';
       unmatched: number;
     };
     CustomerMatchRowDto: {
+      /** @description needs_review: who it may be; names only with customer.view. */
+      candidates: components['schemas']['CustomerMatchCandidateDto'][];
       /** @description From the file; null once deleted. */
       code: string | null;
       /** @description The matched customer, or the suggested one of an unmatched row. */
@@ -8170,7 +8237,15 @@ export interface components {
       filled: ('customer_code' | 'full_name' | 'phone' | 'address' | 'birth_date' | 'gender')[];
       kept: ('customer_code' | 'full_name' | 'phone' | 'address' | 'birth_date' | 'gender')[];
       /** @enum {string|null} */
-      matchedBy: 'phone_name' | 'code_name' | 'unique_name' | null;
+      matchedBy:
+        | 'phone_name'
+        | 'code_name'
+        | 'unique_name'
+        | 'zalo_id'
+        | 'zalo_name'
+        | 'staff'
+        | 'created'
+        | null;
       name: string | null;
       /** @enum {string} */
       outcome: 'matched' | 'unmatched';
@@ -8191,11 +8266,17 @@ export interface components {
         | 'name_only'
         | 'row_invalid'
         | 'changed'
+        | 'lookup_waiting'
+        | 'needs_review'
+        | 'zalo_not_found'
+        | 'lookup_failed'
         | null;
       /** @description Sheet row. */
       row: number;
       /** @enum {string|null} */
-      warning: 'phone_invalid' | 'field_invalid' | 'phone_taken' | null;
+      warning: 'phone_invalid' | 'field_invalid' | 'phone_taken' | 'zalo_renamed' | null;
+      /** @description needs_review: the Zalo name found. */
+      zaloName: string | null;
     };
     CustomerMatchRowsDto: {
       items: components['schemas']['CustomerMatchRowDto'][];
@@ -8794,6 +8875,26 @@ export interface components {
       lastReadAt: string;
       unreadCount: number;
     };
+    MatchImportSegmentDto: {
+      /**
+       * Format: uuid
+       * @description The Zalo account that looks phones up.
+       */
+      channelAccountId: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      lookupStatus: 'waiting' | 'running' | 'done' | 'stopped';
+    };
+    MatchRowDecisionDto: {
+      /** @enum {string} */
+      action: 'merge' | 'create';
+      /**
+       * Format: uuid
+       * @description merge: one candidate.
+       */
+      customerId?: string;
+    };
     MeBranchDto: {
       /** Format: uuid */
       id: string;
@@ -9211,6 +9312,8 @@ export interface components {
       newPassword: string;
     };
     PatchCampaignBodyDto: {
+      /** @description Broadcast only. */
+      audienceOptions?: components['schemas']['CampaignAudienceOptionsDto'];
       /**
        * Format: date-time
        * @description Required for continuous kinds: after activation, at most 90 days from it.
@@ -10191,6 +10294,7 @@ export interface components {
       nextCursor: string | null;
     };
     SegmentPreviewBodyDto: {
+      audienceOptions?: components['schemas']['CampaignAudienceOptionsDto'];
       /** Format: uuid */
       channelAccountId: string;
       filter?: {
@@ -10903,6 +11007,16 @@ export interface components {
     };
     UpdateWarehouseBodyDto: {
       expectedVersion: number;
+      name: string;
+    };
+    UploadSegmentBodyDto: {
+      /** Format: uuid */
+      branchId: string | null;
+      /**
+       * Format: uuid
+       * @description The Zalo account that looks phones up.
+       */
+      channelAccountId: string;
       name: string;
     };
     UseCustomerPackageBodyDto: {
@@ -22065,7 +22179,14 @@ export interface operations {
       query: {
         /** @description nextCursor. */
         cursor?: number;
-        matchedBy?: 'phone_name' | 'code_name' | 'unique_name';
+        matchedBy?:
+          | 'phone_name'
+          | 'code_name'
+          | 'unique_name'
+          | 'zalo_id'
+          | 'zalo_name'
+          | 'staff'
+          | 'created';
         reason?:
           | 'not_found'
           | 'name_many'
@@ -22079,7 +22200,11 @@ export interface operations {
           | 'customer_claimed_twice'
           | 'name_only'
           | 'row_invalid'
-          | 'changed';
+          | 'changed'
+          | 'lookup_waiting'
+          | 'needs_review'
+          | 'zalo_not_found'
+          | 'lookup_failed';
         outcome: 'matched' | 'unmatched';
       };
       header?: never;
@@ -22210,6 +22335,191 @@ export interface operations {
       };
       /** @description IMPORT_EXPIRED: the uploaded file is already deleted. */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  decideCustomerMatchRow: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        row: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MatchRowDecisionDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerMatchImportDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.import at all (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.import at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Absent, created by someone else, or of another spa. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description IMPORT_ROW_CHANGED: already decided; IMPORT_EXPIRED: file deleted. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createSegmentFromMatchImport: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UploadSegmentBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SegmentDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.import at all or campaign.create (PERMISSION_DENIED), or plan without campaign (CAMPAIGN_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.import at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description List, branch or account absent or outside scope (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description SEGMENT_NAME_TAKEN, IMPORT_EXPIRED, IMPORT_LIMIT, or IMPORT_IN_PROGRESS (also when this list was already confirmed). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
         headers: {
           [name: string]: unknown;
         };

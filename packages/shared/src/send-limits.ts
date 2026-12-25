@@ -13,3 +13,7 @@ export const ZALO_SEND_LIMITS = Object.freeze({
   profileGapMs: 600_000,
   maxCeiling: 1_000,
 } as const);
+
+// Owner 25/12/2026: background phone lookups (campaigns, uploaded lists) take only this much of
+// lookupsPerHour, so staff, booking notices and portal codes on the same account keep some turns.
+export const BACKGROUND_LOOKUPS_PER_HOUR = 25;
