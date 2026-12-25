@@ -1,7 +1,9 @@
 'use client';
 // S34-03b; US-CUS-21; invariants 2, 6, 7: "Nhắn Zalo" on the customer profile. The POSTs are called
 // from press handlers (no query or mutation, so nothing retries them or caches the lookupId); a
-// lookup spends the account's quota and only ever runs when the user presses the button.
+// lookup spends the account's quota and only ever runs when the user presses the button. Every open,
+// an existing thread included, goes through `POST /customers/{id}/conversations`: only the server
+// checks visibility, sets the sale and writes the audit (permissions.md §7.1 2i).
 import type { components } from '@/lib/api/schema';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
@@ -127,6 +129,10 @@ function ZaloMessageForm({
         setError(zaloErrorKey(failure));
       }
     });
+  // Opening may create the thread and set the sale. The prefix, not one id: the profile is cached
+  // under the route id, which differs from `customerId` after a merge.
+  const refreshProfile = () =>
+    void client.invalidateQueries({ queryKey: CUSTOMER_KEYS.summary(customerId).slice(0, -1) });
   const openConversation = async (channelAccountId: string) => {
     const opened = await unwrap(
       session.api().POST('/customers/{id}/conversations', {
@@ -134,11 +140,10 @@ function ZaloMessageForm({
         body: { channelAccountId },
       }),
     );
+    refreshProfile();
     go(opened.conversationId);
   };
   const start = (account: Account) => {
-    if (account.reach === 'conversation' && account.conversationId !== null)
-      return go(account.conversationId);
     const { channelAccountId } = account;
     submit(async () => {
       if (account.reach !== 'unknown') return openConversation(channelAccountId);
@@ -158,7 +163,7 @@ function ZaloMessageForm({
         const confirmed = await unwrap(
           session.api().POST('/customers/zalo-lookups/confirm', { body: { lookupId } }),
         );
-        void client.invalidateQueries({ queryKey: CUSTOMER_KEYS.summary(customerId) });
+        refreshProfile();
         go(confirmed.conversationId);
       } catch (failure) {
         const key = zaloErrorKey(failure);

@@ -115,14 +115,38 @@ describe('message on Zalo', () => {
     );
   });
 
-  it.each([false, true])('opens an existing thread without a POST (%s)', async (needsReconnect) => {
+  it.each([false, true])(
+    'opens an existing thread with one POST (needsReconnect %s)',
+    async (needsReconnect) => {
+      const opened = uid(51);
+      const calls = setup({
+        items: [account({ reach: 'conversation', conversationId: CONVERSATION, needsReconnect })],
+        over: (call) =>
+          call.path === `/customers/${ID}/conversations`
+            ? json({ conversationId: opened })
+            : undefined,
+      });
+      await openDialog();
+      await press('Mở hội thoại');
+      await waitFor(() => expect(push).toHaveBeenCalledWith(`/hop-chat/${opened}`));
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(posts(calls).map((call) => [call.path, call.body])).toEqual([
+        [`/customers/${ID}/conversations`, { channelAccountId: ACCOUNT }],
+      ]);
+    },
+  );
+
+  it('does not navigate when opening an existing thread fails', async () => {
     const calls = setup({
-      items: [account({ reach: 'conversation', conversationId: CONVERSATION, needsReconnect })],
+      items: [account({ reach: 'conversation', conversationId: CONVERSATION })],
+      over: (call) =>
+        call.path === `/customers/${ID}/conversations` ? problem(404, 'NOT_FOUND') : undefined,
     });
     await openDialog();
     await press('Mở hội thoại');
-    expect(push).toHaveBeenCalledWith(HREF);
-    expect(posts(calls)).toHaveLength(0);
+    expect(await screen.findByText(/Không còn tìm thấy/)).toBeTruthy();
+    expect(posts(calls)).toHaveLength(1);
+    expect(push).not.toHaveBeenCalled();
   });
 
   it('opens the conversation of a known person with one POST', async () => {
