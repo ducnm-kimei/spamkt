@@ -1372,3 +1372,16 @@ test('S12 spec asserts the boundaries: one booking POST, idempotent replay, isol
     "'no-extra-send'", 'Chưa báo khách', 'allow', 'portal-codes.jsonl', 'lookups.json'])
     assert.ok(spec.includes(part), part);
 });
+
+test('S34 steps live in the S2 spec and map to exit 105-107', () => {
+  const spec = readFileSync(new URL('./zalo-connect-reply.spec.mjs', import.meta.url), 'utf8');
+  const names = [...spec.matchAll(/await step\('(s34-[a-z-]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(names, ['s34-profile', 's34-find', 's34-reply']);
+  const mapping = source.slice(source.indexOf('case "$step" in'));
+  for (const [index, name] of names.entries()) {
+    const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
+      env: { ...process.env, step: name }, encoding: 'utf8',
+    });
+    assert.equal(result.status, 105 + index, name);
+  }
+});

@@ -433,8 +433,8 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots) + 16 S24-03b2 portal code product-only shots (4 routes × 4 shots) + 20 S14-02a public package shots (5 routes × 4 shots) + 52 S14-02b staff/platform shots (11 product-only routes × 4 + quan-tri 8) + 4 S25-06 product import dialog shots (1 product-only route × 4) + 16 S25-05 retail shots (4 routes × 4 shots) + 12 S30-03d walk-in shots (1 demo-paired route × 8, 1 product-only × 4).
-    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16 + 16 + 20 + 52 + 4 + 16 + 12);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots) + 16 S24-03b2 portal code product-only shots (4 routes × 4 shots) + 20 S14-02a public package shots (5 routes × 4 shots) + 52 S14-02b staff/platform shots (11 product-only routes × 4 + quan-tri 8) + 4 S25-06 product import dialog shots (1 product-only route × 4) + 16 S25-05 retail shots (4 routes × 4 shots) + 12 S30-03d walk-in shots (1 demo-paired route × 8, 1 product-only × 4) + 8 S34-03c Zalo dialog shots (2 product-only routes × 4).
+    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16 + 16 + 20 + 52 + 4 + 16 + 12 + 8);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -925,6 +925,8 @@ describe('ui-shots planner', () => {
           'cai-dat-dat-lich-nang-cao',
           'khach-nhap',
           'khach-xuat',
+          'ho-so-nhan-zalo',
+          'khach-tim-zalo',
           'ho-so-campaign',
           'ho-so-don-thu',
           'ho-so-tao-don',
@@ -1197,6 +1199,8 @@ describe('ui-shots planner', () => {
   it.each([
     ['khach-nhap', '/khach-hang', '#/customers', '^Nhập', 'product'],
     ['khach-xuat', '/khach-hang', '#/customers', '^Xuất', 'product'],
+    ['ho-so-nhan-zalo', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
+    ['khach-tim-zalo', '/khach-hang', null, null, 'product'],
     ['ho-so-campaign', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
     ['ho-so-app-khach', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
     [

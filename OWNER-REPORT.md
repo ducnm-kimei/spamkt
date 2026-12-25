@@ -414,3 +414,9 @@ Cần chủ dự án xác nhận (đang chọn phương án an toàn hơn):
 5. Chưa có trần số lượt tra theo từng nhân viên: một người có thể dùng hết lượt của cả tài khoản. Đang giữ 30 lượt/giờ chung cho mỗi tài khoản theo quyết định 25/12/2026.
 6. Sale chỉ sửa được khách của mình: nếu người Zalo vừa tra đã là một hồ sơ do đồng bộ danh bạ tạo, chưa ai phụ trách, Sale nhận `PHONE_EXISTS` và không mở được hội thoại từ màn này. Đang giữ như vậy (an toàn hơn).
 7. Người Zalo đó là khách đã có SĐT khác: SĐT vừa gõ không được lưu thêm và chưa có thông báo. Đang giữ như vậy.
+
+## S34-04: cần kiểm trên tài khoản Zalo thử nghiệm (E2E mới chỉ chạy với SDK giả)
+1. Mã lỗi `findUser` thật cho: SĐT không có Zalo, người chặn tìm qua SĐT, hết lượt. Đối chiếu với trạng thái `not_found`/`blocked`/`rate_limited`/`failed` đang hiển thị (liên quan S34-02 mục 4).
+2. Gửi tin đầu tiên cho người lạ (chưa kết bạn) từ hội thoại mở sẵn: có tới không, Zalo trả lỗi gì nếu người nhận chặn tin người lạ, app hiện ra sao.
+3. Khách lạ trả lời: tin vào đúng hội thoại đã mở (uid của `findUser` trùng uid của tin đến).
+4. Trên máy Linux hiện tại, `.env` để `PUSH_VAPID_PRIVATE_KEY_HOST_FILE` theo đường dẫn macOS (`/Users/…`) nên `make up` lỗi; khóa riêng ở `~/.config/spamkt/vapid-dev/private.key` cũng không khớp `PUSH_VAPID_PUBLIC_KEY`. Cần sửa trong `.env` trước cổng sprint (S34-04 đã chạy `make e2e-zalo` xanh bằng cặp khóa thử tạm, không sửa `.env`).

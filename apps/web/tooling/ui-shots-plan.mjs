@@ -509,6 +509,27 @@ export const routes = Object.freeze(
       note: 'dữ liệu giả; hộp thoại xuất; demo là danh sách, chưa có xuất',
     },
     {
+      id: 'ho-so-nhan-zalo',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [{ side: 'product', role: 'button', name: '^Nhắn Zalo' }],
+      note: 'không có trong demo; dữ liệu giả; hộp thoại Nhắn Zalo',
+    },
+    {
+      id: 'khach-tim-zalo',
+      productPath: '/khach-hang',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [
+        { side: 'product', selector: 'input[type="search"]', fill: '0900000000' },
+        { side: 'product', role: 'button', name: '^Tìm trên Zalo' },
+      ],
+      note: 'không có trong demo; dữ liệu giả; hộp thoại Tìm trên Zalo',
+    },
+    {
       id: 'ho-so-campaign',
       productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
       demoHash: null,

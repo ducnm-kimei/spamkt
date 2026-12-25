@@ -246,6 +246,14 @@ async function lookup(
 }
 
 describe('looking a phone up on Zalo', () => {
+  it('does not see a customer of another tenant that holds the phone', async () => {
+    const phone = newPhone();
+    await customer(foreignOwner, phone);
+    const body = { channelAccountId: w.accountS, phone };
+    const { reply } = await lookup(owner, body, { status: 'not_found' });
+    expect(resultOf(reply).status).toBe('not_found');
+  });
+
   it('finds the person behind the phone of a customer', async () => {
     const phone = newPhone();
     const id = await customer(owner, phone);
@@ -445,6 +453,11 @@ describe('refusals cost no lookup', () => {
         VALUES (${merged}, ${w.tenantId}, 'manual', 'Khach da gop', ${own}, now())`,
     );
     const theirs = await customer(foreignOwner, newPhone());
+    const [theirPhone] = await read<{ id: string }>(
+      foreign,
+      sql`SELECT id::text FROM customer_identities
+        WHERE customer_id = ${theirs} AND kind = 'phone'`,
+    );
     const random = problemOf(await refused(owner, byCustomer(w.accountS, uuidv7())));
     const cases: [Actor, Body][] = [
       [saleQ1, byCustomer(w.accountS, others)],
@@ -457,6 +470,7 @@ describe('refusals cost no lookup', () => {
       [saleQ1, byPhone(w.accountR)],
       [owner, byPhone(uuidv7())],
       [owner, { ...byCustomer(w.accountS, own), phoneIdentityId: uuidv7() }],
+      [owner, { ...byCustomer(w.accountS, own), phoneIdentityId: theirPhone!.id }],
     ];
     for (const [who, body] of cases) {
       const reply = await refused(who, body);

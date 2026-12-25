@@ -7,6 +7,7 @@ import {
   CUSTOMER_SOURCES,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
+  normalizePhone,
   type CustomerListItem,
 } from '@spamkt/shared';
 import { Download, Plus, Upload, UserRound, UsersRound } from 'lucide-react';
@@ -18,6 +19,7 @@ import { AddCustomerDialog } from '@/components/customers/add-customer-dialog';
 import { DuplicatesNotice } from '@/components/customers/duplicates-notice';
 import { ImportDialog } from '@/components/customers/import-dialog';
 import { ExportDialog } from '@/components/customers/export-dialog';
+import { ZaloFindDialog } from '@/components/customers/zalo-find-dialog';
 import { toneOf } from '@/components/inbox/customer-tags-editor';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -39,6 +41,7 @@ import {
 import { can, type Me } from '@/lib/auth/use-me';
 import { useAssigneeOptions, useCustomerTagDefs } from '@/lib/inbox/queries';
 import { conversationAvatarOf } from '@/lib/inbox/model';
+import { canLookupNewPhone } from '@/lib/customers/zalo-outreach';
 import { useCustomerList, type CustomerListFilters } from '@/lib/customers/queries';
 
 const SEARCH_DEBOUNCE_MS = 300;
@@ -60,6 +63,8 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  // The phone lives in state only: never in a URL, storage or a query key.
+  const [findPhone, setFindPhone] = useState<string | null>(null);
   const [filters, setFilters] = useState<CustomerListFilters>({});
   const [view, setView] = useState<'all' | 'debtors'>('all');
   const showDebtors = view === 'debtors' && canSeeDebtors(me);
@@ -71,6 +76,13 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
   const { refetch: reload } = list;
   const items = list.data?.pages.flatMap((page) => page.items) ?? [];
   const filtered = q !== '' || Object.values(filters).some(Boolean);
+  const offerZalo =
+    canLookupNewPhone(me) &&
+    normalizePhone(q) !== undefined &&
+    q === search.trim() &&
+    list.data !== undefined &&
+    items.length === 0 &&
+    !list.isFetching;
   const pick =
     <K extends keyof CustomerListFilters>(key: K) =>
     (value: string) =>
@@ -106,6 +118,9 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
         }
       />
       <DuplicatesNotice me={me} />
+      {findPhone !== null ? (
+        <ZaloFindDialog phone={findPhone} onClose={() => setFindPhone(null)} />
+      ) : null}
       {can(me, 'customer.edit') ? (
         <AddCustomerDialog open={adding} onOpenChange={setAdding} />
       ) : null}
@@ -222,6 +237,13 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
                   title={filtered ? t('list.noMatchTitle') : t('list.emptyTitle')}
                   description={filtered ? t('list.noMatch') : t('list.empty')}
                 />
+              ) : null}
+              {offerZalo ? (
+                <div className="flex justify-center">
+                  <Button variant="outline" onClick={() => setFindPhone(q)}>
+                    {t('zaloOutreach.lookup')}
+                  </Button>
+                </div>
               ) : null}
               {items.length > 0 ? (
                 <Table aria-label={t('list.aria')} stackOnPhone>

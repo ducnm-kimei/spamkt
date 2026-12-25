@@ -326,6 +326,23 @@ describe('confirming a phone lookup', () => {
     ]);
   });
 
+  it('reuses nothing of another tenant that holds the same phone and globalId', async () => {
+    const phone = newPhone();
+    const person = newPerson();
+    const theirs = await customer(foreignOwner, phone);
+    await read(
+      foreign,
+      sql`INSERT INTO customer_global_ids (tenant_id, global_id, customer_id, source_channel_account_id)
+        VALUES (${foreign.tenantId}, ${person.globalId}, ${theirs}, ${foreign.accountS})`,
+    );
+    const before = await counts(foreign);
+    const code = await ticket(owner, { customerId: null, phone, ...person });
+    const result = resultOf(await confirm(owner, code, { fullName: 'Khach tenant A' }));
+    expect(result.created).toBe(true);
+    expect(result.customerId).not.toBe(theirs);
+    expect(await counts(foreign)).toEqual(before);
+  });
+
   it('creates the customer of a new phone, with the caller as sale, and sends nothing', async () => {
     const phone = newPhone();
     const person = newPerson();
