@@ -21,6 +21,7 @@
 #   (scripts/e2e-zalo/, Compose service `e2e-zalo`) drives the UI through Caddy: login -> connect ->
 #   QR -> connected -> inbound -> reply -> sent. The same exit codes: 10 setup (driver), 11-17 the
 #   step of the first `e2e-zalo: FAILED at <step>` line, 1 anything else.
+#   S34-04a: the S2 spec also opens conversations from a profile and from a phone lookup: 105-107.
 #   S3-20h (plan D5, D6, D8, D9): before any setup the dev `worker` is stopped and a test-only e2e
 #   worker (`${project}-e2e-worker`: `docker compose run` of the same service and image running
 #   apps/api/test/smoke/e2e-push-worker.ts) takes its place: the production worker options plus a
@@ -392,6 +393,9 @@ case "$step" in
   reply) code=16 ;;
   sent) code=17 ;;
   profile) code=18 ;;
+  s34-profile) code=105 ;;
+  s34-find) code=106 ;;
+  s34-reply) code=107 ;;
   s3-login) code=21 ;;
   s3-queue) code=22 ;;
   s3-reply) code=23 ;;
