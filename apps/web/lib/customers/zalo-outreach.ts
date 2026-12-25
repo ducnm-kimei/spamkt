@@ -16,6 +16,12 @@ export const canMessageZalo = (me: Pick<Me, 'permissions'>): boolean =>
   can(me, 'chat.send') &&
   (can(me, 'chat.view') || can(me, 'chat.queue'));
 
+/** S34-03c: a lookup by phone may create a customer, so it also needs edit and a wide view. */
+export const canLookupNewPhone = (me: Pick<Me, 'permissions'>): boolean => {
+  const view = me.permissions['customer.view'];
+  return canMessageZalo(me) && can(me, 'customer.edit') && Boolean(view?.all || view?.assigned);
+};
+
 const CODE_KEYS = {
   [CUSTOMER_OUTREACH_ERROR_CODES.ZALO_LOOKUP_EXPIRED]: 'expired',
   [CUSTOMER_OUTREACH_ERROR_CODES.ZALO_IDENTITY_CONFLICT]: 'conflict',

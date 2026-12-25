@@ -925,6 +925,8 @@ describe('ui-shots planner', () => {
           'cai-dat-dat-lich-nang-cao',
           'khach-nhap',
           'khach-xuat',
+          'ho-so-nhan-zalo',
+          'khach-tim-zalo',
           'ho-so-campaign',
           'ho-so-don-thu',
           'ho-so-tao-don',
@@ -1197,6 +1199,8 @@ describe('ui-shots planner', () => {
   it.each([
     ['khach-nhap', '/khach-hang', '#/customers', '^Nhập', 'product'],
     ['khach-xuat', '/khach-hang', '#/customers', '^Xuất', 'product'],
+    ['ho-so-nhan-zalo', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
+    ['khach-tim-zalo', '/khach-hang', null, null, 'product'],
     ['ho-so-campaign', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
     ['ho-so-app-khach', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
     [

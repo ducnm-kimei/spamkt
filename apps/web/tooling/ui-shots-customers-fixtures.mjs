@@ -292,6 +292,18 @@ const p1Usages = [
   }),
 ];
 
+const zaloReachAccounts = [
+  { suffix: 'ee01', name: 'Zalo mẫu A', reach: 'conversation', conversationId: id('ee11') },
+  { suffix: 'ee02', name: 'Zalo mẫu B', reach: 'known', conversationId: null },
+  { suffix: 'ee03', name: 'Zalo mẫu C', reach: 'unknown', conversationId: null },
+].map(({ suffix, name, reach, conversationId }) => ({
+  channelAccountId: id(suffix),
+  displayName: name,
+  reach,
+  conversationId,
+  needsReconnect: false,
+}));
+
 /** @param {string} path @param {string} method */
 export function customersFixture(path, method) {
   const url = new URL(path, 'http://ui-shots.local');
@@ -325,7 +337,24 @@ export function customersFixture(path, method) {
   if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
   const notFound = { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
   if (pathname === '/api/customers') {
-    return { status: 200, body: { items: customers, nextCursor: null } };
+    // The full fake phone finds nobody, so the "Tìm trên Zalo" button appears.
+    const items = url.searchParams.get('q') === '0900000000' ? [] : customers;
+    return { status: 200, body: { items, nextCursor: null } };
+  }
+  if (pathname === `/api/customers/${CUSTOMER_FIXTURE_ID}/zalo-accounts`) {
+    return { status: 200, body: { items: zaloReachAccounts } };
+  }
+  if (pathname === '/api/customers/zalo-lookups/accounts') {
+    return {
+      status: 200,
+      body: {
+        items: zaloReachAccounts.slice(0, 2).map(({ channelAccountId, displayName }) => ({
+          channelAccountId,
+          displayName,
+          needsReconnect: false,
+        })),
+      },
+    };
   }
   if (pathname === '/api/reports/customer-debt') {
     const totalDebtVnd = debtors.reduce((sum, one) => sum + one.debtVnd, 0);
