@@ -125,7 +125,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Người nhận là khách của tenant (không gộp) có hội thoại 1–1 trên đúng tài khoản gửi; khách chỉ có SĐT, không có hội thoại trên tài khoản đó → `skipped` lý do `no_thread` (Q-50). Không gọi `findUser`, không gửi lời mời kết bạn ở S6.
-- [ ] Campaign gửi một lần có thể chọn gửi cả khách chưa có hội thoại khi `zalo_uid` trên đúng tài khoản gửi đã biết; mặc định tắt; chọn thêm thì tra Zalo theo SĐT, tối đa 30 khách/giờ mỗi tài khoản ([quyết định 25/12/2026](../decisions/2026-12-25-campaign-audience-options.md), C1).
+- [ ] Campaign gửi một lần có thể chọn gửi cả khách chưa có hội thoại khi `zalo_uid` trên đúng tài khoản gửi đã biết; mặc định tắt; chọn thêm thì tra Zalo theo SĐT, tối đa 25 khách/giờ mỗi tài khoản ([quyết định 25/12/2026](../decisions/2026-12-25-campaign-audience-options.md), C1).
 - [ ] Hạn mức riêng cho khách chưa kết bạn hoặc chưa rõ (Q-49: S6 coi mọi khách là "chưa rõ"): 150 tin/giờ mỗi tài khoản, không trần ngày (chủ dự án 16/12/2026, trước là 3/giờ và 25/ngày), là trần riêng của tin campaign (`spamkt:send-rate:<id>:all:campaign`), không đổi theo A16; tốc độ an toàn chưa đo (Q-01), chỉ siết được.
 - [ ] Không có API hay giao diện nào nhận danh sách SĐT/Zalo ID để gửi (test hợp đồng: mọi route campaign chỉ nhận id segment/khách của tenant).
 - [ ] Khách nhận báo "không muốn nhận tin nhắn từ người lạ" (Q-09) → `failed` lý do `blocked`, không thử lại, tính vào tỉ lệ lỗi.

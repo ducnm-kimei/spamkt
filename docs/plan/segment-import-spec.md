@@ -4,7 +4,7 @@ Trạng thái: **đã code, chưa merge** (quyết định 106 của `erd.md`) �
 
 ## 1. Đã chốt (chủ dự án)
 
-- Tra Zalo theo SĐT: 30 lượt/giờ **mỗi** tài khoản Zalo (24/12/2026).
+- Tra Zalo theo SĐT: tra nền 25 lượt/giờ **mỗi** tài khoản Zalo (25/12/2026; trước đó 30).
 - Tra ra Zalo chưa có trong hệ thống: **tạo khách mới** (25/12/2026).
 - Global ID là căn cứ chính xác nhất để nhận khách cũ; tên chỉ dùng khi không có ID để so (25/12/2026).
 - Không chắc chắn là ai: **chờ nhân viên** chọn gộp hoặc khách mới (25/12/2026).
@@ -45,14 +45,14 @@ Tên tra ra là tên khách tự đặt trên Zalo, nên **chỉ so với tên Z
 
 - Ghép: chỉ điền ô trống, không ghi đè (mục 5 của import ghép). Tên Zalo tra ra không bao giờ ghi đè họ tên hay tên gợi nhớ.
 - Khách mới: họ tên, mã, SĐT từ file; Zalo ID gắn đúng tài khoản đã tra; audit `customer.created`. Không kích hoạt campaign "khách mới".
-- Dòng chờ không lưu SĐT hay tên ngoài file gốc; vì tra lâu (1.000 dòng ≈ 34 giờ) file gốc được giữ thêm 7 ngày sau mỗi lượt tra, tối đa 30 ngày. File bị xóa thì dòng còn chờ thành "không tra được" và tên Zalo tra được cũng bị xóa.
+- Dòng chờ không lưu SĐT hay tên ngoài file gốc; vì tra lâu (1.000 dòng ≈ 40 giờ) file gốc được giữ thêm 7 ngày sau mỗi lượt tra, tối đa 30 ngày. File bị xóa thì dòng còn chờ thành "không tra được" và tên Zalo tra được cũng bị xóa.
 - Tên Zalo và Global ID lấy ngay từ kết quả tra SĐT (`findUser`). Chỉ khi thiếu mới gọi `getUserInfo`, vì lệnh này giới hạn 10 phút một lần mỗi tài khoản. Không lấy được tên và không khớp ID thì chờ nhân viên.
 - Segment nhận dần khách đã ghép/tạo; campaign gửi cho ai có trong segment lúc bắt đầu gửi.
 
 ## 5. Ghi chú và giới hạn
 
 - Segment chọn tay tối đa 200 khách; danh sách upload dùng nguồn riêng `filter.importId`.
-- 30 lượt/giờ dùng chung với tra SĐT của campaign, nhân viên, thông báo lịch hẹn, mã đăng ký trên cùng Zalo.
+- Trần 30 lượt/giờ của gateway dùng chung với tra SĐT của nhân viên, thông báo lịch hẹn, mã đăng ký trên cùng Zalo; tra nền (campaign và danh sách, chung một nhịp) chỉ lấy tối đa 25.
 - Dòng không có SĐT hoặc có lý do khác `not_found`, `name_many` chỉ được liệt kê.
 - Chỉ người tải lên xem tiến độ và xác nhận dòng chờ (cần `customer.import`).
 - Mã lỗi "SĐT không có Zalo" của Zalo chưa xác định, cần tài khoản thử.

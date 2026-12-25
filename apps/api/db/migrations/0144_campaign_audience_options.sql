@@ -4,7 +4,7 @@
 -- A pending recipient may have no conversation yet: with message_first the thread is opened when
 -- its turn comes; queued, sent and failed still require one.
 -- lookup_unknown: a pending recipient known only by phone is looked up by the feed; lookup_at paces
--- the account (30 an hour) and lookup_attempts bounds the retries. No phone or uid is stored here.
+-- the account (25 an hour) and lookup_attempts bounds the retries. No phone or uid is stored here.
 -- Safe in the migrator's single transaction: constant defaults (no rewrite); the new CHECK is
 -- looser than the old one, so every stored row passes.
 -- Rollback (spa_migrator): skip pending recipients without a conversation, restore the CHECK of

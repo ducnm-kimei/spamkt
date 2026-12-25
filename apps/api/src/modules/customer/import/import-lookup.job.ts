@@ -1,5 +1,5 @@
 // Owner 24-25/12/2026 (segment-import-spec.md §3-§4); CLAUDE.md invariants 1, 2, 5, 6, 7, 8. A list
-// uploaded into a segment: one phone per turn of its Zalo account (30 an hour, shared with campaign
+// uploaded into a segment: one phone per turn of its Zalo account (25 an hour, shared with campaign
 // lookups), then the row joins an existing customer, becomes a new one, or waits for a person. The
 // gateway is asked outside any transaction. No log, error or audit carries a phone, name or Zalo id.
 import {

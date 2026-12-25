@@ -1216,7 +1216,7 @@ export interface components {
       includeOpenConversations: boolean;
       /** @description Also customers in contact in the last 24 hours. */
       includeRecentContacts: boolean;
-      /** @description With messageFirst: also customers known only by phone, looked up 30 an hour. */
+      /** @description With messageFirst: also customers known only by phone, looked up 25 an hour. */
       lookupUnknown: boolean;
       /** @description Also customers without a conversation, when their Zalo on the account is known. */
       messageFirst: boolean;

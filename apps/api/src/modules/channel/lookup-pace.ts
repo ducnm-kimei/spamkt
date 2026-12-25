@@ -1,11 +1,11 @@
-// Owner 24/12/2026: background phone lookups take turns, 30 an hour on each Zalo account, whatever
+// Owner 24/12/2026: background phone lookups take turns, 25 an hour (25/12/2026) on each Zalo account, whatever
 // asks (campaign recipients, lists uploaded into a segment). The gateway's own window still binds and
 // also counts staff lookups; this only spreads the background ones evenly.
-import { HOUR_MS, ZALO_SEND_LIMITS } from '@spamkt/shared';
+import { BACKGROUND_LOOKUPS_PER_HOUR, HOUR_MS } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 
-export const LOOKUP_INTERVAL_MS = HOUR_MS / ZALO_SEND_LIMITS.lookupsPerHour;
+export const LOOKUP_INTERVAL_MS = HOUR_MS / BACKGROUND_LOOKUPS_PER_HOUR;
 
 /** Serializes the campaign feed and every background lookup of one account. */
 export async function lockAccountFeed(tx: Tx, accountId: string): Promise<void> {

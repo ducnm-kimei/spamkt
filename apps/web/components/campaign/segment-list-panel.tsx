@@ -3,7 +3,7 @@
 // decide. Only the uploader reads it; the server masks names and phones.
 import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { type CustomerMatchRow, ZALO_SEND_LIMITS } from '@spamkt/shared';
+import { type CustomerMatchRow, BACKGROUND_LOOKUPS_PER_HOUR } from '@spamkt/shared';
 import { Results } from '@/components/customers/match-import';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
@@ -23,7 +23,7 @@ type Problem = ReturnType<typeof matchProblem> | null;
 
 /** Whole hours, at least one, to look `count` phones up on one Zalo account. */
 export const lookupHours = (count: number) =>
-  Math.max(1, Math.ceil(count / ZALO_SEND_LIMITS.lookupsPerHour));
+  Math.max(1, Math.ceil(count / BACKGROUND_LOOKUPS_PER_HOUR));
 
 export function SegmentListPanel({ me, importId }: Readonly<{ me: Me; importId: string }>) {
   const t = useTranslations('campaign.segment.upload');

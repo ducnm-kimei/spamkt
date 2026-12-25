@@ -1,10 +1,10 @@
 -- Upload a customer list into a segment (docs/plan/segment-import-spec.md; CLAUDE.md invariants 1, 5, 7).
 -- Hand-written, journal entry only (as 0143, 0144). A match import may now feed one segment: rows the
--- file match does not find are looked up by phone on lookup_account_id, 30 an hour, by a job.
+-- file match does not find are looked up by phone on lookup_account_id, 25 an hour, by a job.
 -- customer_import_rows still holds no phone, code or name of the file. While a person decides, the row
 -- keeps what Zalo answered (found_uid, found_global_id, found_name); it is cleared once decided.
 -- candidate_ids (written once, at the preview) are the customers who share the row's name: ids only.
--- The file of such a list may live up to 30 days (lookups take about 34 hours per 1,000 phones).
+-- The file of such a list may live up to 30 days (lookups take about 40 hours per 1,000 phones).
 -- Safe in the migrator's single transaction: nullable columns or constant defaults (no rewrite); the
 -- replaced CHECKs only add values or time, so every stored row passes.
 -- The foreign keys validate row by row: the owner's SELECT is revoked and restored (as 0142), because

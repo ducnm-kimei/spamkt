@@ -30,7 +30,7 @@ export class SegmentUploadController {
   @ApiOperation({
     operationId: 'createSegmentFromMatchImport',
     description:
-      'Confirms the creator’s previewed list into a new segment; also needs campaign.create. Matched customers join at once. Phones of unfound rows are looked up on the account, 30 an hour, and join an existing customer or become a new one.',
+      'Confirms the creator’s previewed list into a new segment; also needs campaign.create. Matched customers join at once. Phones of unfound rows are looked up on the account, 25 an hour, and join an existing customer or become a new one.',
   })
   @ApiBody({ type: UploadSegmentBodyDto })
   @ApiCreatedResponse({ type: SegmentDto })

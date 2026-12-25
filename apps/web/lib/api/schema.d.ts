@@ -2010,7 +2010,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description Confirms the creator’s previewed list into a new segment; also needs campaign.create. Matched customers join at once. Phones of unfound rows are looked up on the account, 30 an hour, and join an existing customer or become a new one. */
+    /** @description Confirms the creator’s previewed list into a new segment; also needs campaign.create. Matched customers join at once. Phones of unfound rows are looked up on the account, 25 an hour, and join an existing customer or become a new one. */
     post: operations['createSegmentFromMatchImport'];
     delete?: never;
     options?: never;
@@ -6396,7 +6396,7 @@ export interface components {
       includeOpenConversations: boolean;
       /** @description Also customers in contact in the last 24 hours. */
       includeRecentContacts: boolean;
-      /** @description With messageFirst: also customers known only by phone, looked up 30 an hour. */
+      /** @description With messageFirst: also customers known only by phone, looked up 25 an hour. */
       lookupUnknown: boolean;
       /** @description Also customers without a conversation, when their Zalo on the account is known. */
       messageFirst: boolean;

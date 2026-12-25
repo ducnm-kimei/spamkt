@@ -513,7 +513,7 @@ function fakeZalo(answers: Record<string, Answer>) {
 }
 /** The account's last lookup becomes old enough for the next turn. */
 const nextTurn = () =>
-  w.exec(`UPDATE campaign_recipients SET lookup_at = lookup_at - interval '121 seconds'
+  w.exec(`UPDATE campaign_recipients SET lookup_at = lookup_at - interval '145 seconds'
     WHERE lookup_at IS NOT NULL`);
 
 it('lookupUnknown finds the Zalo of a phone, then opens the thread and queues', async () => {

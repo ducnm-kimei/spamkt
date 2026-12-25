@@ -76,7 +76,7 @@ export class CampaignAudienceOptionsDto implements shared.CampaignAudienceOption
   includeRecentContacts!: boolean;
   @ApiProperty({
     type: Boolean,
-    description: 'With messageFirst: also customers known only by phone, looked up 30 an hour.',
+    description: 'With messageFirst: also customers known only by phone, looked up 25 an hour.',
   })
   lookupUnknown!: boolean;
 }

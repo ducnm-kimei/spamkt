@@ -186,7 +186,7 @@ it('uploads, warns about the lookups and a lost Zalo, then follows the new segme
   const start = screen.queryByRole('button', { name: /Kiểm tra|Xem trước|Tải lên/u });
   if (start !== null) await userEvent.click(start);
   // Names several customers share are looked up too.
-  await screen.findByText(/Khoảng 60 dòng .* mất chừng 2 giờ/u);
+  await screen.findByText(/Khoảng 60 dòng .* mất chừng 3 giờ/u);
   await screen.findByText(/Zalo này đang mất kết nối/u);
   await userEvent.type(screen.getByRole('textbox', { name: 'Tên segment' }), 'Khách cũ');
   await userEvent.click(screen.getByRole('button', { name: 'Tạo segment' }));

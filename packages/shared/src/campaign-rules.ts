@@ -87,7 +87,7 @@ export const campaignAudienceOptionsSchema = z
     includeOpenConversations: z.boolean(),
     includeRecentContacts: z.boolean(),
     /** With messageFirst: also customers known only by phone; the feed looks their Zalo up, at most
-     * ZALO_SEND_LIMITS.lookupsPerHour an hour on the sending account. */
+     * BACKGROUND_LOOKUPS_PER_HOUR an hour on the sending account. */
     lookupUnknown: z.boolean(),
   })
   .refine((o) => o.messageFirst || !o.lookupUnknown, {
