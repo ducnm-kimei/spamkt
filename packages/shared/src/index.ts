@@ -65,6 +65,7 @@ export * from './customers.ts';
 export * from './customer-match-import.ts';
 export * from './customer-settings.ts';
 export * from './customer-timeline.ts';
+export * from './customer-outreach.ts';
 export * from './customer-clinical.ts';
 export * from './appointment-status.ts';
 export * from './appointment-affected.ts';

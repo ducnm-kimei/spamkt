@@ -214,7 +214,7 @@ async function findSendConversation(
 
 /** A new staff message only: a replay of a stored one is answered before this check. System and
  * campaign messages do not pass here. */
-function assertCanSend(account: {
+export function assertCanSend(account: {
   lifecycle: string;
   sessionState: string;
   statusReason: string | null;
