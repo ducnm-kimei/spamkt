@@ -27,6 +27,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/cook2-lib.sh
 . "$HERE/../cook2-lib.sh"
+# shellcheck source=scripts/cook2-launch.sh
+. "$HERE/../cook2-launch.sh"
 
 SPRINT=${1:?usage: sprint-gate-run.sh <sprint> <parallel|normal> [self-target]}
 MODE=${2:?mode: parallel | normal}
@@ -136,8 +138,7 @@ resume_one() { # $1 target  $2 merge  $3 lane_of ("-": a leader)
   else
     rm -f "$w/.cook2/$t/runner/no-close"
     mkdir -p "$MAIN/.cook2/lanes"
-    ( cd "$MAIN" && make --no-print-directory workflow-stable-bg T="$t" MERGE="$([ "$m" = owner ] && echo owner)" </dev/null \
-        >>"$MAIN/.cook2/lanes/$t-leader.log" 2>&1 )
+    cook2_launch "$t" "$t" "$m" >>"$MAIN/.cook2/lanes/$t-leader.log" 2>&1
     echo "sprint-gate-run: resumed leader $t"
   fi
 }

@@ -41,7 +41,7 @@ HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@
 
 .PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-usage wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths test-red sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
-.PHONY: customer-web-test wfcoc-jev-default
+.PHONY: customer-web-test wfcoc-jev-default cook2-fresh
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -483,47 +483,49 @@ COOK2_AWAKE = if command -v caffeinate >/dev/null 2>&1; then set -- caffeinate -
 	elif command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --what=idle true 2>/dev/null; then \
 	  set -- systemd-inhibit --what=idle --why="cook2 $(T)"; \
 	else set --; fi
+# Owner entry points stop when this checkout's workflow scripts are older than origin/dev (COOK2_ALLOW_STALE=1 to run them).
+cook2-fresh:
+	@bash scripts/cook2-launch.sh check-fresh
+
 # Built in the shell: make's word functions (abspath, notdir) split a path with spaces ("World War").
 COOK2_WT = $(shell bash -c '. scripts/cook2-lib.sh; cook2_control_wt "$$1"' _ '$(T)')
-workflow-stable: ## Run /workflow-stable (the only flow): a sprint (T=S6) or ONE task (T=S6-11); MERGE=owner to never auto-merge; background session cook2-<T>
+workflow-stable: cook2-fresh ## Run /workflow-stable (the only flow): a sprint (T=S6) or ONE task (T=S6-11); MERGE=owner to never auto-merge; background session cook2-<T>
 	@test -n "$(T)" || (echo "usage: make workflow-stable T=S6|S6-11 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T)
 	@$(COOK2_AWAKE); exec "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
 
-workflow-stable-bg: ## make workflow-stable detached from this terminal or tool session, output in .cook2/make-cook2-<T>.out
+workflow-stable-bg: cook2-fresh ## make workflow-stable detached from this terminal or tool session, output in .cook2/make-cook2-<T>.out
 	@test -n "$(T)" || (echo "usage: make workflow-stable-bg T=S6 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T) >/dev/null
-	@mkdir -p .cook2
-	@$(COOK2_AWAKE); \
-	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
+	@$(COOK2_AWAKE); d=$$(bash scripts/cook2-launch.sh shared) && mkdir -p "$$d" || exit 1; \
+	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > "$$d/make-cook2-$(T).out" 2>&1 < /dev/null &
 	@echo "workflow-stable $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
 
-workflow-stable-oc: ## workflow-stable-bg with OpenCode as the code writer (models by role, models.json "opencode": DeepSeek Flash for sonnet-tier phases, GLM 5.3 for opus-tier): Claude brainstorms, plans, verifies, reviews; T=S6 or S6-11, MERGE=owner, OC_MODEL=<model> + OC_PROVIDER=<provider> to pin one model (owner only)
+workflow-stable-oc: cook2-fresh ## workflow-stable-bg with OpenCode as the code writer (models by role, models.json "opencode": DeepSeek Flash for sonnet-tier phases, GLM 5.3 for opus-tier): Claude brainstorms, plans, verifies, reviews; T=S6 or S6-11, MERGE=owner, OC_MODEL=<model> + OC_PROVIDER=<provider> to pin one model (owner only)
 	@test -n "$(T)" || (echo "usage: make workflow-stable-oc T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
 	@COOK2_IMPLEMENTER=opencode $(if $(OC_MODEL),COOK2_OC_MODEL="$(OC_MODEL)" COOK2_OC_PROVIDER="$(or $(OC_PROVIDER),opencode-go)") $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
-wf: ## Short for the full-Claude flow in the background: make wf T=S6|S6-11 [MERGE=owner] [TASK_PR=0]. One task = one PR (ref/task-pr.md; TASK_PR=0 back to one PR per phase). Forces Claude as orchestrator and code writer (a target that ran OpenCode before switches back)
+wf: cook2-fresh ## Short for the full-Claude flow in the background: make wf T=S6|S6-11 [MERGE=owner] [TASK_PR=0]. One task = one PR (ref/task-pr.md; TASK_PR=0 back to one PR per phase). Forces Claude as orchestrator and code writer (a target that ran OpenCode before switches back)
 	@test -n "$(T)" || (echo "usage: make wf T=S6|S6-11 [MERGE=owner]" && exit 1)
 	@COOK2_ORCH=claude COOK2_IMPLEMENTER=claude COOK2_TASK_PR=$(or $(TASK_PR),1) $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
-wfoc: ## Short for Claude + OpenCode in the background (make workflow-stable-oc): OpenCode writes the code, Claude brainstorms, plans, verifies, reviews. make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=..]
+wfoc: cook2-fresh ## Short for Claude + OpenCode in the background (make workflow-stable-oc): OpenCode writes the code, Claude brainstorms, plans, verifies, reviews. make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=..]
 	@test -n "$(T)" || (echo "usage: make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
 	@COOK2_ORCH=claude $(MAKE) --no-print-directory workflow-stable-oc T=$(T) $(if $(MERGE),MERGE=$(MERGE)) $(if $(OC_MODEL),OC_MODEL="$(OC_MODEL)") $(if $(OC_PROVIDER),OC_PROVIDER="$(OC_PROVIDER)")
 
 # wfcoc (scripts/wfcoc/, docs/plan/workflow/wfcoc.md): a cheap DeepSeek-Flash OpenCode coordinator dispatches every role
 # through scripts/wfcoc/router.py (deterministic model policy + cross-provider fallback). The target records
 # .cook2/<target>/flow=wfcoc; WFC_FLOW=0 returns that target to workflow-stable.
-wfcoc: ## Run the wfcoc flow: DeepSeek-Flash coordinator + routed models (Sonnet/GLM/Opus/DeepSeek); T=S6|S6-11, MERGE=owner; candidate-branch trial of S11-01/S11-02: TRIAL_GRANT=<abs private grant>
+wfcoc: cook2-fresh ## Run the wfcoc flow: DeepSeek-Flash coordinator + routed models (Sonnet/GLM/Opus/DeepSeek); T=S6|S6-11, MERGE=owner; candidate-branch trial of S11-01/S11-02: TRIAL_GRANT=<abs private grant>
 	@test -n "$(T)" || (echo "usage: make wfcoc T=S6|S6-11 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T)
 	@$(COOK2_AWAKE); exec "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(ORCH_MODEL)$(ORCH_PROVIDER),COOK2_OC_ORCH_MODEL="$(ORCH_MODEL)" COOK2_OC_ORCH_PROVIDER="$(ORCH_PROVIDER)") $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") $(if $(JEV_TASKS),JEV_TASKS="$(JEV_TASKS)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
 
-wfcoc-bg: ## make wfcoc detached from this terminal, output in .cook2/make-cook2-<T>.out
+wfcoc-bg: cook2-fresh ## make wfcoc detached from this terminal, output in .cook2/make-cook2-<T>.out
 	@test -n "$(T)" || (echo "usage: make wfcoc-bg T=S6 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T) >/dev/null
-	@mkdir -p .cook2
-	@$(COOK2_AWAKE); \
-	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(ORCH_MODEL)$(ORCH_PROVIDER),COOK2_OC_ORCH_MODEL="$(ORCH_MODEL)" COOK2_OC_ORCH_PROVIDER="$(ORCH_PROVIDER)") $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") $(if $(JEV_TASKS),JEV_TASKS="$(JEV_TASKS)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
+	@$(COOK2_AWAKE); d=$$(bash scripts/cook2-launch.sh shared) && mkdir -p "$$d" || exit 1; \
+	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(ORCH_MODEL)$(ORCH_PROVIDER),COOK2_OC_ORCH_MODEL="$(ORCH_MODEL)" COOK2_OC_ORCH_PROVIDER="$(ORCH_PROVIDER)") $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") $(if $(JEV_TASKS),JEV_TASKS="$(JEV_TASKS)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > "$$d/make-cook2-$(T).out" 2>&1 < /dev/null &
 	@echo "wfcoc $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
 
 .PHONY: wfcoc-jev wfcoc-jev-bg
@@ -531,19 +533,19 @@ wfcoc-bg: ## make wfcoc detached from this terminal, output in .cook2/make-cook2
 # models (scopes model,code_model) on for ONE target, then run the ordinary wfcoc flow. No controller scopes.
 # The commas of a literal would split the arguments of $(or ...), so the default scopes live in a variable.
 JEV_OPTIN_SCOPES := model,code_model
-wfcoc-jev: ## wfcoc with Jev model selection on for this target only: T=S6|S6-11 [MERGE=owner] [SCOPES=model,code_model]
+wfcoc-jev: cook2-fresh ## wfcoc with Jev model selection on for this target only: T=S6|S6-11 [MERGE=owner] [SCOPES=model,code_model]
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev T=S6|S6-11 [MERGE=owner]" && exit 1)
 	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),$(JEV_OPTIN_SCOPES))" >/dev/null
 	@$(MAKE) --no-print-directory wfcoc T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
-wfcoc-jev-bg: ## make wfcoc-jev detached from this terminal, output in .cook2/make-cook2-<T>.out
+wfcoc-jev-bg: cook2-fresh ## make wfcoc-jev detached from this terminal, output in .cook2/make-cook2-<T>.out
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-bg T=S6 [MERGE=owner]" && exit 1)
 	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),$(JEV_OPTIN_SCOPES))" >/dev/null
 	@$(MAKE) --no-print-directory wfcoc-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
 wfcoc-usage: ## Token/cost per role and model plus leader wake-ups of a target, from numeric receipts: make wfcoc-usage T=S21 [ROOT=<sprint worktree>]
 	@test -n "$(T)" || (echo "usage: make wfcoc-usage T=S21 [ROOT=../spamkt-cook2-s21]" && exit 1)
-	@python3 scripts/wfcoc/usage-report.py $(T) --root "$(or $(ROOT),.)" --main-root .
+	@python3 scripts/wfcoc/usage-report.py $(T) --root "$(or $(ROOT),.)" --main-root "$$(dirname "$$(bash scripts/cook2-launch.sh shared)")"
 
 wfcoc-status: ## Same view as cook2-status (T=S6)
 	@$(MAKE) --no-print-directory cook2-status T=$(T)
@@ -566,19 +568,19 @@ wfcoc-quota-recover: ## After fixing a quota stop (new login, top-up, reset): ex
 
 wfcoc-jev-config: ## Configure target-local Jev: MODE=off|shadow|active [SCOPES=...] [COORDINATOR=openai_sol]
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-config T=S6-11 MODE=shadow [SCOPES=model,code_model]" && exit 1)
-	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/$(T)/jev" --mode "$(or $(MODE),off)" $(if $(SCOPES),--scopes "$(SCOPES)") $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
+	@python3 scripts/wfcoc/jev-cli.py configure --state-dir "$$(bash scripts/cook2-launch.sh jev-dir $(T))" --mode "$(or $(MODE),off)" $(if $(SCOPES),--scopes "$(SCOPES)") $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
 
 JEV_DEFAULT_SCOPES := model,code_model,planning_return,leader,phase
 wfcoc-jev-default: ## Jev for every new wfcoc target of this checkout (copied into a target without its own config; trials excluded): MODE=active|off (required) [SCOPES=...]
 	@test -n "$(MODE)" || (echo "usage: make wfcoc-jev-default MODE=active|off" && exit 1)
-	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/jev-default" --mode "$(MODE)" --scopes "$(if $(SCOPES),$(SCOPES),$(JEV_DEFAULT_SCOPES))" $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
-	@cat .cook2/jev-default/config.json
+	@python3 scripts/wfcoc/jev-cli.py configure --state-dir "$$(bash scripts/cook2-launch.sh shared)/jev-default" --mode "$(MODE)" --scopes "$(if $(SCOPES),$(SCOPES),$(JEV_DEFAULT_SCOPES))" $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
+	@cat "$$(bash scripts/cook2-launch.sh shared)/jev-default/config.json"
 
 wfcoc-jev-status: ## Show target-local Jev capabilities/configuration; does not call an external model
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-status T=S6-11" && exit 1)
-	@python3 scripts/wfcoc/jev-cli.py status --state-dir ".cook2/$(T)/jev"
+	@python3 scripts/wfcoc/jev-cli.py status --state-dir "$$(bash scripts/cook2-launch.sh jev-dir $(T))"
 
-workflow-stable-ocfull: ## workflow-stable-bg with OpenCode in EVERY role (models by role, models.json "opencode": DeepSeek Flash orchestrates and does sonnet-tier work, GLM 5.3 brainstorms, plans and reviews R3) (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit if the owner switched make workflow-stable-fallback V=on
+workflow-stable-ocfull: cook2-fresh ## workflow-stable-bg with OpenCode in EVERY role (models by role, models.json "opencode": DeepSeek Flash orchestrates and does sonnet-tier work, GLM 5.3 brainstorms, plans and reviews R3) (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit if the owner switched make workflow-stable-fallback V=on
 	@test -n "$(T)" || (echo "usage: make workflow-stable-ocfull T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
 	@COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(OC_MODEL),COOK2_OC_MODEL="$(OC_MODEL)" COOK2_OC_PROVIDER="$(or $(OC_PROVIDER),opencode-go)") $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
@@ -586,13 +588,13 @@ cpuset-free: ## Give every CPU back to the containers the sprint gate pinned (th
 	@bash scripts/cpuset-guard.sh free
 
 workflow-stable-fallback: ## Owner switch: on|off = when Claude hits its usage limit the run continues on full OpenCode (unsandboxed third-party orchestrator) instead of waiting for the reset. Default off. Usage: make workflow-stable-fallback V=on
-	@case "$(V)" in on|off) mkdir -p .cook2 && printf '%s\n' "$(V)" > .cook2/limit-fallback && echo "limit fallback: $(V) (.cook2/limit-fallback; takes effect at the next Claude limit, running runners read it then)" ;; *) echo "usage: make workflow-stable-fallback V=on|off (now: $$(cat .cook2/limit-fallback 2>/dev/null || echo off))"; exit 1 ;; esac
+	@d=$$(bash scripts/cook2-launch.sh shared); case "$(V)" in on|off) mkdir -p "$$d" && printf '%s\n' "$(V)" > "$$d/limit-fallback" && echo "limit fallback: $(V) (.cook2/limit-fallback; takes effect at the next Claude limit, running runners read it then)" ;; *) echo "usage: make workflow-stable-fallback V=on|off (now: $$(cat "$$d/limit-fallback" 2>/dev/null || echo off))"; exit 1 ;; esac
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
 	@test -n "$(T)" || (echo "usage: make cook2-stop T=S2" && exit 1)
 	@# a sprint leader is not stopped while its sprint is not finished (owner rule 11/12/2026): restart it instead, or FORCE=1 (owner)
 	@if echo "$(T)" | grep -qE '^S[0-9]+$$' && [ "$(FORCE)" != 1 ] && ! bash scripts/workflow-stable/finished.sh sprint $(T) >/dev/null 2>&1; then \
-	  echo "cook2-stop: leader $(T) chưa xong sprint nên không dừng (luật 11/12/2026). Nạp code mới: scripts/workflow-stable/restart-runner.sh $(T) (chờ leader rảnh, tiếp tục đúng phiên). Chủ dự án muốn dừng hẳn: make cook2-stop T=$(T) FORCE=1"; exit 1; fi
+	  echo "cook2-stop: leader $(T) chưa xong sprint nên không dừng (luật 11/12/2026). Nạp code mới: scripts/workflow-stable/restart-runner.sh $(T) --reload từ checkout có code mới (chờ leader rảnh, tiếp tục đúng phiên). Chủ dự án muốn dừng hẳn: make cook2-stop T=$(T) FORCE=1"; exit 1; fi
 	@pid=$$(cat "$(COOK2_WT)/.cook2/$(T)/runner/lock/pid" 2>/dev/null); \
 	if [ -n "$$pid" ] && kill -TERM "$$pid" 2>/dev/null; then echo "stopping cook2 runner $$pid"; else echo "no cook2 runner for $(T)"; fi
 

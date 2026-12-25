@@ -10,7 +10,7 @@
 #   scripts/cook2-lanes.sh claim <task> <owner>       # atomic; exit 1 if a live runner holds it, 4 if the task is done
 #   scripts/cook2-lanes.sh result <task> <status> [text]   # a lane reports: done|needs_owner|needs_fix|blocked|stopped
 #   scripts/cook2-lanes.sh release <task>             # leader, after recording the result in the tasks table
-#   scripts/cook2-lanes.sh spawn <task> <sprint> [auto|owner]   # claim + start `make workflow-stable-bg T=<task>` as a lane
+#   scripts/cook2-lanes.sh spawn <task> <sprint> [auto|owner]   # claim + start `make workflow-stable-bg T=<task>` as a lane (scripts and modes of the leader)
 #   scripts/cook2-lanes.sh wait [seconds]             # block until a lane changes or the time passes ("changed"/"timeout")
 #   scripts/cook2-lanes.sh reap                       # close lanes whose runner is dead (session, stack, worktree via
 #                                                     # cook2-lane-close.sh); runners call it every ~10 minutes
@@ -27,6 +27,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/cook2-lib.sh
 . "$HERE/cook2-lib.sh"
+# shellcheck source=scripts/cook2-launch.sh
+. "$HERE/cook2-launch.sh"   # which scripts and which modes a runner gets
 MAIN=$(cook_main); [ -n "$MAIN" ] || exit 1
 # Lanes always start on the repo's pinned Claude account, whatever the calling shell exports.
 COOK2_LANE_OF=${COOK2_LANE_OF:-lanes} cook_account_apply || exit 1
@@ -125,7 +127,10 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     if runner_alive "$sp" || [ -d "$(cook2_wt "$sp")" ]; then echo "$sp already has a leader or worktree: not preparing it again" >&2; exit 1; fi
     mkdir -p "$MAIN/.cook2/prep"; : > "$MAIN/.cook2/prep/$sp"
     log="$MAIN/.cook2/lanes/$sp-prep.log"
-    ( cd "$MAIN" && env ${COOK2_IMPLEMENTER:+COOK2_IMPLEMENTER="$COOK2_IMPLEMENTER"} ${COOK2_OC_MODEL:+COOK2_OC_MODEL="$COOK2_OC_MODEL"} setsid nohup make --no-print-directory workflow-stable-bg T="$sp" MERGE="$( [ "$m" = owner ] && echo owner )" </dev/null >>"$log" 2>&1 & )
+    # the new leader takes the scripts and modes of the leader opening it: this worktree's sprint, else the sprint before
+    from=$(cook2_target_of "$(git rev-parse --show-toplevel 2>/dev/null)"); cook2_is_sprint "$from" || from="S$(( ${sp#S} - 1 ))"
+    cook2_carry_jev_mode "$from" "$sp"
+    cook2_launch "$sp" "$from" "$m" >>"$log" 2>&1
     # a sprint leader makes its worktree and runs the checks first: give it up to 3 minutes. The marker is NOT removed on a slow start
     # (a leader that started late without it would code during the previous sprint's gate); `unprep <sprint>` cancels by hand.
     for _i in $(seq 1 "${COOK2_PREP_WAIT_POLLS:-36}"); do runner_alive "$sp" && break; sleep 5; done
@@ -163,21 +168,14 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     "$0" claim "$t" "$t" || { rm -f "$mark"; exit 1; }
     rm -f "$MAIN/.cook2/lanes/$t.reap-kept"
     log="$MAIN/.cook2/lanes/$t.log"
-    # a lane writes its code with the leader's implementer (claude or opencode) and, for opencode, its model
-    # always explicit (claude when the leader has no file): a lane restored from an archive keeps its OLD implementer file, and an
-    # empty value let that file win over the leader's current choice (S15-03 came back on OpenCode after `make wf T=S15`, 11/12/2026)
-    lw=$(cook2_wt "$sp"); impl=$(cat "$lw/.cook2/$sp/implementer" 2>/dev/null); ocm=$(sed -n 1p "$lw/.cook2/$sp/oc-model" 2>/dev/null); ocp=$(sed -n 2p "$lw/.cook2/$sp/oc-model" 2>/dev/null)
-    impl=${impl:-claude}
-    orch=$(cat "$lw/.cook2/$sp/orchestrator" 2>/dev/null); orch=${orch:-claude}; fbu="" fbp=""; [ -f "$lw/.cook2/$sp/fallback" ] && read -r fbu fbp < "$lw/.cook2/$sp/fallback"
-    # a wfcoc leader's lanes are wfcoc too (the marker lives in the leader's worktree, not the lane's): pass it, else a lane
-    # would start as plain full OpenCode and skip scripts/wfcoc/.
-    wflow=$(cat "$lw/.cook2/$sp/flow" 2>/dev/null); case "$wflow" in wfcoc) wenv="WFC_FLOW=1" ;; *) wenv="" ;; esac
-    tpr=""; [ -f "$lw/.cook2/$sp/task-pr" ] && tpr=1   # one task = one PR (make wf): a lane follows its leader
+    lw=$(cook2_wt "$sp")
     jparent=""; jrun=""
     if [ -f "$lw/.cook2/$sp/jev/state.json" ]; then
       IFS=$'\t' read -r jparent jrun < <(python3 "$HERE/wfcoc/jev-runner.py" --root "$lw" --target "$sp" --spawn-context "$t")
     fi
-    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${tpr:+COOK2_TASK_PR=1} ${jparent:+WFC_JEV_PARENT_STATE="$jparent"} ${jrun:+WFC_JEV_SPAWN_RUN="$jrun"} ${wenv:+WFC_FLOW=1} ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
+    # the lane runs the leader's scripts with the leader's modes (cook2-launch.sh), all explicit: a lane restored from an
+    # archive keeps its OLD markers otherwise (S15-03 came back on OpenCode after `make wf T=S15`, 11/12/2026)
+    cook2_launch "$t" "$sp" "$m" COOK2_LANE_OF="$sp" ${jparent:+WFC_JEV_PARENT_STATE="$jparent"} ${jrun:+WFC_JEV_SPAWN_RUN="$jrun"} >>"$log" 2>&1
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
       rm -f "$mark"

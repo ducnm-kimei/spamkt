@@ -95,6 +95,8 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 - Đổi target về `workflow-stable`: `WFC_FLOW=0 make wf T=<target>` (xoá `flow`, `orchestrator`, `implementer`, `oc-model` do wfcoc đặt và ép Claude). `rm .cook2/<target>/flow` một mình **không đủ** vì còn marker OpenCode; `WFC_FLOW=0` không kèm `make wf` chỉ sạch cho lần chạy sau, phiên hiện tại vẫn mở OpenCode từ marker cũ.
 - **Commit/merge wfcoc trước khi chạy trên worktree mới:** khi `origin/dev` chưa có `scripts/wfcoc`/`.claude/skills/wfcoc`, vòng copy của runner thêm chúng vào `.git/info/exclude` **dùng chung**, khiến file mới bị ignore trở lại. Landing wfcoc lên `origin/dev` (qua PR) thì vòng copy thấy đã có và không thêm exclude.
 
+**Script và chế độ của lane/leader mở lại** (25/12/2026): wfcoc và wfcoc-jev đi cùng một đường với `wf` (`scripts/cook2-launch.sh`, `commands.md` mục "Bản script và chế độ"): lane và leader mở lại chạy đúng bản chụp script của leader, nhận `flow=wfcoc` từ marker. Leader `prep` kế thừa cả config Jev `active` của leader gọi nó. `make wfcoc-jev`/`wfcoc-jev-config`/`wfcoc-jev-default` gọi từ worktree khác checkout chính vẫn ghi vào `.cook2` của checkout chính (trước đây ghi theo thư mục đang đứng nên runner không đọc được). `.env.jev` được tìm thêm ở checkout nguồn của bản chụp và checkout chính.
+
 ## 8. Target Jev: một task một PR, mỗi phase một commit (17/12/2026)
 
 Chỉ target `make wfcoc-jev` (config Jev `active`). Phase commit lên nhánh task `cook2/<task>`, một PR cho cả task, review một lần

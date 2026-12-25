@@ -272,7 +272,7 @@ class World:
 
     def _seed(self):
         files = {}
-        for pattern in ('scripts/workflow-stable/*', 'scripts/cook2-lib.sh', 'scripts/cook2-progress.sh',
+        for pattern in ('scripts/workflow-stable/*', 'scripts/cook2-lib.sh', 'scripts/cook2-launch.sh', 'scripts/cook2-progress.sh',
                         'scripts/cook-merge-check.sh', 'scripts/cook-local-ci.sh', '.github/scripts/pr_risk.py', '.claude/agents/*.md'):
             for p in REPO.glob(pattern):
                 if p.is_file() and not p.name.startswith('test_'):

@@ -72,7 +72,7 @@ make workflow-stable T=S6 MERGE=owner     # chủ dự án merge mọi PR
 make cook2-status T=S6 | cook2-stop T=S6 | cook2-lanes | cook2-board T=S6 [HEAL=1]
 make cook2-account | cook2-pause | cook2-switch A=acc2
 scripts/workflow-stable/leader-tick.sh S6 --show
-scripts/workflow-stable/restart-runner.sh S6 --when-idle   # sau khi sửa script
+scripts/workflow-stable/restart-runner.sh S6 --when-idle --reload   # sau khi sửa script (bỏ --reload: giữ bản script cũ)
 ```
 
 Chỉ chạy **một** runner mỗi sprint. Tên `cook2-*` của runner/lanes/worktree và thư mục `.cook2/` giữ nguyên để không mất trạng thái các sprint đang chạy.

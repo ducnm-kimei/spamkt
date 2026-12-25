@@ -42,6 +42,16 @@ BUFFER=${COOK_RESET_BUFFER:-120}            # extra seconds after the reset time
 # shellcheck source=scripts/cook2-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/cook2-lib.sh"
 cook2_is_target "$TARGET" || { echo "cook2-runner: target must look like S2 or S2-03 (a letter may follow: S2-03a)" >&2; exit 2; }
+# Run from an immutable snapshot of the checkout this runner was started from: lanes and reopened runners get the same one,
+# whatever happens to that checkout or the main one (cook2-launch.sh). A candidate-branch trial keeps its own pinned tooling.
+# shellcheck source=scripts/cook2-launch.sh
+. "$(cd "$(dirname "$0")" && pwd)/cook2-launch.sh"
+_src=$(cook_realpath "$(cd "$(dirname "$0")/.." && pwd)")
+if [ -z "${WFC_TRIAL_GRANT:-}" ] && [ -n "$(cook_main)" ] && ! cook2_trial_marker "$(cook2_control_wt "$TARGET")" "$TARGET"; then
+  _pin=$(cook2_pin_tooling "$_src") || { echo "cook2-runner: cannot snapshot the workflow scripts of $_src" >&2; exit 1; }
+  [ "$_pin" = "$_src" ] || exec bash "$_pin/scripts/cook2-runner.sh" "$@"
+fi
+unset COOK2_PINNED COOK2_RELOAD_TOOLING COOK2_ALLOW_STALE   # for this launch only, never inherited by sessions
 # One Claude account per repo, the same for the runner, every lane and every session.
 cook_account_apply || exit 1
 cook_account_logged_in || { echo "cook2-runner: Claude account ${CLAUDE_CONFIG_DIR:-default} is not logged in; scripts/cook2-account.sh switch <account>" >&2; exit 1; }
@@ -109,7 +119,7 @@ fi
 # Copy the workflow-stable skill and scripts when origin/dev does not have them yet (never overwrite). The copies stay
 # untracked and are excluded, so a phase commit never picks them up.
 for f in .claude/skills/workflow-stable .claude/skills/wfcoc scripts/workflow-stable scripts/wfcoc scripts/cook2-runner.sh scripts/cook2-progress.sh \
-         scripts/cook2-lib.sh scripts/cook2-lanes.sh scripts/cook2-lane-close.sh scripts/cook2-account.sh \
+         scripts/cook2-lib.sh scripts/cook2-launch.sh scripts/cook2-lanes.sh scripts/cook2-lane-close.sh scripts/cook2-account.sh \
          scripts/workflow-stable/finished.sh scripts/workflow-stable/mark-done.sh scripts/workflow-stable/record-done.sh \
          scripts/workflow-stable/leader-tick.sh scripts/workflow-stable/sprint-board.sh scripts/workflow-stable/restart-runner.sh; do
   if [ -e "$SRC/$f" ] && [ ! -e "$WT/$f" ]; then
@@ -809,6 +819,12 @@ if [ -n "$ORCH_WRITE" ]; then
     if [ -n "${COOK2_FALLBACK_UNTIL:-}" ]; then printf '%s %s\n' "$COOK2_FALLBACK_UNTIL" "${COOK2_FALLBACK_PREV:-claude}" > "$FALLBACK_FILE"; else rm -f "$FALLBACK_FILE"; fi
   else rm -f "$ORCH_FILE" "$FALLBACK_FILE"; fi
 fi
+# What a lane or a reopened runner of this target needs, besides the markers above (cook2-launch.sh).
+[ "${COOK2_OC_ORCH_PIN:-}" = none ] && rm -f ".cook2/$TARGET/oc-orchestrator-model"
+printf '%s\n' "$MERGE_MODE" > ".cook2/$TARGET/merge"
+printf '%s\n' "$SRC" > ".cook2/$TARGET/tooling"
+if [ -n "${JEV_TASKS:-}" ]; then printf '%s\n' "$JEV_TASKS" > ".cook2/$TARGET/jev-tasks"; else rm -f ".cook2/$TARGET/jev-tasks"; fi
+cook2_save_mode "$TARGET" "$WT"
 PARK_HOURS=${COOK_PARK_HOURS:-12}        # parked this long with no chat: exit
 IDLE_MIN=${COOK_IDLE_RESTART_MIN:-15}    # idle this long with nothing running: restart fresh
 HANDOFF="$DIR/handoff"
@@ -996,6 +1012,7 @@ on_exit() {
     return
   fi
   if [ -n "$ORPHAN" ] || wt_orphaned; then close_session "runner mồ côi"; return; fi
+  cook2_save_mode "$TARGET" "$WT"   # as they are now (a limit fallback changes them mid-run)
   # Whatever ends a lane (giving up after failures, lost session, deadline) closes it too, so no blocked session, stack and
   # worktree stay behind. NOT on a signal (the owner, cook2-account.sh pause or restart-runner.sh stopped it: no-close).
   if [ -n "${COOK2_LANE_OF:-}" ] && [ -z "$LANE_CLOSED$NO_LANE_CLOSE" ]; then close_lane stopped; return; fi
@@ -1033,6 +1050,7 @@ if [ -f "$MAIN/.cook2/jev-default/config.json" ] && [ ! -e "$WT/.cook2/$TARGET/j
     && log "Jev bật cho $TARGET theo mặc định của checkout ($MAIN/.cook2/jev-default/config.json)"
 fi
 . "$SRC/scripts/wfcoc/jev-runner.sh"
+cook2_save_mode "$TARGET" "$WT"
 jev_runner_probe; _jrc=$?
 case "$_jrc" in 10) jev_runner_loop ;; 0) ;; *) JEV_OWNED=1; jev_runner_loop ;; esac
 

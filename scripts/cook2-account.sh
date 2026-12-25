@@ -18,6 +18,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/cook2-lib.sh
 . "$HERE/cook2-lib.sh"
+# shellcheck source=scripts/cook2-launch.sh
+. "$HERE/cook2-launch.sh"
 MAIN=$(cook_main); [ -n "$MAIN" ] || exit 1
 PAUSED="$MAIN/.cook2/paused.json"
 mkdir -p "$MAIN/.cook2/lanes"
@@ -128,7 +130,7 @@ for r in sorted(rs, key=lambda r: 0 if r["lane_of"] else 1): print("\t".join([r[
         COOK2_MAX_PARALLEL=$max "$HERE/cook2-lanes.sh" release "$t"
         COOK2_MAX_PARALLEL=$max "$HERE/cook2-lanes.sh" spawn "$t" "$lane" "$m" 2>&1 | tail -2
       else
-        ( cd "$MAIN" && make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$MAIN/.cook2/lanes/$t-leader.log" 2>&1 )
+        cook2_launch "$t" "$t" "$m" >>"$MAIN/.cook2/lanes/$t-leader.log" 2>&1
         echo "started $t (log .cook2/make-cook2-$t.out)"
       fi
     done
