@@ -215,9 +215,14 @@ const answerLookup = (command: ZaloLookupRequest, outcome: Record<string, unknow
     'EX',
     30,
   );
-/** The gateway answers the profile question that follows `found`. */
-async function answerProfile(account: string, displayName: string | null) {
+/** The gateway answers the profile question that follows `found`, after `meanwhile`. */
+async function answerProfile(
+  account: string,
+  displayName: string | null,
+  meanwhile?: () => Promise<unknown>,
+) {
   const command = zaloProfileRequestSchema.parse(await pop(zaloProfileCommandKey(account)));
+  await meanwhile?.();
   const reply = { status: 'found', phone: null, globalId: null, avatarUrl: null, displayName };
   await redis.set(
     zaloProfileReplyKey(command.channelAccountId, command.requestId),
@@ -538,5 +543,22 @@ describe('access lost while Zalo is asked', () => {
       expect(rows.map((row) => row.after.outcome)).toEqual(['found']);
       expect((await tickets(w)).sort()).toEqual(before.sort());
     }
+  });
+
+  it('refuses the result when access is lost while the name and photo are fetched', async () => {
+    const fired = await staff(w, 'q1', 'sale');
+    const before = await tickets(w);
+    const { value, rows } = await audited(w, async () => {
+      const pending = ask(fired, { channelAccountId: w.accountS, phone: newPhone() });
+      await answerLookup(await takeLookup(w.accountS), foundPerson());
+      await answerProfile(w.accountS, 'Hoa Nguyen', () =>
+        read(w, sql`DELETE FROM user_branch_roles WHERE user_id = ${fired.userId}`),
+      );
+      return pending;
+    });
+    expect(codeOf(value)).toBe('403 PERMISSION_DENIED');
+    expect(value.text).not.toContain('Hoa Nguyen');
+    expect(rows.map((row) => row.after.outcome)).toEqual(['found']);
+    expect((await tickets(w)).sort()).toEqual(before.sort());
   });
 });

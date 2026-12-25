@@ -31,6 +31,8 @@ export interface RegisterProof {
   phoneBidx: Buffer;
   phoneE164: Sensitive<string>;
 }
+/** Who creates the profile: the customer (portal) or staff (S34-02c). */
+type ProfileSource = 'customer_app' | 'manual';
 export type RegisterLinkResult =
   | {
       kind: 'linked';
@@ -156,7 +158,8 @@ async function recordConflicts(tx: Tx, p: RegisterProof, owners: Owners): Promis
 async function attempt(
   tx: Tx,
   p: RegisterProof,
-  fullName: string,
+  fullName: string | null,
+  source: ProfileSource,
 ): Promise<RegisterLinkResult | 'retry'> {
   const g = globalIdOf(p);
   const u = uidOf(p);
@@ -231,8 +234,8 @@ async function attempt(
     customerId = uuidv7();
     // A1: the name is written only on a new profile (the caller trims it).
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
-      VALUES (${customerId}::uuid, ${tenant}, 'customer_app', ${fullName})`);
-    await writeCustomerCreatedEvent(tx, { customerId, source: 'customer_app' });
+      VALUES (${customerId}::uuid, ${tenant}, ${source}, ${fullName})`);
+    await writeCustomerCreatedEvent(tx, { customerId, source });
   }
   const phoneAdded = P === null && (created || !(await holdsIdentity(tx, customerId, 'phone')));
   if (phoneAdded)
@@ -261,13 +264,14 @@ async function attempt(
 export async function resolveRegisterLink(
   tx: Tx,
   p: RegisterProof,
-  fullName: string,
+  fullName: string | null,
+  source: ProfileSource = 'customer_app',
 ): Promise<RegisterLinkResult> {
   for (let n = 0; n < MAX_ATTEMPTS; n++) {
     await tx.execute(sql`SAVEPOINT register_link`);
     let result: RegisterLinkResult | 'retry';
     try {
-      result = await attempt(tx, p, fullName);
+      result = await attempt(tx, p, fullName, source);
     } catch (error) {
       if (sqlStateOf(error) !== '23505') throw error;
       result = 'retry';

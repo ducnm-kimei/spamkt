@@ -329,6 +329,29 @@ describe('resolveRegisterLink', () => {
     ]);
   });
 
+  it('creates a nameless manual customer for a staff lookup (S34-02c)', async () => {
+    const w = await world();
+    const p = proof(w, {});
+    const result = linked(
+      await withTenant(w.tenantId, async (tx) => {
+        await lockRegisterIdentity(tx, p);
+        return resolveRegisterLink(tx, p, null, 'manual');
+      }),
+    );
+    expect(result).toMatchObject({ via: 'created', phoneAdded: true, uidAdded: true });
+    expect(
+      await rows(w, sql`SELECT source, full_name FROM customers WHERE id = ${result.customerId}`),
+    ).toEqual([{ source: 'manual', full_name: null }]);
+    const events = await rows<{ payload: unknown }>(
+      w,
+      sql`SELECT payload FROM outbox_events WHERE event_type = 'customer.created'
+        AND payload->>'customerId' = ${result.customerId}`,
+    );
+    expect(events.map((e) => e.payload)).toEqual([
+      { customerId: result.customerId, source: 'manual' },
+    ]);
+  });
+
   it('adds no UID row when the sender account is removed', async () => {
     const w = await world();
     await asOwnerTenant(w.tenantId, (c) =>
