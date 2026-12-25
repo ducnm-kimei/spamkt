@@ -887,6 +887,28 @@ export const AUDIT_ACTIONS = Object.freeze({
     tier: z.enum(CUSTOMER_TIERS),
     stage: z.enum(CUSTOMER_STAGES),
   }),
+  // S34-02: ids and closed codes only, never the phone, the uid or the globalId.
+  'customer.zalo_link': define('channel_account', BY_USER, REQUIRED, {
+    customerId: uuid.optional(),
+    outcome: z.enum(['linked', 'conflict']),
+    via: z.enum(['phone', 'zalo_uid', 'global_id', 'created']).optional(),
+    phoneAdded: flag.optional(),
+    uidAdded: flag.optional(),
+    globalIdAdded: flag.optional(),
+  }),
+  'customer.zalo_lookup': define('channel_account', BY_USER, REQUIRED, {
+    customerId: uuid.optional(),
+    outcome: z.enum([
+      'found',
+      'not_found',
+      'blocked',
+      'rate_limited',
+      'not_connected',
+      'failed',
+      'system_account',
+    ]),
+    reused: flag,
+  }),
   'booking_link.created': define('booking_link', BY_USER, REQUIRED, {
     conversationId: uuid,
     branchId: uuid,
