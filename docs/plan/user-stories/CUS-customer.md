@@ -276,6 +276,32 @@ Tới S15-06 quy tắc 'cơ sở chính' còn hiệu lực; sau S15 khách thu�
 
 **Ưu tiên:** Must · **Ước lượng:** M
 
+## US-CUS-21: Nhắn Zalo từ hồ sơ khách (S34)
+
+**Là** Sale, **tôi muốn** mở hội thoại Zalo từ hồ sơ khách chưa từng chat, **để** chủ động liên hệ (W1–W2).
+
+**Tiêu chí nghiệm thu**
+- [ ] Hồ sơ khách có nút "Nhắn Zalo" khi có `chat.send` + `customer.view` phủ khách; chọn một tài khoản Zalo của spa mà tôi được gửi.
+- [ ] Đã có hội thoại 1–1 trên tài khoản đó → mở hội thoại đó. Đã biết `zalo_uid` trên tài khoản đó → tạo hội thoại trống và mở, không tra SĐT. Chỉ có SĐT → bấm thì tra một lần trên đúng tài khoản, lưu định danh, mở hội thoại.
+- [ ] Không tìm thấy / không cho tìm / hết lượt tra / tài khoản mất kết nối: báo đúng từng trường hợp, không tạo hội thoại.
+- [ ] Người mở thành người phụ trách `sale` nếu chưa có; đã có người phụ trách khác mà tôi không được xem hội thoại thì bị từ chối **trước** khi tra, không chiếm quyền.
+- [ ] Mở hội thoại không tự gửi tin; tin nhắn đi qua hàng đợi gửi.
+
+**Ưu tiên:** Must · **Ước lượng:** M
+
+## US-CUS-22: Tra SĐT trên Zalo ở trang Khách hàng (S34)
+
+**Là** Sale, **tôi muốn** nhập SĐT chưa có trong CRM và tìm trên Zalo, **để** tạo khách và nhắn (W1–W2).
+
+**Tiêu chí nghiệm thu**
+- [ ] Tìm SĐT đầy đủ không thấy trong CRM → nút "Tìm trên Zalo"; chỉ tra khi bấm, không tra lúc đang gõ. SĐT đã có khách (kể cả ngoài phạm vi của tôi) không tạo hồ sơ thứ hai và không lộ thông tin khách ngoài phạm vi.
+- [ ] Tìm thấy: hiện tên và ảnh Zalo (nếu lấy được) để xác nhận đúng người, rồi "Tạo khách và nhắn" (cần thêm `customer.edit`).
+- [ ] `uid`/`globalId` không trả về client và không nhận từ client; kết quả tra giữ phía server, ngắn hạn, gắn với tenant, người tra và tài khoản. Không log SĐT đầy đủ.
+- [ ] `globalId` đã thuộc khách khác trong spa → dùng hồ sơ đó theo quy tắc A17, không tạo trùng, không gộp ngầm.
+- [ ] Mỗi lượt tra ghi audit (không kèm SĐT đầy đủ); 4 ca quyền.
+
+**Ưu tiên:** Must · **Ước lượng:** M
+
 ## Ngoài phạm vi S3
 
 - Import/export Excel (`customer.export`): S7 (US-CUS-12, -13). Segment động: S6. Danh sách không nhận (`opt_outs`): S6.
