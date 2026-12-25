@@ -11,6 +11,8 @@ import {
   type ConfirmCustomerZaloLookupResult,
   confirmCustomerZaloLookupBodySchema,
   confirmCustomerZaloLookupResultSchema,
+  type CustomerZaloLookupAccountList,
+  customerZaloLookupAccountListSchema,
   CUSTOMER_OUTREACH_ERROR_CODES,
   type CustomerZaloLookupBody,
   customerZaloLookupBodySchema,
@@ -46,6 +48,7 @@ import { accessOf, type OutreachCaller } from './outreach.repository.js';
 import { confirmLookup } from './phone-lookup-confirm.repository.js';
 import {
   localProfile,
+  listNewPhoneAccounts,
   type LocalProfile,
   type LookupPlan,
   type LookupQuestion,
@@ -85,6 +88,15 @@ export class PhoneLookupService {
     private readonly redis: Redis,
     private readonly storage: MediaStorage | null,
   ) {}
+
+  /** The accounts a typed phone may be looked up on; read only. */
+  async accounts(actor: InboxActor): Promise<CustomerZaloLookupAccountList> {
+    return withTenant(actor.tenantId, async (tx) =>
+      customerZaloLookupAccountListSchema.parse({
+        items: await listNewPhoneAccounts(tx, await this.caller(tx, actor)),
+      }),
+    );
+  }
 
   async lookup(
     actor: InboxActor,

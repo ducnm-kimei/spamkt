@@ -240,6 +240,7 @@ export const CUSTOMER_APPOINTMENT_WRITE_ROUTES: ReadonlySet<string> = new Set([
 export const CUSTOMER_OUTREACH_ROUTES: ReadonlySet<string> = new Set([
   'GET /customers/:id/zalo-accounts',
   'POST /customers/:id/conversations',
+  'GET /customers/zalo-lookups/accounts',
   'POST /customers/zalo-lookups',
   'POST /customers/zalo-lookups/confirm',
 ]);

@@ -537,6 +537,12 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'a random account: 404 after the permission and customer gates. Success: test/chat/outreach-http.test.ts',
   },
+  // S34-03a: every matrix role with these grants has customer.view all/assigned, so 200.
+  'GET /customers/zalo-lookups/accounts': {
+    kind: 'none',
+    anyOf: ['chat.view', 'chat.queue'],
+    allOf: ['chat.send', 'customer.edit'],
+  },
   // S34-02b: chat.send is a gate; the scopes are per customer and per Zalo account (§7.1 2j).
   'POST /customers/zalo-lookups': {
     kind: 'none',

@@ -6,7 +6,10 @@ import {
   API_ERROR_CODES,
   CUSTOMER_ERROR_CODES,
   CUSTOMER_OUTREACH_ERROR_CODES,
+  type CustomerZaloLookupAccount,
   type CustomerZaloLookupBody,
+  maskPhonesInText,
+  needsReconnect,
   normalizePhone,
   type Scope,
   scopeOf,
@@ -51,6 +54,24 @@ export function assertCanCreate({ effective }: OutreachCaller): Scope {
   if (view === undefined || (!view.all && !view.assigned))
     throw new AppException(403, PERMISSION_DENIED);
   return edit;
+}
+
+/** The accounts a typed phone may be looked up on (no customer yet, so nothing is spent). No queue
+ * reach: the new customer gets the caller as `sale`, so an account reached only through the queue
+ * would cost a lookup and then 404 on confirm. */
+export async function listNewPhoneAccounts(
+  tx: Tx,
+  caller: OutreachCaller,
+): Promise<CustomerZaloLookupAccount[]> {
+  const access = accessOf(caller);
+  assertCanCreate(caller);
+  conversationAccessOf(caller.effective, access.send.userId);
+  const rows = await accountRows(tx, { ...access.send, queueReach: undefined }, null);
+  return rows.map((row) => ({
+    channelAccountId: row.accountId,
+    displayName: row.displayName === null ? null : maskPhonesInText(row.displayName),
+    needsReconnect: needsReconnect(row.sessionState, row.statusReason),
+  }));
 }
 
 /** The E.164 phone of the customer: the picked identity (404 when it is not theirs), else the

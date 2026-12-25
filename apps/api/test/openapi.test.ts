@@ -358,6 +358,7 @@ describe('OpenAPI generation', () => {
       '/customers/match-imports/{id}/rows',
       '/customers/match-imports/{id}/rows/download',
       '/customers/zalo-lookups', // S34-02b
+      '/customers/zalo-lookups/accounts', // S34-03a
       '/customers/zalo-lookups/confirm', // S34-02c
       '/customers/{id}', // S3-10b
       '/customers/{id}/appointments', // S4-07c
@@ -2432,6 +2433,10 @@ it('documents the staff phone lookup, without any uid or globalId (S34-02b)', as
     expect(schema?.properties).not.toHaveProperty('globalId');
   }
   expect(schemaOf(doc, 'CustomerZaloLookupBodyDto')?.required).toEqual(['channelAccountId']);
+  const accounts = doc.paths['/customers/zalo-lookups/accounts'];
+  expect(Object.keys(accounts ?? {})).toEqual(['get']);
+  expect(accounts?.get?.operationId).toBe('listZaloLookupAccounts');
+  expect(accounts?.get).toHaveProperty('x-permission', 'customer.view');
   const confirm = doc.paths['/customers/zalo-lookups/confirm'];
   expect(Object.keys(confirm ?? {})).toEqual(['post']);
   expect(confirm?.post?.operationId).toBe('confirmCustomerZaloLookup');
