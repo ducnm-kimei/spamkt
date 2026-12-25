@@ -357,6 +357,8 @@ describe('OpenAPI generation', () => {
       '/customers/match-imports/{id}/confirm',
       '/customers/match-imports/{id}/rows',
       '/customers/match-imports/{id}/rows/download',
+      '/customers/match-imports/{id}/rows/{row}/decision',
+      '/customers/match-imports/{id}/segment',
       '/customers/zalo-lookups', // S34-02b
       '/customers/zalo-lookups/accounts', // S34-03a
       '/customers/zalo-lookups/confirm', // S34-02c
@@ -1007,7 +1009,11 @@ describe('pagination schemas', () => {
         'CustomerImportRowErrorDto',
         'CustomerImportStatusDto',
         'CustomerImportStatusErrorDto',
+        'CustomerMatchCandidateDto',
         'CustomerMatchCustomerDto',
+        'MatchImportSegmentDto',
+        'MatchRowDecisionDto',
+        'UploadSegmentBodyDto',
         'CustomerMatchImportDto',
         'CustomerMatchRowDto',
         'CustomerMatchRowsDto',
@@ -1109,6 +1115,7 @@ describe('pagination schemas', () => {
         'UnansweredChatsCardDto',
         // S6 campaign, segment
         'CampaignActionBodyDto',
+        'CampaignAudienceOptionsDto',
         'CampaignBookingsCardDto', // S7-11a/b
         'CampaignDto',
         'CampaignEligibilityExclusionDto',
@@ -1267,6 +1274,12 @@ describe('pagination schemas', () => {
     };
     const trigger = ['type', 'serviceIds', 'delayMinutes', 'inactiveDays', 'daysBefore'];
     const steps = ['delayDays', 'template'];
+    const audienceOptions = [
+      'includeOpenConversations',
+      'includeRecentContacts',
+      'lookupUnknown',
+      'messageFirst',
+    ];
     inspect(schema('CreateCampaignBodyDto'), {
       $: [
         'name',
@@ -1280,12 +1293,25 @@ describe('pagination schemas', () => {
         'trigger',
         'steps',
         'endsAt',
+        'audienceOptions',
       ],
+      '$.audienceOptions': audienceOptions,
       '$.trigger': trigger,
       '$.steps[]': steps,
     });
     inspect(schema('PatchCampaignBodyDto'), {
-      $: ['version', 'name', 'segmentId', 'template', 'startsAt', 'trigger', 'steps', 'endsAt'],
+      $: [
+        'version',
+        'name',
+        'segmentId',
+        'template',
+        'startsAt',
+        'trigger',
+        'steps',
+        'endsAt',
+        'audienceOptions',
+      ],
+      '$.audienceOptions': audienceOptions,
       '$.trigger': trigger,
       '$.steps[]': steps,
     });

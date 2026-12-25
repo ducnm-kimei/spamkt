@@ -67,13 +67,24 @@ import { createCampaignNotifyHandlers } from '../../modules/campaign/campaign-no
 import { createShiftNotifyHandlers } from '../../modules/shift/shift-notify.js';
 import { PENDING_OVERDUE_HANDLERS } from '../../modules/booking/appointment-overdue.job.js';
 import { createNoticeLookupHandlers } from '../../modules/booking/appointment-notice-lookup.job.js';
-import { requestPhoneLookup } from '../../modules/channel/phone-lookup.client.js';
+import {
+  type PhoneLookupInput,
+  requestPhoneLookup,
+} from '../../modules/channel/phone-lookup.client.js';
+import { requestZaloProfile } from '../../modules/channel/inbound/profile-client.js';
 import { APPOINTMENT_REMINDER_HANDLERS } from '../../modules/booking/appointment-reminder.job.js';
-import { CAMPAIGN_DISPATCH_HANDLERS } from '../../modules/campaign/campaign-dispatch.job.js';
+import {
+  CAMPAIGN_DISPATCH_HANDLERS,
+  createCampaignDispatchHandlers,
+} from '../../modules/campaign/campaign-dispatch.job.js';
 import { CAMPAIGN_TICK_HANDLERS } from '../../modules/campaign/campaign-tick.job.js';
 import { OPT_OUT_DETECT_HANDLERS } from '../../modules/customer/opt-out-detect.job.js';
 import { createFilePurgeHandlers } from '../../modules/customer/file-purge.job.js';
 import { CUSTOMER_IMPORT_HANDLERS } from '../../modules/customer/import/import.job.js';
+import {
+  createImportLookupHandlers,
+  IMPORT_PROFILE_WAIT_MS,
+} from '../../modules/customer/import/import-lookup.job.js';
 import { ImportStorage } from '../storage/import-storage.js';
 import { createCustomerExportHandlers } from '../../modules/customer/customer-export.job.js';
 import { createSlaCheckHandlers } from '../../modules/chat/sla/sla-check.js';
@@ -456,10 +467,28 @@ export class WorkerRuntime implements OnModuleDestroy {
     const lookupRedis = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
     this.lookupRedis = lookupRedis;
     lookupRedis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
+    const lookup = (i: PhoneLookupInput) =>
+      requestPhoneLookup(lookupRedis, i).then((r) => r.result);
+    const importLookupHandlers = createImportLookupHandlers({
+      storage: importStorage,
+      crypto: this.crypto,
+      lookup,
+      profile: async (i) => {
+        const reply = await requestZaloProfile(lookupRedis, i, IMPORT_PROFILE_WAIT_MS);
+        return reply?.status === 'found' ? reply : null;
+      },
+    });
     const registrations = mergeQueueHandlers(
-      mergeMaintenanceHandlers(options.registrations, customerHandlers),
-      'reminder',
-      createNoticeLookupHandlers((i) => requestPhoneLookup(lookupRedis, i).then((r) => r.result)),
+      mergeQueueHandlers(
+        mergeMaintenanceHandlers(options.registrations, {
+          ...customerHandlers,
+          ...importLookupHandlers,
+        }),
+        'reminder',
+        createNoticeLookupHandlers(lookup),
+      ),
+      'campaign',
+      createCampaignDispatchHandlers({ lookup }),
     );
     if (config.storage === undefined) {
       logger.warn('worker.customer_export_disabled', { code: 'STORAGE_MISSING' });

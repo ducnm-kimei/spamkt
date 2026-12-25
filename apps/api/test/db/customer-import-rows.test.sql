@@ -34,7 +34,7 @@ BEGIN
  IF got IS DISTINCT FROM 'spa_app:INSERT,spa_app:SELECT' THEN RAISE EXCEPTION 'table ACL is %', got; END IF;
  SELECT string_agg(attname::text, ',' ORDER BY attname::text COLLATE "C") INTO got FROM pg_attribute
   WHERE attrelid = tbl AND attnum > 0 AND has_column_privilege('spa_app', tbl, attnum, 'UPDATE');
- IF got IS DISTINCT FROM 'applied_at,customer_id,filled_fields,hint_customer_id,kept_fields,matched_by,outcome,reason,updated_at,warning' THEN
+ IF got IS DISTINCT FROM 'applied_at,customer_id,filled_fields,found_global_id,found_name,found_uid,hint_customer_id,kept_fields,lookup_at,lookup_attempts,matched_by,outcome,reason,updated_at,warning' THEN
   RAISE EXCEPTION 'spa_app may update %', got;
  END IF;
  FOREACH role_name IN ARRAY ARRAY['spa_platform', 'spa_gateway', 'spa_relay'] LOOP
@@ -70,6 +70,18 @@ BEGIN
  PERFORM public.cir_expect(format(ins, a, ia, 4, 'unmatched', NULL, 'not_found', NULL, NULL, '{}', now()), '23514');
  PERFORM public.cir_expect(format(ins, a, ia, 4, 'matched', 'code_name', NULL, ca, NULL, '{nickname}', NULL), '23514');
  PERFORM public.cir_expect(format(ins, a, ia, 1, 'unmatched', NULL, 'not_found', NULL, NULL, '{}', NULL), '23514');
+ -- Migration 0145: what Zalo answered is kept only while a person decides, and needs its uid.
+ EXECUTE format(ins, a, ia, 5, 'unmatched', NULL, 'needs_review', NULL, NULL, '{}', NULL);
+ -- Who shares the name: two to ten ids, written with the row and never changed.
+ FOREACH got IN ARRAY ARRAY['ARRAY[gen_random_uuid()]', 'ARRAY[gen_random_uuid(), NULL]'] LOOP
+  PERFORM public.cir_expect(format('INSERT INTO public.customer_import_rows (tenant_id, import_id, row_number, outcome, reason, candidate_ids) VALUES (%L, %L, 6, ''unmatched'', ''name_many'', %s)', a, ia, got), '23514');
+ END LOOP;
+ EXECUTE format('UPDATE public.customer_import_rows SET found_uid = ''u'', found_name = ''n'' WHERE import_id = %L AND row_number = 5', ia);
+ PERFORM public.cir_expect(format('UPDATE public.customer_import_rows SET reason = ''lookup_failed'' WHERE import_id = %L AND row_number = 5', ia), '23514');
+ PERFORM public.cir_expect(format('UPDATE public.customer_import_rows SET found_uid = NULL WHERE import_id = %L AND row_number = 5', ia), '23514');
+ -- A list feeds a segment with an account and a lookup state, or none of them; its file may live longer.
+ PERFORM public.cir_expect(format('UPDATE public.customer_imports SET lookup_status = ''running'' WHERE id = %L', ia), '23514');
+ PERFORM public.cir_expect(format('UPDATE public.customer_imports SET file_expires_at = created_at + interval ''169 hours'' WHERE id = %L', ia), '23514');
  -- Another tenant's import, customer or row.
  PERFORM public.cir_expect(format(ins, a, ib, 4, 'unmatched', NULL, 'not_found', NULL, NULL, '{}', NULL), '23503');
  PERFORM public.cir_expect(format(ins, a, ia, 4, 'matched', 'code_name', NULL, cb, NULL, '{}', NULL), '23503');

@@ -138,6 +138,12 @@ const objectSamples: Record<string, unknown>[] = [
   filter.sale,
   { kind: 'never' },
   filter.appointment,
+  {
+    messageFirst: true,
+    includeOpenConversations: false,
+    includeRecentContacts: false,
+    lookupUnknown: true,
+  },
 ];
 const SAFE_LEAF_TYPES = new Set(['string', 'number', 'boolean', 'literal', 'enum', 'never']);
 // segment-filter.ts:119 uses a raw record only for these three versioned filter envelopes.

@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { CUSTOMER_IMPORT_STATUSES } from './customers.ts';
 import { MASKED_PHONE } from './me.ts';
+import { segmentName } from './segment-filter.ts';
 
 /** Template columns, in this order. */
 export const CUSTOMER_MATCH_HEADERS = [
@@ -19,7 +20,16 @@ export const CUSTOMER_MATCH_REASON_HEADER = 'Lý do';
 export const CUSTOMER_MATCH_OUTCOMES = ['matched', 'unmatched'] as const;
 export type CustomerMatchOutcome = (typeof CUSTOMER_MATCH_OUTCOMES)[number];
 /** What matched a row, in decision order. */
-export const CUSTOMER_MATCH_KINDS = ['phone_name', 'code_name', 'unique_name'] as const;
+export const CUSTOMER_MATCH_KINDS = [
+  'phone_name',
+  'code_name',
+  'unique_name',
+  // After a phone lookup (segment-import-spec.md).
+  'zalo_id',
+  'zalo_name',
+  'staff',
+  'created',
+] as const;
 export type CustomerMatchKind = (typeof CUSTOMER_MATCH_KINDS)[number];
 /** Why a row was not matched; same values as the customer_import_rows CHECK (migration 0143). */
 export const CUSTOMER_MATCH_REASONS = [
@@ -36,9 +46,20 @@ export const CUSTOMER_MATCH_REASONS = [
   'name_only',
   'row_invalid',
   'changed',
+  // A list uploaded into a segment (segment-import-spec.md): its phone lookups.
+  'lookup_waiting',
+  'needs_review',
+  'zalo_not_found',
+  'lookup_failed',
 ] as const;
 export type CustomerMatchReason = (typeof CUSTOMER_MATCH_REASONS)[number];
-export const CUSTOMER_MATCH_WARNINGS = ['phone_invalid', 'field_invalid', 'phone_taken'] as const;
+export const CUSTOMER_MATCH_WARNINGS = [
+  'phone_invalid',
+  'field_invalid',
+  'phone_taken',
+  /** Same Zalo account, another Zalo name than the stored one. */
+  'zalo_renamed',
+] as const;
 export type CustomerMatchWarning = (typeof CUSTOMER_MATCH_WARNINGS)[number];
 /** Customer fields an import may fill (names only are stored and audited). */
 export const CUSTOMER_MATCH_FIELDS = [
@@ -50,6 +71,24 @@ export const CUSTOMER_MATCH_FIELDS = [
   'gender',
 ] as const;
 export type CustomerMatchField = (typeof CUSTOMER_MATCH_FIELDS)[number];
+
+/** waiting: the file match runs first; stopped: the account, file or permission is gone. */
+export const SEGMENT_UPLOAD_LOOKUP_STATUSES = ['waiting', 'running', 'done', 'stopped'] as const;
+export type SegmentUploadLookupStatus = (typeof SEGMENT_UPLOAD_LOOKUP_STATUSES)[number];
+/** POST /customers/match-imports/:id/segment: confirms a previewed list into a new segment. */
+export const segmentUploadBodySchema = z.strictObject({
+  name: segmentName,
+  branchId: z.uuid().nullable(),
+  /** The Zalo account that looks the unmatched phones up. */
+  channelAccountId: z.uuid(),
+});
+export type SegmentUploadBody = z.infer<typeof segmentUploadBodySchema>;
+/** Staff decision on a needs_review row. */
+export const matchRowDecisionSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('merge'), customerId: z.uuid() }),
+  z.strictObject({ action: z.literal('create') }),
+]);
+export type MatchRowDecision = z.infer<typeof matchRowDecisionSchema>;
 
 const count = z.int().min(0);
 /** Rows per reason; a reason with no row is absent. */
@@ -74,10 +113,28 @@ export const customerMatchImportSchema = z.strictObject({
   fileExpiresAt: z.iso.datetime(),
   /** False once the uploaded file is deleted: names and downloads are gone. */
   fileAvailable: z.boolean(),
+  /** Set once the list feeds a segment. */
+  segment: z
+    .strictObject({
+      id: z.uuid(),
+      channelAccountId: z.uuid(),
+      lookupStatus: z.enum(SEGMENT_UPLOAD_LOOKUP_STATUSES),
+    })
+    .nullable(),
 });
 export type CustomerMatchImport = z.infer<typeof customerMatchImportSchema>;
 
 export const CUSTOMER_MATCH_PAGE_SIZE = 50;
+export const CUSTOMER_MATCH_CANDIDATES_MAX = 10;
+export const customerMatchCandidateSchema = z.strictObject({
+  id: z.uuid(),
+  /** Tên gợi nhớ. */
+  alias: z.string().nullable(),
+  fullName: z.string().nullable(),
+  zaloName: z.string().nullable(),
+  code: z.string().nullable(),
+});
+export type CustomerMatchCandidate = z.infer<typeof customerMatchCandidateSchema>;
 export const customerMatchRowSchema = z.strictObject({
   row: z.int().min(2),
   outcome: z.enum(CUSTOMER_MATCH_OUTCOMES),
@@ -89,6 +146,10 @@ export const customerMatchRowSchema = z.strictObject({
   phoneMasked: z.string().regex(MASKED_PHONE).nullable(),
   /** The matched customer, or the suggested one of an unmatched row. */
   customer: z.strictObject({ id: z.uuid(), name: z.string().nullable() }).nullable(),
+  /** needs_review: the name Zalo gave for the phone. */
+  zaloName: z.string().nullable(),
+  /** needs_review: who it may be; names only with customer.view. */
+  candidates: z.array(customerMatchCandidateSchema).max(CUSTOMER_MATCH_CANDIDATES_MAX),
   filled: z.array(z.enum(CUSTOMER_MATCH_FIELDS)),
   kept: z.array(z.enum(CUSTOMER_MATCH_FIELDS)),
   warning: z.enum(CUSTOMER_MATCH_WARNINGS).nullable(),

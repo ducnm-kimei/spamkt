@@ -80,6 +80,7 @@ describe('customer import constants (S7-14b)', () => {
       'IMPORT_FILE_INVALID',
       'IMPORT_IN_PROGRESS',
       'IMPORT_LIMIT',
+      'IMPORT_ROW_CHANGED',
     ]);
     for (const code of Object.values(CUSTOMER_IMPORT_ERROR_CODES))
       expect(Object.values(CUSTOMER_ERROR_CODES)).not.toContain(code);

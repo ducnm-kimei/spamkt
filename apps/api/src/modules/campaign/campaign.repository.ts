@@ -1,5 +1,10 @@
 // S6-08a/b/d; migration campaigns grants. All calls run in the service's withTenant transaction (RLS).
-import type { CampaignDto, CampaignSettings, SegmentFilter } from '@spamkt/shared';
+import type {
+  CampaignAudienceOptions,
+  CampaignDto,
+  CampaignSettings,
+  SegmentFilter,
+} from '@spamkt/shared';
 import { eq, type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { tenants } from '../../db/schema/index.js';
@@ -30,6 +35,10 @@ export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branc
   campaigns.channel_account_id::text AS "channelAccountId", ${ACCOUNT_SET} AS "channelAccountIds",
   campaigns.kind, campaigns.name,
   campaigns.status, campaigns.segment_id::text AS "segmentId", campaigns.template,
+  jsonb_build_object('messageFirst', campaigns.message_first,
+    'includeOpenConversations', campaigns.include_open_conversations,
+    'includeRecentContacts', campaigns.include_recent_contacts,
+    'lookupUnknown', campaigns.lookup_unknown) AS "audienceOptions",
   campaigns.trigger, campaigns.steps,
   campaigns.filter_snapshot AS "filterSnapshot", campaigns.filter_version::int AS "filterVersion",
   campaigns.rules_snapshot AS "rulesSnapshot", ${iso(c('starts_at'))} AS "startsAt",
@@ -53,7 +62,7 @@ const strip = (row: Row): CampaignRow => {
     delete optional['endsAt'];
     delete optional['segmentBaselineAt'];
     delete optional['lastTickAt'];
-  }
+  } else delete (rest as Record<string, unknown>)['audienceOptions'];
   return rest as CampaignRow;
 };
 const rowsOf = async (tx: Tx, query: SQL) => (await tx.execute<Row>(query)).rows;
@@ -77,6 +86,7 @@ export interface CampaignContent {
   segmentId: string;
   template: string;
   startsAt: string | null;
+  audienceOptions: CampaignAudienceOptions;
 }
 /** SET items for the editable content (S6-08b); identity columns are never written. */
 export const contentSet = (b: CampaignContent): SQL[] => [
@@ -84,6 +94,10 @@ export const contentSet = (b: CampaignContent): SQL[] => [
   sql`segment_id = ${b.segmentId}::uuid`,
   sql`template = ${b.template}`,
   sql`starts_at = ${b.startsAt}::timestamptz`,
+  sql`message_first = ${b.audienceOptions.messageFirst}`,
+  sql`include_open_conversations = ${b.audienceOptions.includeOpenConversations}`,
+  sql`include_recent_contacts = ${b.audienceOptions.includeRecentContacts}`,
+  sql`lookup_unknown = ${b.audienceOptions.lookupUnknown}`,
 ];
 
 /** Draft or rejected edit: status unchanged, CAS on version; undefined when the version moved. */
@@ -171,14 +185,18 @@ export async function insertCampaign(
     segmentId: string;
     template: string;
     startsAt: string | null;
+    audienceOptions: CampaignAudienceOptions;
   },
 ): Promise<CampaignRow> {
   const id = uuidv7();
   await tx.execute(sql`INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind,
-      name, status, segment_id, template, starts_at, created_by)
+      name, status, segment_id, template, starts_at, created_by, message_first,
+      include_open_conversations, include_recent_contacts, lookup_unknown)
     VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${b.branchId}::uuid,
       ${b.channelAccountIds[0]!}::uuid, 'broadcast', ${b.name}, 'draft', ${b.segmentId}::uuid,
-      ${b.template}, ${b.startsAt}::timestamptz, ${userId}::uuid)`);
+      ${b.template}, ${b.startsAt}::timestamptz, ${userId}::uuid, ${b.audienceOptions.messageFirst},
+      ${b.audienceOptions.includeOpenConversations}, ${b.audienceOptions.includeRecentContacts},
+      ${b.audienceOptions.lookupUnknown})`);
   await insertCampaignAccounts(tx, id, b.channelAccountIds);
   await tx.execute(sql`INSERT INTO campaign_status_history (id, tenant_id, campaign_id, from_status,
       to_status, actor_user_id, reason_code)
@@ -223,14 +241,15 @@ export async function segmentForCampaign(
 
 /**
  * S15-08c (ADR 0003 M11, A13): customers matching the filter with a 1-1 thread on any account of
- * the set, each counted once, within `audience` (campaignAudienceWhere / creatorAudienceWhere).
+ * the set (with `options` also those known there by Zalo uid, or by phone), each counted once, within `audience` (campaignAudienceWhere / creatorAudienceWhere).
  */
 export const countRecipientCandidates = (
   tx: Tx,
   filter: SegmentFilter,
   accountIds: readonly string[],
   audience: SQL,
-): Promise<number> => countCandidatesOn(tx, filter, accountIds, audience);
+  options?: CampaignAudienceOptions,
+): Promise<number> => countCandidatesOn(tx, filter, accountIds, audience, options);
 
 /** S6-08d: called only with the tenant row locked (lockTenantProfile); other settings keys survive. */
 export async function saveCampaignSettings(

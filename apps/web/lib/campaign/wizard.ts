@@ -1,7 +1,9 @@
 // S6-13d: campaign creation wizard model. Pure; mirrors CampaignService.create and the
 // transition rules, but the server still decides (400/409/422).
 import {
+  CAMPAIGN_AUDIENCE_DEFAULTS,
   CAMPAIGN_SETTINGS_DEFAULTS,
+  type CampaignAudienceOptions,
   type CAMPAIGN_TEMPLATE_VARIABLES,
   type CampaignContinuousPatchBody,
   campaignCustomerName,
@@ -51,6 +53,8 @@ export interface WizardDraft {
   template: string;
   startDate: string;
   startTime: string;
+  /** Broadcast only: unset keeps every protection. */
+  audienceOptions?: CampaignAudienceOptions;
   continuous?: ContinuousDraft;
 }
 
@@ -75,6 +79,7 @@ export function draftFromCampaign(
     | 'segmentId'
     | 'template'
     | 'startsAt'
+    | 'audienceOptions'
     | 'kind'
     | 'trigger'
     | 'endsAt'
@@ -364,10 +369,11 @@ export interface SavedCampaign {
   segmentId: string;
   template: string;
   startsAt: string | null;
+  audienceOptions?: CampaignAudienceOptions;
   config?: SavedContinuousConfig;
 }
 
-type CampaignFormFields = Pick<SavedCampaign, 'name' | 'startsAt'> & {
+type CampaignFormFields = Pick<SavedCampaign, 'name' | 'startsAt' | 'audienceOptions'> & {
   segmentId: string | null;
   template: string | null;
 };
@@ -387,6 +393,7 @@ export function savedFromCampaign(
     segmentId: c.segmentId ?? '',
     template: c.template ?? '',
     startsAt: c.startsAt,
+    ...(c.audienceOptions ? { audienceOptions: c.audienceOptions } : {}),
     ...(c.trigger != null
       ? { config: { trigger: c.trigger, steps: c.steps, endsAt: c.endsAt ?? null } }
       : {}),
@@ -396,7 +403,10 @@ export function savedFromCampaign(
 /** Draft fields of a saved campaign; the start time in Asia/Ho_Chi_Minh. */
 export function savedFields(
   saved: CampaignFormFields,
-): Pick<WizardDraft, 'name' | 'segmentId' | 'template' | 'startDate' | 'startTime'> {
+): Pick<
+  WizardDraft,
+  'name' | 'segmentId' | 'template' | 'startDate' | 'startTime' | 'audienceOptions'
+> {
   const ms = saved.startsAt === null ? Number.NaN : Date.parse(saved.startsAt);
   let startDate = '';
   let startTime = '';
@@ -411,8 +421,22 @@ export function savedFields(
     template: saved.template ?? '',
     startDate,
     startTime,
+    ...(saved.audienceOptions ? { audienceOptions: saved.audienceOptions } : {}),
   };
 }
+
+export const audienceOptionsOf = (d: { audienceOptions?: CampaignAudienceOptions | undefined }) =>
+  d.audienceOptions ?? CAMPAIGN_AUDIENCE_DEFAULTS;
+
+const AUDIENCE_KEYS = [
+  'messageFirst',
+  'includeOpenConversations',
+  'includeRecentContacts',
+  'lookupUnknown',
+] as const satisfies readonly (keyof CampaignAudienceOptions)[];
+/** The choices switched on, in display order. */
+export const chosenAudienceOptions = (o: CampaignAudienceOptions) =>
+  AUDIENCE_KEYS.filter((key) => o[key]);
 
 export function createBody(d: WizardDraft, startsAt: string | null | undefined) {
   return {
@@ -424,6 +448,7 @@ export function createBody(d: WizardDraft, startsAt: string | null | undefined) 
     // Nothing is stored yet, so a not-yet-valid start time creates the draft without one.
     startsAt: startsAt ?? null,
     kind: 'broadcast' as const,
+    ...(d.audienceOptions ? { audienceOptions: d.audienceOptions } : {}),
   };
 }
 
@@ -440,6 +465,7 @@ export function patchBody(
   segmentId?: string;
   template?: string;
   startsAt?: string | null;
+  audienceOptions?: CampaignAudienceOptions;
 } | null {
   const body: NonNullable<ReturnType<typeof patchBody>> = { version: saved.version };
   const name = d.name.trim();
@@ -447,6 +473,9 @@ export function patchBody(
   if (d.segmentId !== saved.segmentId) body.segmentId = d.segmentId;
   if (d.template !== saved.template) body.template = d.template;
   if (startsAt !== undefined && !sameInstant(saved.startsAt, startsAt)) body.startsAt = startsAt;
+  const options = audienceOptionsOf(d);
+  if (AUDIENCE_KEYS.some((key) => options[key] !== audienceOptionsOf(saved)[key]))
+    body.audienceOptions = options;
   return Object.keys(body).length === 1 ? null : body;
 }
 

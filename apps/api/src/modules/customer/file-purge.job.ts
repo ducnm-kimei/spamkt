@@ -8,6 +8,7 @@ import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import type { ImportStorage } from '../../platform/storage/import-storage.js';
 import { purgePackageImport } from '../booking/service-packages/package-import.service.js';
 import { purgeProductImport } from '../inventory/import/product-import-purge.js';
+import { forgetOpenRows } from './import/import-lookup.repository.js';
 import { recordImported } from './import/import-finish.js';
 import { lockForPurge, markFileDeleted } from './import/import.repository.js';
 
@@ -32,6 +33,7 @@ export async function purgeImport(
     const locked = await lockForPurge(tx, id);
     if (locked === undefined || locked.fileDeleted) return;
     await markFileDeleted(tx, id, locked.status);
+    if (locked.kind === 'match') await forgetOpenRows(tx, id);
     if (locked.status === 'running' && locked.confirmedBy !== null)
       await recordImported(tx, id, { ...locked, confirmedBy: locked.confirmedBy }, 'failed');
   });

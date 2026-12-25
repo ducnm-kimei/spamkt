@@ -10,7 +10,7 @@ import * as shared from '@spamkt/shared';
 import type { Request } from 'express';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
 import { CryptoService } from '../../../platform/crypto/crypto.service.js';
-import { withTenant } from '../../../platform/db/index.js';
+import { type Tx, withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { enqueue } from '../../../platform/queue/index.js';
 import { IMPORT_MAX_BYTES, ImportStorage } from '../../../platform/storage/import-storage.js';
@@ -223,30 +223,47 @@ export class ImportService {
 
 /** Starts the creator's previewed import and its job; already confirmed is a no-op. */
 export async function confirmRun(actor: Actor, id: string, kind: repo.ImportKind): Promise<void> {
+  await runningOnce(() =>
+    withTenant(actor.tenantId, async (tx) => void (await confirmIn(tx, actor, id, kind))),
+  );
+}
+
+/** One running import per spa: the second one answers 409. */
+export async function runningOnce<T>(fn: () => Promise<T>): Promise<T> {
   try {
-    await withTenant(actor.tenantId, async (tx) => {
-      const row = await repo.lockForConfirm(tx, id, actor.userId, kind);
-      if (row === undefined) throw notFound();
-
-      // ADR 0003 M6 (S15-06a): customer.import is usable only at all; branch counts as not granted.
-      const scope = scopeIn(await permissionsOf(tx, actor.userId), 'customer.import');
-      if (scope === undefined || !scope.all) throw new AppException(403, PERMISSION_DENIED);
-
-      if (row.status === 'running' || row.status === 'completed' || row.status === 'failed') return;
-      if (row.expired) throw importExpired();
-      if ((await repo.countConfirmationsToday(tx)) >= 3) throw limitReached();
-
-      await repo.confirmImport(tx, id, actor.userId);
-      await enqueue(
-        tx,
-        { tenantId: actor.tenantId, type: 'customer.import', version: 1, data: { importId: id } },
-        undefined,
-        { jobId: uuidv5(`${id}/run`, uuidv5.URL) },
-      );
-    });
+    return await fn();
   } catch (error) {
     if (isConstraintViolation(error, 'customer_imports_one_running'))
       throw new AppException(409, CODES.IMPORT_IN_PROGRESS);
     throw error;
   }
+}
+
+/** False when it was confirmed before. */
+export async function confirmIn(
+  tx: Tx,
+  actor: Actor,
+  id: string,
+  kind: repo.ImportKind,
+): Promise<boolean> {
+  const row = await repo.lockForConfirm(tx, id, actor.userId, kind);
+  if (row === undefined) throw notFound();
+
+  // ADR 0003 M6 (S15-06a): customer.import is usable only at all; branch counts as not granted.
+  const scope = scopeIn(await permissionsOf(tx, actor.userId), 'customer.import');
+  if (scope === undefined || !scope.all) throw new AppException(403, PERMISSION_DENIED);
+
+  if (row.status === 'running' || row.status === 'completed' || row.status === 'failed')
+    return false;
+  if (row.expired) throw importExpired();
+  if ((await repo.countConfirmationsToday(tx)) >= 3) throw limitReached();
+
+  await repo.confirmImport(tx, id, actor.userId);
+  await enqueue(
+    tx,
+    { tenantId: actor.tenantId, type: 'customer.import', version: 1, data: { importId: id } },
+    undefined,
+    { jobId: uuidv5(`${id}/run`, uuidv5.URL) },
+  );
+  return true;
 }

@@ -224,6 +224,7 @@ const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
   audience: changed,
+  audienceOptions: changed,
   startsAt: changed, // S6-08b
   trigger: z.literal(AUDIT_CHANGED),
   steps: z.literal(AUDIT_CHANGED),
@@ -515,6 +516,16 @@ export const AUDIT_ACTIONS = Object.freeze({
     matched: count,
     unmatched: count,
   }),
+  // A list confirmed into a segment; ids only.
+  'customer.import_segmented': define('customer_import', BY_USER, REQUIRED, {
+    segmentId: uuid,
+    channelAccountId: uuid,
+  }),
+  // Staff decided a row whose Zalo was not certain.
+  'customer.import_row_decided': define('customer_import', BY_USER, REQUIRED, {
+    decision: z.enum(['merge', 'create']),
+    customerId: uuid,
+  }),
   // A result list of a match import downloaded as .xlsx.
   'customer.import_downloaded': define('customer_import', BY_USER, REQUIRED, {
     outcome: z.enum(CUSTOMER_MATCH_OUTCOMES),
@@ -679,7 +690,7 @@ export const AUDIT_ACTIONS = Object.freeze({
   'segment.changed': define('segment', BY_USER, REQUIRED, {
     change: z.enum(['created', 'updated', 'archived', 'restored']),
     branchId: uuid.nullable(),
-    fieldCodes: z.array(z.enum(SEGMENT_CHANGED_FIELDS)).min(1).max(16).refine(distinct),
+    fieldCodes: z.array(z.enum(SEGMENT_CHANGED_FIELDS)).min(1).max(17).refine(distinct),
   }),
   'shift_template.changed': define('shift_template', BY_USER, REQUIRED, {
     branchId: uuid,
@@ -876,7 +887,7 @@ export const AUDIT_ACTIONS = Object.freeze({
   // S3-10d: field names and fixed codes only, never a name, address, birth date or custom value.
   // `fields`: the columns that changed, in a fixed order; tier/stage only when they changed.
   'customer.created': define('customer', BY_USER, REQUIRED, {
-    source: z.enum(['manual']),
+    source: z.enum(['manual', 'import']),
     // S15-06 (ADR 0003 M19): new rows carry no branch; optional so older rows stay readable.
     primaryBranchId: uuid.optional(),
     withPhone: flag,

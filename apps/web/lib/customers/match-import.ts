@@ -1,11 +1,24 @@
 'use client';
 
-import type { CustomerMatchImport, CustomerMatchOutcome, CustomerMatchRows } from '@spamkt/shared';
+import {
+  CUSTOMER_IMPORT_ERROR_CODES,
+  type CustomerMatchImport,
+  type CustomerMatchOutcome,
+  type CustomerMatchRows,
+  type MatchRowDecision,
+} from '@spamkt/shared';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { API_BASE_URL, ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
-import { IMPORT_POLL_MS, isImportFinished, saveXlsx, XLSX_MEDIA_TYPE } from './import';
+import {
+  IMPORT_POLL_MS,
+  importProblem,
+  type ImportProblem,
+  isImportFinished,
+  saveXlsx,
+  XLSX_MEDIA_TYPE,
+} from './import';
 
 // The id alone (no customer data): the result stays reachable after the dialog closes. Another
 // account on the same device gets a 404 from the server.
@@ -71,6 +84,8 @@ export function useConfirmMatch() {
   });
 }
 
+/** Phones are looked up two minutes apart. */
+const LOOKUP_POLL_MS = 30_000;
 const isRefusal = (error: unknown) =>
   error instanceof ApiError && (error.status === 403 || error.status === 404);
 
@@ -87,14 +102,23 @@ export function useMatchStatus(id: string | null) {
       ),
     // A dropped connection keeps polling; a refusal (403, 404) ends it.
     refetchInterval: ({ state }) =>
-      state.data?.status === 'running' && !isRefusal(state.error) ? IMPORT_POLL_MS : false,
+      isRefusal(state.error)
+        ? false
+        : state.data?.status === 'running'
+          ? IMPORT_POLL_MS
+          : state.data?.segment?.lookupStatus === 'running'
+            ? LOOKUP_POLL_MS
+            : false,
   });
   const status = query.data?.status;
+  // A segment list goes on after the file match: its rows change with these counts.
+  const found = query.data?.applied;
+  const waiting = query.data?.reasons.lookup_waiting;
   useEffect(() => {
     if (status === undefined || !isImportFinished(status)) return;
     void client.invalidateQueries({ queryKey: ['customers', 'list'] });
     void client.invalidateQueries({ queryKey: ['customers', 'match-rows', id] });
-  }, [client, id, status]);
+  }, [client, id, status, found, waiting]);
   return query;
 }
 
@@ -120,5 +144,28 @@ export function useMatchRows(id: string, outcome: CustomerMatchOutcome, filter: 
         }),
       ),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+}
+
+/** Another person or the lookups settled the row first. */
+export const matchProblem = (error: unknown): ImportProblem | 'rowChanged' =>
+  error instanceof ApiError && error.code === CUSTOMER_IMPORT_ERROR_CODES.IMPORT_ROW_CHANGED
+    ? 'rowChanged'
+    : importProblem(error);
+
+/** Settles one row that waits for a person. */
+export function useDecideRow(id: string) {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ row, body }: { row: number; body: MatchRowDecision }) =>
+      unwrap(
+        session.api().POST('/customers/match-imports/{id}/rows/{row}/decision', {
+          params: { path: { id, row } },
+          body,
+        }),
+      ) as Promise<CustomerMatchImport>,
+    onSuccess: (data) => client.setQueryData(['customers', 'match-import', id], data),
+    onSettled: () => client.invalidateQueries({ queryKey: ['customers', 'match-rows', id] }),
   });
 }

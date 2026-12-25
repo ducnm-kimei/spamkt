@@ -2,6 +2,7 @@
 
 import { Check } from 'lucide-react';
 import { useTranslations } from 'use-intl';
+import type { CampaignAudienceOptions } from '@spamkt/shared';
 import { guardrailItems } from '@/lib/campaign/model';
 import type { CampaignDraft } from '@/lib/campaign/settings';
 
@@ -9,7 +10,13 @@ export function WizardStepGuardrails({
   rules,
   isDefault,
   continuous = false,
-}: Readonly<{ rules: CampaignDraft; isDefault: boolean; continuous?: boolean }>) {
+  options,
+}: Readonly<{
+  rules: CampaignDraft;
+  isDefault: boolean;
+  continuous?: boolean;
+  options?: CampaignAudienceOptions | undefined;
+}>) {
   const t = useTranslations('campaign');
   return (
     <div className="flex flex-col gap-4">
@@ -17,7 +24,7 @@ export function WizardStepGuardrails({
         aria-label={t('wizard.steps.guardrails')}
         className="flex flex-col gap-1 text-sm text-ink"
       >
-        {guardrailItems(rules).map((item) => (
+        {guardrailItems(rules, options).map((item) => (
           <li key={item.key} className="flex items-start gap-2">
             <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-success" />
             {t(`guardrails.${item.key}`, item.params)}

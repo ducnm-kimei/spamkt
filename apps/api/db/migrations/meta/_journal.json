@@ -1009,6 +1009,20 @@
       "when": 1798790400001,
       "tag": "0143_customer_match_import",
       "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1798790400002,
+      "tag": "0144_campaign_audience_options",
+      "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1798790400003,
+      "tag": "0145_segment_upload",
+      "breakpoints": true
     }
   ]
 }

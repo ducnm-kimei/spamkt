@@ -572,6 +572,20 @@ it.each(['waiting', 'done'])(
   },
 );
 
+it('messageFirst sends the first message of an empty thread', async () => {
+  const gw = gateway();
+  const t = await target();
+  await w.exec(
+    `UPDATE conversations SET status = 'waiting', last_message_id = NULL WHERE id = $1`,
+    [t.conversation],
+  );
+  await w.exec(`UPDATE campaigns SET message_first = true WHERE id = $1`, [t.campaignId]);
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({ status: 'sent' });
+  expect(await messagesOf(t.conversation)).toHaveLength(1);
+  expect(gw.commands).toHaveLength(1);
+});
+
 it('a {link_dat_lich} recipient skipped because its thread moved leaves no campaign link', async () => {
   const gw = gateway();
   const t = await target({

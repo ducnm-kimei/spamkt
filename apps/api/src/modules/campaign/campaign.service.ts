@@ -111,11 +111,13 @@ export class CampaignService {
       }
       const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
       if (!filter.ok) throw badRequest();
+      const audienceOptions = b.audienceOptions ?? shared.CAMPAIGN_AUDIENCE_DEFAULTS;
       const candidates = await repo.countRecipientCandidates(
         tx,
         filter.filter,
         accountIds,
         campaignAudienceWhere(p, actor.userId),
+        audienceOptions,
       );
       if (candidates > shared.CAMPAIGN_LIMITS.recipientsPerCampaign)
         throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
@@ -126,6 +128,7 @@ export class CampaignService {
         segmentId: segment.id,
         template: b.template,
         startsAt: b.startsAt,
+        audienceOptions,
       });
       await this.audit.record(tx, {
         action: 'campaign.created',

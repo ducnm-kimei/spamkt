@@ -186,6 +186,28 @@ describe('campaign wizard', () => {
     expect(screen.getByText('Bước 1/5 · Loại & nơi gửi')).toBeTruthy();
   });
 
+  it('previews again with the chosen audience options and lists them for confirmation', async () => {
+    const calls = setup();
+    renderScreen(<CampaignWizard me={owner} />);
+    await toAudience();
+    await screen.findByRole('option', { name: 'Khách Q1' });
+    await userEvent.selectOptions(await select('Nhóm khách'), uid(50));
+    await screen.findByText('312 khách phù hợp sau loại trừ an toàn');
+    const box = screen.getByRole<HTMLInputElement>('checkbox', { name: /^Chưa có hội thoại/ });
+    expect(box.checked).toBe(false);
+    expect(posts(calls)).toHaveLength(1);
+    await userEvent.click(box);
+    await vi.waitFor(() => expect(posts(calls)).toHaveLength(2));
+    expect(posts(calls)[1]?.body).toMatchObject({
+      audienceOptions: {
+        messageFirst: true,
+        includeOpenConversations: false,
+        includeRecentContacts: false,
+        lookupUnknown: false,
+      },
+    });
+  });
+
   it('defaults to broadcast and enables continuous kinds with an available producer', async () => {
     setup();
     const view = renderScreen(<CampaignWizard me={owner} />);

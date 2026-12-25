@@ -177,6 +177,48 @@ describe('campaign edit', () => {
     expect(await audits(d.id, 'campaign.config_changed')).toEqual([]);
   });
 
+  it('stores the audience options, off by default, and audits a change', async () => {
+    const off = {
+      messageFirst: false,
+      includeOpenConversations: false,
+      includeRecentContacts: false,
+      lookupUnknown: false,
+    };
+    const d = await w.create('ma');
+    expect(d).toMatchObject({ audienceOptions: off });
+    const on = { ...off, messageFirst: true, includeRecentContacts: true, lookupUnknown: false };
+    const c = await ok('ma', d.id, 'patch', { version: 1, audienceOptions: on });
+    expect(c).toMatchObject({ status: 'draft', version: 2, audienceOptions: on });
+    expect((await audits(d.id, 'campaign.config_changed')).map((r) => r.after)).toEqual([
+      { audienceOptions: 'changed' },
+    ]);
+    expect(await ok('ma', d.id, 'patch', { version: 2, audienceOptions: on })).toMatchObject({
+      version: 2,
+    });
+    // Every choice is named: a partial or unknown one is refused.
+    for (const audienceOptions of [{ messageFirst: true }, { ...on, optOut: true }])
+      expect(await code('ma', d.id, 'patch', { version: 2, audienceOptions })).toBe(
+        '400 BAD_REQUEST',
+      );
+    expect(await w.create('ma', { audienceOptions: on })).toMatchObject({ audienceOptions: on });
+  });
+
+  it('sends a paused campaign back to approval when its audience options change', async () => {
+    const d = await w.create('ma');
+    await w.force(d.id, 'paused');
+    const audienceOptions = {
+      messageFirst: false,
+      includeOpenConversations: true,
+      includeRecentContacts: false,
+      lookupUnknown: false,
+    };
+    expect(await ok('ma', d.id, 'patch', { version: 1, audienceOptions })).toMatchObject({
+      status: 'pending_approval',
+      editedSinceApproval: true,
+      audienceOptions,
+    });
+  });
+
   it('sends an edited paused campaign back to approval', async () => {
     const d = await w.create('ma');
     await w.force(d.id, 'paused');

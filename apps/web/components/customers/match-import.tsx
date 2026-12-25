@@ -88,10 +88,13 @@ export function MatchImport() {
   );
 }
 
-function Upload({
+export function Upload({
   onPreview,
   onProblem,
+  intro,
 }: Readonly<{
+  /** Replaces the text and hides the last result: the list goes into a segment. */
+  intro?: string;
   onPreview: (id: string) => void;
   onProblem: (problem: ImportProblem | null) => void;
 }>) {
@@ -117,7 +120,7 @@ function Upload({
   };
   return (
     <>
-      <p className="text-sm">{t('intro')}</p>
+      <p className="text-sm">{intro ?? t('intro')}</p>
       <Button
         variant="outline"
         aria-disabled={template.isPending}
@@ -144,7 +147,7 @@ function Upload({
           {upload.isPending ? t('reading') : hint('templateHint')}
         </p>
       </div>
-      {last ? (
+      {last && intro === undefined ? (
         <Button variant="outline" onClick={() => onPreview(last)}>
           {t('last')}
         </Button>
@@ -153,7 +156,7 @@ function Upload({
   );
 }
 
-function Summary({ data }: Readonly<{ data: CustomerMatchImport }>) {
+export function Summary({ data }: Readonly<{ data: CustomerMatchImport }>) {
   const t = useTranslations('customers.matchImport');
   const progressId = useId();
   return (
@@ -195,7 +198,7 @@ function Summary({ data }: Readonly<{ data: CustomerMatchImport }>) {
   );
 }
 
-function Results({
+export function Results({
   data,
   onProblem,
 }: Readonly<{ data: CustomerMatchImport; onProblem: (problem: ImportProblem | null) => void }>) {

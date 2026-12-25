@@ -1,7 +1,11 @@
 // S6-08a/b/c/d: campaign API contract (create/patch/action bodies, list query, DTO, error codes). Pure.
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
-import { isInSendWindow } from './campaign-rules.ts';
+import {
+  type CampaignAudienceOptions,
+  campaignAudienceOptionsSchema,
+  isInSendWindow,
+} from './campaign-rules.ts';
 import type {
   CampaignContinuousKind,
   CampaignEnrollmentDto,
@@ -79,6 +83,7 @@ export const campaignCreateSchema = z
     template: z.string().max(4000),
     startsAt: z.iso.datetime({ offset: true }).nullable(),
     kind: z.string().max(40).optional(),
+    audienceOptions: campaignAudienceOptionsSchema.optional(),
   })
   .refine(oneAccountForm, { message: 'channelAccountId xor channelAccountIds' });
 export type CampaignCreateBody = z.infer<typeof campaignCreateSchema>;
@@ -92,6 +97,7 @@ export const campaignPatchSchema = z.strictObject({
   segmentId: z.uuid().optional(),
   template: z.string().max(4000).optional(),
   startsAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  audienceOptions: campaignAudienceOptionsSchema.optional(),
 });
 export type CampaignPatchBody = z.infer<typeof campaignPatchSchema>;
 /**
@@ -260,6 +266,8 @@ interface CampaignDtoBase {
 /** Existing broadcast DTO shape; continuous-only fields are omitted from broadcast responses. */
 export interface BroadcastCampaignDto extends CampaignDtoBase {
   kind: 'broadcast';
+  /** Owner 25/12/2026; absent reads as CAMPAIGN_AUDIENCE_DEFAULTS. */
+  audienceOptions?: CampaignAudienceOptions;
   segmentId: string;
   template: string;
   trigger?: null;

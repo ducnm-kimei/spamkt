@@ -14,6 +14,7 @@
 // opt-out, open thread, 24h contact) is read after those locks, so checks and message creation see
 // the same profile and threads.
 import {
+  type CampaignAudienceOptions,
   type CampaignDeferReason,
   type CampaignSkipReason,
   type EnrollmentStopReason,
@@ -130,7 +131,7 @@ type CampaignLock = {
   createdBy: string;
   branchId: string;
   rulesSnapshot: CampaignRow['rulesSnapshot'];
-};
+} & CampaignAudienceOptions;
 type RecipientLock = {
   tenant: string;
   campaign: string;
@@ -256,7 +257,9 @@ export async function prepareCampaignSend(
   const locked = await tx.execute<CampaignLock>(sql`SELECT kind, status, template, trigger, steps,
       (extract(epoch FROM ends_at) * 1000)::float8 AS "endsAtMs",
       link_origin AS "linkOrigin", created_by::text AS "createdBy", branch_id::text AS "branchId",
-      rules_snapshot AS "rulesSnapshot"
+      rules_snapshot AS "rulesSnapshot", message_first AS "messageFirst",
+      include_open_conversations AS "includeOpenConversations",
+      include_recent_contacts AS "includeRecentContacts", lookup_unknown AS "lookupUnknown"
     FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
   const campaign = locked.rows[0];
   if (campaign === undefined) return { kind: 'gone' };
@@ -384,8 +387,9 @@ export async function prepareCampaignSend(
   if (!continuous && (await lineageAlreadyReached(tx, campaignId, resolvedCustomerId)))
     return skip('merged');
   // S34-01a: staff opened the thread but nobody wrote in it yet, whatever its status (it can be
-  // marked done while empty); a campaign never writes first.
-  if (thread.rows[0].untouched) return skip('no_thread');
+  // marked done while empty); a campaign writes first only when its
+  // creator chose so (messageFirst).
+  if (thread.rows[0].untouched && !campaign.messageFirst) return skip('no_thread');
 
   const [facts] = await contactFacts(tx, [resolvedCustomerId], accountId);
   const lastContact = facts?.lastContactAt ?? null;
@@ -395,6 +399,7 @@ export async function prepareCampaignSend(
     rules: await feedRules(tx, campaign),
     merged: !continuous && lockedOwner.merged,
     hasThread: true,
+    options: campaign,
     optedOut,
     conversationStatuses: facts?.statuses ?? [],
     lastContactAt: lastContact === null ? null : Number(lastContact),

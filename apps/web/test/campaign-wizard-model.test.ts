@@ -443,6 +443,21 @@ describe('campaign wizard: request bodies', () => {
   ])('patch body: %s', (_, d, startsAt, expected) => {
     expect(patchBody(saved, d, startsAt)).toEqual(expected);
   });
+  it('sends the audience options only when they differ from the saved ones', () => {
+    const options = {
+      messageFirst: true,
+      includeOpenConversations: false,
+      includeRecentContacts: false,
+      lookupUnknown: false,
+    };
+    const d = { ...draft, audienceOptions: options };
+    expect(patchBody(saved, d, undefined)).toEqual({ version: 3, audienceOptions: options });
+    expect(patchBody({ ...saved, audienceOptions: options }, d, undefined)).toBeNull();
+    expect(createBody({ ...valid, audienceOptions: options }, null)).toMatchObject({
+      audienceOptions: options,
+    });
+    expect(createBody(valid, null)).not.toHaveProperty('audienceOptions');
+  });
   it('treats the same instant in another format as unchanged', () => {
     const at = { ...saved, startsAt: '2026-12-01T09:00:00+07:00' };
     expect(patchBody(at, draft, '2026-12-01T02:00:00.000Z')).toBeNull();

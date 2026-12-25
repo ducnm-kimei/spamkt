@@ -44,7 +44,7 @@ BEGIN
   FROM (SELECT col.attname || ':' || CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(x.grantee) END
    || ':' || x.privilege_type || CASE WHEN x.is_grantable THEN '+' ELSE '' END AS e
    FROM pg_attribute col, aclexplode(col.attacl) x WHERE col.attrelid = tbl) AS acl;
- IF got IS DISTINCT FROM 'conversation_id:spa_app:UPDATE,decided_at:spa_app:UPDATE,message_id:spa_app:UPDATE,message_sent_at:spa_app:UPDATE,queued_at:spa_app:UPDATE,reason_code:spa_app:UPDATE,replied_at:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE' THEN
+ IF got IS DISTINCT FROM 'conversation_id:spa_app:UPDATE,decided_at:spa_app:UPDATE,lookup_at:spa_app:UPDATE,lookup_attempts:spa_app:UPDATE,message_id:spa_app:UPDATE,message_sent_at:spa_app:UPDATE,queued_at:spa_app:UPDATE,reason_code:spa_app:UPDATE,replied_at:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE' THEN
   RAISE EXCEPTION 'campaign_recipients: column ACL is %', got;
  END IF;
 
@@ -78,10 +78,10 @@ BEGIN
  SELECT string_agg(attname || ':' || format_type(atttypid, atttypmod) || ':' || attnotnull::text, ',' ORDER BY attnum)
   INTO got FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped
    AND attname NOT IN ('enrollment_id', 'step_no', 'due_at', 'replied_at');
- IF got IS DISTINCT FROM 'id:uuid:true,tenant_id:uuid:true,campaign_id:uuid:true,channel_account_id:uuid:true,customer_id:uuid:true,conversation_id:uuid:false,status:text:true,reason_code:text:false,message_id:uuid:false,message_sent_at:timestamp with time zone:false,queued_at:timestamp with time zone:false,decided_at:timestamp with time zone:false,created_at:timestamp with time zone:true,updated_at:timestamp with time zone:true' THEN
+ IF got IS DISTINCT FROM 'id:uuid:true,tenant_id:uuid:true,campaign_id:uuid:true,channel_account_id:uuid:true,customer_id:uuid:true,conversation_id:uuid:false,status:text:true,reason_code:text:false,message_id:uuid:false,message_sent_at:timestamp with time zone:false,queued_at:timestamp with time zone:false,decided_at:timestamp with time zone:false,created_at:timestamp with time zone:true,updated_at:timestamp with time zone:true,lookup_at:timestamp with time zone:false,lookup_attempts:smallint:true' THEN
   RAISE EXCEPTION 'campaign_recipients: columns are %', got;
  END IF;
- IF (SELECT count(*) FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped) <> 18 THEN
+ IF (SELECT count(*) FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped) <> 20 THEN
   RAISE EXCEPTION 'campaign_recipients: expected 18 columns';
  END IF;
  FOR r IN SELECT * FROM (VALUES
@@ -318,7 +318,7 @@ BEGIN
 
  -- Checks (customer k3 never gets a row, so only the named check can fire).
  FOR r IN SELECT * FROM (VALUES
-  (NULL::uuid, 'pending', NULL::text, NULL::timestamptz, NULL::timestamptz, NULL::uuid, 'campaign_recipients_conversation_required'),
+  (NULL::uuid, 'queued', NULL::text, now(), NULL::timestamptz, NULL::uuid, 'campaign_recipients_conversation_required'),
   (NULL, 'skipped', NULL, NULL, now(), NULL, 'campaign_recipients_reason_required'),
   (v3, 'failed', NULL, now(), now(), NULL, 'campaign_recipients_reason_required'),
   (NULL, 'skipped', 'Bad Code', NULL, now(), NULL, 'campaign_recipients_reason_code_format'),

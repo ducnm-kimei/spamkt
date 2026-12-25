@@ -66,8 +66,8 @@ Trước khi đưa từng người nhận vào hàng đợi, kiểm và ghi lý 
 - trong khung giờ cho phép (mặc định 8:00–20:00 giờ VN);
 - tần suất tối đa mỗi khách (mặc định ≤ 2 tin campaign/tuần);
 - không có trong `opt_outs` (khách trả lời "dừng" → tự thêm);
-- không có hội thoại mở hoặc được nhắn tay trong 24h;
-- khách có trong CRM của tenant (không có tính năng nhập danh sách số lạ);
+- không có hội thoại mở hoặc được nhắn tay trong 24h, đã có hội thoại trên tài khoản gửi (mặc định; campaign gửi một lần có thể chọn gửi cả từng nhóm, `docs/plan/decisions/2026-12-25-campaign-audience-options.md`);
+- khách có trong CRM của tenant (không có tính năng nhập danh sách số lạ; list upload vào segment phải thành khách CRM trước, `segment-import-spec.md`);
 - tự tạm dừng campaign khi tỉ lệ lỗi vượt ngưỡng; khách trả lời tin campaign → vào hộp chat của người phụ trách.
 
 ## Gotchas (lỗi nghiêm trọng review đã bắt, thêm khi gặp lần 2)

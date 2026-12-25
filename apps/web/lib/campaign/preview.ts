@@ -1,5 +1,9 @@
 // S6-13c: pure helpers of the segment preview panel. The server computes every count.
-import { SEGMENT_PREVIEW_REASONS, type SegmentPreviewDto } from '@spamkt/shared';
+import {
+  type CampaignAudienceOptions,
+  SEGMENT_PREVIEW_REASONS,
+  type SegmentPreviewDto,
+} from '@spamkt/shared';
 import type { ChannelHealthRow } from '@/lib/channel/queries';
 
 export interface AccountOption {
@@ -28,15 +32,26 @@ export function accountOptions(
 export type PreviewSource =
   { segmentId: string } | { filter: Record<string, unknown>; filterVersion?: 1 | 2 };
 
-export type PreviewBody =
+export type PreviewBody = (
   | { channelAccountId: string; segmentId: string }
-  | { channelAccountId: string; filterVersion: 1 | 2; filter: Record<string, unknown> };
+  | { channelAccountId: string; filterVersion: 1 | 2; filter: Record<string, unknown> }
+) & { audienceOptions?: CampaignAudienceOptions };
 
 /** Exactly one of segmentId or (filterVersion + filter), as the server requires. */
-export function previewBody(channelAccountId: string, source: PreviewSource): PreviewBody {
+export function previewBody(
+  channelAccountId: string,
+  source: PreviewSource,
+  audienceOptions?: CampaignAudienceOptions,
+): PreviewBody {
+  const options = audienceOptions ? { audienceOptions } : {};
   return 'segmentId' in source
-    ? { channelAccountId, segmentId: source.segmentId }
-    : { channelAccountId, filterVersion: source.filterVersion ?? 1, filter: source.filter };
+    ? { channelAccountId, segmentId: source.segmentId, ...options }
+    : {
+        channelAccountId,
+        filterVersion: source.filterVersion ?? 1,
+        filter: source.filter,
+        ...options,
+      };
 }
 
 export type ExclusionRow = SegmentPreviewDto['exclusions'][number];

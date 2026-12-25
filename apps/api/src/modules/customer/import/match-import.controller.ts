@@ -21,12 +21,15 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiProduces,
+  ApiParam,
   ApiProperty,
+  ApiPropertyOptional,
   ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
 import * as shared from '@spamkt/shared';
 import type { Request, Response } from 'express';
+import { AppException } from '../../../platform/errors/problem.filter.js';
 import { guarded } from '../../../platform/http/request.js';
 import { ApiProblemResponse } from '../../../platform/openapi/dto.js';
 import { RequirePermission } from '../../../platform/security/route-access.js';
@@ -44,6 +47,25 @@ const countsBy = (keys: readonly string[], description: string) => ({
   description,
 });
 
+class MatchImportSegmentDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ format: 'uuid', description: 'The Zalo account that looks phones up.' })
+  channelAccountId!: string;
+  @ApiProperty({ enum: [...shared.SEGMENT_UPLOAD_LOOKUP_STATUSES] })
+  lookupStatus!: shared.SegmentUploadLookupStatus;
+}
+class MatchRowDecisionDto {
+  @ApiProperty({ enum: ['merge', 'create'] }) action!: 'merge' | 'create';
+  @ApiPropertyOptional({ type: String, format: 'uuid', description: 'merge: one candidate.' })
+  customerId?: string;
+}
+class CustomerMatchCandidateDto implements shared.CustomerMatchCandidate {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ type: String, nullable: true }) alias!: string | null;
+  @ApiProperty({ type: String, nullable: true }) fullName!: string | null;
+  @ApiProperty({ type: String, nullable: true }) zaloName!: string | null;
+  @ApiProperty({ type: String, nullable: true }) code!: string | null;
+}
 class CustomerMatchImportDto implements shared.CustomerMatchImport {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ enum: [...shared.CUSTOMER_IMPORT_STATUSES] })
@@ -64,6 +86,8 @@ class CustomerMatchImportDto implements shared.CustomerMatchImport {
   @ApiProperty({ format: 'date-time' }) fileExpiresAt!: string;
   @ApiProperty({ description: 'False once the uploaded file is deleted (7 days).' })
   fileAvailable!: boolean;
+  @ApiProperty({ type: MatchImportSegmentDto, nullable: true })
+  segment!: shared.CustomerMatchImport['segment'];
 }
 
 class CustomerMatchCustomerDto {
@@ -93,6 +117,14 @@ class CustomerMatchRowDto implements shared.CustomerMatchRow {
     description: 'The matched customer, or the suggested one of an unmatched row.',
   })
   customer!: CustomerMatchCustomerDto | null;
+  @ApiProperty({ type: String, nullable: true, description: 'needs_review: the Zalo name found.' })
+  zaloName!: string | null;
+  @ApiProperty({
+    type: [CustomerMatchCandidateDto],
+    maxItems: shared.CUSTOMER_MATCH_CANDIDATES_MAX,
+    description: 'needs_review: who it may be; names only with customer.view.',
+  })
+  candidates!: CustomerMatchCandidateDto[];
   @ApiProperty({ enum: [...shared.CUSTOMER_MATCH_FIELDS], isArray: true })
   filled!: shared.CustomerMatchField[];
   @ApiProperty({ enum: [...shared.CUSTOMER_MATCH_FIELDS], isArray: true })
@@ -227,6 +259,39 @@ export class MatchImportController {
   ): Promise<shared.CustomerMatchRows> {
     res.setHeader('Cache-Control', NO_STORE);
     return guarded(this.imports.rows(actorOf(req), importIdParam(id), query));
+  }
+
+  @Post(':id/rows/:row/decision')
+  @HttpCode(200)
+  @RequirePermission('customer.import')
+  @ApiOperation({
+    operationId: 'decideCustomerMatchRow',
+    description:
+      'Settles a needs_review row of a list uploaded into a segment: merge it into one of its candidates, or create a customer. Only empty fields are filled.',
+  })
+  @ApiParam({ name: 'row', schema: { type: 'integer', minimum: 2 } })
+  @ApiBody({ type: MatchRowDecisionDto })
+  @ApiOkResponse({ type: CustomerMatchImportDto })
+  @ApiProblemResponse(400, 'Invalid body (BAD_REQUEST).')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_IMPORT)
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(409, 'IMPORT_ROW_CHANGED: already decided; IMPORT_EXPIRED: file deleted.')
+  async decideRow(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('row') row: string,
+  ): Promise<shared.CustomerMatchImport> {
+    if (!/^[1-9]\d{0,6}$/u.test(row)) throw new AppException(404, shared.API_ERROR_CODES.NOT_FOUND);
+    return guarded(
+      this.imports.decideRow(
+        actorOf(req),
+        importIdParam(id),
+        Number(row),
+        req.body as unknown,
+        auditContextOf(req),
+      ),
+    );
   }
 
   @Get(':id/rows/download')

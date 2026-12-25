@@ -1,5 +1,10 @@
 // S7-06e; CLAUDE.md invariants 1, 2, 6, 7. Bulk reads inside the caller's withTenant only.
-import { buildSegmentWhere, DAY_MS, type SegmentFilter } from '@spamkt/shared';
+import {
+  buildSegmentWhere,
+  type CampaignAudienceOptions,
+  DAY_MS,
+  type SegmentFilter,
+} from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { customerNotBlockedSql } from '../channel/blocked-contacts.js';
@@ -30,7 +35,12 @@ export async function candidateCustomerIds(tx: Tx, filter: SegmentFilter, accoun
  * customer.view). The segment fragment needs the `c` alias and the audience the bare `customers`
  * table, so the audience is probed through its own unaliased scan of the same row.
  */
-const candidatesOn = (filter: SegmentFilter, accountIds: readonly string[], audience: SQL) => sql`
+const candidatesOn = (
+  filter: SegmentFilter,
+  accountIds: readonly string[],
+  audience: SQL,
+  options?: CampaignAudienceOptions,
+) => sql`
     SELECT c.id FROM customers c
     WHERE c.tenant_id = current_setting('app.tenant_id')::uuid
       AND ${whereFragment(buildSegmentWhere(filter))}
@@ -38,10 +48,23 @@ const candidatesOn = (filter: SegmentFilter, accountIds: readonly string[], audi
       AND EXISTS (SELECT 1 FROM customers
         WHERE customers.tenant_id = c.tenant_id AND customers.id = c.id AND (${audience}))
     INTERSECT
-    SELECT cv.customer_id AS id FROM conversations cv
+    (SELECT cv.customer_id AS id FROM conversations cv
     WHERE cv.tenant_id = current_setting('app.tenant_id')::uuid
       AND cv.channel_account_id = ANY(${sql.param([...accountIds])}::uuid[])
-      AND cv.thread_type = 'user'`;
+      AND cv.thread_type = 'user'
+    ${
+      options?.messageFirst
+        ? sql`UNION SELECT ci.customer_id FROM customer_identities ci
+      WHERE ci.tenant_id = current_setting('app.tenant_id')::uuid AND ci.kind = 'zalo_uid'
+        AND ci.channel_account_id = ANY(${sql.param([...accountIds])}::uuid[])`
+        : sql``
+    }
+    ${
+      options?.lookupUnknown
+        ? sql`UNION SELECT cp.customer_id FROM customer_identities cp
+      WHERE cp.tenant_id = current_setting('app.tenant_id')::uuid AND cp.kind = 'phone'`
+        : sql``
+    })`;
 
 export async function candidateCustomerIdsOn(
   tx: Tx,
@@ -62,10 +85,11 @@ export async function countCandidatesOn(
   filter: SegmentFilter,
   accountIds: readonly string[],
   audience: SQL,
+  options?: CampaignAudienceOptions,
 ): Promise<number> {
   if (accountIds.length === 0) return 0;
   const { rows } = await tx.execute<{ n: number }>(
-    sql`SELECT count(*)::int AS n FROM (${candidatesOn(filter, accountIds, audience)}) eligible`,
+    sql`SELECT count(*)::int AS n FROM (${candidatesOn(filter, accountIds, audience, options)}) eligible`,
   );
   return rows[0]?.n ?? 0;
 }

@@ -108,11 +108,12 @@ describe('v2 limits and field codes', () => {
 
   it('lists the new codes last in SEGMENT_FILTER_FIELDS and reports their changes', () => {
     expect(changedFilterFields({}, { includeCustomerIds: [U1] })).toEqual(['includeCustomerIds']);
-    expect(SEGMENT_FILTER_FIELDS).toHaveLength(14);
-    expect(SEGMENT_FILTER_FIELDS.slice(-3)).toEqual([
+    expect(SEGMENT_FILTER_FIELDS).toHaveLength(15);
+    expect(SEGMENT_FILTER_FIELDS.slice(-4)).toEqual([
       'includeCustomerIds',
       'excludeCustomerIds',
       'onlyIncluded',
+      'importId',
     ]);
   });
 });

@@ -31,6 +31,7 @@ import { useCreateSegment, usePatchSegment, useSegment } from '@/lib/campaign/se
 import { SegmentCustomerPicker } from './segment-customer-picker';
 import { SEGMENT_SELECT, SegmentFilterFields } from './segment-filter-fields';
 import { SegmentPreview } from './segment-preview';
+import { SegmentListPanel } from './segment-list-panel';
 
 const LIST = '/campaign/segment';
 const TENANT = 'tenant';
@@ -160,22 +161,28 @@ function SegmentForm({ me, segment }: Readonly<{ me: Me; segment: Segment | null
       )}
       {initial.editable ? (
         <>
-          <SegmentFilterFields
-            draft={draft}
-            onChange={onChange}
-            showTags={can(me, 'customer.view')}
-          />
+          {draft.importId === null ? (
+            <SegmentFilterFields
+              draft={draft}
+              onChange={onChange}
+              showTags={can(me, 'customer.view')}
+            />
+          ) : (
+            <SegmentListPanel me={me} importId={draft.importId} />
+          )}
           {can(me, 'customer.view') ? (
             <>
-              <SegmentCustomerPicker
-                kind="include"
-                ids={draft.includeIds}
-                savedIds={savedIds.include}
-                otherIds={draft.excludeIds}
-                onlyIncluded={filter.onlyIncluded === true}
-                onAdd={(id) => setDraft((d) => addPicked(d, 'include', id))}
-                onRemove={(id) => setDraft((d) => removePicked(d, 'include', id))}
-              />
+              {draft.importId === null ? (
+                <SegmentCustomerPicker
+                  kind="include"
+                  ids={draft.includeIds}
+                  savedIds={savedIds.include}
+                  otherIds={draft.excludeIds}
+                  onlyIncluded={filter.onlyIncluded === true}
+                  onAdd={(id) => setDraft((d) => addPicked(d, 'include', id))}
+                  onRemove={(id) => setDraft((d) => removePicked(d, 'include', id))}
+                />
+              ) : null}
               <SegmentCustomerPicker
                 kind="exclude"
                 ids={draft.excludeIds}

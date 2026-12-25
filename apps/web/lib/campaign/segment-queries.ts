@@ -61,6 +61,25 @@ export function useCreateSegment() {
   });
 }
 
+/** Confirms a previewed list into a new segment. */
+export function useUploadSegment() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      importId,
+      ...body
+    }: components['schemas']['UploadSegmentBodyDto'] & { importId: string }) =>
+      unwrap(
+        session.api().POST('/customers/match-imports/{id}/segment', {
+          params: { path: { id: importId } },
+          body,
+        }),
+      ),
+    onSettled: () => client.invalidateQueries({ queryKey: SEGMENTS_KEY }),
+  });
+}
+
 export function useCustomerSearch(q: string, enabled: boolean) {
   const session = useAuthSession();
   const length = Array.from(q).length;

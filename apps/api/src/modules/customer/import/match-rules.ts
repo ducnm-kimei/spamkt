@@ -4,6 +4,7 @@
 import { randomFillSync } from 'node:crypto';
 import {
   CUSTOMER_CODE_MAX,
+  CUSTOMER_MATCH_CANDIDATES_MAX,
   CUSTOMER_MATCH_HEADERS,
   type CustomerMatchKind,
   type CustomerMatchReason,
@@ -46,7 +47,13 @@ export interface MatchProfile {
 
 export type MatchResult = { row: number } & (
   | { outcome: 'matched'; matchedBy: CustomerMatchKind; customerId: string }
-  | { outcome: 'unmatched'; reason: CustomerMatchReason; hintCustomerId: string | null }
+  | {
+      outcome: 'unmatched';
+      reason: CustomerMatchReason;
+      hintCustomerId: string | null;
+      /** name_many: the first customers of that name, for the person who decides. */
+      candidateIds?: string[];
+    }
 );
 
 const COLUMN = Object.fromEntries(CUSTOMER_MATCH_HEADERS.map((h, i) => [h, i])) as {
@@ -650,6 +657,11 @@ export function matchRows(
   const first = rows.map(strong);
   const claimed = new Set(first.map(customerOf));
 
+  const many = (row: MatchRow, ids: Iterable<string>): MatchResult => ({
+    ...no(row, 'name_many'),
+    candidateIds: [...new Set(ids)].sort().slice(0, CUSTOMER_MATCH_CANDIDATES_MAX),
+  });
+
   /** The whole name, only where nothing else was found. */
   const byUniqueName = (row: MatchRow): MatchResult => {
     const parts = fold(nameOf(row));
@@ -657,7 +669,7 @@ export function matchRows(
     const ids = byName.get(key);
     if (parts.length < 2 || parts.length > NAME_WORDS || ids === undefined)
       return no(row, 'not_found');
-    if (ids.size > 1) return no(row, 'name_many');
+    if (ids.size > 1) return many(row, ids);
     if (twiceName.has(key)) return no(row, 'name_duplicate_in_file');
     const id = [...ids][0]!;
     const found = byId.get(id)!;
@@ -671,7 +683,8 @@ export function matchRows(
     const unclear = rowGiven(row) === undefined;
     if (claimed.has(id) || unclear || !found.names.has(nameOf(row)))
       return no(row, 'name_only', id);
-    if (others(everyone.get(parts.join('')), id)) return no(row, 'name_many');
+    const holding = everyone.get(parts.join('')) ?? [];
+    if (others(holding, id)) return many(row, [id, ...holding]);
     if (file.get(parts.join(''))?.some((r) => r !== row)) return no(row, 'name_duplicate_in_file');
     return { row: row.row, outcome: 'matched', matchedBy: 'unique_name', customerId: id };
   };

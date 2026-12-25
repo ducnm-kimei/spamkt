@@ -6,6 +6,7 @@
 // campaigns FOR SHARE → the kept customer FOR NO KEY UPDATE → campaign_recipients. channel_accounts
 // is read without a row lock (zalo-channel gotcha #456).
 import {
+  type CampaignAudienceOptions,
   type CampaignRules,
   decideRecipient,
   effectiveCampaignSettings,
@@ -16,8 +17,10 @@ import { v5 as uuidv5 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { enqueue, verifyAccount } from '../../platform/queue/index.js';
 import { accountBelongsToTenant } from '../channel/channel-account.repository.js';
+import { lockAccountFeed, lookupWaitMs } from '../channel/lookup-pace.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
+import { ensureCampaignThread, knownUidSql } from './campaign-thread.repository.js';
 import { contactFacts, tenantCampaignSettings } from './segment-preview.repository.js';
 
 /** Recipients queued on one account and still without a message (US-CMP-10). */
@@ -74,10 +77,28 @@ export async function pendingRecipientIds(
   campaignId: string,
   limit: number,
 ): Promise<string[]> {
-  const { rows } = await tx.execute<{ id: string }>(sql`SELECT id::text AS id
-    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid AND status = 'pending'
-    ORDER BY id LIMIT ${limit}`);
+  const { rows } = await tx.execute<{ id: string }>(sql`SELECT r.id::text AS id
+    FROM campaign_recipients r JOIN campaigns c ON c.tenant_id = r.tenant_id AND c.id = r.campaign_id
+    WHERE r.campaign_id = ${campaignId}::uuid AND r.status = 'pending' AND NOT ${NEEDS_LOOKUP}
+    ORDER BY r.lookup_at IS NULL, r.id LIMIT ${limit}`);
   return rows.map((r) => r.id);
+}
+
+/** A pending recipient of a lookupUnknown campaign with neither a thread nor a known Zalo uid on the
+ * account: the lookup step must find it first. A found one is fed before the others. */
+const NEEDS_LOOKUP = sql`(c.lookup_unknown AND r.conversation_id IS NULL
+  AND NOT ${knownUidSql(sql`r.customer_id`, sql`r.channel_account_id`)}
+  AND NOT EXISTS (SELECT 1 FROM conversations cv WHERE cv.tenant_id = r.tenant_id
+    AND cv.customer_id = r.customer_id AND cv.channel_account_id = r.channel_account_id
+    AND cv.thread_type = 'user'))`;
+
+/** The next recipient to look up: the least tried, then the one asked longest ago. */
+export async function nextLookupRecipientId(tx: Tx, campaignId: string): Promise<string | null> {
+  const { rows } = await tx.execute<{ id: string }>(sql`SELECT r.id::text AS id
+    FROM campaign_recipients r JOIN campaigns c ON c.tenant_id = r.tenant_id AND c.id = r.campaign_id
+    WHERE r.campaign_id = ${campaignId}::uuid AND r.status = 'pending' AND ${NEEDS_LOOKUP}
+    ORDER BY r.lookup_attempts, r.lookup_at NULLS FIRST, r.id LIMIT 1`);
+  return rows[0]?.id ?? null;
 }
 
 /** Whether the campaign still has work for the feed: a recipient pending, or queued without a
@@ -119,9 +140,25 @@ export async function expireUnsettledRecipients(tx: Tx, campaignId: string): Pro
   return result.rowCount ?? 0;
 }
 
-export type FeedResult = 'queued' | 'skipped' | 'gone' | 'full' | 'stopped' | { defer: number };
+export type PhoneToLookUp = { account: string; customer: string; phone: string };
+export type FeedResult =
+  | 'queued'
+  | 'skipped'
+  | 'gone'
+  | 'full'
+  | 'stopped'
+  | { defer: number }
+  /** The account's lookup turn is taken: ask Zalo now, outside the transaction. */
+  | { lookup: PhoneToLookUp }
+  /** The account asked less than lookupWaitMs ago. */
+  | { lookupIn: number };
 
-type Recipient = { tenant: string; account: string; customer: string };
+type Recipient = {
+  tenant: string;
+  account: string;
+  customer: string;
+  conversation: string | null;
+};
 
 export const msOf = (rows: { t: number }[]) => rows.map((r) => Number(r.t));
 
@@ -136,6 +173,20 @@ export async function skipPendingRecipient(
   return (rowCount ?? 0) > 0 ? 'skipped' : 'gone';
 }
 
+/** The caller holds the account's feed lock, so two campaigns never take the same turn. */
+async function takeLookupTurn(
+  tx: Tx,
+  recipientId: string,
+  target: PhoneToLookUp,
+): Promise<FeedResult> {
+  const wait = await lookupWaitMs(tx, target.account);
+  if (wait > 0) return { lookupIn: wait };
+  await tx.execute(sql`UPDATE campaign_recipients SET lookup_at = clock_timestamp(),
+      updated_at = clock_timestamp() WHERE id = ${recipientId}::uuid AND status = 'pending'`);
+  const { account, customer, phone } = target;
+  return { lookup: { account, customer, phone } };
+}
+
 /** Decides one pending recipient of a running campaign (erd.md decision 42). */
 export async function feedOne(
   tx: Tx,
@@ -143,18 +194,22 @@ export async function feedOne(
 ): Promise<FeedResult> {
   const { campaignId, recipientId, rules, now } = input;
   const found = await tx.execute<Recipient>(sql`SELECT current_setting('app.tenant_id') AS tenant,
-      channel_account_id::text AS account, customer_id::text AS customer
+      channel_account_id::text AS account, customer_id::text AS customer,
+      conversation_id::text AS conversation
     FROM campaign_recipients
     WHERE id = ${recipientId}::uuid AND campaign_id = ${campaignId}::uuid AND status = 'pending'`);
   const r = found.rows[0];
   if (r === undefined) return 'gone';
-  const key = `campaign_feed:${r.tenant.toLowerCase()}:${r.account.toLowerCase()}`;
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+  await lockAccountFeed(tx, r.account);
 
-  const campaign = await tx.execute<{ status: string }>(
-    sql`SELECT status FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`,
+  const campaign = await tx.execute<{ status: string } & CampaignAudienceOptions>(
+    sql`SELECT status, message_first AS "messageFirst",
+        include_open_conversations AS "includeOpenConversations",
+        include_recent_contacts AS "includeRecentContacts", lookup_unknown AS "lookupUnknown"
+      FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`,
   );
-  if (campaign.rows[0]?.status !== 'running') return 'stopped';
+  const options = campaign.rows[0];
+  if (options?.status !== 'running') return 'stopped';
 
   const account = await tx.execute<{ lifecycle: string }>(
     sql`SELECT lifecycle FROM channel_accounts WHERE id = ${r.account}::uuid`,
@@ -172,12 +227,21 @@ export async function feedOne(
   if (await lineageAlreadyReached(tx, campaignId, r.customer))
     return skipPendingRecipient(tx, recipientId, 'merged');
 
+  const known = await tx.execute<{ uid: boolean; phone: string | null }>(sql`SELECT
+      ${knownUidSql(sql`${r.customer}::uuid`, r.account)} AS uid,
+      (SELECT value FROM customer_identities WHERE customer_id = ${r.customer}::uuid
+        AND kind = 'phone' ORDER BY created_at, id LIMIT 1) AS phone`);
+  const [facts] = await contactFacts(tx, [r.customer], r.account);
+  const canOpen =
+    facts?.hasThread === true || (options.messageFirst && known.rows[0]?.uid === true);
+  // Every check below also holds before a lookup, except the queue and quota of messages.
+  const phone = !canOpen && options.lookupUnknown ? (known.rows[0]?.phone ?? null) : null;
+
   const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n
     FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
       AND status = 'queued' AND message_id IS NULL AND ${QUEUED_FRESH}`);
-  if ((waiting.rows[0]?.n ?? 0) >= MAX_WAITING_PER_ACCOUNT) return 'full';
+  if (phone === null && (waiting.rows[0]?.n ?? 0) >= MAX_WAITING_PER_ACCOUNT) return 'full';
 
-  const [facts] = await contactFacts(tx, [r.customer], r.account);
   const lastContact = facts?.lastContactAt ?? null;
   const optedOut = await isCustomerOptedOut(tx, r.customer);
   // Every profile of the merge lineage, every campaign of the tenant (decision 42).
@@ -196,18 +260,23 @@ export async function feedOne(
     now,
     rules,
     merged: false,
-    hasThread: facts?.hasThread ?? false,
+    hasThread: canOpen || phone !== null,
+    options,
     optedOut,
     conversationStatuses: facts?.statuses ?? [],
     lastContactAt: lastContact === null ? null : Number(lastContact),
     queuedAtTimes: msOf(week.rows),
-    unfriended: { recentSendsMs: msOf(day.rows) },
+    unfriended: { recentSendsMs: phone === null ? msOf(day.rows) : [] },
   });
   if (decision.action === 'skip') return skipPendingRecipient(tx, recipientId, decision.reason);
   if (decision.action === 'defer') return { defer: decision.until };
+  if (phone !== null) return takeLookupTurn(tx, recipientId, { ...r, phone });
 
+  // Only now, when a message is about to go out, does a customer without a thread get one.
+  const conversation = r.conversation ?? (await ensureCampaignThread(tx, r.customer, r.account));
+  if (conversation === null) return skipPendingRecipient(tx, recipientId, 'no_thread');
   const queued = await tx.execute<{ at: string }>(sql`UPDATE campaign_recipients
-    SET status = 'queued', queued_at = clock_timestamp(), updated_at = clock_timestamp()
+    SET status = 'queued', conversation_id = ${conversation}::uuid, queued_at = clock_timestamp(), updated_at = clock_timestamp()
     WHERE id = ${recipientId}::uuid AND status = 'pending'
     RETURNING to_char(queued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`);
   const at = queued.rows[0]?.at;

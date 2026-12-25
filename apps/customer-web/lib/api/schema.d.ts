@@ -1211,6 +1211,16 @@ export interface components {
     CampaignActionBodyDto: {
       version: number;
     };
+    CampaignAudienceOptionsDto: {
+      /** @description Also customers with a new or open conversation. */
+      includeOpenConversations: boolean;
+      /** @description Also customers in contact in the last 24 hours. */
+      includeRecentContacts: boolean;
+      /** @description With messageFirst: also customers known only by phone, looked up 30 an hour. */
+      lookupUnknown: boolean;
+      /** @description Also customers without a conversation, when their Zalo on the account is known. */
+      messageFirst: boolean;
+    };
     CampaignBookingsCardDto: {
       bookings: number;
       completed: number;
@@ -1220,6 +1230,8 @@ export interface components {
       approvedAt: string | null;
       /** Format: uuid */
       approvedBy: string | null;
+      /** @description Broadcast only. */
+      audienceOptions?: components['schemas']['CampaignAudienceOptionsDto'];
       /** Format: uuid */
       branchId: string;
       /** Format: date-time */
@@ -2309,6 +2321,8 @@ export interface components {
       sortOrder?: number;
     };
     CreateCampaignBodyDto: {
+      /** @description Broadcast only. */
+      audienceOptions?: components['schemas']['CampaignAudienceOptionsDto'];
       /** Format: uuid */
       branchId: string;
       /**
@@ -2966,6 +2980,14 @@ export interface components {
       /** @description Always masked, including for customer.phone.full holders. */
       phone: string | null;
     };
+    CustomerMatchCandidateDto: {
+      alias: string | null;
+      code: string | null;
+      fullName: string | null;
+      /** Format: uuid */
+      id: string;
+      zaloName: string | null;
+    };
     CustomerMatchCustomerDto: {
       /** Format: uuid */
       id: string;
@@ -2991,8 +3013,12 @@ export interface components {
       /** @description Matched rows by evidence; absent when 0. */
       matchedBy: {
         code_name?: number;
+        created?: number;
         phone_name?: number;
+        staff?: number;
         unique_name?: number;
+        zalo_id?: number;
+        zalo_name?: number;
       };
       processedRows: number;
       /** @description Unmatched rows by reason; absent when 0. */
@@ -3002,21 +3028,28 @@ export interface components {
         code_phone_conflict?: number;
         customer_claimed_twice?: number;
         duplicate_in_file?: number;
+        lookup_failed?: number;
+        lookup_waiting?: number;
         name_conflict?: number;
         name_duplicate_in_file?: number;
         name_many?: number;
         name_mismatch?: number;
         name_only?: number;
+        needs_review?: number;
         not_found?: number;
         phone_many?: number;
         row_invalid?: number;
+        zalo_not_found?: number;
       };
       rowCount: number;
+      segment: components['schemas']['MatchImportSegmentDto'] | null;
       /** @enum {string} */
       status: 'previewed' | 'running' | 'completed' | 'failed' | 'expired';
       unmatched: number;
     };
     CustomerMatchRowDto: {
+      /** @description needs_review: who it may be; names only with customer.view. */
+      candidates: components['schemas']['CustomerMatchCandidateDto'][];
       /** @description From the file; null once deleted. */
       code: string | null;
       /** @description The matched customer, or the suggested one of an unmatched row. */
@@ -3024,7 +3057,15 @@ export interface components {
       filled: ('customer_code' | 'full_name' | 'phone' | 'address' | 'birth_date' | 'gender')[];
       kept: ('customer_code' | 'full_name' | 'phone' | 'address' | 'birth_date' | 'gender')[];
       /** @enum {string|null} */
-      matchedBy: 'phone_name' | 'code_name' | 'unique_name' | null;
+      matchedBy:
+        | 'phone_name'
+        | 'code_name'
+        | 'unique_name'
+        | 'zalo_id'
+        | 'zalo_name'
+        | 'staff'
+        | 'created'
+        | null;
       name: string | null;
       /** @enum {string} */
       outcome: 'matched' | 'unmatched';
@@ -3045,11 +3086,17 @@ export interface components {
         | 'name_only'
         | 'row_invalid'
         | 'changed'
+        | 'lookup_waiting'
+        | 'needs_review'
+        | 'zalo_not_found'
+        | 'lookup_failed'
         | null;
       /** @description Sheet row. */
       row: number;
       /** @enum {string|null} */
-      warning: 'phone_invalid' | 'field_invalid' | 'phone_taken' | null;
+      warning: 'phone_invalid' | 'field_invalid' | 'phone_taken' | 'zalo_renamed' | null;
+      /** @description needs_review: the Zalo name found. */
+      zaloName: string | null;
     };
     CustomerMatchRowsDto: {
       items: components['schemas']['CustomerMatchRowDto'][];
@@ -3648,6 +3695,26 @@ export interface components {
       lastReadAt: string;
       unreadCount: number;
     };
+    MatchImportSegmentDto: {
+      /**
+       * Format: uuid
+       * @description The Zalo account that looks phones up.
+       */
+      channelAccountId: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      lookupStatus: 'waiting' | 'running' | 'done' | 'stopped';
+    };
+    MatchRowDecisionDto: {
+      /** @enum {string} */
+      action: 'merge' | 'create';
+      /**
+       * Format: uuid
+       * @description merge: one candidate.
+       */
+      customerId?: string;
+    };
     MeBranchDto: {
       /** Format: uuid */
       id: string;
@@ -4065,6 +4132,8 @@ export interface components {
       newPassword: string;
     };
     PatchCampaignBodyDto: {
+      /** @description Broadcast only. */
+      audienceOptions?: components['schemas']['CampaignAudienceOptionsDto'];
       /**
        * Format: date-time
        * @description Required for continuous kinds: after activation, at most 90 days from it.
@@ -5045,6 +5114,7 @@ export interface components {
       nextCursor: string | null;
     };
     SegmentPreviewBodyDto: {
+      audienceOptions?: components['schemas']['CampaignAudienceOptionsDto'];
       /** Format: uuid */
       channelAccountId: string;
       filter?: {
@@ -5757,6 +5827,16 @@ export interface components {
     };
     UpdateWarehouseBodyDto: {
       expectedVersion: number;
+      name: string;
+    };
+    UploadSegmentBodyDto: {
+      /** Format: uuid */
+      branchId: string | null;
+      /**
+       * Format: uuid
+       * @description The Zalo account that looks phones up.
+       */
+      channelAccountId: string;
       name: string;
     };
     UseCustomerPackageBodyDto: {

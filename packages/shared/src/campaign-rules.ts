@@ -1,4 +1,5 @@
 // S6-05b: pure campaign protection rules (decisions 42, 45; Q-55). No clock, IO or DB; UTC ms.
+import { z } from 'zod';
 import { localDateTimeToUtcMs, parseHm, utcMsToLocal } from './booking-time.ts';
 import type { CampaignRules } from './campaign-settings.ts';
 
@@ -15,6 +16,10 @@ export const CAMPAIGN_SKIP_REASONS = [
   'link_unavailable',
   'campaign_completed',
   'send_expired',
+  // Phone lookup (lookupUnknown): no Zalo on the phone, it is another customer's, or no answer.
+  'zalo_not_found',
+  'zalo_conflict',
+  'lookup_failed',
 ] as const;
 export type CampaignSkipReason = (typeof CAMPAIGN_SKIP_REASONS)[number];
 export type CampaignDeferReason = 'outside_window' | 'window_closed' | 'unfriended_quota';
@@ -71,11 +76,38 @@ export function nextWindowStart(now: number, start: string, timeZone?: string): 
   return localDateTimeToUtcMs(date, s, timeZone);
 }
 
+/**
+ * Owner 25/12/2026: per-campaign choices of a broadcast that lift three protections. All false (the
+ * default) keeps every protection. Opt-out, the weekly cap, the window and the quota never lift.
+ */
+export const campaignAudienceOptionsSchema = z
+  .strictObject({
+    /** Also customers without a written thread, when their Zalo uid on the account is known. */
+    messageFirst: z.boolean(),
+    includeOpenConversations: z.boolean(),
+    includeRecentContacts: z.boolean(),
+    /** With messageFirst: also customers known only by phone; the feed looks their Zalo up, at most
+     * ZALO_SEND_LIMITS.lookupsPerHour an hour on the sending account. */
+    lookupUnknown: z.boolean(),
+  })
+  .refine((o) => o.messageFirst || !o.lookupUnknown, {
+    message: 'lookupUnknown needs messageFirst',
+  });
+export type CampaignAudienceOptions = z.infer<typeof campaignAudienceOptionsSchema>;
+export const CAMPAIGN_AUDIENCE_DEFAULTS: CampaignAudienceOptions = {
+  messageFirst: false,
+  includeOpenConversations: false,
+  includeRecentContacts: false,
+  lookupUnknown: false,
+};
+
 export interface RecipientInput {
   now: number;
   rules: CampaignRules;
   merged: boolean;
+  /** A thread to send in, or (messageFirst) one that can be opened. */
   hasThread: boolean;
+  options?: CampaignAudienceOptions;
   optedOut: boolean;
   conversationStatuses: readonly string[];
   lastContactAt: number | null;
@@ -107,9 +139,17 @@ export function decideRecipient(input: RecipientInput): RecipientDecision {
   if (input.merged) return skip('merged');
   if (!input.hasThread) return skip('no_thread');
   if (input.optedOut) return skip('opted_out');
-  if (input.conversationStatuses.some((s) => s === 'new' || s === 'open'))
+  const options = input.options ?? CAMPAIGN_AUDIENCE_DEFAULTS;
+  if (
+    !options.includeOpenConversations &&
+    input.conversationStatuses.some((s) => s === 'new' || s === 'open')
+  )
     return skip('open_conversation');
-  if (input.lastContactAt !== null && input.lastContactAt >= now - DAY_MS)
+  if (
+    !options.includeRecentContacts &&
+    input.lastContactAt !== null &&
+    input.lastContactAt >= now - DAY_MS
+  )
     return skip('recent_contact');
   const weekAgo = now - 7 * DAY_MS;
   if (input.queuedAtTimes.filter((t) => t >= weekAgo).length >= rules.maxPerCustomer7d) {

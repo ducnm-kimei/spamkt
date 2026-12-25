@@ -28,7 +28,14 @@ export type CampaignTransitionAudit =
       action: 'campaign.config_changed';
       after: Partial<
         Record<
-          'name' | 'template' | 'audience' | 'startsAt' | 'trigger' | 'steps' | 'endsAt',
+          | 'name'
+          | 'template'
+          | 'audience'
+          | 'audienceOptions'
+          | 'startsAt'
+          | 'trigger'
+          | 'steps'
+          | 'endsAt',
           'changed'
         >
       >;

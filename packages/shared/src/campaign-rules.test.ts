@@ -112,6 +112,38 @@ describe('decideRecipient', () => {
     expect(r(['done'])).toBe('send');
     expect(r([])).toBe('send');
   });
+  it('campaign options lift only their own protection', () => {
+    const off = {
+      messageFirst: false,
+      includeOpenConversations: false,
+      includeRecentContacts: false,
+      lookupUnknown: false,
+    };
+    const busy = { ...base, conversationStatuses: ['open'], lastContactAt: NOW };
+    const r = (input: Parameters<typeof decideRecipient>[0]) => {
+      const d = decideRecipient(input);
+      return d.action === 'skip' ? d.reason : d.action;
+    };
+    expect(r({ ...busy, options: off })).toBe('open_conversation');
+    expect(r({ ...busy, options: { ...off, includeOpenConversations: true } })).toBe(
+      'recent_contact',
+    );
+    expect(
+      r({ ...busy, options: { ...off, includeRecentContacts: true, lookupUnknown: false } }),
+    ).toBe('open_conversation');
+    const all = {
+      messageFirst: true,
+      includeOpenConversations: true,
+      includeRecentContacts: true,
+      lookupUnknown: false,
+    };
+    expect(r({ ...busy, options: all })).toBe('send');
+    // Never lifted: no way to reach them, opt-out, the weekly cap, the window.
+    expect(r({ ...busy, options: all, hasThread: false })).toBe('no_thread');
+    expect(r({ ...busy, options: all, optedOut: true })).toBe('opted_out');
+    expect(r({ ...busy, options: all, queuedAtTimes: [NOW, NOW] })).toBe('frequency_cap');
+    expect(r({ ...busy, options: all, now: Z(10, 17, 30) })).toBe('defer');
+  });
   it('priority order', () => {
     const all = {
       ...base,
@@ -205,11 +237,14 @@ describe('decideAutoPause', () => {
 });
 
 describe('CAMPAIGN_SKIP_REASONS', () => {
-  it('has the S6-09c reasons: link_unavailable, campaign_completed, send_expired (in that order, last)', () => {
-    expect(CAMPAIGN_SKIP_REASONS.slice(-3)).toEqual([
+  it('has the S6-09c reasons: link_unavailable, campaign_completed, send_expired (in that order), then the lookup ones', () => {
+    expect(CAMPAIGN_SKIP_REASONS.slice(-6)).toEqual([
       'link_unavailable',
       'campaign_completed',
       'send_expired',
+      'zalo_not_found',
+      'zalo_conflict',
+      'lookup_failed',
     ]);
   });
 

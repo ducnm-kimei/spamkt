@@ -93,12 +93,13 @@ export async function insertMatchPreview(
     customer_id: r.outcome === 'matched' ? r.customerId : null,
     hint_customer_id: r.outcome === 'matched' ? null : r.hintCustomerId,
     warning: warnings.get(r.row) ?? null,
+    candidate_ids: r.outcome === 'matched' ? null : (r.candidateIds ?? null),
   }));
   await tx.execute(sql`INSERT INTO customer_import_rows (tenant_id, import_id, row_number, outcome,
-      matched_by, reason, customer_id, hint_customer_id, warning)
+      matched_by, reason, customer_id, hint_customer_id, warning, candidate_ids)
     SELECT ${tenant}, ${row.id}::uuid, v.* FROM jsonb_to_recordset(${JSON.stringify(values)}::jsonb)
       AS v(row_number int, outcome text, matched_by text, reason text, customer_id uuid,
-        hint_customer_id uuid, warning text)
+        hint_customer_id uuid, warning text, candidate_ids uuid[])
     ORDER BY COALESCE(v.customer_id, v.hint_customer_id)`); // foreign keys lock customers in id order
 }
 
@@ -122,7 +123,9 @@ export async function matchStatusOf(
   >(sql`SELECT id::text AS "id", status, row_count AS "rowCount",
       processed_rows AS "processedRows", failure_code AS "failureCode",
       ${utc('created_at')} AS "createdAt", ${utc('completed_at')} AS "completedAt",
-      ${utc('file_expires_at')} AS "fileExpiresAt", file_deleted_at IS NULL AS "fileAvailable"
+      ${utc('file_expires_at')} AS "fileExpiresAt", file_deleted_at IS NULL AS "fileAvailable",
+      CASE WHEN segment_id IS NOT NULL THEN jsonb_build_object('id', segment_id,
+        'channelAccountId', lookup_account_id, 'lookupStatus', lookup_status) END AS "segment"
     FROM customer_imports
     WHERE id = ${id}::uuid AND created_by = ${createdBy}::uuid AND kind = 'match'`);
   if (rows[0] === undefined) return undefined;

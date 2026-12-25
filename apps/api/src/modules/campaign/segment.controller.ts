@@ -63,11 +63,30 @@ export class SegmentListDto {
   @ApiProperty({ type: [SegmentDto] }) items!: SegmentDto[];
   @ApiProperty({ type: String, nullable: true }) nextCursor!: string | null;
 }
+/** Broadcast choices that lift a protection; all false keeps every one. */
+export class CampaignAudienceOptionsDto implements shared.CampaignAudienceOptions {
+  @ApiProperty({
+    type: Boolean,
+    description: 'Also customers without a conversation, when their Zalo on the account is known.',
+  })
+  messageFirst!: boolean;
+  @ApiProperty({ type: Boolean, description: 'Also customers with a new or open conversation.' })
+  includeOpenConversations!: boolean;
+  @ApiProperty({ type: Boolean, description: 'Also customers in contact in the last 24 hours.' })
+  includeRecentContacts!: boolean;
+  @ApiProperty({
+    type: Boolean,
+    description: 'With messageFirst: also customers known only by phone, looked up 30 an hour.',
+  })
+  lookupUnknown!: boolean;
+}
 export class SegmentPreviewBodyDto {
   @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
   @ApiPropertyOptional({ type: String, format: 'uuid' }) segmentId?: string;
   @ApiPropertyOptional({ type: 'integer', enum: [1, 2] }) filterVersion?: 1 | 2;
   @ApiPropertyOptional(FILTER) filter?: Record<string, unknown>;
+  @ApiPropertyOptional({ type: CampaignAudienceOptionsDto })
+  audienceOptions?: CampaignAudienceOptionsDto;
 }
 export class SegmentPreviewExclusionDto {
   @ApiProperty({ enum: [...shared.SEGMENT_PREVIEW_REASONS] }) reason!: string;

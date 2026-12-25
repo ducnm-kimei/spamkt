@@ -14,6 +14,7 @@ import {
   requireCampaignEnabled,
   segmentScopeWhere,
 } from './campaign-scope.js';
+import { reachableAmong } from './campaign-thread.repository.js';
 import { requireListedCustomersVisible } from './segment-customers.js';
 import * as previewRepo from './segment-preview.repository.js';
 import * as segRepo from './segment.repository.js';
@@ -54,6 +55,23 @@ export class SegmentPreviewService {
         const f = shared.parseSegmentFilter(b.filterVersion!, b.filter);
         if (!f.ok) throw badRequest();
         await requireListedCustomersVisible(tx, p, actor.userId, f.filter);
+        if (f.filter.importId !== undefined) {
+          const { rows: lists } = await tx.execute<{
+            id: string;
+          }>(sql`SELECT segment_id::text AS "id"
+            FROM customer_imports
+            WHERE id = ${f.filter.importId}::uuid AND segment_id IS NOT NULL`);
+          const listed =
+            lists[0] === undefined
+              ? undefined
+              : await segRepo.findSegment(
+                  tx,
+                  segmentScopeWhere(p, actor.userId),
+                  lists[0].id,
+                  false,
+                );
+          if (listed === undefined) throw scopedNotFound();
+        }
         filter = f.filter;
       }
 
@@ -81,13 +99,16 @@ export class SegmentPreviewService {
         );
         const facts = await previewRepo.contactFacts(tx, ids, b.channelAccountId);
         const optedOut = await previewRepo.optedOutAmong(tx, ids);
+        const options = b.audienceOptions ?? shared.CAMPAIGN_AUDIENCE_DEFAULTS;
+        const known = await reachableAmong(tx, ids, b.channelAccountId, options);
         const now = Date.now();
         for (const f of facts) {
           const d = shared.decideRecipient({
             now,
             rules,
             merged: false,
-            hasThread: f.hasThread,
+            hasThread: f.hasThread || known.has(f.id),
+            options,
             optedOut: optedOut.has(f.id),
             conversationStatuses: f.statuses,
             lastContactAt: f.lastContactAt,

@@ -193,6 +193,8 @@ export const JOB_CATALOGUE = {
   },
   // S7-14b: an import job holds only the import row id; the file and its rows stay private.
   'customer.import': { queue: 'maintenance', data: { 1: jobData({ importId: uuid }) } },
+  // Phone lookups of a list uploaded into a segment: one row per turn, then it delays itself.
+  'customer.import_lookup': { queue: 'maintenance', data: { 1: jobData({ importId: uuid }) } },
   // Purges the stored file of an import, export, package import (S13-08c) or product import
   // (S25-04b); the row is kept.
   'customer.file_purge': {

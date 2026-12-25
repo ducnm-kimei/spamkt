@@ -419,6 +419,8 @@ export const CUSTOMER_IMPORT_ERROR_CODES = {
   IMPORT_LIMIT: 'IMPORT_LIMIT',
   /** 410: the uploaded file expired before confirmation. */
   IMPORT_EXPIRED: 'IMPORT_EXPIRED',
+  /** 409: the row was decided meanwhile, or the chosen customer is no longer a candidate. */
+  IMPORT_ROW_CHANGED: 'IMPORT_ROW_CHANGED',
 } as const satisfies Record<string, ErrorCode>;
 export type CustomerImportErrorCode =
   (typeof CUSTOMER_IMPORT_ERROR_CODES)[keyof typeof CUSTOMER_IMPORT_ERROR_CODES];

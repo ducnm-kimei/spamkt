@@ -86,6 +86,7 @@ const preview: CustomerMatchImport = {
   completedAt: null,
   fileExpiresAt: '2026-12-08T00:00:00Z',
   fileAvailable: true,
+  segment: null,
 };
 const row = (over: Partial<CustomerMatchRow>): CustomerMatchRow => ({
   row: 2,
@@ -96,6 +97,8 @@ const row = (over: Partial<CustomerMatchRow>): CustomerMatchRow => ({
   name: 'Thu Thử',
   phoneMasked: '09xx xxx 123',
   customer: { id: CUSTOMER_ID, name: 'KH0001 Thu' },
+  zaloName: null,
+  candidates: [],
   filled: [],
   kept: [],
   warning: null,

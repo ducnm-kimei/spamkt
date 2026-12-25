@@ -35,6 +35,8 @@ export interface SegmentDraft {
   apptTo: string;
   includeIds: string[];
   excludeIds: string[];
+  /** An uploaded list: it replaces every condition and cannot be changed here. */
+  importId: string | null;
 }
 
 export type DraftError = 'name' | 'createdRange' | 'apptRange' | 'filter';
@@ -59,6 +61,7 @@ export function emptySegmentDraft(branchId: string | null): SegmentDraft {
     apptTo: '',
     includeIds: [],
     excludeIds: [],
+    importId: null,
   };
 }
 
@@ -78,6 +81,11 @@ export function toggleValue<T>(list: readonly T[], value: T, order: readonly T[]
 }
 
 export function filterFromDraft(d: SegmentDraft): SegmentFilter {
+  if (d.importId !== null)
+    return {
+      importId: d.importId,
+      ...(d.excludeIds.length > 0 ? { excludeCustomerIds: d.excludeIds } : {}),
+    };
   const f: SegmentFilter = {};
   if (d.tagIdsAny.length > 0) f.tagIdsAny = d.tagIdsAny;
   if (d.tagIdsNone.length > 0) f.tagIdsNone = d.tagIdsNone;
@@ -102,7 +110,7 @@ export function filterFromDraft(d: SegmentDraft): SegmentFilter {
 }
 
 export const filterVersionOf = (f: SegmentFilter): 1 | 2 =>
-  f.includeCustomerIds || f.excludeCustomerIds || f.onlyIncluded ? 2 : 1;
+  f.includeCustomerIds || f.excludeCustomerIds || f.onlyIncluded || f.importId ? 2 : 1;
 
 export type PickKind = 'include' | 'exclude';
 
@@ -147,6 +155,7 @@ export function draftFromSegment(s: Segment): { draft: SegmentDraft; editable: b
     createdTo: f.createdTo ?? '',
     includeIds: f.includeCustomerIds ?? [],
     excludeIds: f.excludeCustomerIds ?? [],
+    importId: f.importId ?? null,
   };
   const { sale, appointment } = f;
   if (sale !== undefined && sale.kind === 'sale') {

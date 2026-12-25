@@ -33,6 +33,7 @@ import {
 import { SEGMENTS_KEY, useSegmentList } from '@/lib/campaign/segment-queries';
 import { useCampaignSettings } from '@/lib/campaign/settings';
 import {
+  audienceOptionsOf,
   campaignBranches,
   canSaveDraft,
   confirmMode,
@@ -95,11 +96,13 @@ export function CampaignWizard({
   const [previewResult, setPreviewResult] = useState<{
     segmentId: string;
     channelAccountId: string;
+    options: string;
     dto: SegmentPreviewDto;
   } | null>(null);
   const preview =
     previewResult?.segmentId === draft.segmentId &&
-    previewResult.channelAccountId === draft.channelAccountId
+    previewResult.channelAccountId === draft.channelAccountId &&
+    previewResult.options === JSON.stringify(audienceOptionsOf(draft))
       ? previewResult.dto
       : null;
   const [saved, setSaved] = useState<SavedCampaign | null>(() =>
@@ -366,6 +369,7 @@ export function CampaignWizard({
                 setPreviewResult({
                   segmentId: draft.segmentId,
                   channelAccountId: draft.channelAccountId,
+                  options: JSON.stringify(audienceOptionsOf(draft)),
                   dto,
                 })
               }
