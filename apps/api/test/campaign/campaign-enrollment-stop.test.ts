@@ -110,10 +110,10 @@ async function customer(options: { tier?: string; tenant?: string; branch?: stri
       created_at, full_name) VALUES (${person}, ${tenant}, 'manual',
       ${options.tier ?? 'new'}, ${iso(NOW - 3 * DAY)}::timestamptz, 'Stop test customer')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-      customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${conversation}, ${tenant}, ${branch}, ${account}, ${person}, 'user',
         ${`stop-${conversation}`}, 'done', ${iso(NOW - DAY)}::timestamptz,
-        ${iso(NOW - DAY)}::timestamptz)`);
+        ${iso(NOW - DAY)}::timestamptz, ${uuidv7()})`);
   });
   return { id: person, conversation, tenant, branch, account };
 }

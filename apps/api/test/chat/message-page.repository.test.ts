@@ -156,6 +156,8 @@ beforeAll(async () => {
         ${at(5)}::timestamptz)`);
     await inbound(tx, cv.id, m.m7, at(7), { text: 'secret recalled', recalledAt: at(8) });
     await inbound(tx, cq.id, m.mq, at(9));
+    // As ingest does; without a last message markRead takes the thread as empty.
+    await tx.execute(sql`UPDATE conversations SET last_message_id = ${m.m7} WHERE id = ${cv.id}`);
     stored = uuidv7();
     const key = `tenants/${A}/media/${ym.replace('-', '/')}/${m.m1}/${stored}`;
     for (const [messageId, sentAt] of [

@@ -305,8 +305,8 @@ async function thread(customer: string) {
   const id = uuidv7();
   await w.exec(
     `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
-       thread_type, thread_id, status, status_at, last_inbound_at, last_message_at)
-     VALUES ($1, $2, $3, $4, $5, 'user', $6, 'done', $7::timestamptz, $7::timestamptz, $7::timestamptz)`,
+       thread_type, thread_id, status, status_at, last_inbound_at, last_message_at, last_message_id)
+     VALUES ($1, $2, $3, $4, $5, 'user', $6, 'done', $7::timestamptz, $7::timestamptz, $7::timestamptz, gen_random_uuid())`,
     [id, w.tenant, w.A, w.accA, customer, `appointment-${id}`, iso(NOW - 3 * DAY)],
   );
   return id;

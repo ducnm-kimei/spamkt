@@ -153,4 +153,102 @@ describe('conversation state', () => {
     expect(
       nextConversation(state(), { ...message, sentAt: '2026-10-31T23:59:00.000Z' }),
     ).toBeNull());
+
+  // S34-01a: a thread opened by staff before any message (last_message_at = the open time). A
+  // customer message backfilled from before the opening is still its first message.
+  const empty = (overrides: Partial<ConversationState> = {}) =>
+    state({
+      status: 'waiting',
+      statusAt: now,
+      lastMessageAt: now,
+      lastMessageId: null,
+      lastMessagePreview: null,
+      lastMessageDirection: null,
+      lastInboundAt: null,
+      ...overrides,
+    });
+  it.each([old, now, later])(
+    'an empty waiting thread takes a customer message sent at %s',
+    (sentAt) =>
+      expect(nextConversation(empty(), { ...message, sentAt })).toEqual({
+        status: 'open',
+        statusAt: sentAt,
+        lastMessageAt: sentAt,
+        lastMessageId: 'c',
+        lastMessagePreview: 'new',
+        lastMessageDirection: 'inbound',
+        lastInboundAt: sentAt,
+      }),
+  );
+  it.each(['staff', 'other_device', 'campaign'] as const)(
+    'an empty waiting thread takes an older %s message and keeps waiting',
+    (origin) =>
+      expect(
+        nextConversation(empty(), { ...message, sentAt: old, origin, direction: 'outbound' }),
+      ).toEqual({
+        status: 'waiting',
+        statusAt: old,
+        lastMessageAt: old,
+        lastMessageId: 'c',
+        lastMessagePreview: 'new',
+        lastMessageDirection: 'outbound',
+        lastInboundAt: null,
+      }),
+  );
+  // Both messages are older than the opening (backfill): the status follows the later one, in
+  // whichever order they arrive.
+  const first = '2026-10-31T09:00:00.000Z';
+  const second = '2026-10-31T09:30:00.000Z';
+  it.each([
+    ['customer then phone', 'customer', 'other_device', 'waiting', false],
+    ['phone then customer', 'other_device', 'customer', 'open', false],
+    ['customer then phone, newest first', 'customer', 'other_device', 'waiting', true],
+    ['phone then customer, newest first', 'other_device', 'customer', 'open', true],
+  ] as const)(
+    'an empty waiting thread takes two backfilled messages: %s',
+    (_name, firstOrigin, secondOrigin, status, newestFirst) => {
+      const of = (id: string, sentAt: string, origin: 'customer' | 'other_device') => ({
+        ...message,
+        id,
+        sentAt,
+        origin,
+        direction: origin === 'customer' ? ('inbound' as const) : ('outbound' as const),
+      });
+      const sent = [of('c', first, firstOrigin), of('d', second, secondOrigin)];
+      const result = (newestFirst ? sent.reverse() : sent).reduce<ConversationState>(
+        (current, msg) => nextConversation(current, msg) ?? current,
+        empty(),
+      );
+      expect(result).toMatchObject({
+        status,
+        statusAt: second,
+        lastMessageAt: second,
+        lastMessageId: 'd',
+        lastInboundAt: firstOrigin === 'customer' ? first : second,
+      });
+    },
+  );
+  it.each([
+    [old, 'done', now],
+    [later, 'new', later],
+  ] as const)(
+    'an empty done thread takes a message sent at %s and is %s',
+    (sentAt, status, statusAt) =>
+      expect(nextConversation(empty({ status: 'done' }), { ...message, sentAt })).toMatchObject({
+        status,
+        statusAt,
+        lastMessageAt: sentAt,
+        lastMessageId: 'c',
+      }),
+  );
+  it('a waiting thread with messages keeps its time rule', () =>
+    expect(
+      nextConversation(empty({ lastMessageId: 'b' }), { ...message, sentAt: old }),
+    ).toMatchObject({
+      status: 'waiting',
+      statusAt: now,
+      lastMessageAt: now,
+      lastMessageId: 'b',
+      lastInboundAt: old,
+    }));
 });

@@ -123,9 +123,9 @@ export async function transitionWorld() {
       await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at, full_name)
         VALUES (${customer}, ${tenant}, 'manual', ${`${DAY}T05:00:00Z`}::timestamptz, ${`Khach ${i}`})`);
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-          customer_id, thread_type, thread_id, status, status_at, last_message_at)
+          customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
         VALUES (${conversation}, ${tenant}, ${A}, ${accA}, ${customer}, 'user', ${`thr-${uuidv7()}`},
-          'open', now(), now())`);
+          'open', now(), now(), ${uuidv7()})`);
       customers.push({ customer, conversation });
     }
   });

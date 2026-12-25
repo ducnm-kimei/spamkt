@@ -95,8 +95,8 @@ async function person(account: string | null = w.accA) {
     const conversation = uuidv7();
     await w.exec(
       `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
-      VALUES ($1, $2, $3, $4, $5, 'user', $6, 'done', now(), now())`,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
+      VALUES ($1, $2, $3, $4, $5, 'user', $6, 'done', now(), now(), gen_random_uuid())`,
       [conversation, w.tenant, account === w.accB ? w.B : w.A, account, id, conversation],
     );
   }
@@ -326,8 +326,8 @@ it('evaluates each chunk of at most 200 customers in its own tenant transaction'
       INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
       SELECT $1, id, $4, $5 FROM people
     ) INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
-        thread_type, thread_id, status, status_at, last_message_at)
-      SELECT t.id, $1, $2, $6, p.id, 'user', p.id::text, 'done', now(), now()
+        thread_type, thread_id, status, status_at, last_message_at, last_message_id)
+      SELECT t.id, $1, $2, $6, p.id, 'user', p.id::text, 'done', now(), now(), gen_random_uuid()
       FROM people p JOIN unnest($3::uuid[], $7::uuid[]) t(customer, id) ON t.customer = p.id`,
     [w.tenant, w.A, ids, tag, w.actors.owner.userId, w.accA, ids.map(() => uuidv7())],
   );
@@ -503,8 +503,8 @@ it('enrolls 3000 eligible customers in batches and feeds at most 20 waiting send
       SELECT customer, $1, 'manual' FROM batch RETURNING id
     ), threads AS (
       INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
-        thread_type, thread_id, status, status_at, last_message_at)
-      SELECT b.conversation, $1, $2, $3, p.id, 'user', p.id::text, 'done', now(), now()
+        thread_type, thread_id, status, status_at, last_message_at, last_message_id)
+      SELECT b.conversation, $1, $2, $3, p.id, 'user', p.id::text, 'done', now(), now(), gen_random_uuid()
       FROM batch b JOIN people p ON p.id = b.customer
     ), visits AS (
       INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
@@ -564,9 +564,9 @@ it('isolates an eligible tenant B customer and rejects a tenant B tick for tenan
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
       VALUES (${foreign}, ${w.otherTenant}, 'manual')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${uuidv7()}, ${w.otherTenant}, ${a.branch}, ${a.account}, ${foreign},
-        'user', ${foreign}, 'done', now(), now())`);
+        'user', ${foreign}, 'done', now(), now(), ${uuidv7()})`);
     await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
         service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
       VALUES (${visit}, ${w.otherTenant}, ${foreign}, ${a.branch}, ${treatment}, ${w.actors.foreign.userId},

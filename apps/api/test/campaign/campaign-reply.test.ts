@@ -154,8 +154,8 @@ async function person(t = target(), group = false): Promise<Person> {
     );
     await client.query(
       `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
-         thread_type, thread_id, status, status_at, last_message_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'done', $8::timestamptz, $8::timestamptz)`,
+         thread_type, thread_id, status, status_at, last_message_at, last_message_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'done', $8::timestamptz, $8::timestamptz, gen_random_uuid())`,
       [
         conversation,
         t.tenant,

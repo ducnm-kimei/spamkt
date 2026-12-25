@@ -753,6 +753,9 @@ describe('inbox filters: unread, assigneeUserId, tagId', () => {
       for (const key of ['x', 'y', 'z'] as const) {
         await tx.execute(tag(fa, c[key].customerId, tagT, actors.owner!.userId));
         await tx.execute(inbound(c[key].id));
+        await tx.execute(sql`UPDATE conversations SET last_message_id =
+          (SELECT m.id FROM messages m WHERE m.conversation_id = ${c[key].id})
+          WHERE id = ${c[key].id}`);
       }
       await tx.execute(inbound(c.w.id));
       await tx.execute(sql`UPDATE messages SET recalled_at = now()

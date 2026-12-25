@@ -226,11 +226,15 @@ describe('single send path: outbound rows and their send job', () => {
 
 // S3-06a (US-INB-09; permissions.md §7.1 items 2b-2d; CLAUDE.md invariants 3, 6): the first-reply
 // self-assignment runs only inside the single send path (the outbound repository, in the send's
-// transaction), and every write of `customer_assignees` lives in one file (lock the customer first,
-// audit in the same transaction: erd.md decisions 21, 22).
+// transaction) and when staff open a conversation (the outreach repository), and every write of
+// `customer_assignees` lives in one file (lock the customer first, audit in the same transaction:
+// erd.md decisions 21, 22).
 const ASSIGNEE_WRITES = 'apps/api/src/modules/chat/assignees/assignee-writes.ts';
 const AUTO_ASSIGN = /\bautoAssignFirstReply\b/;
-const AUTO_ASSIGN_FILES = [ASSIGNEE_WRITES, OUTBOUND_REPOSITORY];
+// S34-01a: opening a customer's conversation makes the opener the `sale` as well (decision W2 of
+// docs/plan/decisions/2026-12-25-staff-zalo-outreach.md), in the opening's transaction.
+const OUTREACH_REPOSITORY = 'apps/api/src/modules/chat/outreach/outreach.repository.ts';
+const AUTO_ASSIGN_FILES = [ASSIGNEE_WRITES, OUTBOUND_REPOSITORY, OUTREACH_REPOSITORY];
 const ASSIGNEES_WRITE: Rule = (source) =>
   /\b(?:INSERT\s+INTO|DELETE\s+FROM)\s+(?:public\.)?"?customer_assignees"?(?=[\s(;`])/i.test(
     source,
@@ -244,12 +248,13 @@ describe('first-reply self-assignment and assignee writes', () => {
     expect(files).toEqual(expect.arrayContaining(AUTO_ASSIGN_FILES));
   });
 
-  it('names autoAssignFirstReply only where it is defined and in the outbound repository', () => {
+  it('names autoAssignFirstReply only where it is defined and in the outbound and outreach repositories', () => {
     expect(flagged(runtime, (s) => AUTO_ASSIGN.test(s), AUTO_ASSIGN_FILES)).toEqual([]);
     expect(stripComments(read(ASSIGNEE_WRITES))).toMatch(
       /export async function autoAssignFirstReply\b/,
     );
-    expect(stripComments(read(OUTBOUND_REPOSITORY))).toMatch(/\bautoAssignFirstReply\s*\(/);
+    for (const file of [OUTBOUND_REPOSITORY, OUTREACH_REPOSITORY])
+      expect(stripComments(read(file)), file).toMatch(/\bautoAssignFirstReply\s*\(/);
   });
 
   it('writes customer_assignees only in assignee-writes.ts', () => {

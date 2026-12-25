@@ -106,9 +106,9 @@ async function customer(day: Day): Promise<string> {
         full_name)
       VALUES (${id}, ${w.tenant}, 'manual', ${day.at}::timestamptz, 'Khach ' || ${id})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${id}, 'user',
-        ${`thr-${uuidv7()}`}, 'done', now(), now())`);
+        ${`thr-${uuidv7()}`}, 'done', now(), now(), ${uuidv7()})`);
   });
   return conversation;
 }

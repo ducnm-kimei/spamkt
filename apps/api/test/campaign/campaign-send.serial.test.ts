@@ -313,9 +313,9 @@ async function target(
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
       VALUES (${customer}, ${w.tenant}, 'manual', ${name})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${customer}, 'user',
-        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days')`);
+        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days', ${uuidv7()})`);
     if (opts.optedOutChild) {
       const child = uuidv7();
       await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name,
@@ -548,6 +548,29 @@ it('a thread reopened while the send waits on the thread lock is skipped, no mes
   expect(await messagesOf(t.conversation)).toEqual([]);
   expect(gw.commands).toHaveLength(0);
 });
+
+// S34-01a: staff opened the thread from the profile and nobody wrote in it yet.
+// Marking the empty thread done ("Xong") does not make it one the customer wrote in.
+it.each(['waiting', 'done'])(
+  'a recipient whose thread is still empty and %s is skipped no_thread, no message',
+  async (status) => {
+    const gw = gateway();
+    const t = await target();
+    await w.exec(`UPDATE conversations SET status = $2, last_message_id = NULL WHERE id = $1`, [
+      t.conversation,
+      status,
+    ]);
+    expect(await run(t.recipientId)).toBeNull();
+    expect(await recipient(t.recipientId)).toMatchObject({
+      status: 'skipped',
+      reason: 'no_thread',
+      messageId: null,
+    });
+    expect(await messagesOf(t.conversation)).toEqual([]);
+    expect(gw.commands).toHaveLength(0);
+    expect(await inCampaignSet(t.ext)).toBe(false);
+  },
+);
 
 it('a {link_dat_lich} recipient skipped because its thread moved leaves no campaign link', async () => {
   const gw = gateway();
@@ -1195,9 +1218,9 @@ it('a recipient of another tenant on a job of this tenant changes nothing', asyn
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
       VALUES (${customer}, ${w.otherTenant}, 'manual', 'Khach B')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${conversation}, ${w.otherTenant}, ${branch}, ${account}, ${customer}, 'user',
-        ${`thr-${uuidv7()}`}, 'done', now(), now())`);
+        ${`thr-${uuidv7()}`}, 'done', now(), now(), ${uuidv7()})`);
     await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
         channel_account_id, customer_id, conversation_id, status, queued_at)
       VALUES (${id}, ${w.otherTenant}, ${foreign.id}, ${account}, ${customer}, ${conversation},
@@ -1227,9 +1250,9 @@ it(
          RETURNING id),
        v AS (
          INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
-           thread_type, thread_id, status, status_at, last_message_at)
+           thread_type, thread_id, status, status_at, last_message_at, last_message_id)
          SELECT gen_random_uuid(), $1, $2, $3, c.id, 'user', 'thr-' || c.id, 'done',
-           now() - interval '3 days', now() - interval '3 days' FROM c
+           now() - interval '3 days', now() - interval '3 days', gen_random_uuid() FROM c
          RETURNING id, customer_id)
        INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
          conversation_id, status, queued_at)
@@ -1329,9 +1352,9 @@ it('a final failed result auto-pauses the campaign at the threshold', async () =
       await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
         VALUES (${customer}, ${w.tenant}, 'manual', 'Khach cu')`);
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-          customer_id, thread_type, thread_id, status, status_at, last_message_at)
+          customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
         VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${customer}, 'user',
-          ${`thr-${uuidv7()}`}, 'done', now(), now())`);
+          ${`thr-${uuidv7()}`}, 'done', now(), now(), ${uuidv7()})`);
     });
     await w.exec(
       `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,

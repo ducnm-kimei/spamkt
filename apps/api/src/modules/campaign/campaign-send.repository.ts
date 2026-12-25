@@ -352,8 +352,10 @@ export async function prepareCampaignSend(
     ORDER BY id FOR UPDATE`);
   // The thread still belongs to the checked profile (a merge moves it only while holding the
   // customer lock, held here): otherwise it was never checked for the profile it now belongs to.
-  const thread = await tx.execute<{ customer: string | null }>(sql`SELECT
-      customer_id::text AS customer FROM conversations WHERE id = ${r.conversation}::uuid`);
+  const thread = await tx.execute<{ customer: string | null; untouched: boolean }>(sql`SELECT
+      customer_id::text AS customer,
+      (last_message_id IS NULL AND last_inbound_at IS NULL) AS untouched
+    FROM conversations WHERE id = ${r.conversation}::uuid`);
   if (continuous) {
     const stopReason = await evaluateEnrollmentStop(tx, {
       campaignId,
@@ -381,6 +383,9 @@ export async function prepareCampaignSend(
   if (template === undefined || template === null) return skip('steps_changed');
   if (!continuous && (await lineageAlreadyReached(tx, campaignId, resolvedCustomerId)))
     return skip('merged');
+  // S34-01a: staff opened the thread but nobody wrote in it yet, whatever its status (it can be
+  // marked done while empty); a campaign never writes first.
+  if (thread.rows[0].untouched) return skip('no_thread');
 
   const [facts] = await contactFacts(tx, [resolvedCustomerId], accountId);
   const lastContact = facts?.lastContactAt ?? null;

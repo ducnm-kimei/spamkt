@@ -78,9 +78,9 @@ async function conversation(tenantId: string, branchId: string, accountId: strin
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
       VALUES (${customerId}, ${tenantId}, 'zalo')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${id}, ${tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user',
-        ${`thr-${uuidv7()}`}, 'new', now() - interval '1 hour', now())`);
+        ${`thr-${uuidv7()}`}, 'new', now() - interval '1 hour', now(), ${newer})`);
     for (const [messageId, zaloId, age, text] of [
       [older, ids[0]!, 60, 'hello'],
       [newer, ids[1]!, 0, PHONE_TEXT],
