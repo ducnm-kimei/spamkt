@@ -398,3 +398,6 @@ Sửa khoản gõ nhầm gồm hai bước rời (ghi khoản đúng, rồi đ�
 
 ## S33-09a (PR #2816): Caddyfile của tunnel
 #2043 ghi lại host `spa-co.shop` vào Caddyfile dev; đã gỡ và khôi phục thiết kế của #2282. Trước lần deploy kế tiếp, server tunnel phải mount `deploy/docker/Caddyfile.tunnel` qua `compose.tunnel.yaml` (đặt `PLATFORM_HOST`, `TUNNEL_ROOT_DOMAIN`, `MEDIA_HOST`), nếu không các host `spa-co.shop` ngừng được phục vụ sau `make up`. Trên tunnel, host media chỉ còn nhận request presigned. MinIO trên server đó cũng phải đặt `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` riêng và truyền khoá S3 đó cho api/worker (khoá dev nằm công khai trong repo, xem `.env.example`).
+
+## S34-01a (PR #2840): hội thoại mở sẵn mà chưa ai nhắn thì campaign không gửi
+Nhân viên mở hội thoại từ hồ sơ khách (chưa nhắn gì) làm khách có hội thoại, nên trước đó campaign bỏ qua khách này (`no_thread`) thì nay có thể nhắn trước cả nhân viên. Đã chọn phương án an toàn hơn: hội thoại chưa có tin nào thì campaign vẫn bỏ qua. Số ước tính người nhận ở bước xem trước/duyệt vẫn tính các khách này nên có thể cao hơn số gửi thật.
