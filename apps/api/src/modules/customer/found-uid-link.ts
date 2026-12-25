@@ -11,7 +11,15 @@ import { absorbSyncedStranger, applyGlobalId, lockGlobalId } from './customer-gl
  * customer lock: the globalId lock comes first. */
 export async function linkFoundUid(
   tx: Tx,
-  input: { customerId: string; accountId: string; uid: string; globalId: string | null },
+  input: {
+    customerId: string;
+    accountId: string;
+    uid: string;
+    globalId: string | null;
+    /** Refuse when the globalId says this Zalo is another customer (the conflict stays recorded):
+     * a campaign must not reach an opted-out person through a second profile. */
+    strict?: boolean;
+  },
 ): Promise<string | null> {
   const { customerId, accountId, uid, globalId } = input;
   // The uid owner on this account (effective customer), or undefined.
@@ -40,9 +48,14 @@ export async function linkFoundUid(
   // hold no customer lock yet (it may merge a clean provisional owner into the g owner).
   let eff = customerId;
   if (globalId !== null) {
-    eff = (
-      await applyGlobalId(tx, { globalId, accountId, uidOwner: eff, audit: new AuditWriter() })
-    ).customerId;
+    const applied = await applyGlobalId(tx, {
+      globalId,
+      accountId,
+      uidOwner: eff,
+      audit: new AuditWriter(),
+    });
+    if (input.strict === true && applied.outcome === 'conflict') return null;
+    eff = applied.customerId;
   }
   // Lock the effective customer; follow a merge that happened meanwhile until stable.
   for (let hops = 0; ; hops += 1) {

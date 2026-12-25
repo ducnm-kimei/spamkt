@@ -76,6 +76,9 @@ export function useUploadSegment() {
           body,
         }),
       ),
+    // The preview in the cache does not know its segment: without this its progress never starts.
+    onSuccess: (_, { importId }) =>
+      client.invalidateQueries({ queryKey: ['customers', 'match-import', importId] }),
     onSettled: () => client.invalidateQueries({ queryKey: SEGMENTS_KEY }),
   });
 }

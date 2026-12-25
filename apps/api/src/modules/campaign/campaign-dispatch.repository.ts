@@ -12,7 +12,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign.repository.js';
-import { knownUidSql, reachableSql } from './campaign-thread.repository.js';
+import { knownUidSql, openableBy, reachableSql } from './campaign-thread.repository.js';
 import { matchingCustomerIds } from './segment-preview.repository.js';
 
 const BATCH = 500;
@@ -61,7 +61,7 @@ export async function accountDown(tx: Tx, accountId: string): Promise<boolean> {
  * recipientsPerCampaign): with a user thread on the campaign's account → pending, else skipped
  * no_thread; with messageFirst a customer whose Zalo uid on the account is known (or, with
  * lookupUnknown, only their phone) is pending without a
- * conversation (the feed opens it when their turn comes). Idempotent on (tenant_id, campaign_id, customer_id); a skipped/audience_changed row
+ * conversation, when the creator may see them (openableBy; the feed opens it when their turn comes). Idempotent on (tenant_id, campaign_id, customer_id); a skipped/audience_changed row
  * that matches again with a thread goes back to pending, only while it has no message (S6-09c): a
  * row whose message exists (sent, in flight, or failed by a dropped retry) keeps that message and
  * stays skipped, because its key (decision 42, unique in message_keys) can never be queued twice
@@ -82,9 +82,11 @@ export async function snapshotRecipients(tx: Tx, row: CampaignRow): Promise<numb
   const revived = [
     'audience_changed',
     ...(options.messageFirst ? ['no_thread'] : []),
+    ...(options.lookupUnknown ? ['lookup_failed'] : []),
     ...(options.includeOpenConversations ? ['open_conversation'] : []),
     ...(options.includeRecentContacts ? ['recent_contact'] : []),
   ];
+  const openable = options.messageFirst ? [...(await openableBy(tx, row.createdBy, ids))] : [];
   // Threaded customers first: approval caps only them at the limit, so the LIMIT may cut
   // surplus no_thread rows but never a customer who would receive the campaign.
   const { rows } = await tx.execute<{
@@ -99,7 +101,8 @@ export async function snapshotRecipients(tx: Tx, row: CampaignRow): Promise<numb
             AND cv.thread_type = 'user'
           ORDER BY cv.last_inbound_at DESC NULLS LAST, cv.id LIMIT 1) AS conversation,
         ${knownUidSql(sql`c.id`, row.channelAccountId)} AS known,
-        ${reachableSql(sql`c.id`, row.channelAccountId, options)} AS reachable
+        (c.id = ANY(${sql.param(openable)}::uuid[])
+          AND ${reachableSql(sql`c.id`, row.channelAccountId, options)}) AS reachable
       FROM unnest(${sql.param(ids)}::uuid[]) AS i(id)
       JOIN customers c ON c.id = i.id AND c.merged_into_id IS NULL) AS s
     ORDER BY s.conversation IS NULL, NOT s.reachable, NOT s.known, s.id LIMIT ${CAMPAIGN_LIMITS.recipientsPerCampaign}`);
@@ -120,7 +123,7 @@ export async function snapshotRecipients(tx: Tx, row: CampaignRow): Promise<numb
       ON CONFLICT (tenant_id, campaign_id, customer_id) WHERE enrollment_id IS NULL
       DO UPDATE SET status = 'pending',
         conversation_id = coalesce(campaign_recipients.conversation_id, EXCLUDED.conversation_id),
-        reason_code = NULL, decided_at = NULL, updated_at = clock_timestamp()
+        reason_code = NULL, decided_at = NULL, lookup_attempts = 0, updated_at = clock_timestamp()
       WHERE campaign_recipients.status = 'skipped'
         AND campaign_recipients.reason_code = ANY(${sql.param(revived)}::text[])
         AND EXCLUDED.status = 'pending'

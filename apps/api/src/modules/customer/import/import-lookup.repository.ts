@@ -1,6 +1,6 @@
 // Phone lookups of a list uploaded into a segment (segment-import-spec.md; CLAUDE.md invariants 1, 5,
 // 7). Rows hold ids and codes; what Zalo answered stays only while a person decides.
-import type * as shared from '@spamkt/shared';
+import * as shared from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../../platform/db/index.js';
@@ -115,7 +115,7 @@ export async function forgetOpenRows(tx: Tx, id: string): Promise<void> {
 export async function nextWaitingRow(tx: Tx, id: string): Promise<number | undefined> {
   const { rows } = await tx.execute<{ row: number }>(sql`SELECT row_number AS "row"
     FROM customer_import_rows WHERE import_id = ${id}::uuid AND reason = 'lookup_waiting'
-    ORDER BY lookup_attempts, row_number LIMIT 1`);
+    ORDER BY lookup_attempts, lookup_at NULLS FIRST, row_number LIMIT 1`);
   return rows[0]?.row;
 }
 
@@ -200,6 +200,12 @@ export async function uidOwner(tx: Tx, accountId: string, uid: string): Promise<
   return rows[0]?.id ?? null;
 }
 
+export async function isMerged(tx: Tx, id: string): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customers
+    WHERE id = ${id}::uuid AND merged_into_id IS NOT NULL`);
+  return rows.length > 0;
+}
+
 /** The account's own Zalo: nobody to message. */
 export async function isSelf(tx: Tx, accountId: string, uid: string): Promise<boolean> {
   const { rows } = await tx.execute(sql`SELECT 1 FROM channel_accounts
@@ -207,20 +213,38 @@ export async function isSelf(tx: Tx, accountId: string, uid: string): Promise<bo
   return rows.length > 0;
 }
 
-/** `c` (a live customer) has this Zalo name and no id that would tell them apart. */
-const namesakeSql = (name: ReturnType<typeof sql>, account: ReturnType<typeof sql>) => sql`
-  c.merged_into_id IS NULL AND c.display_name = ${name}
-  AND NOT EXISTS (SELECT 1 FROM customer_global_ids g JOIN customers m
+/** `c` holds no globalId, or none was found to compare: with both known they are other people. */
+const noOtherGlobalSql = (globalId: ReturnType<typeof sql>) => sql`(${globalId}::text IS NULL
+  OR NOT EXISTS (SELECT 1 FROM customer_global_ids g JOIN customers m
       ON m.tenant_id = g.tenant_id AND m.id = g.customer_id
-    WHERE m.id = c.id OR m.merged_into_id = c.id)
+    WHERE (m.id = c.id OR m.merged_into_id = c.id) AND g.global_id <> ${globalId}::text))`;
+
+/** `c` (a live customer) has this Zalo name, on the profile or as last synced from a friend list, and no id that would tell them apart. */
+const namesakeSql = (
+  name: ReturnType<typeof sql>,
+  account: ReturnType<typeof sql>,
+  globalId: ReturnType<typeof sql>,
+) => sql`
+  c.merged_into_id IS NULL AND (c.display_name = ${name} OR c.id IN (
+    SELECT COALESCE(m.merged_into_id, m.id) FROM channel_contacts u
+      LEFT JOIN customer_identities i ON i.tenant_id = u.tenant_id AND i.kind = 'zalo_uid'
+        AND i.channel_account_id = u.channel_account_id AND i.value = u.external_id
+      JOIN customers m ON m.tenant_id = u.tenant_id AND m.id = COALESCE(i.customer_id, u.customer_id)
+    WHERE u.kind = 'user' AND u.display_name = ${name}))
+  AND ${noOtherGlobalSql(globalId)}
   AND NOT EXISTS (SELECT 1 FROM customer_identities i JOIN customers m
       ON m.tenant_id = i.tenant_id AND m.id = i.customer_id
     WHERE (m.id = c.id OR m.merged_into_id = c.id)
       AND i.kind = 'zalo_uid' AND i.channel_account_id = ${account})`;
 
-async function namesakes(tx: Tx, accountId: string, name: string): Promise<string[]> {
+async function namesakes(
+  tx: Tx,
+  accountId: string,
+  name: string,
+  globalId: string | null,
+): Promise<string[]> {
   const { rows } = await tx.execute<{ id: string }>(sql`SELECT c.id::text AS id FROM customers c
-    WHERE ${namesakeSql(sql`${name}`, sql`${accountId}::uuid`)} ORDER BY c.id LIMIT 2`);
+    WHERE ${namesakeSql(sql`${name}`, sql`${accountId}::uuid`, sql`${globalId}`)} ORDER BY c.id LIMIT 2`);
   return rows.map((r) => r.id);
 }
 
@@ -242,7 +266,7 @@ export async function foundEvidence(
   const byGlobal = globalId === null ? null : await globalIdOwner(tx, globalId);
   const byUid = await uidOwner(tx, accountId, input.uid);
   const byPhone = await phoneOwner(tx, input.bidx);
-  const same = name === null ? [] : await namesakes(tx, accountId, name);
+  const same = name === null ? [] : await namesakes(tx, accountId, name, globalId);
   const conflicting = new Set<string>();
   for (const id of new Set([byGlobal, byUid, ...same])) {
     if (id === null) continue;
@@ -258,6 +282,8 @@ export async function foundEvidence(
       found === undefined ||
       found.claimed ||
       otherCode ||
+      // They have a globalId and the answer has none: maybe the same person, maybe not.
+      (globalId === null && id !== byUid && (await holdsOtherGlobalId(tx, id, ''))) ||
       (byPhone !== id && (await countPhones(tx, id)) > 0)
     )
       conflicting.add(id);
@@ -297,8 +323,8 @@ export type ReviewRow = {
   zaloName: string | null;
   candidates: shared.CustomerMatchCandidate[];
 };
-/** For needs_review rows: the Zalo name found and who it may be (the hint, else those of the
- * file's name and the namesakes). */
+/** For needs_review rows: the Zalo name found and who it may be: the owners of the ids found and the
+ * hint, or without any of them those of the file's name and the namesakes. */
 export async function reviewRows(
   tx: Tx,
   id: string,
@@ -311,16 +337,19 @@ export async function reviewRows(
         'code', p.customer_code)
         ORDER BY (p.display_name = r.found_name) DESC NULLS LAST, p.id)
       FROM (SELECT c.* FROM customers c
-        WHERE (r.hint_customer_id IS NOT NULL AND c.id = (SELECT COALESCE(h.merged_into_id, h.id)
-            FROM customers h WHERE h.id = r.hint_customer_id))
-          OR (r.hint_customer_id IS NULL
+        WHERE c.id = ANY(o.ids) OR (cardinality(o.ids) = 0
             AND (c.id IN (SELECT COALESCE(h.merged_into_id, h.id) FROM customers h
-                WHERE h.id = ANY(r.candidate_ids))
-              OR (${namesakeSql(sql`r.found_name`, sql`i0.lookup_account_id`)})))
+                WHERE h.id = ANY(r.candidate_ids)) AND ${noOtherGlobalSql(sql`r.found_global_id`)}
+              OR (${namesakeSql(sql`r.found_name`, sql`i0.lookup_account_id`, sql`r.found_global_id`)})))
         ORDER BY (c.display_name = r.found_name) DESC NULLS LAST, c.id
         LIMIT ${sql.raw(String(shared.CUSTOMER_MATCH_CANDIDATES_MAX))}) p), '[]'::jsonb) AS "candidates"
     FROM customer_import_rows r
     JOIN customer_imports i0 ON i0.tenant_id = r.tenant_id AND i0.id = r.import_id
+    CROSS JOIN LATERAL (SELECT ARRAY(SELECT COALESCE(h.merged_into_id, h.id) FROM customers h
+      WHERE h.id = r.hint_customer_id
+        OR h.id IN (SELECT g.customer_id FROM customer_global_ids g WHERE g.global_id = r.found_global_id)
+        OR h.id IN (SELECT i.customer_id FROM customer_identities i WHERE i.kind = 'zalo_uid'
+          AND i.channel_account_id = i0.lookup_account_id AND i.value = r.found_uid)) AS ids) o
     WHERE r.import_id = ${id}::uuid AND r.reason = 'needs_review'
       AND r.row_number = ANY(${sql.param([...rowNumbers])}::int[])`);
   return new Map(rows.map((r) => [r.row, r]));

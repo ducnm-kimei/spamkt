@@ -42,6 +42,7 @@ const DELAYED = new Error('DELAYED');
 /** Phone -> who has it on Zalo; a status instead of a person is that answer. */
 const zalo = new Map<string, Person | 'not_found' | 'failed' | 'rate_limited'>();
 const asked: string[] = [];
+const profiled: string[] = [];
 
 async function call(who: Key, method: string, path: string, body?: Uint8Array | object) {
   const host = `${who === 'ownerT2' ? w.foreignHost : w.host}:${w.server.port}`;
@@ -203,10 +204,17 @@ beforeAll(async () => {
       return (
         typeof person === 'string'
           ? { ...i, status: person }
-          : { ...i, status: 'found', uid: person.uid, globalId: person.globalId ?? null }
+          : {
+              ...i,
+              status: 'found',
+              uid: person.uid,
+              globalId: person.globalId ?? null,
+              name: person.name ?? null,
+            }
       ) as PhoneLookupResult;
     },
     profile: async ({ uid }) => {
+      profiled.push(uid);
       const person = [...zalo.values()].find((p) => typeof p === 'object' && p.uid === uid);
       return typeof person === 'object'
         ? { displayName: person.name ?? null, globalId: person.globalId ?? null }
@@ -226,6 +234,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   asked.length = 0;
+  profiled.length = 0;
   // Yesterday's imports: the daily limits never leak between tests.
   await asOwnerTenant(w.ta, (c) =>
     c.query(
@@ -261,6 +270,7 @@ describe('customer list into a segment', () => {
       reasons: { zalo_not_found: 1 },
       segment: { lookupStatus: 'done' },
     });
+    expect(profiled).toEqual([]); // the lookup had the name and the globalId
     const matched = await rowsOf(id, 'outcome=matched');
     expect(matched[0]).toMatchObject({ customer: { id: old }, warning: 'zalo_renamed' });
     const ids = await members(id);
@@ -346,15 +356,15 @@ describe('customer list into a segment', () => {
     const [known, unsure, nobody] = [phone(), phone(), phone()];
     const [mai, lan] = [`${word()} Mai`, `${word()} Lan`];
     const uid = `u${randomUUID()}`;
-    const [, second] = [await customer({ alias: mai }), await customer({ alias: mai, uid })];
-    const lans = [await customer({ alias: lan }), await customer({ alias: lan })].sort();
+    const [, second] = [await customer({ name: mai }), await customer({ name: mai, uid })];
+    const lans = [await customer({ name: lan }), await customer({ name: lan })].sort();
     zalo.set(e164(known), { uid, name: word() });
     zalo.set(e164(unsure), { uid: `u${randomUUID()}`, name: word() });
     const { id } = await listed([
       ['', mai, known],
       ['', lan, unsure],
       ['', lan, nobody],
-      ['', lan, ''],
+      [`ZQ${Date.now()}`, lan, ''],
     ]);
     // Without a phone there is nothing to look up.
     expect((await status(id)).reasons).toEqual({ lookup_waiting: 3, name_many: 1 });
@@ -372,6 +382,75 @@ describe('customer list into a segment', () => {
     });
     expect(reply.status).toBe(200);
     expect(await members(id)).toContain(lans[1]);
+  });
+
+  it('shows both customers of a conflict and keeps the choice of the person', async () => {
+    const p = phone();
+    const [g, uid] = [`g${randomUUID()}`, `u${randomUUID()}`];
+    const byGlobal = await customer({ name: word(), globalId: g });
+    const byUid = await customer({ name: word(), uid });
+    zalo.set(e164(p), { uid, globalId: g, name: word() });
+    const { id } = await listed([['', `${word()} Mai`, p]]);
+    await lookAllUp(id);
+    const [open] = await rowsOf(id, 'outcome=unmatched&reason=needs_review');
+    expect(open!.candidates.map((c) => c.id).sort()).toEqual([byGlobal, byUid].sort());
+    const reply = await call('owner', 'POST', `${BASE}/${id}/rows/2/decision`, {
+      action: 'merge',
+      customerId: byUid,
+    });
+    expect(reply.status).toBe(200);
+    expect(await members(id)).toEqual([byUid]);
+    const owners = await q<{ id: string }>(sql`SELECT customer_id::text AS id
+      FROM customer_global_ids WHERE global_id = ${g}`);
+    expect(owners).toEqual([{ id: byGlobal }]);
+  });
+
+  it('compares the name last synced from a friend list, not only the profile', async () => {
+    const p = phone();
+    const [now, contactUid] = [word(), `u${randomUUID()}`];
+    const old = await customer({ name: word() });
+    const other = uuidv7();
+    await asOwnerTenant(w.ta, async (c) => {
+      await c.query(
+        `INSERT INTO channel_accounts (id, tenant_id, branch_id, kind)
+         SELECT $1, tenant_id, branch_id, 'zalo_personal' FROM channel_accounts WHERE id = $2`,
+        [other, account],
+      );
+      await c.query(
+        `INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id,
+           display_name, last_synced_at, customer_id, is_friend) VALUES ($1, $2, $3, 'user', $4, $5, now(), $6, true)`,
+        [uuidv7(), w.ta, other, contactUid, now, old],
+      );
+    });
+    zalo.set(e164(p), { uid: `u${randomUUID()}`, name: now });
+    const { id } = await listed([['', `${word()} Mai`, p]]);
+    await lookAllUp(id);
+    expect((await status(id)).matchedBy).toEqual({ zalo_name: 1 });
+    expect(await members(id)).toEqual([old]);
+  });
+
+  it('leaves a namesake with a globalId to a person, unless the lookup proves them different', async () => {
+    const [unknown, different] = [phone(), phone()];
+    const [one, two] = [word(), word()];
+    const old = await customer({ name: one, globalId: `g${randomUUID()}` });
+    await customer({ name: two, globalId: `g${randomUUID()}` });
+    zalo.set(e164(unknown), { uid: `u${randomUUID()}`, name: one });
+    zalo.set(e164(different), {
+      uid: `u${randomUUID()}`,
+      globalId: `g${randomUUID()}`,
+      name: two,
+    });
+    const { id } = await listed([
+      ['', `${word()} Mai`, unknown],
+      ['', `${word()} Lan`, different],
+    ]);
+    await lookAllUp(id);
+    expect(await status(id)).toMatchObject({
+      matchedBy: { created: 1 },
+      reasons: { needs_review: 1 },
+    });
+    const [open] = await rowsOf(id, 'outcome=unmatched&reason=needs_review');
+    expect(open!.candidates.map((c) => c.id)).toEqual([old]);
   });
 
   it('refuses a foreign list or account, a second confirmation and a hand-made filter', async () => {
@@ -432,8 +511,8 @@ describe('customer list into a segment', () => {
     await expect(run(false)).rejects.toThrow('offline');
     expect((await status(second.id)).segment?.lookupStatus).toBe('running');
     await nextTurn();
-    await expect(run(true)).rejects.toThrow('offline');
-    expect((await status(second.id)).segment?.lookupStatus).toBe('stopped');
+    await expect(run(true)).rejects.toBe(DELAYED); // retries spent: it waits, never gives up
+    expect((await status(second.id)).segment?.lookupStatus).toBe('running');
   });
 
   it('forgets what Zalo answered when the file is purged', async () => {

@@ -7,6 +7,7 @@ import { type SQL, type SQLWrapper, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { isBlockedThread } from '../channel/blocked-contacts.js';
 import { openOutboundUserConversation } from '../chat/inbound/thread.repository.js';
+import { creatorAudienceWhere } from './campaign-scope.js';
 
 export const knownUidSql = (customerId: SQLWrapper, accountId: string | SQLWrapper) =>
   sql`EXISTS (SELECT 1 FROM customer_identities ci
@@ -40,6 +41,21 @@ export async function reachableAmong(
   if (ids.length === 0 || !options.messageFirst) return new Set();
   const { rows } = await tx.execute<{ id: string }>(sql`SELECT i.id::text AS id
     FROM unnest(${sql.param([...ids])}::uuid[]) AS i(id) WHERE ${reachableSql(sql`i.id`, accountId, options)}`);
+  return new Set(rows.map((r) => r.id));
+}
+
+/** The customers of `ids` whom the campaign's creator may see now (`customer.view`). A thread brings
+ * its customer into the branches of the account, so a campaign opens one, or looks a phone up, only
+ * for these: else a branch creator would gain the customers of other branches (invariants 2, 3). */
+export async function openableBy(
+  tx: Tx,
+  createdBy: string | null,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const audience = await creatorAudienceWhere(tx, createdBy);
+  const { rows } = await tx.execute<{ id: string }>(sql`SELECT id::text AS id FROM customers
+    WHERE id = ANY(${sql.param([...ids])}::uuid[]) AND ${audience}`);
   return new Set(rows.map((r) => r.id));
 }
 

@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 // segment-import-spec.md: a list becomes a segment; its uncertain rows are decided by a person.
+import { QueryClient } from '@tanstack/react-query';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { SegmentListPage } from '../components/campaign/segment-list-page';
 import type { Me } from '../lib/auth/use-me';
+import { XLSX_MEDIA_TYPE } from '../lib/customers/import';
 import {
   type Call,
   json,
@@ -142,4 +144,72 @@ it('shows progress and sends the decision of a person', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Tạo khách mới cho dòng 7' }));
   await waitFor(() => expect(decided).toHaveLength(2));
   expect(decided[1]).toEqual({ action: 'create' });
+});
+
+const health = (sessionState: string) =>
+  json({
+    items: [
+      { id: uid(9), displayName: 'Zalo A', branchName: 'Cơ sở A', branchId: uid(5), sessionState },
+    ],
+  });
+
+it('uploads, warns about the lookups and a lost Zalo, then follows the new segment', async () => {
+  params = new URLSearchParams({ sua: 'tai-len' });
+  let made = false;
+  setup((c) => {
+    if (c.path === '/customers/match-imports' && c.method === 'POST')
+      return json(list({ status: 'previewed', applied: 0, segment: null }), 201);
+    if (c.path === '/channel-accounts/health') return health('qr_required');
+    if (c.path === `/customers/match-imports/${IMPORT}/segment`) {
+      made = true;
+      return json(segment, 201);
+    }
+    if (c.path === `/customers/match-imports/${IMPORT}`)
+      return json(
+        made
+          ? list()
+          : list({ status: 'previewed', applied: 0, segment: null, reasons: { name_many: 60 } }),
+      );
+    return undefined;
+  });
+  // The app's own staleTime: a cached preview is not read again by itself.
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  renderScreen(<SegmentListPage me={me} />, client);
+  const input = await waitFor(() => {
+    const found = document.querySelector<HTMLInputElement>('input[type=file]');
+    if (found === null) throw new Error('no file input');
+    return found;
+  });
+  await userEvent.upload(input, new File(['x'], 'khach.xlsx', { type: XLSX_MEDIA_TYPE }));
+  const start = screen.queryByRole('button', { name: /Kiểm tra|Xem trước|Tải lên/u });
+  if (start !== null) await userEvent.click(start);
+  // Names several customers share are looked up too.
+  await screen.findByText(/Khoảng 60 dòng .* mất chừng 2 giờ/u);
+  await screen.findByText(/Zalo này đang mất kết nối/u);
+  await userEvent.type(screen.getByRole('textbox', { name: 'Tên segment' }), 'Khách cũ');
+  await userEvent.click(screen.getByRole('button', { name: 'Tạo segment' }));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith(`/campaign/segment?sua=${SEGMENT}`));
+  params = new URLSearchParams({ sua: SEGMENT });
+  cleanup();
+  renderScreen(<SegmentListPage me={me} />, client);
+  await screen.findByText(/Đang tra dần 61 SĐT/u);
+});
+
+it('tells a refusal from a lost connection', async () => {
+  params = new URLSearchParams({ sua: SEGMENT });
+  let code = 503;
+  setup((c) =>
+    c.path === `/customers/match-imports/${IMPORT}`
+      ? json({ status: code, code: 'X' }, code)
+      : undefined,
+  );
+  renderScreen(<SegmentListPage me={me} />);
+  await waitFor(() => expect(screen.queryAllByRole('alert').length).toBeGreaterThan(0));
+  expect(screen.queryByText(/Chỉ người tải lên/u)).toBeNull();
+  cleanup();
+  code = 404;
+  renderScreen(<SegmentListPage me={me} />);
+  await screen.findByText(/Chỉ người tải lên/u);
 });

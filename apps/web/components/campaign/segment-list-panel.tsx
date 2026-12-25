@@ -1,7 +1,7 @@
 'use client';
 // segment-import-spec.md: progress of a list uploaded into a segment, and the rows a person must
 // decide. Only the uploader reads it; the server masks names and phones.
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { type CustomerMatchRow, ZALO_SEND_LIMITS } from '@spamkt/shared';
 import { Results } from '@/components/customers/match-import';
@@ -9,7 +9,10 @@ import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { can, type Me } from '@/lib/auth/use-me';
+import { useChannelHealth } from '@/lib/channel/queries';
+import { importProblem } from '@/lib/customers/import';
 import {
+  isRefusal,
   matchProblem,
   useDecideRow,
   useMatchRows,
@@ -27,12 +30,21 @@ export function SegmentListPanel({ me, importId }: Readonly<{ me: Me; importId: 
   const errors = useTranslations('customers.import.error');
   const query = useMatchStatus(can(me, 'customer.import') ? importId : null);
   const [problem, setProblem] = useState<Problem>(null);
-  if (!can(me, 'customer.import') || query.isError) return <Notice>{t('uploaderOnly')}</Notice>;
+  const health = useChannelHealth();
+  if (!can(me, 'customer.import') || isRefusal(query.error))
+    return <Notice>{t('uploaderOnly')}</Notice>;
+  if (query.isError && query.data === undefined)
+    return (
+      <Notice tone="danger" live>
+        {errors(importProblem(query.error))}
+      </Notice>
+    );
   if (query.data === undefined) return <Skeleton className="h-24" />;
   const { data } = query;
   const waiting = data.reasons.lookup_waiting ?? 0;
   const review = data.reasons.needs_review ?? 0;
   const status = data.segment?.lookupStatus;
+  const account = health.data?.items.find((a) => a.id === data.segment?.channelAccountId);
   return (
     <section aria-label={t('panel')} className="flex flex-col gap-3">
       {problem ? (
@@ -61,7 +73,12 @@ export function SegmentListPanel({ me, importId }: Readonly<{ me: Me; importId: 
       {status === 'running' && waiting > 0 ? (
         <p role="status">{t('lookingUp', { count: waiting, hours: lookupHours(waiting) })}</p>
       ) : null}
-      {status === 'stopped' ? <Notice tone="warning">{t('stopped')}</Notice> : null}
+      {status === 'running' && account !== undefined && account.sessionState !== 'connected' ? (
+        <Notice tone="warning">{t('disconnected')}</Notice>
+      ) : null}
+      {status === 'stopped' ? (
+        <Notice tone="warning">{t(data.status === 'failed' ? 'matchFailed' : 'stopped')}</Notice>
+      ) : null}
       {review > 0 ? <Review id={importId} onProblem={setProblem} /> : null}
       <details>
         <summary className="cursor-pointer text-sm font-medium">{t('details')}</summary>
@@ -80,13 +97,23 @@ function Review({
   const t = useTranslations('campaign.segment.upload');
   const rows = useMatchRows(id, 'unmatched', 'needs_review');
   const items = rows.data?.pages.flatMap((page) => page.items) ?? [];
+  const title = useRef<HTMLHeadingElement>(null);
   return (
     <div className="flex flex-col gap-3">
-      <h3 className="text-sm font-semibold text-ink">{t('reviewTitle')}</h3>
+      <h3 ref={title} tabIndex={-1} className="text-sm font-semibold text-ink">
+        {t('reviewTitle')}
+      </h3>
       <p className="text-sm text-ink-muted">{t('reviewHelp')}</p>
       <ul className="flex flex-col gap-3">
         {items.map((row) => (
-          <ReviewCard key={row.row} id={id} row={row} onProblem={onProblem} />
+          <ReviewCard
+            key={row.row}
+            id={id}
+            row={row}
+            onProblem={onProblem}
+            // The card and its focused button go away.
+            onDecided={() => title.current?.focus()}
+          />
         ))}
       </ul>
       {rows.hasNextPage ? (
@@ -109,17 +136,22 @@ function ReviewCard({
   id,
   row,
   onProblem,
+  onDecided,
 }: Readonly<{
   id: string;
   row: CustomerMatchRow;
   onProblem: (problem: Problem) => void;
+  onDecided: () => void;
 }>) {
   const t = useTranslations('campaign.segment.upload');
   const decide = useDecideRow(id);
   const send = (body: Parameters<typeof decide.mutate>[0]['body']) => {
     if (decide.isPending) return;
     onProblem(null);
-    decide.mutate({ row: row.row, body }, { onError: (error) => onProblem(matchProblem(error)) });
+    decide.mutate(
+      { row: row.row, body },
+      { onSuccess: onDecided, onError: (error) => onProblem(matchProblem(error)) },
+    );
   };
   const inFile = [row.name, row.code, row.phoneMasked].filter(Boolean).join(' · ');
   return (
@@ -134,6 +166,7 @@ function ReviewCard({
           <dd className="inline font-medium">{row.zaloName ?? t('noName')}</dd>
         </div>
       </dl>
+      {row.candidates.length === 0 ? <p className="text-sm">{t('noCandidate')}</p> : null}
       {row.candidates.map((c) => {
         const name = c.alias ?? c.fullName ?? c.zaloName ?? t('noName');
         return (

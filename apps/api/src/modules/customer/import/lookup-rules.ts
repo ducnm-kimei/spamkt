@@ -26,8 +26,9 @@ export type FoundDecision =
 export function decideFound(e: FoundEvidence): FoundDecision {
   const byId = e.globalOwner ?? e.uidOwner;
   const holders = new Set([e.globalOwner, e.uidOwner, e.phoneOwner].filter((id) => id !== null));
+  // The owners of the ids are read back from the stored ids; only the phone's owner needs the hint.
   if (holders.size > 1 || (e.uidOwner !== null && e.uidOwnerOtherGlobal))
-    return { action: 'review', hint: byId };
+    return { action: 'review', hint: e.phoneOwner ?? byId };
   if (byId !== null)
     return e.conflicting.has(byId)
       ? { action: 'review', hint: byId }

@@ -2,14 +2,17 @@
 // phone of a pending recipient: the uid joins that very customer on the sending account only, then
 // the feed opens the thread and queues the message as for any known uid. The phone, uid and globalId
 // never leave the transaction (no log, audit, error or reason code carries them).
-import type { PhoneLookupResult } from '@spamkt/shared';
+import { isPlatformBlockedGlobalId, type PhoneLookupResult } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { linkFoundUid } from '../customer/found-uid-link.js';
+import { isSelf } from '../customer/import/import-lookup.repository.js';
 import { type PhoneToLookUp, skipPendingRecipient } from './campaign-feed.repository.js';
 
 /** Answers without a verdict for one phone before the recipient is skipped. */
 export const LOOKUP_MAX_ATTEMPTS = 2;
+/** A timeout often means Zalo was never asked (the command waited behind others). */
+export const LOOKUP_MAX_TIMEOUTS = 5;
 
 /** True when the recipient can be fed at once. */
 export async function settleLookup(
@@ -31,11 +34,17 @@ export async function settleLookup(
     const tried = await tx.execute<{ n: number }>(sql`UPDATE campaign_recipients
       SET lookup_attempts = lookup_attempts + 1, updated_at = clock_timestamp()
       WHERE id = ${recipientId}::uuid AND status = 'pending' RETURNING lookup_attempts::int AS n`);
-    if ((tried.rows[0]?.n ?? 0) >= LOOKUP_MAX_ATTEMPTS)
+    const most = result.reason === 'timeout' ? LOOKUP_MAX_TIMEOUTS : LOOKUP_MAX_ATTEMPTS;
+    if ((tried.rows[0]?.n ?? 0) >= most)
       await skipPendingRecipient(tx, recipientId, 'lookup_failed');
     return false;
   }
-  if (result.status !== 'found') {
+  // Zalo's own accounts and the sending account itself are nobody to message.
+  if (
+    result.status !== 'found' ||
+    isPlatformBlockedGlobalId(result.globalId) ||
+    (await isSelf(tx, asked.account, result.uid))
+  ) {
     await skipPendingRecipient(tx, recipientId, 'zalo_not_found');
     return false;
   }
@@ -44,6 +53,7 @@ export async function settleLookup(
     accountId: asked.account,
     uid: result.uid,
     globalId: result.globalId,
+    strict: true,
   });
   if (linked === null) await skipPendingRecipient(tx, recipientId, 'zalo_conflict');
   return linked !== null;

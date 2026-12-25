@@ -123,8 +123,8 @@ const customers = async (day: Day, n: number) => {
 };
 
 /** A branch-A campaign on account A forced to scheduled (due) with `filter`. */
-async function scheduled(filter: object): Promise<Campaign> {
-  const c = await w.create('ma');
+async function scheduled(filter: object, who: 'ma' | 'mc' = 'ma'): Promise<Campaign> {
+  const c = await w.create(who);
   await w.exec(
     `UPDATE campaigns SET status = 'scheduled', starts_at = now() - interval '1 minute',
        filter_snapshot = $2::jsonb, filter_version = 1, rules_snapshot = '{}'::jsonb,
@@ -554,6 +554,72 @@ it('asks for one phone per two minutes on an account and never holds back known 
   await run(c.id, { lookup: zalo.lookup });
   expect([...zalo.asked].sort()).toEqual([...phones].sort());
   expect((await recipients(c.id)).filter((r) => r.reason === 'zalo_not_found')).toHaveLength(2);
+});
+
+it('never opens a thread or looks a phone up for a customer the creator does not see', async () => {
+  await nextTurn();
+  const day = freshDay();
+  const [byUid, byPhone] = [
+    await customer(day, { thread: false }),
+    await customer(day, { thread: false }),
+  ];
+  await knownUid(byUid.id, w.accA);
+  const phone = await phoneOf(byPhone.id);
+  const threaded = await customer(day);
+  const zalo = fakeZalo({ [phone]: { status: 'found', uid: `uid-${uuidv7()}` } });
+  // A custom role: campaigns and customers of branch A only.
+  await w.exec(
+    `INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+     SELECT tenant_id, role_id, 'customer.view', 'branch' FROM user_branch_roles WHERE user_id = $1`,
+    [w.actors.mc.userId],
+  );
+  const c = await scheduled(day.filter, 'mc');
+  await lift(c.id, 'message_first', 'lookup_unknown');
+  await run(c.id, { lookup: zalo.lookup });
+  const rows = await recipients(c.id);
+  expect(rows.find((r) => r.customer === threaded.id)).toMatchObject({ status: 'queued' });
+  for (const x of [byUid, byPhone])
+    expect(rows.find((r) => r.customer === x.id)).toMatchObject({
+      status: 'skipped',
+      reason: 'no_thread',
+    });
+  // Also when the customer left the creator's sight after the snapshot.
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'pending', reason_code = NULL, decided_at = NULL
+     WHERE campaign_id = $1 AND reason_code = 'no_thread'`,
+    [c.id],
+  );
+  await run(c.id, { lookup: zalo.lookup });
+  expect((await recipients(c.id)).filter((r) => r.reason === 'no_thread')).toHaveLength(2);
+  expect(zalo.asked).toEqual([]);
+  expect(await threadsOf(byUid.id)).toEqual([]);
+});
+
+it('never messages a second profile of a Zalo that belongs to another customer', async () => {
+  await nextTurn();
+  const day = freshDay();
+  const [owner, twin] = [
+    await customer(freshDay(), { thread: false }),
+    await customer(day, { thread: false }),
+  ];
+  const globalId = `G${uuidv7()}`;
+  await withTenant(w.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO customer_global_ids (tenant_id, global_id, customer_id,
+        source_channel_account_id) VALUES (${w.tenant}, ${globalId}, ${owner.id}, ${w.accB})`),
+  );
+  const phone = await phoneOf(twin.id);
+  const uid = `uid-${uuidv7()}`;
+  const c = await scheduled(day.filter);
+  await lift(c.id, 'message_first', 'lookup_unknown');
+  await run(c.id, {
+    lookup: async (i) => {
+      expect(i.phone).toBe(phone);
+      return { ...i, status: 'found', uid, globalId };
+    },
+  });
+  expect(await recipients(c.id)).toMatchObject([{ status: 'skipped', reason: 'zalo_conflict' }]);
+  expect(await threadsOf(twin.id)).toEqual([]);
+  expect(await w.rows(sql`SELECT 1 FROM customer_identities WHERE value = ${uid}`)).toEqual([]);
 });
 
 it('a refused lookup is tried again; one without an answer is skipped after two tries', async () => {

@@ -20,7 +20,7 @@ import { accountBelongsToTenant } from '../channel/channel-account.repository.js
 import { lockAccountFeed, lookupWaitMs } from '../channel/lookup-pace.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
-import { ensureCampaignThread, knownUidSql } from './campaign-thread.repository.js';
+import { ensureCampaignThread, knownUidSql, openableBy } from './campaign-thread.repository.js';
 import { contactFacts, tenantCampaignSettings } from './segment-preview.repository.js';
 
 /** Recipients queued on one account and still without a message (US-CMP-10). */
@@ -202,8 +202,10 @@ export async function feedOne(
   if (r === undefined) return 'gone';
   await lockAccountFeed(tx, r.account);
 
-  const campaign = await tx.execute<{ status: string } & CampaignAudienceOptions>(
-    sql`SELECT status, message_first AS "messageFirst",
+  const campaign = await tx.execute<
+    { status: string; creator: string | null } & CampaignAudienceOptions
+  >(
+    sql`SELECT status, created_by::text AS creator, message_first AS "messageFirst",
         include_open_conversations AS "includeOpenConversations",
         include_recent_contacts AS "includeRecentContacts", lookup_unknown AS "lookupUnknown"
       FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`,
@@ -227,11 +229,18 @@ export async function feedOne(
   if (await lineageAlreadyReached(tx, campaignId, r.customer))
     return skipPendingRecipient(tx, recipientId, 'merged');
 
+  const [facts] = await contactFacts(tx, [r.customer], r.account);
+  // Read again at their turn: the creator may have lost the customer, or the permission, since.
+  if (
+    facts?.hasThread !== true &&
+    options.messageFirst &&
+    !(await openableBy(tx, options.creator, [r.customer])).has(r.customer)
+  )
+    return skipPendingRecipient(tx, recipientId, 'no_thread');
   const known = await tx.execute<{ uid: boolean; phone: string | null }>(sql`SELECT
       ${knownUidSql(sql`${r.customer}::uuid`, r.account)} AS uid,
       (SELECT value FROM customer_identities WHERE customer_id = ${r.customer}::uuid
         AND kind = 'phone' ORDER BY created_at, id LIMIT 1) AS phone`);
-  const [facts] = await contactFacts(tx, [r.customer], r.account);
   const canOpen =
     facts?.hasThread === true || (options.messageFirst && known.rows[0]?.uid === true);
   // Every check below also holds before a lookup, except the queue and quota of messages.

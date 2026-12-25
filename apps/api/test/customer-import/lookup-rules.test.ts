@@ -25,7 +25,8 @@ describe('decideFound', () => {
   });
   it('asks a person when the evidence points at two people', () => {
     expect(decide({ globalOwner: 'a', uidOwner: 'b' })).toEqual({ action: 'review', hint: 'a' });
-    expect(decide({ uidOwner: 'a', phoneOwner: 'b' })).toEqual({ action: 'review', hint: 'a' });
+    // The ids are stored with the row, so the hint keeps the one who has the phone.
+    expect(decide({ uidOwner: 'a', phoneOwner: 'b' })).toEqual({ action: 'review', hint: 'b' });
     expect(decide({ uidOwner: 'a', uidOwnerOtherGlobal: true })).toEqual({
       action: 'review',
       hint: 'a',

@@ -214,7 +214,13 @@ async function lookUpOne(
           status: 'failed' as const,
           reason: 'provider_error' as const,
         }));
-  await job.inTenant((tx) => settleLookup(tx, recipientId, result.lookup, answer));
+  try {
+    await job.inTenant((tx) => settleLookup(tx, recipientId, result.lookup, answer));
+  } catch {
+    // Written by someone else meanwhile: a try of this recipient, never the end of the campaign.
+    const failed = { ...binding, status: 'failed', reason: 'provider_error' } as const;
+    await job.inTenant((tx) => settleLookup(tx, recipientId, result.lookup, failed));
+  }
   return FEED_TICK_MS;
 }
 

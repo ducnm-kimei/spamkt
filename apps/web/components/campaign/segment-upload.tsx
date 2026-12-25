@@ -39,7 +39,7 @@ export function SegmentUpload({ me }: Readonly<{ me: Me }>) {
           {errors(shown)}
         </Notice>
       ) : null}
-      {id === null || query.isError ? (
+      {id === null || (query.isError && query.data === undefined) ? (
         <Upload
           intro={t('intro')}
           onPreview={(next) => {
@@ -55,8 +55,8 @@ export function SegmentUpload({ me }: Readonly<{ me: Me }>) {
           <Confirm
             me={me}
             importId={id}
-            // Every unfound row is counted; one without a phone is only reported.
-            lookups={query.data.reasons.not_found ?? 0}
+            // An upper bound: a row without a phone is only reported.
+            lookups={(query.data.reasons.not_found ?? 0) + (query.data.reasons.name_many ?? 0)}
             onProblem={setProblem}
             onBack={() => {
               setId(null);
@@ -86,6 +86,7 @@ function Confirm({
 }>) {
   const t = useTranslations('campaign.segment.upload');
   const ts = useTranslations('campaign.segment');
+  const tc = useTranslations('channel');
   const errorText = useCampaignErrorText();
   const router = useRouter();
   const formId = useId();
@@ -137,10 +138,11 @@ function Confirm({
           id={`${formId}-name`}
           value={name}
           aria-invalid={nameMissing || undefined}
+          aria-describedby={nameMissing ? `${formId}-name-error` : undefined}
           onChange={(e) => setName(e.target.value)}
         />
         {nameMissing ? (
-          <p role="alert" className="text-sm text-danger">
+          <p id={`${formId}-name-error`} role="alert" className="text-sm text-danger">
             {ts('form.errors.name')}
           </p>
         ) : null}
@@ -175,7 +177,13 @@ function Confirm({
         >
           {accounts.map((o) => (
             <option key={o.id} value={o.id}>
-              {o.label === o.branchName ? o.label : `${o.label} · ${o.branchName}`}
+              {[
+                o.label,
+                o.label === o.branchName ? null : o.branchName,
+                o.state === 'connected' ? null : tc(`state.${o.state}`),
+              ]
+                .filter((part) => part !== null)
+                .join(' · ')}
             </option>
           ))}
         </select>
@@ -185,6 +193,14 @@ function Confirm({
             : t('noLookups')}
         </p>
       </div>
+      {health.isError && account === undefined ? (
+        <Notice tone="danger" live>
+          {errorText(health.error)}
+        </Notice>
+      ) : null}
+      {account !== undefined && account.state !== 'connected' ? (
+        <Notice tone="warning">{t('disconnected')}</Notice>
+      ) : null}
       {health.isSuccess && account === undefined ? (
         <Notice tone="warning">{ts('preview.noAccount')}</Notice>
       ) : null}

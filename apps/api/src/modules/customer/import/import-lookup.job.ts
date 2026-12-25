@@ -21,7 +21,7 @@ import { AuditWriter } from '../../audit/audit-writer.js';
 import { isBlockedThread } from '../../channel/blocked-contacts.js';
 import { lockAccountFeed, LOOKUP_INTERVAL_MS, lookupWaitMs } from '../../channel/lookup-pace.js';
 import { loadEffectivePermissions } from '../../rbac/permissions.repository.js';
-import { lockGlobalId } from '../customer-global-id.js';
+import { globalIdOwner, lockGlobalId } from '../customer-global-id.js';
 import { phoneBlindIndex } from '../customer-write.service.js';
 import { scopeIn } from '../customer.service.js';
 import { linkFoundUid } from '../found-uid-link.js';
@@ -39,6 +39,9 @@ type Job = Parameters<JobRunner['run']>[1];
 export const IMPORT_LOOKUP_MAX_ATTEMPTS = 2;
 export const IMPORT_PROFILE_WAIT_MS = 10_000;
 const SUSPENDED_RETRY_MS = 3_600_000;
+const FAULT_RETRY_MS = 15 * 60_000;
+/** Tries of a phone whose lookups all time out. */
+const IMPORT_LOOKUP_MAX_TIMEOUTS = 5;
 const DISCONNECTED_RETRY_MS = 5 * 60_000;
 const audit = new AuditWriter();
 
@@ -85,7 +88,13 @@ export async function createListed(
     after: { source: 'import', withPhone: row.phone !== null },
   });
   if (found !== null && (await repo.uidOwner(tx, accountId, found.uid)) === null)
-    await linkFoundUid(tx, { customerId, accountId, uid: found.uid, globalId: found.globalId });
+    await linkFoundUid(tx, {
+      customerId,
+      accountId,
+      uid: found.uid,
+      globalId: found.globalId,
+      strict: true,
+    });
   await repo.markResolved(tx, importId, row.row, matchedBy, customerId);
   await applyRow(tx, importId, row, { customerId, userId, bidx });
   return customerId;
@@ -106,18 +115,30 @@ export async function mergeListed(
 ): Promise<boolean> {
   const { importId, row, accountId, userId, bidx } = input;
   const renamed = await repo.zaloRenamed(tx, target.customerId, found?.name ?? null);
+  // The globalId of another customer: the person chose this one, so the Zalo stays with its owner.
+  const globalOwner =
+    found === null || found.globalId === null ? null : await globalIdOwner(tx, found.globalId);
+  const elsewhere =
+    found !== null &&
+    globalOwner !== null &&
+    globalOwner !== target.customerId &&
+    (await repo.uidOwner(tx, accountId, found.uid)) !== globalOwner;
+  if (elsewhere && target.by !== 'staff') return false;
   const linked =
-    found === null
+    found === null || elsewhere
       ? target.customerId
       : await linkFoundUid(tx, {
           customerId: target.customerId,
           accountId,
           uid: found.uid,
           globalId: found.globalId,
+          strict: true,
         });
   if (linked === null && target.by !== 'staff') return false;
   const customerId = linked ?? target.customerId;
   await lockCustomers(tx, [customerId]);
+  // Merged away while this waited: nothing is written to a hidden profile.
+  if (await repo.isMerged(tx, customerId)) return false;
   await repo.markResolved(tx, importId, row.row, target.by, customerId);
   await applyRow(
     tx,
@@ -128,12 +149,16 @@ export async function mergeListed(
   return true;
 }
 
-async function noVerdict(tx: Tx, importId: string, row: number): Promise<void> {
+async function noVerdict(
+  tx: Tx,
+  importId: string,
+  row: number,
+  most = IMPORT_LOOKUP_MAX_ATTEMPTS,
+): Promise<void> {
   const open = await repo.lockRow(tx, importId, row, 'lookup_waiting');
   if (open === undefined) return;
   await repo.countAttempt(tx, importId, row);
-  if (open.attempts + 1 >= IMPORT_LOOKUP_MAX_ATTEMPTS)
-    await repo.markReason(tx, importId, row, 'lookup_failed');
+  if (open.attempts + 1 >= most) await repo.markReason(tx, importId, row, 'lookup_failed');
 }
 
 async function settle(
@@ -150,7 +175,13 @@ async function settle(
   // Quota taken by staff, or the session is down: nothing was asked, a later turn tries again.
   if (result.status === 'rate_limited' || result.status === 'not_connected') return;
   if (result.status === 'failed') {
-    return noVerdict(tx, importId, row.row);
+    // A timeout often means Zalo was never asked (the command waited behind others).
+    return noVerdict(
+      tx,
+      importId,
+      row.row,
+      result.reason === 'timeout' ? IMPORT_LOOKUP_MAX_TIMEOUTS : IMPORT_LOOKUP_MAX_ATTEMPTS,
+    );
   }
   // Zalo's own accounts and the account itself are nobody to message.
   if (
@@ -248,10 +279,15 @@ async function tick(id: string, job: Job, deps: ImportLookupDeps): Promise<numbe
   let result: PhoneLookupResult = await deps.lookup(binding).catch(() => failed);
   let name: string | null = null;
   if (result.status === 'found') {
-    const profile = await deps
-      .profile({ tenantId, channelAccountId: accountId, uid: result.uid })
-      .catch(() => null);
-    name = normalizeZaloDisplayName(profile?.displayName ?? null);
+    name = normalizeZaloDisplayName(result.name ?? null);
+    // One profile call per ten minutes: only for what the lookup itself did not answer.
+    const profile =
+      name !== null && result.globalId !== null
+        ? null
+        : await deps
+            .profile({ tenantId, channelAccountId: accountId, uid: result.uid })
+            .catch(() => null);
+    name ??= normalizeZaloDisplayName(profile?.displayName ?? null);
     result = { ...result, globalId: result.globalId ?? profile?.globalId ?? null };
   }
   const save = (answer: PhoneLookupResult) =>
@@ -277,10 +313,15 @@ export function createImportLookupHandlers(deps: ImportLookupDeps): JobHandlers 
       try {
         next = await tick(id, job, deps);
       } catch (error) {
-        // BullMQ will not retry: the list must not look as if its lookups still ran.
-        if (job.finalAttempt === true || !(classify(error) instanceof JobError))
+        // The run lasts days, its retries are eight in all: once spent, a passing fault only waits.
+        // The purge of the file ends it at the latest.
+        if (classify(error) instanceof JobError) {
+          if (job.finalAttempt !== true) throw error;
+          next = FAULT_RETRY_MS;
+        } else {
           await job.inTenant((tx) => repo.stopLookups(tx, id)).catch(() => undefined);
-        throw error;
+          throw error;
+        }
       }
       if (next !== null) return job.delay(next);
     },

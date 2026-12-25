@@ -86,7 +86,7 @@ export function useConfirmMatch() {
 
 /** Phones are looked up two minutes apart. */
 const LOOKUP_POLL_MS = 30_000;
-const isRefusal = (error: unknown) =>
+export const isRefusal = (error: unknown) =>
   error instanceof ApiError && (error.status === 403 || error.status === 404);
 
 export function useMatchStatus(id: string | null) {

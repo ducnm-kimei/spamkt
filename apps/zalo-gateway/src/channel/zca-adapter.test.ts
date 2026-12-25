@@ -251,7 +251,7 @@ let unhandled: unknown[] = [];
 describe('queued phone lookup over the pinned SDK boundary', () => {
   const request = { tenantId: TENANT, channelAccountId: ACCOUNT, phone: '0912345678' };
   it.each([
-    [{ uid: CUSTOMER, globalId: 'G-customer', display_name: SECRET_TEXT }, 'G-customer'],
+    [{ uid: CUSTOMER, globalId: 'G-customer', bio: SECRET_TEXT }, 'G-customer'],
     [{ uid: CUSTOMER }, null],
     [{ uid: CUSTOMER, globalId: '' }, null],
     [{ uid: CUSTOMER, globalId: null }, null],
@@ -267,6 +267,17 @@ describe('queued phone lookup over the pinned SDK boundary', () => {
       globalId,
     });
     expect(s.api.findUser).toHaveBeenCalledWith('84912345678');
+    await s.channel.close();
+  });
+
+  it.each([
+    [{ display_name: ' Lan ', zalo_name: 'Lan Zalo' }, 'Lan'],
+    [{ display_name: '', zalo_name: 'Lan Zalo' }, 'Lan Zalo'],
+  ])('returns the Zalo name of %j', async (names, name) => {
+    const s = setup();
+    await s.connect();
+    s.api.findUser.mockResolvedValue({ uid: CUSTOMER, ...names });
+    await expect(s.channel.lookup(request)).resolves.toMatchObject({ status: 'found', name });
     await s.channel.close();
   });
 

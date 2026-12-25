@@ -118,6 +118,19 @@ describe('v2 limits and field codes', () => {
   });
 });
 
+it('an uploaded list stands alone, except for customers taken out', () => {
+  const importId = '01890000-0000-7000-8000-000000000001';
+  const other = '01890000-0000-7000-8000-000000000002';
+  expect(parseSegmentFilter(2, { importId }).ok).toBe(true);
+  expect(parseSegmentFilter(2, { importId, excludeCustomerIds: [other] }).ok).toBe(true);
+  for (const mixed of [
+    { tiers: ['vip'] },
+    { includeCustomerIds: [other], onlyIncluded: true },
+    { onlyIncluded: true },
+  ])
+    expect(parseSegmentFilter(2, { importId, ...mixed }).ok).toBe(false);
+});
+
 describe('buildSegmentWhere v2', () => {
   it('is identical to v1 when no include/exclude/flag is set', () => {
     for (const raw of [{}, { tiers: ['vip'] }, { sources: ['zalo_sync'] }]) {

@@ -215,7 +215,7 @@ export class MatchImportService {
       else {
         customerId = body.data.customerId;
         if (review?.candidates.some((c) => c.id === customerId) !== true) throw rowChanged();
-        await mergeListed(tx, input, { customerId, by: 'staff' }, found);
+        if (!(await mergeListed(tx, input, { customerId, by: 'staff' }, found))) throw rowChanged();
       }
       await this.audit.record(tx, {
         action: 'customer.import_row_decided',
