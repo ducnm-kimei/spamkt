@@ -401,3 +401,6 @@ Sửa khoản gõ nhầm gồm hai bước rời (ghi khoản đúng, rồi đ�
 
 ## S34-01a (PR #2840): hội thoại mở sẵn mà chưa ai nhắn thì campaign không gửi
 Nhân viên mở hội thoại từ hồ sơ khách (chưa nhắn gì) làm khách có hội thoại, nên trước đó campaign bỏ qua khách này (`no_thread`) thì nay có thể nhắn trước cả nhân viên. Đã chọn phương án an toàn hơn: hội thoại chưa có tin nào thì campaign vẫn bỏ qua. Số ước tính người nhận ở bước xem trước/duyệt vẫn tính các khách này nên có thể cao hơn số gửi thật.
+
+## S34-01b (PR #2842): API mở hội thoại Zalo từ hồ sơ khách
+Cần chủ dự án xác nhận (đang chọn phương án an toàn hơn): (1) role tùy chỉnh có chat.send phạm vi "được giao", không có quyền hàng chờ, chỉ mở được cho khách đã được giao; (2) KTV/bác sỹ đã phụ trách khách giữ nguyên vai, không thành sale; (3) chủ/quản lý mở khách chưa ai phụ trách thì thành sale (đúng W2).
