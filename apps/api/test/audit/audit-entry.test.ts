@@ -132,6 +132,8 @@ describe('audit action catalogue', () => {
       'customer.tag_added',
       'customer.tag_removed',
       'customer.updated',
+      'customer.zalo_link', // S34-02a
+      'customer.zalo_lookup', // S34-02a
       'customer_field_def.changed',
       'customer_tag_def.changed',
       'internal_note.deleted',
@@ -3062,5 +3064,46 @@ describe('catalog image audit fields (S28-02a)', () => {
     rejection({ ...entry, after: { action: 'update', fields: ['image_key', 'image_key'] } });
     for (const extra of [{ imageKey: key }, { imageUrl: key }, { key }])
       rejection({ ...entry, after: { ...entry.after, ...extra } });
+  });
+});
+
+describe('staff Zalo lookup audit (S34-02)', () => {
+  const LINK = 'customer.zalo_link';
+  const LOOKUP = 'customer.zalo_lookup';
+  const linked = () => ({
+    customerId: uuidv7(),
+    outcome: 'linked',
+    via: 'phone',
+    phoneAdded: false,
+    uidAdded: true,
+    globalIdAdded: true,
+  });
+  const lookedUp = () => ({ customerId: uuidv7(), outcome: 'found', reused: false });
+
+  it.each([
+    [LINK, linked()],
+    [LINK, { outcome: 'conflict' }],
+    [LOOKUP, lookedUp()],
+    [LOOKUP, { outcome: 'system_account', reused: true }],
+  ])('%s keeps exactly its fields on the Zalo account', (action, after) => {
+    const objectId = uuidv7();
+    const entry = sanitizeAuditEntry({ action, actor: user(), objectId, after });
+    expect(entry).toMatchObject({ objectType: 'channel_account', objectId });
+    expect(entry.after).toEqual(after);
+  });
+
+  it.each([
+    [LINK, linked()],
+    [LOOKUP, lookedUp()],
+  ])('%s refuses identifiers, unknown outcomes and the system actor', (action, after) => {
+    const entry = { action, actor: user(), objectId: uuidv7(), after };
+    for (const extra of [
+      { phone: SENTINELS.phone },
+      { uid: '1234567890' },
+      { globalId: 'GLOBAL-1' },
+      { outcome: SENTINELS.phone },
+    ])
+      rejection({ ...entry, after: { ...after, ...extra } });
+    rejection({ ...entry, actor: { kind: 'system' } });
   });
 });
