@@ -5,7 +5,8 @@
 jev_key_file() {
   local file="${TYPESAFE_API_KEY_FILE:-}" cand
   if [ -z "$file" ] && [ -z "${TYPESAFE_API_KEY:-}" ]; then
-    for cand in "${WT:-}/.env.jev" "${SRC:-}/.env.jev"; do
+    # SRC is a snapshot (cook2-launch.sh): also look where it was taken from, and in the main checkout
+    for cand in "${WT:-}/.env.jev" "${SRC:-}/.env.jev" "$(cat "${SRC:-}/.origin" 2>/dev/null)/.env.jev" "${MAIN:-}/.env.jev"; do
       [ -n "${cand%/.env.jev}" ] && [ -s "$cand" ] && { file=$cand; break; }
     done
     [ -n "$file" ] || [ ! -s "$HOME/.config/spamkt/jev.env" ] || file="$HOME/.config/spamkt/jev.env"

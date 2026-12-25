@@ -636,7 +636,7 @@ class TrialRunner(TrialBase):
         self.assertEqual(result.stdout.strip(), 'origin/dev', 'production default is unchanged')
 
     def test_runner_script_is_syntactically_valid_and_wires_the_trial_entry(self):
-        for rel in ('scripts/cook2-runner.sh', 'scripts/wfcoc/trial-runner.sh', 'scripts/wfcoc/jev-runner.sh',
+        for rel in ('scripts/cook2-runner.sh', 'scripts/cook2-launch.sh', 'scripts/wfcoc/trial-runner.sh', 'scripts/wfcoc/jev-runner.sh',
                     'scripts/workflow-stable/trial-gate.sh', 'scripts/workflow-stable/common.sh'):
             self.assertEqual(subprocess.run(['bash', '-n', str(REPO / rel)], capture_output=True, text=True).returncode, 0, rel)
         makefile = (REPO / 'Makefile').read_text()
