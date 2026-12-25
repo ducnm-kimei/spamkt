@@ -7,7 +7,7 @@
 // line `e2e-zalo: ok <step>` or `e2e-zalo: FAILED at <step>` (smoke-zalo.sh maps it to 11-17).
 // Never printed: the password, the activation token, the email, cookies, message text or raw
 // Playwright errors (call logs may hold filled values).
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -16,6 +16,7 @@ import { test as base, expect } from '@playwright/test';
 const CONTROL_DIR = '/zalodata/scripted-zca';
 const HANDOFF_DIR = `${CONTROL_DIR}/e2e/`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONVERSATION = /\/hop-chat\/([0-9a-f-]{36})(\?.*)?$/;
 const stepSeconds = (process.env.E2E_STEP_TIMEOUT_S || '60').trim();
 if (!/^\d{1,3}$/.test(stepSeconds) || +stepSeconds < 1 || +stepSeconds > 600)
   throw new Error('E2E_STEP_TIMEOUT_S must be a whole number 1-600');
@@ -70,6 +71,13 @@ function takeHandoff() {
   }
 }
 
+/** A synthetic numeric Zalo uid (prefix 9) or message id (prefix 8). */
+const digits = (prefix) =>
+  `${prefix}${Date.now()}${randomBytes(2).readUInt16BE()}`.slice(0, 19);
+const localPhone = () => `091${String(randomInt(10_000_000)).padStart(7, '0')}`;
+/** Fixed labels only: never a phone, uid, text or id. */
+const detail = (label) => console.log(`e2e-zalo: detail s34 ${label}`);
+
 /** One named step: exactly one ok/FAILED line, and a fixed error (never Playwright's own text). */
 const step = (name, fn) =>
   test.step(name, async () => {
@@ -83,7 +91,7 @@ const step = (name, fn) =>
   });
 
 test('owner connects Zalo and replies to a customer', async ({ page }) => {
-  test.setTimeout(8 * STEP_MS + 60_000);
+  test.setTimeout(18 * STEP_MS + 60_000);
   const { tenantId, host, email, activationToken } = takeHandoff();
   const at = (path) => `http://${host}${path}`;
   const wait = { timeout: STEP_MS };
@@ -190,6 +198,127 @@ test('owner connects Zalo and replies to a customer', async ({ page }) => {
       await expect(log.getByText(reply, { exact: true })).toHaveCount(1, wait);
       await expect(log.getByText('Lỗi', { exact: true })).toHaveCount(0, wait);
       await expect(log.getByText('Không rõ kết quả', { exact: true })).toHaveCount(0, wait);
+    });
+
+    const nameA = 'E2E Khach Ho So';
+    const phoneA = localPhone();
+    let phoneB = localPhone();
+    while (phoneB === phoneA) phoneB = localPhone();
+    const uidA = digits('9');
+    let uidB = digits('9');
+    while (uidB === uidA) uidB = digits('9');
+    const outA = `e2e s34 out a ${randomUUID()}`;
+    const inA = `e2e s34 in a ${randomUUID()}`;
+    const outB = `e2e s34 out b ${randomUUID()}`;
+    const inB = `e2e s34 in b ${randomUUID()}`;
+    let convA = '';
+    let convB = '';
+    /** Renamed into place: the fake SDK never reads a half-written file. */
+    const drop = (name, data) => {
+      const next = join(dir, `${name}.tmp`);
+      writeFileSync(next, JSON.stringify(data));
+      renameSync(next, join(dir, name));
+    };
+    const inbound = (uid, text) => {
+      const msgId = digits('8');
+      drop(`inbound-${msgId}.json`, { msgId, uid, text });
+    };
+    const send = async (text) => {
+      const box = page.getByLabel('Nhập tin nhắn', { exact: true });
+      await box.fill(text);
+      await box.press('Enter');
+      await expect(log.getByText(text, { exact: true })).toHaveCount(1, wait);
+      await expect(log.getByText('Đã gửi', { exact: true })).toBeVisible(wait);
+      await expect(log.getByText('Lỗi', { exact: true })).toHaveCount(0, wait);
+    };
+    const conversationId = () => new URL(page.url()).pathname.split('/').pop();
+
+    await step('s34-profile', async () => {
+      drop('lookups.json', {
+        [`84${phoneA.slice(1)}`]: { uid: uidA, globalId: `e2e-gid-${randomUUID()}` },
+        [`84${phoneB.slice(1)}`]: { uid: uidB, globalId: `e2e-gid-${randomUUID()}` },
+      });
+
+      detail('add-customer');
+      await page.goto(at('/khach-hang'));
+      await page.getByRole('button', { name: 'Thêm khách hàng', exact: true }).click();
+      const d = page.getByRole('dialog', { name: 'Thêm khách hàng' });
+      await d.getByLabel('Họ tên', { exact: true }).fill(nameA);
+      await d.getByLabel('Số điện thoại (không bắt buộc)', { exact: true }).fill(phoneA);
+      await d.getByRole('button', { name: 'Lưu khách hàng', exact: true }).click();
+      await expect(page.getByRole('heading', { level: 1, name: nameA })).toBeVisible(wait);
+
+      detail('lookup');
+      await page.getByRole('button', { name: 'Nhắn Zalo', exact: true }).click();
+      const z = page.getByRole('dialog', { name: 'Nhắn Zalo' });
+      await expect(z.getByRole('radio')).toHaveCount(1, wait);
+      await expect(z.getByRole('radio')).toBeChecked(wait);
+      await expect(z.getByText('Chưa liên hệ, cần tìm theo SĐT', { exact: true })).toBeVisible(
+        wait,
+      );
+      await z.getByRole('button', { name: 'Tìm trên Zalo', exact: true }).click();
+      await expect(z.getByText('Có đúng người này không?', { exact: true })).toBeVisible(wait);
+
+      detail('confirm');
+      await z.getByRole('button', { name: 'Xác nhận và nhắn', exact: true }).click();
+      await expect(page).toHaveURL(CONVERSATION, wait);
+      convA = conversationId();
+
+      detail('send');
+      await send(outA);
+      detail('reply');
+      inbound(uidA, inA);
+      await expect(log.getByText(inA, { exact: true })).toBeVisible(wait);
+    });
+
+    await step('s34-find', async () => {
+      detail('search');
+      await page.goto(at('/khach-hang'));
+      await page
+        .getByRole('search', { name: 'Tìm và lọc khách hàng' })
+        .getByRole('searchbox')
+        .fill(phoneB);
+      // Offered only when the CRM does not hold this number.
+      await page.getByRole('button', { name: 'Tìm trên Zalo', exact: true }).click();
+
+      detail('lookup');
+      const f = page.getByRole('dialog', { name: 'Tìm trên Zalo' });
+      await expect(f.getByRole('radio')).toBeChecked(wait);
+      await f.getByRole('button', { name: 'Tìm trên Zalo', exact: true }).click();
+      await expect(f.getByText('Có đúng người này không?', { exact: true })).toBeVisible(wait);
+
+      detail('create');
+      // The Zalo name may be empty: always fill it.
+      await f.getByLabel('Họ tên khách', { exact: true }).fill('E2E Khach So Moi');
+      await f.getByRole('button', { name: 'Tạo khách và nhắn', exact: true }).click();
+      await expect(page).toHaveURL(CONVERSATION, wait);
+      convB = conversationId();
+      expect(convB).not.toBe(convA);
+
+      detail('send');
+      await send(outB);
+      await expect(log.getByText(outA, { exact: true })).toHaveCount(0, wait);
+    });
+
+    await step('s34-reply', async () => {
+      inbound(uidB, inB);
+      await expect(log.getByText(inB, { exact: true })).toBeVisible(wait);
+      expect(page.url()).toContain(convB);
+
+      await page.goto(at('/hop-chat'));
+      const row = page.getByRole('link').filter({ hasText: inB });
+      await expect(row).toHaveCount(1, wait);
+      await expect(row).toHaveAttribute(
+        'href',
+        new RegExp(`^/hop-chat/${convB}(\\?|$)`),
+        wait,
+      );
+
+      await page.goto(at(`/hop-chat/${convA}`));
+      // Wait for A's own history first, so the absences below mean something.
+      await expect(log.getByText(inA, { exact: true })).toBeVisible(wait);
+      await expect(log.getByText(inB, { exact: true })).toHaveCount(0, wait);
+      await expect(log.getByText(outB, { exact: true })).toHaveCount(0, wait);
     });
     passed = true;
   } finally {
