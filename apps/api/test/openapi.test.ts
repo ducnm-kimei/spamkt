@@ -107,6 +107,7 @@ import { CHANNEL_ACCOUNT_MODELS } from '../src/modules/channel/channel-account.c
 import { CHANNEL_HEALTH_MODELS } from '../src/modules/channel/channel-health.controller.js';
 import { INBOX_MODELS } from '../src/modules/chat/inbox.dto.js';
 import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.controller.js';
+import { OUTREACH_MODELS } from '../src/modules/chat/outreach/outreach.controller.js';
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
@@ -370,6 +371,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/clinical/sessions/{appointmentId}/metrics', // S13-03b
       '/customers/{id}/clinical/visibility',
       '/customers/{id}/consents', // S3-12d
+      '/customers/{id}/conversations', // S34-01b
       '/customers/{id}/merge', // S3-11e
       '/customers/{id}/opt-in', // S6
       '/customers/{id}/opt-out',
@@ -396,6 +398,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/tags/{tagId}', // S3-10c
       '/customers/{id}/timeline', // S3-13a
       '/customers/{id}/walk-in', // S30-02a
+      '/customers/{id}/zalo-accounts', // S34-01b
       '/dashboard', // S5-11b
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
@@ -987,6 +990,7 @@ describe('pagination schemas', () => {
         ...Object.keys(INBOX_MODELS),
         ...Object.keys(OUTBOUND_MODELS),
         ...Object.keys(ASSIGNEE_MODELS),
+        ...Object.keys(OUTREACH_MODELS), // S34-01b
         ...Object.keys(NOTE_MODELS),
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
@@ -2381,6 +2385,30 @@ it('documents the walk-in write, its permission and idempotency header (S30-02a)
   expect(Object.keys(walkIn?.responses ?? {})).toEqual(
     expect.arrayContaining(['200', '403', '404', '409', '422']),
   );
+});
+
+it('documents opening a Zalo conversation from a customer, without any uid (S34-01b)', async () => {
+  const doc = await createOpenApiDocument();
+  const accounts = doc.paths['/customers/{id}/zalo-accounts'];
+  const conversations = doc.paths['/customers/{id}/conversations'];
+  expect(Object.keys(accounts ?? {})).toEqual(['get']);
+  expect(Object.keys(conversations ?? {})).toEqual(['post']);
+  expect(accounts?.get?.operationId).toBe('listCustomerZaloAccounts');
+  expect(conversations?.post?.operationId).toBe('openCustomerConversation');
+  for (const operation of [accounts?.get, conversations?.post])
+    expect(operation).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(accounts?.get?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '401', '403', '404']),
+  );
+  expect(Object.keys(conversations?.post?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403', '404', '409']),
+  );
+  expect(conversations?.post?.responses).not.toHaveProperty('201');
+  for (const name of Object.keys(OUTREACH_MODELS)) {
+    const schema = schemaOf(doc, name);
+    expect(schema?.properties).toBeDefined();
+    expect(schema?.properties).not.toHaveProperty('uid');
+  }
 });
 
 it('documents shift swap list query parameters (S5-06c)', async () => {

@@ -527,6 +527,16 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   // S3-13a: the customer timeline (four cases: customer-timeline-http.test.ts).
   'GET /customers/:id/timeline': { kind: 'customer' },
+  // S34-01b: chat.send is a gate only; its reach is per Zalo account, not per customer (§7.1 2i).
+  'GET /customers/:id/zalo-accounts': { kind: 'customer', anyOf: ['chat.send'] },
+  'POST /customers/:id/conversations': {
+    kind: 'customer',
+    anyOf: ['chat.send'],
+    body: () => ({ channelAccountId: uuidv7() }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'a random account: 404 after the permission and customer gates. Success: test/chat/outreach-http.test.ts',
+  },
   // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).
   'GET /customers/duplicates': { kind: 'none' },
   // S3-16e: aggregates; out of scope is not counted (200). Four cases: test/report/response-times-http.test.ts.

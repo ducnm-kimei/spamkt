@@ -3322,6 +3322,24 @@ export interface components {
       /** @description null: last page. */
       nextCursor: string | null;
     };
+    CustomerZaloAccountDto: {
+      /** Format: uuid */
+      channelAccountId: string;
+      /** Format: uuid */
+      conversationId: string | null;
+      /** @description Account name, phones masked. */
+      displayName: string | null;
+      /** @description The account needs a new QR scan before it can send. */
+      needsReconnect: boolean;
+      /**
+       * @description conversation: a 1-1 thread exists; known: only the Zalo identity is known; unknown: neither.
+       * @enum {string}
+       */
+      reach: 'conversation' | 'known' | 'unknown';
+    };
+    CustomerZaloAccountListDto: {
+      items: components['schemas']['CustomerZaloAccountDto'][];
+    };
     CustomerZaloIdentityDto: {
       /** Format: uuid */
       channelAccountId: string;
@@ -3844,6 +3862,14 @@ export interface components {
       quietEnabled: boolean;
       quietEnd: string | null;
       quietStart: string | null;
+    };
+    OpenCustomerConversationBodyDto: {
+      /** Format: uuid */
+      channelAccountId: string;
+    };
+    OpenCustomerConversationResultDto: {
+      /** Format: uuid */
+      conversationId: string;
     };
     OpeningIntervalDto: {
       closesAt: string;

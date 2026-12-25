@@ -147,15 +147,16 @@ interface RouteLike {
 const verbOf = (r: RouteLike) => r.verb ?? r.route.split(' ', 1)[0]!;
 
 /** A mounted customer read route: permission customer.* or a path under /customer*, GET or one of
- * the read-only POSTs (a route there with another permission still needs an entry), import and
- * export routes aside (CUSTOMER_IMPORT_ROUTES / CUSTOMER_EXPORT_ROUTES below). */
+ * the read-only POSTs (a route there with another permission still needs an entry), the import,
+ * export, portal and outreach routes aside (the CUSTOMER_*_ROUTES sets below). */
 export const isCustomerReadRoute = (r: RouteLike): boolean =>
   (r.permission?.startsWith('customer.') === true ||
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
   (verbOf(r) === 'GET' || CUSTOMER_READ_POSTS.has(r.route)) &&
   !CUSTOMER_IMPORT_ROUTES.has(r.route) &&
   !CUSTOMER_EXPORT_ROUTES.has(r.route) &&
-  !CUSTOMER_PORTAL_ROUTES.has(r.route);
+  !CUSTOMER_PORTAL_ROUTES.has(r.route) &&
+  !CUSTOMER_OUTREACH_ROUTES.has(r.route);
 
 /** Mounted customer read routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerSpecs = (
@@ -233,8 +234,16 @@ export const CUSTOMER_APPOINTMENT_WRITE_ROUTES: ReadonlySet<string> = new Set([
   'POST /customers/:id/walk-in',
 ]);
 
+/** S34-01b: the customer's Zalo accounts and conversations (customer.view plus chat.send). The
+ * generic permission matrix and test/chat/outreach-http.test.ts check them, not the
+ * customer-profile matrix cells. */
+export const CUSTOMER_OUTREACH_ROUTES: ReadonlySet<string> = new Set([
+  'GET /customers/:id/zalo-accounts',
+  'POST /customers/:id/conversations',
+]);
+
 /** A mounted customer route (read or write): permission customer.* or a path under /customer*,
- * the settings, import, export, portal and appointment write routes aside. */
+ * the settings, import, export, portal, appointment write and outreach routes aside. */
 export const isCustomerRoute = (r: RouteLike): boolean =>
   (r.permission?.startsWith('customer.') === true ||
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
@@ -242,7 +251,8 @@ export const isCustomerRoute = (r: RouteLike): boolean =>
   !CUSTOMER_IMPORT_ROUTES.has(r.route) &&
   !CUSTOMER_EXPORT_ROUTES.has(r.route) &&
   !CUSTOMER_PORTAL_ROUTES.has(r.route) &&
-  !CUSTOMER_APPOINTMENT_WRITE_ROUTES.has(r.route);
+  !CUSTOMER_APPOINTMENT_WRITE_ROUTES.has(r.route) &&
+  !CUSTOMER_OUTREACH_ROUTES.has(r.route);
 
 /** Mounted customer routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerRoutes = (

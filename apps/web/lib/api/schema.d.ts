@@ -2240,6 +2240,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers/{id}/conversations': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Open the customer's 1-1 Zalo conversation on an account.
+     * @description Returns the existing 1-1 thread or creates an empty one; sends nothing. The caller becomes the `sale` assignee when the customer has none and their queue reach covers the account.
+     */
+    post: operations['openCustomerConversation'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}/merge': {
     parameters: {
       query?: never;
@@ -2678,6 +2698,23 @@ export interface paths {
     get?: never;
     put?: never;
     post: operations['createCustomerWalkIn'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/zalo-accounts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List the Zalo accounts the caller may message the customer from. */
+    get: operations['listCustomerZaloAccounts'];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -8371,6 +8408,24 @@ export interface components {
       /** @description null: last page. */
       nextCursor: string | null;
     };
+    CustomerZaloAccountDto: {
+      /** Format: uuid */
+      channelAccountId: string;
+      /** Format: uuid */
+      conversationId: string | null;
+      /** @description Account name, phones masked. */
+      displayName: string | null;
+      /** @description The account needs a new QR scan before it can send. */
+      needsReconnect: boolean;
+      /**
+       * @description conversation: a 1-1 thread exists; known: only the Zalo identity is known; unknown: neither.
+       * @enum {string}
+       */
+      reach: 'conversation' | 'known' | 'unknown';
+    };
+    CustomerZaloAccountListDto: {
+      items: components['schemas']['CustomerZaloAccountDto'][];
+    };
     CustomerZaloIdentityDto: {
       /** Format: uuid */
       channelAccountId: string;
@@ -8893,6 +8948,14 @@ export interface components {
       quietEnabled: boolean;
       quietEnd: string | null;
       quietStart: string | null;
+    };
+    OpenCustomerConversationBodyDto: {
+      /** Format: uuid */
+      channelAccountId: string;
+    };
+    OpenCustomerConversationResultDto: {
+      /** Format: uuid */
+      conversationId: string;
     };
     OpeningIntervalDto: {
       closesAt: string;
@@ -23538,6 +23601,98 @@ export interface operations {
       };
     };
   };
+  openCustomerConversation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['OpenCustomerConversationBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['OpenCustomerConversationResultDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view or chat.send (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, merged, out of scope or another tenant's customer (NOT_FOUND, same body). Also an account the caller may not message them from. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description No Zalo identity of the customer on this account (ZALO_IDENTITY_UNKNOWN); a new thread on an account that needs a new QR scan (CHANNEL_ACCOUNT_DISCONNECTED); a removed account (CHANNEL_ACCOUNT_REMOVED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   mergeCustomers: {
     parameters: {
       query?: never;
@@ -26510,6 +26665,67 @@ export interface operations {
       };
       /** @description Invalid body or key, OVERLAP_OVERRIDE_DISABLED, IDEMPOTENCY_KEY_REUSED, PERFORMER_NOT_QUALIFIED, RESOURCE_REQUIRED or BRANCH_UNAVAILABLE. */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomerZaloAccounts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerZaloAccountListDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view or chat.send (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, merged, out of scope or another tenant's customer (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

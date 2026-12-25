@@ -821,6 +821,8 @@ describe('route access metadata', () => {
           'GET /customers/:id': 'permission:customer.view', // S3-10b
           'GET /customers/duplicates': 'permission:customer.view', // S3-11f
           'GET /customers/:id/timeline': 'permission:customer.view', // S3-13a
+          'GET /customers/:id/zalo-accounts': 'permission:customer.view', // S34-01b
+          'POST /customers/:id/conversations': 'permission:customer.view', // S34-01b
           'GET /reports/response-times': 'permission:report.view', // S3-16e
           'GET /reports/appointments': 'permission:report.view', // S5-11a
           'GET /reports/revenue': 'permission:report.view', // S19-05a

@@ -59,6 +59,7 @@ import {
   CUSTOMER_APPOINTMENT_WRITE_ROUTES,
   CUSTOMER_PERMISSION_OF,
   CUSTOMER_IMPORT_ROUTES,
+  CUSTOMER_OUTREACH_ROUTES,
   CUSTOMER_PORTAL_ROUTES,
   CUSTOMER_READ_ROUTE_SPECS,
   type CustomerRouteSpec,
@@ -1482,6 +1483,16 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
     );
     for (const r of writes) {
       expect(r.permission).toBe('appointment.create');
+      expect(r.access).toBe('permission');
+      expect(isCustomerRoute(r)).toBe(false);
+    }
+  });
+
+  it('the outreach routes outside the matrix are mounted and declare customer.view (S34-01b)', () => {
+    const outreach = tenantRows.filter((r) => CUSTOMER_OUTREACH_ROUTES.has(r.route));
+    expect(outreach.map((r) => r.route).sort()).toEqual([...CUSTOMER_OUTREACH_ROUTES].sort());
+    for (const r of outreach) {
+      expect(r.permission).toBe('customer.view');
       expect(r.access).toBe('permission');
       expect(isCustomerRoute(r)).toBe(false);
     }
