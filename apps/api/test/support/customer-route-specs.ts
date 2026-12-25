@@ -234,12 +234,13 @@ export const CUSTOMER_APPOINTMENT_WRITE_ROUTES: ReadonlySet<string> = new Set([
   'POST /customers/:id/walk-in',
 ]);
 
-/** S34-01b: the customer's Zalo accounts and conversations (customer.view plus chat.send). The
- * generic permission matrix and test/chat/outreach-http.test.ts check them, not the
- * customer-profile matrix cells. */
+/** S34-01b, S34-02b: the customer's Zalo accounts and conversations and the phone lookup
+ * (customer.view plus chat.send). The generic permission matrix, test/chat/outreach-http.test.ts
+ * and test/chat/phone-lookup-http.test.ts check them, not the customer-profile matrix cells. */
 export const CUSTOMER_OUTREACH_ROUTES: ReadonlySet<string> = new Set([
   'GET /customers/:id/zalo-accounts',
   'POST /customers/:id/conversations',
+  'POST /customers/zalo-lookups',
 ]);
 
 /** A mounted customer route (read or write): permission customer.* or a path under /customer*,

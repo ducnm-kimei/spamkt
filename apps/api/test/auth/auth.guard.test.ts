@@ -823,6 +823,7 @@ describe('route access metadata', () => {
           'GET /customers/:id/timeline': 'permission:customer.view', // S3-13a
           'GET /customers/:id/zalo-accounts': 'permission:customer.view', // S34-01b
           'POST /customers/:id/conversations': 'permission:customer.view', // S34-01b
+          'POST /customers/zalo-lookups': 'permission:customer.view', // S34-02b
           'GET /reports/response-times': 'permission:report.view', // S3-16e
           'GET /reports/appointments': 'permission:report.view', // S5-11a
           'GET /reports/revenue': 'permission:report.view', // S19-05a

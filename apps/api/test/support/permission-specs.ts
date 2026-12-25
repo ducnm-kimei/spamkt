@@ -537,6 +537,15 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'a random account: 404 after the permission and customer gates. Success: test/chat/outreach-http.test.ts',
   },
+  // S34-02b: chat.send is a gate; the scopes are per customer and per Zalo account (§7.1 2j).
+  'POST /customers/zalo-lookups': {
+    kind: 'none',
+    anyOf: ['chat.send'],
+    body: () => ({ channelAccountId: uuidv7(), customerId: uuidv7() }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'a random customer: 404 after the permission gates. Other cases: test/chat/phone-lookup-http.test.ts',
+  },
   // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).
   'GET /customers/duplicates': { kind: 'none' },
   // S3-16e: aggregates; out of scope is not counted (200). Four cases: test/report/response-times-http.test.ts.

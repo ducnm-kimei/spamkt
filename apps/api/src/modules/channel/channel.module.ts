@@ -43,14 +43,14 @@ export const CHANNEL_REDIS = Symbol('CHANNEL_REDIS');
       useFactory: (audit: AuditWriter, config: ApiConfig, reader: ChannelQrReader) =>
         new ChannelAccountService(audit, config, reader),
     },
-    // S11-01c: for server code that chose the account itself; no route exposes it.
+    // S11-01c: for server code that checked the account itself (S34-02b: ChatModule's staff lookup).
     {
       provide: PhoneLookupClient,
       inject: [CHANNEL_REDIS],
       useFactory: (redis: Redis) => new PhoneLookupClient(redis),
     },
   ],
-  exports: [PhoneLookupClient],
+  exports: [PhoneLookupClient, CHANNEL_REDIS],
 })
 export class ChannelModule implements OnApplicationShutdown {
   constructor(@Inject(CHANNEL_REDIS) private readonly redis: Redis) {}
