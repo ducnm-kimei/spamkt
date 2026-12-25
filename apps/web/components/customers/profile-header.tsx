@@ -16,6 +16,7 @@ import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { conversationAvatarOf } from '@/lib/inbox/model';
 import { OptOutMenu } from './opt-out-menu';
+import { ZaloMessageButton } from './zalo-message-dialog';
 
 type Profile = components['schemas']['CustomerDetailDto'];
 
@@ -87,6 +88,7 @@ export function ProfileHeader({ profile }: Readonly<{ profile: Profile }>) {
           </Button>
         )
       ) : null}
+      <ZaloMessageButton customerId={profile.id} hasPhone={profile.phone !== null} />
       <OptOutMenu profile={profile} />
     </header>
   );
