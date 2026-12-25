@@ -4809,6 +4809,13 @@
     "zaloOutreach": {
       "button": "Nhắn Zalo",
       "title": "Nhắn Zalo",
+      "findTitle": "Tìm trên Zalo",
+      "phone": "Số điện thoại",
+      "fullName": "Họ tên khách",
+      "nameRequired": "Vui lòng nhập họ tên khách.",
+      "createAndMessage": "Tạo khách và nhắn",
+      "reused": "Đã dùng hồ sơ khách có sẵn.",
+      "noAccounts": "Không có tài khoản Zalo nào bạn được dùng để tìm.",
       "pick": "Chọn tài khoản Zalo",
       "unnamedAccount": "Tài khoản chưa đặt tên",
       "unknownName": "Không lấy được tên",

@@ -400,3 +400,40 @@ Khách đến không hẹn trước: ghi lịch bắt đầu ngay lúc lưu, tr�
 6. "Bắt đầu làm" để lịch ở "Đang làm"; "Hoàn thành luôn" đưa lịch tới "Hoàn thành" và trừ buổi. Mất mạng hoặc không rõ đã lưu chưa: khóa form, hai nút này thay bằng "Gửi lại", gửi đúng nội dung cũ với cùng khóa chống trùng nên không tạo hai lịch. Đang gửi thì không đóng được hộp thoại.
 
 Bán gói ở màn "Bán lẻ" ([retail.md](retail.md)) cũng có ô "Dùng buổi đầu ngay" (mặc định tắt, chỉ hiện khi đủ quyền walk-in ở cơ sở bán): bán xong mở hộp thoại này với dòng gói chọn sẵn; đóng hay lỗi thì đơn giữ nguyên. Dịch vụ lẻ chưa có ô.
+
+## S34: Nhắn Zalo và Tìm trên Zalo
+
+"Nhắn Zalo" nằm trên hồ sơ khách (US-CUS-21). "Tìm trên Zalo" nằm ở trang Khách hàng khi tìm một SĐT đầy đủ không ra khách (US-CUS-22). Desktop là hộp thoại giữa màn hình; mobile là bottom sheet cùng nội dung.
+
+```
+Desktop                                      Mobile (bottom sheet)
+┌─ Tìm trên Zalo ───────────────────── × ┐   ┌──────────────────────────────┐
+│ Số điện thoại: 0900000000              │   │ Tìm trên Zalo              × │
+│ Chọn tài khoản Zalo                    │   │ Số điện thoại: 0900000000    │
+│ ┌────────────────────────────────────┐ │   │ (•) Zalo mẫu A               │
+│ │ (•) Zalo mẫu A                     │ │   │ ( ) Zalo mẫu B               │
+│ │ ( ) Zalo mẫu B      Cần quét lại QR│ │   │     Cần quét lại QR          │
+│ └────────────────────────────────────┘ │   │ Mỗi lượt tìm tính vào hạn mức│
+│ Mỗi lượt tìm tính vào hạn mức 30/giờ   │   │ (ảnh) Tên trên Zalo          │
+│ (ảnh) Tên trên Zalo                    │   │ Có đúng người này không?     │
+│ Có đúng người này không?               │   │ Họ tên khách [_____________] │
+│ Họ tên khách [_______________________] │   │ [     Tạo khách và nhắn    ] │
+│                  [ Tạo khách và nhắn ] │   └──────────────────────────────┘
+└────────────────────────────────────────┘
+```
+
+Trước khi có kết quả, chỗ ảnh, họ tên và nút tạo được thay bằng nút "Tìm trên Zalo". Hộp "Nhắn Zalo" dùng cùng khung, không có ô họ tên, nút là "Mở hội thoại", "Tìm trên Zalo" hoặc "Xác nhận và nhắn".
+
+| Trạng thái | Hiển thị |
+| --- | --- |
+| Đang tải / lỗi tải tài khoản | "Đang tải tài khoản Zalo…" / báo lỗi và nút "Thử lại" |
+| Không có tài khoản dùng được để tìm | "Không có tài khoản Zalo nào bạn được dùng để tìm." |
+| Tài khoản cần quét lại QR | Mờ, không chọn được |
+| Đang tìm hoặc đang tạo | Không đóng được hộp thoại, bấm thêm không gửi lại |
+| Không thấy, bị chặn tìm, hết lượt, mất kết nối, lỗi | Câu báo tương ứng; không tự thử lại |
+| Kết quả hết hạn, khách/tài khoản không còn | Bỏ kết quả, quay về bước chọn |
+| SĐT đã thuộc khách khác, xung đột Zalo | Câu báo, không kèm tên hay đường dẫn tới khách kia |
+| Họ tên trống | "Vui lòng nhập họ tên khách.", không gửi |
+| Dùng lại hồ sơ có sẵn | Thông báo "Đã dùng hồ sơ khách có sẵn.", mở hội thoại |
+
+**Ai thấy nút.** "Nhắn Zalo": `customer.view` + `chat.send` + (`chat.view` hoặc `chat.queue`). "Tìm trên Zalo": thêm `customer.edit` và `customer.view` phạm vi `all` hoặc `assigned`; chỉ hiện khi ô tìm là SĐT đầy đủ, danh sách "Tất cả" đã tải xong và rỗng. Server kiểm lại mọi quyền. SĐT và mã tra cứu chỉ nằm trong bộ nhớ và thân request.
