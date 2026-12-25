@@ -13,12 +13,13 @@ import {
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { lockAccount } from '../../src/modules/channel/inbound/ingest.js';
 import { conversationAccessOf, queueReachOf } from '../../src/modules/chat/conversation-scope.js';
 import { messageHandler } from '../../src/modules/chat/inbound/message-ingest.js';
 import { listConversations } from '../../src/modules/chat/inbox.repository.js';
+import { markRead } from '../../src/modules/chat/message-page.repository.js';
 import {
   listCustomerZaloAccounts,
   openCustomerConversation,
@@ -482,6 +483,64 @@ describe('the opener and the assignees', () => {
     expect(await assigneesOf(id)).toEqual([{ userId: users[winner], kind: 'sale' }]);
     expect(await threadsOf(w, id)).toHaveLength(1);
   });
+
+  it('answers 404 to a sale unassigned while the open waits for the customer lock', async () => {
+    // customer.view `assigned`: only the check after the lock sees the loss; the queue part alone
+    // would give the now unassigned customer back.
+    const roleId = await role(w, {
+      'customer.view': 'assigned',
+      'chat.view': 'assigned',
+      'chat.send': 'assigned',
+      'chat.queue': 'branch',
+    });
+    const sale = await addRoleHolder(w, roleId, 'q1');
+    const id = await customer(w);
+    await identity(w, w.accountS, id);
+    await assign(id, sale, 'sale');
+
+    let ready!: (pid: number) => void;
+    let release!: () => void;
+    const held = new Promise<number>((resolve) => (ready = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const unassign = withTenant(w.tenantId, async (tx) => {
+      await tx.execute(sql`SELECT id FROM customers WHERE id = ${id} FOR NO KEY UPDATE`);
+      await tx.execute(sql`DELETE FROM customer_assignees
+        WHERE customer_id = ${id} AND user_id = ${sale}`);
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      ready(rows[0]!.pid);
+      await released;
+    });
+    const pid = await Promise.race([
+      held,
+      unassign.then(() => {
+        throw new Error('The unassignment did not hold its lock');
+      }),
+    ]);
+    const opening = Promise.allSettled([open(w, sale, id, w.accountS)]);
+    try {
+      await vi.waitFor(
+        async () => {
+          const [waiting] = await read<{ n: number }>(
+            w,
+            sql`SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE usename = current_user AND wait_event_type = 'Lock'
+                AND ${pid}::int = ANY(pg_blocking_pids(pid))`,
+          );
+          expect(waiting!.n).toBeGreaterThan(0);
+        },
+        { timeout: 5000, interval: 20 },
+      );
+    } finally {
+      release();
+      await unassign;
+      await opening;
+    }
+    const [result] = await opening;
+    expect(result.status).toBe('rejected');
+    await missed(Promise.reject((result as PromiseRejectedResult).reason as Error));
+    expect(await assigneesOf(id)).toEqual([]);
+    expect(await threadsOf(w, id)).toEqual([]);
+  });
 });
 
 describe('the opened thread in the inbox', () => {
@@ -544,5 +603,39 @@ describe('the opened thread in the inbox', () => {
     ]);
     expect((await threadsOf(w, id)).map((row) => row.id)).toEqual([conversationId]);
     expect(await customers()).toEqual(before);
+  });
+
+  it('keeps a message older than the opening unread after the empty thread was read', async () => {
+    const id = await customer(w);
+    const uid = await identity(w, w.accountS, id);
+    const conversationId = await open(w, picker, id, w.accountS);
+    const readIt = () =>
+      withTenant(w.tenantId, async (tx) => {
+        const { effective } = await callerOf(tx, picker);
+        return markRead(tx, conversationAccessOf(effective, picker), conversationId, picker);
+      });
+    const empty = await readIt();
+    expect([Date.parse(empty.lastReadAt), empty.unreadCount]).toEqual([0, 0]);
+
+    // Backfilled after a reconnect: sent a minute before staff opened the thread.
+    const scope = { tenantId: w.tenantId, channelAccountId: w.accountS, kind: 'zalo_personal' };
+    const ts = new Date(Date.now() - 60_000).toISOString();
+    const event = message(scope as IngestFixture, { threadId: uid, senderUid: uid, ts });
+    await withTenant(w.tenantId, async (tx) =>
+      messageHandler(tx, await lockAccount(tx, w.accountS, 'event'), event, {} as never, null),
+    );
+    const [last] = await read<{ id: string }>(
+      w,
+      sql`SELECT id::text AS id FROM messages WHERE conversation_id = ${conversationId}`,
+    );
+    expect(await threadsOf(w, id)).toMatchObject([{ status: 'open', lastMessageId: last!.id }]);
+    const listed = await withTenant(w.tenantId, async (tx) => {
+      const { effective } = await callerOf(tx, picker);
+      const options = { slaMinutes: null, filters: { unread: true as const }, limit: 50 };
+      return listConversations(tx, conversationAccessOf(effective, picker), undefined, options);
+    });
+    expect(listed.rows.map((row) => row.id)).toContain(conversationId);
+    const after = await readIt();
+    expect([Date.parse(after.lastReadAt), after.unreadCount]).toEqual([Date.parse(ts), 0]);
   });
 });

@@ -116,8 +116,10 @@ export async function listAttachments(tx: Tx, ids: readonly string[]): Promise<A
   return rows;
 }
 
-/** The caller's own marker moves to a message (default: the last one), never back. The instant
- * stays in SQL (PostgreSQL microseconds, never a JS Date). */
+/** The caller's own marker moves to a message (default: the last one), never back. In a thread
+ * without a message (opened by staff, S34-01a) it is the epoch, not the open time: an older message
+ * backfilled later is still unread. The instant stays in SQL (PostgreSQL microseconds, never a JS
+ * Date). */
 export async function markRead(
   tx: Tx,
   access: ConversationAccess,
@@ -129,7 +131,8 @@ export async function markRead(
   await findConversationInScope(tx, access, conversationId);
   const mark =
     messageId === undefined
-      ? sql`(SELECT last_message_at FROM conversations WHERE id = ${conversationId}::uuid)`
+      ? sql`(SELECT CASE WHEN last_message_id IS NULL THEN 'epoch'::timestamptz
+            ELSE last_message_at END FROM conversations WHERE id = ${conversationId}::uuid)`
       : sql`(SELECT sent_at FROM messages WHERE id = ${messageId}::uuid
           AND conversation_id = ${conversationId}::uuid AND merged_into_id IS NULL LIMIT 1)`;
   const found = await tx.execute(sql`SELECT 1 AS "found" WHERE ${mark} IS NOT NULL`);

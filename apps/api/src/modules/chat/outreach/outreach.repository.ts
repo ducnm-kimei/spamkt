@@ -175,9 +175,10 @@ export async function listCustomerZaloAccounts(
   }));
 }
 
-/** One account the caller may open the customer's thread on; the customer is locked, and the scope
- * is read after the lock, so the loser of a race for the queue sees the winner. A new thread needs
- * an account that can send; an existing one opens while the account needs a reconnect. */
+/** One account the caller may open the customer's thread on; the customer is locked, and both scopes
+ * (customer.view again, then the account) are read after the lock: the loser of a race for the queue
+ * sees the winner, and someone just unassigned cannot take the customer back from the queue. A new
+ * thread needs an account that can send; an existing one opens while the account needs a reconnect. */
 export async function loadOutreachTarget(
   tx: Tx,
   caller: OutreachCaller,
@@ -188,6 +189,7 @@ export async function loadOutreachTarget(
   const id = await requireCustomer(tx, access.customer, customerId);
   if (!isUuid(accountId)) throw scopedNotFound();
   if (!(await lockCustomer(tx, id))) throw scopedNotFound();
+  await requireCustomer(tx, access.customer, id);
   const row = foundInScope(await accountRows(tx, access.send, id, accountId.toLowerCase()));
   if (row.lifecycle === 'removed' || row.conversationId === null) assertCanSend(row);
   return { row, send: access.send };

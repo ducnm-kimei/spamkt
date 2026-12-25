@@ -549,6 +549,22 @@ it('a thread reopened while the send waits on the thread lock is skipped, no mes
   expect(gw.commands).toHaveLength(0);
 });
 
+// S34-01a: staff opened the thread from the profile and nobody wrote in it yet.
+it('a recipient whose thread is still empty and waiting is skipped no_thread, no message', async () => {
+  const gw = gateway();
+  const t = await target();
+  await w.exec(`UPDATE conversations SET status = 'waiting' WHERE id = $1`, [t.conversation]);
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'no_thread',
+    messageId: null,
+  });
+  expect(await messagesOf(t.conversation)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+  expect(await inCampaignSet(t.ext)).toBe(false);
+});
+
 it('a {link_dat_lich} recipient skipped because its thread moved leaves no campaign link', async () => {
   const gw = gateway();
   const t = await target({

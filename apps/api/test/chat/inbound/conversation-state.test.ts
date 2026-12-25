@@ -153,4 +153,71 @@ describe('conversation state', () => {
     expect(
       nextConversation(state(), { ...message, sentAt: '2026-10-31T23:59:00.000Z' }),
     ).toBeNull());
+
+  // S34-01a: a thread opened by staff before any message (last_message_at = the open time). A
+  // customer message backfilled from before the opening is still its first message.
+  const empty = (overrides: Partial<ConversationState> = {}) =>
+    state({
+      status: 'waiting',
+      statusAt: now,
+      lastMessageAt: now,
+      lastMessageId: null,
+      lastMessagePreview: null,
+      lastMessageDirection: null,
+      lastInboundAt: null,
+      ...overrides,
+    });
+  it.each([
+    [old, now],
+    [now, now],
+    [later, later],
+  ])('an empty waiting thread takes a customer message sent at %s', (sentAt, statusAt) =>
+    expect(nextConversation(empty(), { ...message, sentAt })).toEqual({
+      status: 'open',
+      statusAt,
+      lastMessageAt: sentAt,
+      lastMessageId: 'c',
+      lastMessagePreview: 'new',
+      lastMessageDirection: 'inbound',
+      lastInboundAt: sentAt,
+    }),
+  );
+  it.each(['staff', 'other_device', 'campaign'] as const)(
+    'an empty waiting thread takes an older %s message and keeps waiting',
+    (origin) =>
+      expect(
+        nextConversation(empty(), { ...message, sentAt: old, origin, direction: 'outbound' }),
+      ).toEqual({
+        status: 'waiting',
+        statusAt: now,
+        lastMessageAt: old,
+        lastMessageId: 'c',
+        lastMessagePreview: 'new',
+        lastMessageDirection: 'outbound',
+        lastInboundAt: null,
+      }),
+  );
+  it.each([
+    [old, 'done', now],
+    [later, 'new', later],
+  ] as const)(
+    'an empty done thread takes a message sent at %s and is %s',
+    (sentAt, status, statusAt) =>
+      expect(nextConversation(empty({ status: 'done' }), { ...message, sentAt })).toMatchObject({
+        status,
+        statusAt,
+        lastMessageAt: sentAt,
+        lastMessageId: 'c',
+      }),
+  );
+  it('a waiting thread with messages keeps its time rule', () =>
+    expect(
+      nextConversation(empty({ lastMessageId: 'b' }), { ...message, sentAt: old }),
+    ).toMatchObject({
+      status: 'waiting',
+      statusAt: now,
+      lastMessageAt: now,
+      lastMessageId: 'b',
+      lastInboundAt: old,
+    }));
 });
