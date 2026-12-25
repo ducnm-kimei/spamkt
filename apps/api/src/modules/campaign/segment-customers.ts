@@ -9,6 +9,8 @@ import {
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
+import { customers } from '../../db/schema/index.js';
+import { customerBlockedSql } from '../channel/blocked-contacts.js';
 import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 
@@ -25,6 +27,7 @@ export async function requireListedCustomersVisible(
     SELECT count(*)::int AS n
     FROM (SELECT DISTINCT u.id FROM unnest(${sql.param(ids)}::uuid[]) AS u(id)) AS s
     JOIN customers ON customers.id = s.id
-    WHERE ${notMerged} AND ${customerScopeWhere(customerAccessOf(p, userId))}`);
+    WHERE ${notMerged} AND (${customerScopeWhere(customerAccessOf(p, userId))}
+      OR ${customerBlockedSql(customers.id)})`);
   if (rows[0]?.n !== ids.length) throw scopedNotFound();
 }

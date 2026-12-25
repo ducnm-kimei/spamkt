@@ -6,6 +6,7 @@ import { type EffectivePermissions, type Scope, scopeOf } from '@spamkt/shared';
 import { isNull, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
 import { customers } from '../../db/schema/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
+import { customerNotBlockedSql } from '../channel/blocked-contacts.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import { type ScopedResource, scopePredicate, verifiedScope } from '../rbac/scope-sql.js';
 
@@ -73,12 +74,13 @@ export function customerAccessOf(
     branchFilter,
   };
 }
+/** Zalo's own accounts and pages stored before they were blocked are nobody's customers. */
 export const customerScopeWhere = (access: CustomerAccess) =>
-  scopePredicate(CUSTOMER_RESOURCE, {
+  sql`(${scopePredicate(CUSTOMER_RESOURCE, {
     userId: access.userId,
     scope: access.view,
     branchFilter: access.branchFilter,
-  });
+  })} AND ${customerNotBlockedSql(customers.id)})`;
 export const phoneFullOf = (access: CustomerAccess) =>
   scopePredicate(CUSTOMER_RESOURCE, { userId: access.userId, scope: access.phone });
 export const notMerged = isNull(customers.mergedIntoId);

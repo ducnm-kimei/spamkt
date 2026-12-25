@@ -184,6 +184,26 @@ function mapContent(msgType: string, content: unknown, b: Bounded): Content {
   };
 }
 
+/**
+ * A card Zalo makes by itself (someone's birthday, a new friend) offers to send a sticker. A card a
+ * person made (a reminder) carries another action, and any doubt means a person.
+ */
+function isAutomaticCard(msgType: string, content: unknown): boolean {
+  if (msgType !== 'chat.ecard' || !isRecord(content)) return false;
+  let params: unknown = content.params;
+  try {
+    if (typeof params === 'string') params = JSON.parse(params);
+  } catch {
+    return false;
+  }
+  const actions = isRecord(params) ? params.actions : null;
+  return (
+    Array.isArray(actions) &&
+    actions.length > 0 &&
+    actions.every((a) => isRecord(a) && a.actionId === 'action.open.sendsticker')
+  );
+}
+
 type ThreadKind = 'user' | 'group';
 
 /** zca `type` (0/1) and `isGroup` must agree; a missing one defers to the other, never guessed. */
@@ -291,6 +311,7 @@ export function normalizeMessage(
     text,
     attachment,
     delivery,
+    ...(isAutomaticCard(msgType, d.content) ? { automatic: true } : {}),
   });
   return result(parsed, supported, b.truncated);
 }

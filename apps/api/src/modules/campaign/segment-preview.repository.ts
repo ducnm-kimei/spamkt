@@ -8,6 +8,7 @@ import {
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
+import { customerBlockedSql } from '../channel/blocked-contacts.js';
 import { nameOf } from '../chat/content-mask.js';
 import { type CustomerAccess, customerScopeWhere } from '../customer/customer-scope.js';
 
@@ -26,7 +27,8 @@ export function whereFragment(built: { sql: string; params: unknown[] }): SQL {
 /** Q1: ids of the non-merged customers matching the filter. */
 export async function matchingCustomerIds(tx: Tx, filter: SegmentFilter): Promise<string[]> {
   const { rows } = await tx.execute<{ id: string }>(
-    sql`SELECT c.id::text AS id FROM customers c WHERE ${whereFragment(buildSegmentWhere(filter, 1))}`,
+    sql`SELECT c.id::text AS id FROM customers c
+      WHERE ${whereFragment(buildSegmentWhere(filter, 1))} AND NOT ${customerBlockedSql(sql`c.id`)}`,
   );
   return rows.map((r) => r.id);
 }
@@ -49,7 +51,8 @@ export async function previewRows(tx: Tx, filter: SegmentFilter): Promise<Previe
     SELECT c.id::text AS id, (${f(p.cond)}) AS matched, (${f(p.include)}) AS included,
       (${f(p.exclude)}) AS excluded, (c.source = 'zalo_sync') AS synced
     FROM customers c
-    WHERE ${f(p.guard)} AND ((${f(p.cond)}) OR (${f(p.include)}))`);
+    WHERE ${f(p.guard)} AND ((${f(p.cond)}) OR (${f(p.include)}))
+      AND NOT ${customerBlockedSql(sql`c.id`)}`);
   return rows;
 }
 

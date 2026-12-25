@@ -122,3 +122,4 @@ export * from './campaign-api.ts';
 export * from './campaign-report.ts';
 export * from './campaign-continuous.ts';
 export * from './campaign-eligibility.ts';
+export * from './blocked-contacts.ts';

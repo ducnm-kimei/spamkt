@@ -26,6 +26,7 @@ import {
 import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
+import { conversationNotBlockedSql } from '../../channel/blocked-contacts.js';
 import { type CUSTOMER_ASSIGNEE_KINDS, conversations } from '../../../db/schema/index.js';
 import type { Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
@@ -250,6 +251,7 @@ export async function findAssignTarget(
         eq(conversations.id, id),
         eq(conversations.threadType, 'user'),
         scopePredicate(CONVERSATION_BRANCH, assign),
+        conversationNotBlockedSql(),
         sql`NOT EXISTS (SELECT 1 FROM conversations o WHERE o.tenant_id = ${conversations.tenantId}
           AND o.customer_id = ${conversations.customerId} AND o.thread_type = 'user'
           AND NOT ${otherInScope})`,

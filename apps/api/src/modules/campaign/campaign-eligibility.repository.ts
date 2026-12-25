@@ -2,6 +2,7 @@
 import { buildSegmentWhere, DAY_MS, type SegmentFilter } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
+import { customerNotBlockedSql } from '../channel/blocked-contacts.js';
 import { COUNTS_AS_SENT } from './campaign-feed.repository.js';
 import { whereFragment } from './segment-preview.repository.js';
 
@@ -14,6 +15,7 @@ export async function candidateCustomerIds(tx: Tx, filter: SegmentFilter, accoun
       SELECT c.id FROM customers c
       WHERE c.tenant_id = current_setting('app.tenant_id')::uuid
         AND ${whereFragment(buildSegmentWhere(filter))}
+        AND ${customerNotBlockedSql(sql`c.id`)}
       INTERSECT
       SELECT cv.customer_id AS id FROM conversations cv
       WHERE cv.tenant_id = current_setting('app.tenant_id')::uuid
@@ -32,6 +34,7 @@ const candidatesOn = (filter: SegmentFilter, accountIds: readonly string[], audi
     SELECT c.id FROM customers c
     WHERE c.tenant_id = current_setting('app.tenant_id')::uuid
       AND ${whereFragment(buildSegmentWhere(filter))}
+      AND ${customerNotBlockedSql(sql`c.id`)}
       AND EXISTS (SELECT 1 FROM customers
         WHERE customers.tenant_id = c.tenant_id AND customers.id = c.id AND (${audience}))
     INTERSECT

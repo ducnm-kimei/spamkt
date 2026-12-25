@@ -7,6 +7,7 @@ import { appointmentScopeWhere } from '../booking/appointment-scope.js';
 import { campaignBookingsCardSql } from '../campaign/campaign-report.repository.js';
 import { campaignViewWhere } from '../campaign/campaign-scope.js';
 import { CHANNEL_ACCOUNT_RESOURCE } from '../channel/channel-health.repository.js';
+import { conversationNotBlockedSql } from '../channel/blocked-contacts.js';
 import { CONVERSATION_VIEW } from '../chat/conversation-scope.js';
 import { collectedRevenueSql } from '../customer/billing/customer-billing-reports.repository.js';
 import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
@@ -80,7 +81,8 @@ export const DASHBOARD_CARD_SQL: Record<Exclude<DashboardCardKey, 'affectedAppoi
     return sql`SELECT json_build_object('awaiting', count(*)::int,
       'overdueSla', (count(*) FILTER (WHERE ${overdue}))::int)
       FROM conversations
-      WHERE awaiting_reply_since IS NOT NULL AND ${scopePredicate(CONVERSATION_VIEW, { userId, scope })}`;
+      WHERE awaiting_reply_since IS NOT NULL AND ${scopePredicate(CONVERSATION_VIEW, { userId, scope })}
+        AND ${conversationNotBlockedSql()}`;
   },
   appointmentsToday: appointmentCard(
     (w) => sql`a.starts_at >= ${ts(w.dayStart)} AND a.starts_at < ${ts(w.dayEnd)}

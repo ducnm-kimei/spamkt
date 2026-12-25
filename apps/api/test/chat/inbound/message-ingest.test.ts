@@ -1,3 +1,4 @@
+import { PLATFORM_BLOCKED_GLOBAL_IDS } from '@spamkt/shared';
 import { Writable } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import { Redis } from 'ioredis';
@@ -613,7 +614,12 @@ describe('message ingest', () => {
 
 // S3-15d2 (US-PUSH-03,05; brainstorm §3.7; invariants 1,4,10): producer under real RLS.
 // S15-15e: contact rows are written by spa_gateway (the only writer of synced columns).
-async function syncedContact(f: Fixture, kind: 'user' | 'group', externalId: string) {
+async function syncedContact(
+  f: Fixture,
+  kind: 'user' | 'group',
+  externalId: string,
+  globalId: string | null = null,
+) {
   const id = uuidv7();
   await onGatewayConnection(async (query) => {
     await query('BEGIN');
@@ -622,8 +628,16 @@ async function syncedContact(f: Fixture, kind: 'user' | 'group', externalId: str
       await query(
         `INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id,
            display_name, global_id, is_friend, member_count, last_synced_at)
-         VALUES ($1, $2, $3, $4, $5, NULL, NULL, $6, NULL, now())`,
-        [f.tenantId, id, f.channelAccountId, kind, externalId, kind === 'user' ? true : null],
+         VALUES ($1, $2, $3, $4, $5, NULL, $7, $6, NULL, now())`,
+        [
+          f.tenantId,
+          id,
+          f.channelAccountId,
+          kind,
+          externalId,
+          kind === 'user' ? true : null,
+          globalId,
+        ],
       );
       await query('COMMIT');
     } catch (error) {
@@ -675,6 +689,61 @@ describe('excluded group contacts (S15-15e)', () => {
     const data = await snapshot(f);
     expect(data.messages).toHaveLength(1);
     expect(data.conversations).toMatchObject([{ thread_type: 'group' }]);
+  });
+  it('keeps the raw row of a platform-blocked Zalo system account but creates nothing', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await syncedContact(f, 'user', m.threadId, PLATFORM_BLOCKED_GLOBAL_IDS[0]!);
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await rawRows(f, m)).toBe(1);
+    const data = await snapshot(f);
+    expect(data.messages).toEqual([]);
+    expect(data.conversations).toEqual([]);
+    expect(data.customers).toEqual([]);
+  });
+  it('blocks a page on its very first message, by the profile that comes with it', async () => {
+    const f = await fixture();
+    const m = event(f);
+    const reply = {
+      status: 'found',
+      phone: null,
+      globalId: PLATFORM_BLOCKED_GLOBAL_IDS[1]!,
+      avatarUrl: null,
+      displayName: 'Page',
+    } as const;
+    await ingestProfile(f, { reply }, m);
+    const data = await snapshot(f);
+    expect([data.messages, data.conversations, data.customers]).toEqual([[], [], []]);
+  });
+  it('keeps only the raw row of a card Zalo made by itself, and leaves the thread as it was', async () => {
+    const f = await fixture();
+    const written = event(f);
+    const card = event(f, {
+      threadId: written.threadId,
+      senderUid: written.senderUid,
+      msgType: 'chat.ecard',
+      text: null,
+      automatic: true,
+    });
+    const alone = event(f, { msgType: 'chat.ecard', text: null, automatic: true });
+    await f.fake.inject(written);
+    await f.fake.inject(card);
+    await f.fake.inject(alone);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 4);
+    expect([await rawRows(f, card), await rawRows(f, alone)]).toEqual([1, 1]);
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.conversations).toMatchObject([{ last_message_preview: written.text }]);
+  });
+  it('stores a card a person made', async () => {
+    const f = await fixture();
+    await f.fake.inject(event(f, { msgType: 'chat.ecard', text: null }));
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect((await snapshot(f)).messages).toHaveLength(1);
   });
   it('stores a 1-1 message from a user whose friend row is excluded', async () => {
     const f = await fixture();

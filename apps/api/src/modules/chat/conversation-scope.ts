@@ -12,6 +12,7 @@ import { conversations } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
+import { conversationNotBlockedSql } from '../channel/blocked-contacts.js';
 import { accountInBranches } from '../channel/channel-health.repository.js';
 import {
   foundInScope,
@@ -102,14 +103,17 @@ export function sendScopeWhere(access: SendAccess): SQL {
   const { userId, send, queueReach } = access;
   const sendWhere = scopePredicate(CONVERSATION_VIEW, { userId, scope: send });
   const queueWhere = scopePredicate(CONVERSATION_QUEUE, { userId, scope: queueReach });
-  return sql`(${sendWhere} OR (${queueWhere} AND ${unassignedUserThread}))`;
+  return sql`((${sendWhere} OR (${queueWhere} AND ${unassignedUserThread}))
+    AND ${conversationNotBlockedSql()})`;
 }
 
 export function conversationScopeWhere(access: ConversationAccess): SQL {
   const { userId, view, queue, branchFilter } = access;
   const viewWhere = scopePredicate(CONVERSATION_VIEW, { userId, scope: view, branchFilter });
   const queueWhere = scopePredicate(CONVERSATION_QUEUE, { userId, scope: queue, branchFilter });
-  return sql`(${viewWhere} OR (${queueWhere} AND ${unassignedUserThread}))`;
+  // Threads of Zalo's own accounts and pages from before they were blocked: kept, never shown.
+  return sql`((${viewWhere} OR (${queueWhere} AND ${unassignedUserThread}))
+    AND ${conversationNotBlockedSql()})`;
 }
 
 export async function findConversationInScope(tx: Tx, access: ConversationAccess, id: string) {

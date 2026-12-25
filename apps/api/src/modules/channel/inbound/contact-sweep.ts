@@ -35,6 +35,7 @@ import {
   type PhoneHint,
 } from '../../customer/zalo-profile-link.js';
 import { lockAccount } from './ingest.js';
+import { contactBlockedSql } from '../blocked-contacts.js';
 import { STRANGER_SLOT_S } from './profile-sweep.js';
 
 export const CONTACT_SWEEP_JOB = 'channel.contact_sweep';
@@ -62,7 +63,7 @@ type AliasCandidate = { id: string; accountId: string };
 // The predicates of a friend that may become a customer (re-checked under the row lock).
 const QUALIFIES = sql`c.kind = 'user' AND c.is_friend AND c.global_id IS NOT NULL
   AND c.customer_id IS NULL AND c.excluded_at IS NULL AND c.gone_at IS NULL
-  AND a.lifecycle = 'active' AND a.kind = 'zalo_personal'`;
+  AND a.lifecycle = 'active' AND a.kind = 'zalo_personal' AND NOT ${contactBlockedSql('c')}`;
 // A contact of a known customer whose alias changed since the API last applied it to
 // customers.nickname: a linked friend, or anyone (friend or not) whose UID identifies a customer on
 // that account. A customer created after the sync is still unmarked, so it is picked up.
@@ -73,7 +74,7 @@ const ALIAS_DIRTY = sql`c.kind = 'user' AND c.alias_synced_at IS DISTINCT FROM c
       AND i.channel_account_id = c.channel_account_id AND i.kind = 'zalo_uid'
       AND i.value = c.external_id)))`;
 // Someone named by the spa who is not a friend and has no customer on this account yet.
-const NAMED_STRANGER = sql`c.kind = 'user' AND NOT c.is_friend AND c.alias_name IS NOT NULL
+const NAMED_STRANGER = sql`c.kind = 'user' AND NOT ${contactBlockedSql('c')} AND NOT c.is_friend AND c.alias_name IS NOT NULL
   AND c.customer_id IS NULL AND c.excluded_at IS NULL AND c.gone_at IS NULL
   AND a.lifecycle = 'active' AND a.kind = 'zalo_personal' AND NOT EXISTS (
     SELECT 1 FROM customer_identities i WHERE i.tenant_id = c.tenant_id

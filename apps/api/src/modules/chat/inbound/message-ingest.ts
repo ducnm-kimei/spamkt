@@ -1,6 +1,10 @@
 import { v7 as uuidv7 } from 'uuid';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
-import { E164_PHONE_PATTERN, normalizeZaloDisplayName } from '@spamkt/shared';
+import {
+  E164_PHONE_PATTERN,
+  isPlatformBlockedGlobalId,
+  normalizeZaloDisplayName,
+} from '@spamkt/shared';
 import type { Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
@@ -25,6 +29,7 @@ import { clearPreviewIfLast } from './thread.repository.js';
 import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
 import { applySlaMessage } from '../sla/sla.repository.js';
+import { isBlockedThread } from '../../channel/blocked-contacts.js';
 import { markProfileLookup } from '../../customer/zalo-profile-link.js';
 import { saveProfileAvatarSource } from '../../channel/channel-avatar.js';
 import { promoteZaloSyncSource } from '../../customer/customer-source.js';
@@ -104,6 +109,20 @@ export function createMessageHandler(
           AND external_id = ${event.threadId} AND excluded_at IS NOT NULL`);
       if (excluded.rows.length) return;
     }
+    // The profile that came with a stranger's first message already tells who it is.
+    const blockedProfile =
+      hint?.reply?.status === 'found' && isPlatformBlockedGlobalId(hint.reply.globalId);
+    if (
+      event.threadType === 'user' &&
+      (blockedProfile || (await isBlockedThread(tx, account.id, event.threadId)))
+    ) {
+      // Platform block (a Zalo system account): no customer, conversation or message is created;
+      // the raw event stays in channel_events_raw (invariant 4) and own echoes above still match.
+      return;
+    }
+    // A card Zalo made by itself: nobody wrote it, so no conversation opens or moves up, nothing is
+    // unread and no reply is awaited. The raw event stays, as above.
+    if (event.automatic === true && event.threadType === 'user') return;
     const { sentAt, outOfWindow } = messageTime(event.ts, event.receivedAt);
     const id = uuidv7();
     const claim = await claimProviderKey(tx, account.id, event.externalEventId, { id, sentAt });

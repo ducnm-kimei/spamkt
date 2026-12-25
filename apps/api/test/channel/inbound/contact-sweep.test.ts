@@ -3,6 +3,7 @@
 // Real spa_app transactions under RLS; contact rows written by spa_gateway as in production.
 // Synthetic UIDs and globalIds; none of them may reach the logs.
 import { Writable } from 'node:stream';
+import { PLATFORM_BLOCKED_GLOBAL_IDS } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -504,6 +505,17 @@ describe('contact sweep applies the friend globalId to a known UID (S15-22a)', (
     expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, linked: 1, failed: 0 });
     expect(await contactOf(a.tenantId, c.id)).toBe(x);
     expect((await state(a.tenantId)).conflicts).toHaveLength(1);
+  });
+
+  it('never links a friend whose globalId is a platform-blocked Zalo system account', async () => {
+    const a = await account();
+    const system = await friend(a, { g: PLATFORM_BLOCKED_GLOBAL_IDS[0]! });
+    const person = await friend(a);
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, linked: 1, failed: 0 });
+    expect(await contactOf(a.tenantId, system.id)).toBeNull();
+    expect(await contactOf(a.tenantId, person.id)).not.toBeNull();
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 0, linked: 0 });
+    expect((await state(a.tenantId)).customers).toHaveLength(1);
   });
 });
 

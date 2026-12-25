@@ -11,6 +11,7 @@ import {
   customerScopeWhere,
   notMerged,
 } from '../../customer/customer-scope.js';
+import { conversationNotBlockedSql } from '../../channel/blocked-contacts.js';
 import { CONVERSATION_VIEW } from '../../chat/conversation-scope.js';
 import { scopePredicate, scopedNotFound } from '../../rbac/scope-sql.js';
 
@@ -72,7 +73,8 @@ export async function conversationForCode(
       ON a.tenant_id = conversations.tenant_id AND a.id = conversations.channel_account_id
     WHERE conversations.tenant_id = ${TENANT}
       AND conversations.id = ${id}::uuid
-      AND ${scopePredicate(CONVERSATION_VIEW, { userId, scope: send })}`);
+      AND ${scopePredicate(CONVERSATION_VIEW, { userId, scope: send })}
+      AND ${conversationNotBlockedSql()}`);
   return rows[0];
 }
 

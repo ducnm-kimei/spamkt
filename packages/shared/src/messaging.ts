@@ -213,6 +213,9 @@ const messageBase = z.object({
    * pushed (brainstorm §3.1).
    */
   delivery: z.enum(MESSAGE_DELIVERIES).catch('history'),
+  /** Zalo made this card by itself (a birthday, a new friend: "send a sticker"). Nobody wrote it, so
+   * the core keeps only the raw event. Absent from an older gateway. */
+  automatic: z.literal(true).optional().catch(undefined),
 });
 
 // inbound = customer; outbound = staff/campaign (matched command id) or other_device (no id).
