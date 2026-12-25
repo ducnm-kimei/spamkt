@@ -105,12 +105,14 @@ export async function requireCustomer(tx: Tx, access: CustomerAccess, id: string
 /** The personal Zalo accounts the caller may message `customerId` from, or only `accountId` (then
  * a removed one too: the caller answers 409). The scope is sendScopeWhere's, per account: with no
  * thread yet, an assignee must work at one of the account's branches. A null `customerId` is a
- * customer still to be created, whose creator will be the assignee. */
+ * customer still to be created, whose creator will be the assignee. With `uid`, the thread and the
+ * identity are that Zalo person's only: a customer may hold several uids on one account. */
 export async function accountRows(
   tx: Tx,
   access: SendAccess,
   customerId: string | null,
   accountId?: string,
+  uid?: string,
 ): Promise<AccountRow[]> {
   const { userId, send, queueReach } = access;
   const branchIn = (ids: readonly string[]) => accountInBranches(channelAccounts.id, ids);
@@ -133,6 +135,8 @@ export async function accountRows(
     accountId === undefined
       ? sql`${channelAccounts.lifecycle} = 'active'`
       : sql`${channelAccounts.id} = ${accountId}::uuid`;
+  const threadOfUid = uid === undefined ? sql`` : sql`AND ${conversations.threadId} = ${uid}`;
+  const identOfUid = uid === undefined ? sql`` : sql`AND i.value = ${uid}`;
   const { rows } = await tx.execute<AccountRow>(sql`SELECT
       channel_accounts.id::text AS "accountId", channel_accounts.display_name AS "displayName",
       channel_accounts.lifecycle, channel_accounts.session_state AS "sessionState",
@@ -144,13 +148,13 @@ export async function accountRows(
       WHERE ${conversations.tenantId} = ${channelAccounts.tenantId}
         AND ${conversations.channelAccountId} = ${channelAccounts.id}
         AND ${conversations.threadType} = 'user'
-        AND ${conversations.customerId} = ${customerId}::uuid
+        AND ${conversations.customerId} = ${customerId}::uuid ${threadOfUid}
         AND ${conversationNotBlockedSql()}
       ORDER BY conversations.last_message_at DESC, conversations.id LIMIT 1) thread ON true
     LEFT JOIN LATERAL (SELECT i.value FROM customer_identities i
       WHERE i.tenant_id = ${channelAccounts.tenantId}
         AND i.channel_account_id = ${channelAccounts.id}
-        AND i.kind = 'zalo_uid' AND i.customer_id = ${customerId}::uuid
+        AND i.kind = 'zalo_uid' AND i.customer_id = ${customerId}::uuid ${identOfUid}
         AND NOT EXISTS (SELECT 1 FROM channel_contacts bc WHERE bc.tenant_id = i.tenant_id
           AND bc.channel_account_id = i.channel_account_id AND bc.kind = 'user'
           AND bc.external_id = i.value AND ${contactBlockedSql('bc')})
@@ -193,13 +197,14 @@ export async function loadOutreachTarget(
   caller: OutreachCaller,
   customerId: string,
   accountId: string,
+  uid?: string,
 ): Promise<{ row: AccountRow; send: SendAccess }> {
   const access = accessOf(caller);
   const id = await requireCustomer(tx, access.customer, customerId);
   if (!isUuid(accountId)) throw scopedNotFound();
   if (!(await lockCustomer(tx, id))) throw scopedNotFound();
   await requireCustomer(tx, access.customer, id);
-  const row = foundInScope(await accountRows(tx, access.send, id, accountId.toLowerCase()));
+  const row = foundInScope(await accountRows(tx, access.send, id, accountId.toLowerCase(), uid));
   if (row.lifecycle === 'removed' || row.conversationId === null) assertCanSend(row);
   return { row, send: access.send };
 }
@@ -221,15 +226,17 @@ async function createThread(tx: Tx, row: AccountRow, customerId: string): Promis
 }
 
 /** Opens the customer's 1-1 thread on the account (existing, or empty for a known uid) and returns
- * its id. The opener becomes the `sale` when there is none, as the first replier does (§7.1 2b). */
+ * its id; with `uid`, the thread of exactly that Zalo person. The opener becomes the `sale` when
+ * there is none, as the first replier does (§7.1 2b). */
 export async function openCustomerConversation(
   tx: Tx,
   audit: AuditWriter,
   caller: OutreachCaller,
   customerId: string,
   accountId: string,
+  uid?: string,
 ): Promise<string> {
-  const { row, send } = await loadOutreachTarget(tx, caller, customerId, accountId);
+  const { row, send } = await loadOutreachTarget(tx, caller, customerId, accountId, uid);
   const customer = customerId.toLowerCase();
   const { userId } = send;
   const conversationId = row.conversationId ?? (await createThread(tx, row, customer));

@@ -158,6 +158,14 @@ export async function confirmLookup(
     context,
   });
   // Any refusal here rolls everything back, a customer just created included.
-  const conversationId = await openCustomerConversation(tx, audit, caller, customerId, accountId);
+  // The thread of the person looked up, not of another uid the customer has on this account.
+  const conversationId = await openCustomerConversation(
+    tx,
+    audit,
+    caller,
+    customerId,
+    accountId,
+    uid,
+  );
   return { kind: 'opened', conversationId, customerId, created };
 }

@@ -176,6 +176,20 @@ const addUid = (customerId: string, uid: string) =>
     sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, channel_account_id, value)
       VALUES (${uuidv7()}, ${w.tenantId}, ${customerId}, 'zalo_uid', ${w.accountS}, ${uid})`,
   );
+/** An existing 1-1 thread of `uid` on account S, last active `daysAgo` days ago. */
+async function addThread(customerId: string, uid: string, daysAgo: number): Promise<string> {
+  const id = uuidv7();
+  await read(
+    w,
+    sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
+        thread_type, thread_id, status, status_at, last_message_at)
+      SELECT ${id}, ca.tenant_id, ca.branch_id, ca.id, ${customerId}, 'user', ${uid}, 'new',
+        now() - make_interval(days => ${daysAgo}::int),
+        now() - make_interval(days => ${daysAgo}::int)
+      FROM channel_accounts ca WHERE ca.id = ${w.accountS}`,
+  );
+  return id;
+}
 const addGlobalId = (customerId: string, globalId: string) =>
   read(
     w,
@@ -419,6 +433,36 @@ describe('confirming a phone lookup', () => {
     expect(await holdersOf(phone)).toEqual([id]);
     expect(await globalIdsOf(id)).toEqual([person.globalId]);
   });
+
+  it.each([
+    { name: 'a new thread', hasThread: false },
+    { name: 'their older thread', hasThread: true },
+  ])(
+    'opens $name of the person looked up, not of another uid of the customer',
+    async ({ hasThread }) => {
+      const id = await customer(owner);
+      const otherUid = secret('uid');
+      const person = newPerson();
+      await addUid(id, otherUid);
+      await addUid(id, person.uid);
+      const otherThread = await addThread(id, otherUid, 0);
+      const older = hasThread ? await addThread(id, person.uid, 3) : null;
+      const code = await ticket(owner, { customerId: null, phone: newPhone(), ...person });
+      const result = resultOf(await confirm(owner, code));
+      expect(result).toMatchObject({ customerId: id, created: false });
+      expect(result.conversationId).not.toBe(otherThread);
+      if (older !== null) expect(result.conversationId).toBe(older);
+      // Not compared as text: a failure would print the uid.
+      const [thread] = await read<{ uid: string; accountId: string }>(
+        w,
+        sql`SELECT thread_id AS uid, channel_account_id::text AS "accountId" FROM conversations
+          WHERE id = ${result.conversationId}`,
+      );
+      expect(thread!.uid === person.uid).toBe(true);
+      expect(thread!.accountId).toBe(w.accountS);
+      expect((await threadsOf(id)).sort()).toEqual([otherThread, result.conversationId].sort());
+    },
+  );
 
   it('opens for a role that sees everyone but sends only to its own customers', async () => {
     const who = await holder({ ...EVERYTHING, 'chat.view': 'assigned', 'chat.send': 'assigned' });
