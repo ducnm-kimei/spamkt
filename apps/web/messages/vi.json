@@ -866,6 +866,16 @@
       "rejection": "Lý do từ chối",
       "view": "Xem chi tiết"
     },
+    "image": {
+      "label": "Ảnh gửi kèm (không bắt buộc)",
+      "replace": "Ảnh gửi kèm (không bắt buộc) – đổi ảnh khác",
+      "remove": "Bỏ ảnh",
+      "hint": "Một ảnh JPEG hoặc PNG, tối đa 5 MB. Ảnh và nội dung đi trong cùng một tin.",
+      "chosen": "Đã chọn {name}. Ảnh được tải lên khi lưu campaign.",
+      "alt": "Ảnh gửi kèm tin",
+      "imageUnsupported": "Chỉ nhận ảnh JPEG hoặc PNG.",
+      "imageTooLarge": "Ảnh tối đa 5 MB."
+    },
     "audienceOptions": {
       "legend": "Gửi cả cho khách (không bắt buộc)",
       "messageFirst": "Chưa có hội thoại trên hệ thống",
@@ -1139,7 +1149,7 @@
         "retry": "Thử lại"
       },
       "linkLabel": "[link đặt lịch]",
-      "noImage": "Campaign hiện chỉ gửi chữ, chưa gửi ảnh.",
+      "noImage": "Campaign tự động chỉ gửi chữ, không gửi ảnh.",
       "sequence": {
         "step": "Bước {n}",
         "after": "Khoảng cách (ngày)",
@@ -1231,6 +1241,10 @@
       "channelUnavailable": "Tài khoản Zalo chưa kết nối hoặc không thuộc cơ sở này.",
       "segmentUnavailable": "Segment đã lưu trữ, chọn segment khác.",
       "selfApproval": "Không thể tự duyệt campaign do chính bạn tạo.",
+      "imageUnavailable": "Ảnh không còn dùng được cho cơ sở này. Chọn lại ảnh.",
+      "imageTooLarge": "Ảnh tối đa 5 MB.",
+      "imageUnsupported": "Chỉ nhận ảnh JPEG hoặc PNG.",
+      "imageInvalid": "Không đọc được ảnh. Chọn ảnh khác.",
       "invalid": "Dữ liệu chưa hợp lệ. Kiểm tra lại rồi thử lại.",
       "forbidden": "Bạn không có quyền thực hiện thao tác này.",
       "notFound": "Không tìm thấy hoặc bạn không có quyền xem.",

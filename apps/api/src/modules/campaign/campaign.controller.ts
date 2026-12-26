@@ -14,9 +14,11 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import {
   ApiBody,
+  ApiConsumes,
   ApiCreatedResponse,
   ApiOkResponse,
   ApiOperation,
@@ -28,11 +30,13 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import * as shared from '@spamkt/shared';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { guarded } from '../../platform/http/request.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { Authenticated, RequirePermission } from '../../platform/security/route-access.js';
+import { SameOriginBodyType } from '../../platform/security/same-origin.guard.js';
 import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
+import { readReplyImageBody } from '../chat/send/image-upload.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
 import { CampaignEligibilityService } from './campaign-eligibility.service.js';
 import { CampaignRecipientsService } from './campaign-recipients.service.js';
@@ -132,6 +136,11 @@ export class CreateCampaignBodyDto {
   @ApiPropertyOptional(TRIGGER_INPUT) trigger?: CampaignTriggerInputDto;
   @ApiPropertyOptional(STEPS_INPUT) steps?: CampaignStepInputDto[];
   @ApiPropertyOptional(ENDS_AT) endsAt?: string;
+  @ApiPropertyOptional({
+    ...uuidOrNull,
+    description: 'Broadcast only: an imageId of POST /campaigns/images for the same branch.',
+  })
+  imageId?: string | null;
 }
 export class CampaignActionBodyDto {
   @ApiProperty({ type: 'integer', minimum: 1, maximum: 2147483647 }) version!: number;
@@ -152,6 +161,25 @@ export class PatchCampaignBodyDto extends CampaignActionBodyDto {
   @ApiPropertyOptional(TRIGGER_INPUT) trigger?: CampaignTriggerInputDto;
   @ApiPropertyOptional(STEPS_INPUT) steps?: CampaignStepInputDto[];
   @ApiPropertyOptional(ENDS_AT) endsAt?: string;
+  @ApiPropertyOptional({
+    ...uuidOrNull,
+    description: 'Broadcast only; absent keeps the image, null removes it.',
+  })
+  imageId?: string | null;
+}
+export class CampaignImageMetaDto implements shared.CampaignImageDto {
+  @ApiProperty({ type: String, enum: [...shared.CAMPAIGN_IMAGE_MIME_TYPES] })
+  mimeType!: shared.CampaignImageMimeType;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.MAX_CAMPAIGN_IMAGE_BYTES })
+  sizeBytes!: number;
+  @ApiProperty({ type: 'integer', minimum: 1 }) width!: number;
+  @ApiProperty({ type: 'integer', minimum: 1 }) height!: number;
+}
+export class CampaignImageUploadDto extends CampaignImageMetaDto {
+  @ApiProperty({ format: 'uuid' }) imageId!: string;
+}
+export class CampaignImageUrlDto {
+  @ApiProperty({ type: String, description: 'Signed, short-lived.' }) url!: string;
 }
 const COUNT = { type: 'integer', minimum: 0 } as const;
 export class CampaignEligibilityTriggerDto {
@@ -222,6 +250,12 @@ export class CampaignRecipientCountsDto {
   @ApiProperty(COUNT) skipped!: number;
 }
 export class CampaignDto {
+  @ApiPropertyOptional({
+    type: CampaignImageMetaDto,
+    nullable: true,
+    description: 'Broadcast only; the link is GET /campaigns/{id}/image.',
+  })
+  image?: CampaignImageMetaDto | null;
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ format: 'uuid' }) branchId!: string;
   @ApiProperty({ format: 'uuid', description: 'The primary account (first of channelAccountIds).' })
@@ -352,7 +386,7 @@ const problems = () =>
     ApiProblemResponse(409, 'Too many recipient candidates (CAMPAIGN_LIMIT_REACHED).'),
     ApiProblemResponse(
       422,
-      'Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE).',
+      'Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE).',
     ),
   );
 /** One edit/submit/pause/cancel route: 200 with the saved campaign, body carries the version. */
@@ -381,7 +415,7 @@ const move = (
     ),
     ApiProblemResponse(
       422,
-      'Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE).',
+      'Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE).',
     ),
   );
 const KEY = 'campaign.create';
@@ -460,6 +494,64 @@ export class CampaignController {
   async create(@Req() req: Request): Promise<CampaignDto> {
     scopeAccessOf(req, KEY);
     return guarded(this.svc.create(actorOf(req), req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post('images')
+  @RequirePermission(KEY)
+  @Header('Cache-Control', 'no-store')
+  @SameOriginBodyType(...shared.CAMPAIGN_IMAGE_MIME_TYPES)
+  @ApiOperation({
+    operationId: 'uploadCampaignImage',
+    summary: 'Store one image for a broadcast campaign of a branch.',
+    description:
+      'Raw body, image/jpeg or image/png, at most 5 MB; checked by content and stored without metadata. Attach the returned imageId with create or patch.',
+  })
+  @ApiQuery({ name: 'branchId', required: true, schema: { type: 'string', format: 'uuid' } })
+  @ApiConsumes(...shared.CAMPAIGN_IMAGE_MIME_TYPES)
+  @ApiBody({ schema: { type: 'string', format: 'binary' } })
+  @ApiCreatedResponse({ type: CampaignImageUploadDto })
+  @ApiProblemResponse(400, 'Unreadable image (IMAGE_INVALID) or invalid branchId (BAD_REQUEST).')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing campaign.create or plan without campaign.')
+  @ApiProblemResponse(404, 'Branch outside scope, inactive or in another tenant (NOT_FOUND).')
+  @ApiProblemResponse(413, 'Image over 5 MB (IMAGE_TOO_LARGE).')
+  @ApiProblemResponse(415, 'Not a JPEG or PNG (IMAGE_UNSUPPORTED).')
+  @ApiProblemResponse(503, 'Media storage unavailable (SERVICE_UNAVAILABLE).')
+  async uploadImage(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Query('branchId') branchId: unknown,
+  ): Promise<CampaignImageUploadDto> {
+    scopeAccessOf(req, KEY);
+    let branch: string;
+    let bytes: Uint8Array;
+    try {
+      branch = await guarded(this.svc.checkImageUpload(actorOf(req), branchId));
+      bytes = await readReplyImageBody(
+        req,
+        shared.CAMPAIGN_IMAGE_MIME_TYPES,
+        shared.MAX_CAMPAIGN_IMAGE_BYTES,
+      );
+    } catch (error) {
+      // The rest of the body is never read.
+      res.setHeader('Connection', 'close');
+      throw error;
+    }
+    return guarded(this.svc.uploadImage(actorOf(req), branch, bytes));
+  }
+
+  @Get(':id/image')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'getCampaignImage',
+    summary: 'Signed link to the image of a campaign in scope.',
+  })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiOkResponse({ type: CampaignImageUrlDto })
+  @problems()
+  async image(@Req() req: Request, @Param('id') id: string): Promise<CampaignImageUrlDto> {
+    return guarded(this.svc.imageUrl(actorOf(req), id));
   }
 
   @Post('eligibility-preview')

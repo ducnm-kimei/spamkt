@@ -76,7 +76,8 @@ export async function callRoute(
 ): Promise<Out> {
   const path = row.r.path
     .replace(':sessionId', target?.sessionId ?? uuidv7())
-    .replace(':id', target?.id ?? uuidv7());
+    .replace(':id', target?.id ?? uuidv7())
+    .replace(':row', '2');
   const resolvedBody = await body;
   const request = ROUTE_SPECS[row.route]?.request?.();
   const contentType = request?.contentType ?? 'application/json';

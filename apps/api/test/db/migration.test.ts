@@ -1080,6 +1080,12 @@ describe('migrations 0000-0003: tenant tables', () => {
           'campaigns.ends_at',
           'campaigns.filter_snapshot',
           'campaigns.filter_version',
+          // US-CMP-26, migration 0146: the one image of a broadcast.
+          'campaigns.image_height',
+          'campaigns.image_key',
+          'campaigns.image_mime',
+          'campaigns.image_size',
+          'campaigns.image_width',
           'campaigns.include_open_conversations',
           'campaigns.include_recent_contacts',
           'campaigns.last_tick_at',

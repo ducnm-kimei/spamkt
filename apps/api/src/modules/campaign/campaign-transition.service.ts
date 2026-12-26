@@ -13,6 +13,11 @@ import { PERMISSION_DENIED as DENIED } from '../rbac/permission.guard.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import { editContinuousDraft, requireContinuousAvailable } from './campaign-config.js';
 import {
+  CAMPAIGN_IMAGE_STORAGE,
+  type CampaignImageStorage,
+  resolveCampaignImage,
+} from './campaign-image.js';
+import {
   campaignViewWhere,
   creatorAudienceWhere,
   keyCovers,
@@ -62,7 +67,10 @@ const setOf = (to: keyof typeof AUDIT_OF, userId: string) =>
 
 @Injectable()
 export class CampaignTransitionService {
-  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+  constructor(
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(CAMPAIGN_IMAGE_STORAGE) private readonly storage: CampaignImageStorage,
+  ) {}
 
   private run(
     actor: Actor,
@@ -159,7 +167,7 @@ export class CampaignTransitionService {
     p: shared.EffectivePermissions,
     userId: string,
     row: Row,
-    next: Omit<repo.CampaignContent, 'audienceOptions'> & {
+    next: Omit<repo.CampaignContent, 'audienceOptions' | 'image'> & {
       audienceOptions?: shared.CampaignAudienceOptions;
     },
   ): Promise<string> {
@@ -205,7 +213,24 @@ export class CampaignTransitionService {
           )
         )
           after.audienceOptions = 'changed';
+        // US-CMP-26: the image is content like the template; only a real change is written.
+        let nextKey: string | null | undefined;
+        if (b.imageId !== undefined) {
+          const stored = (await repo.campaignImageOf(tx, row.id))?.storageKey ?? null;
+          nextKey =
+            b.imageId === null || this.storage === null
+              ? null
+              : this.storage.campaignImageKey(actor.tenantId, row.branchId, b.imageId);
+          if (b.imageId !== null && this.storage === null)
+            throw fail(503, shared.API_ERROR_CODES.SERVICE_UNAVAILABLE);
+          if (nextKey !== stored) after.image = 'changed';
+        }
         if (Object.keys(after).length === 0) return row;
+        if (after.image)
+          next.image =
+            b.imageId == null
+              ? null
+              : await resolveCampaignImage(this.storage, actor.tenantId, row.branchId, b.imageId);
         const toApproval = row.status === 'paused' || row.status === 'auto_paused';
         if (toApproval) next.segmentId = await this.ready(tx, p, actor.userId, row, next);
         else {

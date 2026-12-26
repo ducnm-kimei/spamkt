@@ -23,6 +23,7 @@ import {
   type ServerFieldError,
 } from '@/lib/campaign/continuous';
 import { campaignErrorKey, useCampaignErrorText } from '@/lib/campaign/errors';
+import { useCampaignImageUrl, useObjectUrl, useUploadCampaignImage } from '@/lib/campaign/image';
 import type { Campaign } from '@/lib/campaign/model';
 import {
   CAMPAIGN_PATH,
@@ -42,6 +43,7 @@ import {
   draftStartsAt,
   emptyWizardDraft,
   firstInvalidStep,
+  imageChange,
   nextStep,
   patchCampaignBody,
   prevStep,
@@ -128,6 +130,12 @@ export function CampaignWizard({
   };
   const create = useCreateCampaign();
   const patch = usePatchCampaign();
+  const upload = useUploadCampaignImage();
+  const picked = useObjectUrl(draft.image);
+  const keepsStored = draft.image === undefined && saved?.hasImage === true;
+  const storedUrl = useCampaignImageUrl(saved?.id, saved?.version ?? 0, keepsStored);
+  const imageUrl = draft.continuous ? null : (picked ?? storedUrl);
+  const hasImage = draft.image ? true : keepsStored;
   const errorText = useCampaignErrorText();
   const hintId = useId();
   const canReadSettings = can(me, 'tenant.settings');
@@ -215,7 +223,9 @@ export function CampaignWizard({
       intent === 'confirm'
         ? startsAtIso(draft.startDate, draft.startTime)
         : draftStartsAt(draft, context);
-    const body = saved === null ? null : patchCampaignBody(saved, draft, startsAt);
+    const change = imageChange(draft, saved);
+    const changed =
+      saved === null || change !== undefined || patchCampaignBody(saved, draft, startsAt) !== null;
     saving.current = intent;
     setBusy(intent);
     const editsAtStart = edits.current;
@@ -223,13 +233,19 @@ export function CampaignWizard({
     let navigating = false;
     setSaveState(null);
     try {
-      if (saved === null || body !== null) {
+      if (changed) {
+        // The image goes up first; create or patch then attaches it together with the text.
+        const imageId = change
+          ? (await upload.mutateAsync({ branchId: draft.branchId, file: change })).imageId
+          : change;
+        const body = saved === null ? null : patchCampaignBody(saved, draft, startsAt, imageId);
         const dto =
           saved !== null && body !== null
             ? await patch.mutateAsync({ id: saved.id, body })
-            : await create.mutateAsync(createCampaignBody(draft, startsAt));
+            : await create.mutateAsync(createCampaignBody(draft, startsAt, imageId));
         persisted = savedFromCampaign(dto);
         setSaved(persisted);
+        dispatchDraft({ type: 'imageSaved', image: draft.image });
       }
       if (edits.current !== editsAtStart) return;
       if (intent === 'confirm' && persisted !== null) {
@@ -389,6 +405,8 @@ export function CampaignWizard({
                 errors={errorsOf('noi-dung')}
                 branchName={branchName}
                 sampleName={preview?.sample?.[0]?.name ?? null}
+                imageUrl={imageUrl}
+                hasImage={hasImage}
               />
             )
           ) : null}
@@ -422,6 +440,7 @@ export function CampaignWizard({
               rules={settings.data ?? CAMPAIGN_SETTINGS_DEFAULTS}
               rulesAreDefault={!settings.data || !canReadSettings || settings.isError}
               startsAt={startsAtIso(draft.startDate, draft.startTime)}
+              imageUrl={imageUrl}
               message={previewMessage(draft.template, {
                 customerName: preview?.sample?.[0]?.name ?? null,
                 branchName,

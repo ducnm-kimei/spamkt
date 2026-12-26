@@ -381,6 +381,7 @@ export class ZcaPort {
     mimeType: SendImageMimeType,
     threadId: string,
     threadType: SendCommand['threadType'],
+    caption?: string,
   ): Promise<SentIds> {
     const api = this.#ready();
     const extensions: Record<SendImageMimeType, string> = {
@@ -395,7 +396,8 @@ export class ZcaPort {
     try {
       const result = await api.sendMessage(
         {
-          msg: '',
+          // zca-js 2.2.0: with one jpg/png/webp attachment `msg` is the photo's description.
+          msg: caption ?? '',
           attachments: [
             {
               data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),

@@ -1071,3 +1071,22 @@ describe('ZcaPort syncMessages failures (stable code + numeric SDK code, never S
     expect(await failure(port)).toMatchObject({ code: 'sync_unsupported' });
   });
 });
+
+describe('ZcaPort sendImage with a caption (US-CMP-26)', () => {
+  const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
+
+  it('passes the caption as msg of the one attachment message', async () => {
+    const { port, api } = await started();
+    vi.mocked(api.sendMessage).mockResolvedValueOnce({
+      message: null,
+      attachment: [{ msgId: 555 }],
+    });
+    await expect(
+      port.sendImage(bytes, 'image/jpeg', 'uid-1', 'user', 'Ưu đãi tuần này'),
+    ).resolves.toEqual({ externalEventId: '555', cliMsgId: null });
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.sendMessage).mock.calls[0]?.[0]).toMatchObject({
+      msg: 'Ưu đãi tuần này',
+    });
+  });
+});

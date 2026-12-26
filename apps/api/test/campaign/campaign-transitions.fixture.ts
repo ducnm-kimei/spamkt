@@ -264,5 +264,7 @@ export async function transitionWorld() {
     recipient,
     rows,
     close,
+    server,
+    hostOf,
   };
 }

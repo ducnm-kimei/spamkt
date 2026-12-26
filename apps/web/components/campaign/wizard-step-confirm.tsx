@@ -16,6 +16,7 @@ import {
 } from '@/lib/campaign/wizard';
 import type { CampaignDraft } from '@/lib/campaign/settings';
 import { useChannelHealth } from '@/lib/channel/queries';
+import { CampaignBubble } from './campaign-bubble';
 import { WizardStepGuardrails } from './wizard-step-guardrails';
 
 export function WizardStepConfirm({
@@ -29,6 +30,7 @@ export function WizardStepConfirm({
   nowMs = Date.now(),
   rules,
   rulesAreDefault = false,
+  imageUrl = null,
 }: Readonly<{
   me: Me;
   draft: WizardDraft;
@@ -40,6 +42,7 @@ export function WizardStepConfirm({
   nowMs?: number;
   rules?: CampaignDraft;
   rulesAreDefault?: boolean;
+  imageUrl?: string | null;
 }>) {
   const t = useTranslations('campaign');
   const id = useId();
@@ -147,9 +150,11 @@ export function WizardStepConfirm({
           <h3 id={id} className="text-sm font-medium text-ink">
             {t('wizard.previewTitle')}
           </h3>
-          <p className="max-w-sm self-start whitespace-pre-wrap break-words rounded-2xl border border-line bg-surface-raised px-4 py-3 text-sm text-ink">
-            {message ?? t('wizard.previewEmpty')}
-          </p>
+          <CampaignBubble
+            text={message ?? t('wizard.previewEmpty')}
+            imageUrl={imageUrl}
+            className="border border-line bg-surface-raised text-ink"
+          />
         </section>
       )}
       <p className="text-sm text-ink-muted">{t('wizard.priorityNote')}</p>

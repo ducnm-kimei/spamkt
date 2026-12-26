@@ -1023,6 +1023,13 @@
       "when": 1798790400003,
       "tag": "0145_segment_upload",
       "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1798790400004,
+      "tag": "0146_campaign_image",
+      "breakpoints": true
     }
   ]
 }

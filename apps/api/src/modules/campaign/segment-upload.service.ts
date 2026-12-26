@@ -10,6 +10,7 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf } from '../booking/booking-access.js';
 import { attachSegment } from '../customer/import/import-lookup.repository.js';
 import { confirmIn, runningOnce } from '../customer/import/import.service.js';
+import { scopeIn } from '../customer/customer.service.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import {
   campaignBranchCovered,
@@ -17,6 +18,7 @@ import {
   requireCampaignEnabled,
   selectableAccounts,
 } from './campaign-scope.js';
+import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import * as repo from './segment.repository.js';
 
 type Actor = { tenantId: string; userId: string };
@@ -54,6 +56,8 @@ export class SegmentUploadService {
     const p = await effectiveOf(tx, actor.userId);
     requireCampaignCreate(p);
     await requireCampaignEnabled(tx);
+    // ADR 0003 M6: customer.import counts only at `all`; refused before the list is looked up.
+    if (!scopeIn(p, 'customer.import')?.all) throw new AppException(403, PERMISSION_DENIED);
     const body = shared.segmentUploadBodySchema.safeParse(raw);
     if (!body.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
     const { name, branchId, channelAccountId } = body.data;

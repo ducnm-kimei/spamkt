@@ -6,6 +6,7 @@
 // gateway on Redis; the priority case runs the real worker and relay. No Zalo: the fake gateway
 // replies itself. A serial file: the relay claims the pending outbox rows of every tenant. Redis
 // keys are test-owned (the fixture's accounts) and removed after each test; never KEYS or FLUSH.
+import { createHash } from 'node:crypto';
 import { Writable } from 'node:stream';
 import type { INestApplicationContext } from '@nestjs/common';
 import { createLogger } from '@spamkt/logger';
@@ -27,6 +28,8 @@ import { Redis } from 'ioredis';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import '../support/low-campaign-quota.js';
+import { PNG_1X1 } from '../support/images.js';
+import { mediaStorageFixture } from '../support/media-storage.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { accountOfTenant } from '../../src/modules/channel/channel-account.repository.js';
 import { skipPendingRecipients } from '../../src/modules/campaign/campaign-transition.repository.js';
@@ -170,7 +173,7 @@ afterAll(async () => {
 
 /** The fake gateway of account A: pops, claims `gateway` (NX) like the real one, replies sent (or
  * a non-retryable failure `fail`, a command that never left). */
-function gateway(fail?: 'invalid_command' | 'blocked') {
+function gateway(fail?: 'invalid_command' | 'blocked' | 'temporary') {
   const conn = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: null });
   conn.on('error', () => undefined);
   const commands: ZaloSendRequest[] = [];
@@ -196,7 +199,7 @@ function gateway(fail?: 'invalid_command' | 'blocked') {
         cliMsgId: null,
         sentAt: new Date().toISOString(),
       };
-      const failed = { status: 'failed', ...base, error: fail, retryable: false };
+      const failed = { status: 'failed', ...base, error: fail, retryable: fail === 'temporary' };
       const reply = sendResultSchema.parse(fail ? failed : sent);
       const box = zaloSendReplyKey(w.accA, command.externalMessageId, attempt);
       await redis.set(box, JSON.stringify(reply), 'EX', 600);
@@ -244,6 +247,7 @@ async function run(
     connect: () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 }),
     timing: TIMING,
     campaignNow: () => opts.now ?? NOW,
+    loadMedia: (tenantId, key) => mediaStorageFixture().storage.getObject(tenantId, key),
   });
   const job = opts.message === true ? 'message.send' : 'campaign.send';
   const runner = handlers.handlers[job]?.[1] as JobRunner;
@@ -1399,3 +1403,67 @@ it('a final failed result auto-pauses the campaign at the threshold', async () =
       after FROM audit_logs WHERE object_id = ${t.campaignId}::uuid AND action = 'campaign.stopped'`);
   expect(audits).toEqual([{ actor: 'system', after: { reason: 'error_rate' } }]);
 });
+
+// US-CMP-26: a campaign with an image sends ONE captioned photo per recipient; every recipient's
+// attachment points at the campaign's one stored object.
+async function withImage(t: Target): Promise<string> {
+  const { storage } = mediaStorageFixture();
+  const key = storage.campaignImageKey(w.tenant, w.A, uuidv7());
+  await storage.putObject(w.tenant, key, PNG_1X1, 'image/png');
+  await w.exec(
+    `UPDATE campaigns SET image_key = $2, image_mime = 'image/png', image_size = $3,
+       image_width = 1, image_height = 1 WHERE id = $1`,
+    [t.campaignId, key, PNG_1X1.byteLength],
+  );
+  return key;
+}
+const photosOf = (conversation: string) =>
+  w.rows<{ kind: string; text: string; status: string; key: string; size: number }>(sql`SELECT
+      m.content_kind AS kind, m.text, m.send_status AS status, a.storage_key AS key,
+      a.size_bytes::int AS size
+    FROM messages m JOIN attachments a ON a.tenant_id = m.tenant_id AND a.message_id = m.id
+    WHERE m.conversation_id = ${conversation}::uuid AND m.direction = 'outbound'`);
+
+it(
+  'an image campaign sends one captioned photo per recipient from one stored object',
+  async () => {
+    const gw = gateway();
+    const t = await target();
+    const key = await withImage(t);
+    expect(await run(t.recipientId)).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    const [photo] = await photosOf(t.conversation);
+    expect(photo).toMatchObject({ kind: 'photo', status: 'sent', key, size: PNG_1X1.byteLength });
+    expect(photo!.text).not.toContain('{ten_khach}');
+    expect(gw.commands[0]!.command.content).toEqual({
+      type: 'image',
+      mimeType: 'image/png',
+      sizeBytes: PNG_1X1.byteLength,
+      sha256: createHash('sha256').update(PNG_1X1).digest('hex'),
+      caption: photo!.text,
+    });
+  },
+  LONG,
+);
+
+it(
+  'a retried campaign photo keeps one message, one attachment and the caption',
+  async () => {
+    const failing = gateway('temporary');
+    const t = await target();
+    await withImage(t);
+    expect(await run(t.recipientId)).toMatchObject({ delay: expect.any(Number) });
+    const [first] = await photosOf(t.conversation);
+    await failing.stop();
+    gateways.splice(0);
+    await redis.del(...limiterKeys(w.accA));
+    const gw = gateway();
+    expect(await run(first ? await messageId(t.conversation) : '', { message: true })).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    expect(gw.commands[0]!.attempt).toBe(1);
+    expect(gw.commands[0]!.command.content).toMatchObject({ type: 'image', caption: first!.text });
+    expect(await photosOf(t.conversation)).toEqual([{ ...first, status: 'sent' }]);
+  },
+  LONG,
+);
+const messageId = async (conversation: string) => (await messagesOf(conversation))[0]!.id;

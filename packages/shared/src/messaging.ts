@@ -340,18 +340,17 @@ export type SendImageMimeType = (typeof SEND_IMAGE_MIME_TYPES)[number];
 /** Same 25 MiB cap as workshopman-crm's `channel.MaxMediaBytes` for one outbound image. */
 export const MAX_SEND_IMAGE_BYTES = 25 * 1024 * 1024;
 
+// Outgoing text is sent exactly as written (leading indentation and newlines kept). Not blank, at
+// most SEND_TEXT_MAX code points (counted like inbound `cut`, not UTF-16 units); no NUL (PostgreSQL
+// text cannot store it) and no lone surrogate (not valid UTF-8).
+const sendTextSchema = z
+  .string()
+  .refine((t) => nonBlank(t) && [...t].length <= SEND_TEXT_MAX, 'blank or too long')
+  .refine((t) => !t.includes('\u0000') && isWellFormedText(t), 'NUL or lone surrogate');
+
 // Outgoing commands stay strict: an unknown key there is a caller bug, not provider drift.
 export const sendContentSchema = z.discriminatedUnion('type', [
-  // Sent exactly as written (leading indentation and newlines kept); only blank text is refused.
-  z.strictObject({
-    type: z.literal('text'),
-    // Not blank, at most SEND_TEXT_MAX code points (counted like inbound `cut`, not UTF-16 units);
-    // no NUL (PostgreSQL text cannot store it) and no lone surrogate (not valid UTF-8).
-    text: z
-      .string()
-      .refine((t) => nonBlank(t) && [...t].length <= SEND_TEXT_MAX, 'blank or too long')
-      .refine((t) => !t.includes('\u0000') && isWellFormedText(t), 'NUL or lone surrogate'),
-  }),
+  z.strictObject({ type: z.literal('text'), text: sendTextSchema }),
   // One stored image staged in Redis under zaloSendMediaKey(tenant, account, externalMessageId);
   // the core verifies size and sha256 against the staged bytes before the provider call.
   z.strictObject({
@@ -359,6 +358,8 @@ export const sendContentSchema = z.discriminatedUnion('type', [
     mimeType: z.enum(SEND_IMAGE_MIME_TYPES),
     sizeBytes: z.int().positive().max(MAX_SEND_IMAGE_BYTES),
     sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    /** US-CMP-26: text sent as the photo's description, one message (jpg/png/webp only). */
+    caption: sendTextSchema.optional(),
   }),
 ]);
 export type SendContent = z.infer<typeof sendContentSchema>;

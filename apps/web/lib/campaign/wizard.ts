@@ -55,6 +55,8 @@ export interface WizardDraft {
   startTime: string;
   /** Broadcast only: unset keeps every protection. */
   audienceOptions?: CampaignAudienceOptions;
+  /** Broadcast only (US-CMP-26): unset keeps the stored image, null removes it, a file replaces it. */
+  image?: File | null;
   continuous?: ContinuousDraft;
 }
 
@@ -113,6 +115,8 @@ export type WizardAction =
   | { type: 'kind'; kind: CampaignKind }
   | { type: 'continuous'; patch: Partial<ContinuousDraft> }
   | { type: 'branch'; branchId: string }
+  /** The image change that was just saved; a newer pick stays. */
+  | { type: 'imageSaved'; image: File | null | undefined }
   | { type: 'reset'; draft: WizardDraft }
   /** Replace the editable fields with the server copy (after a 409); branch and account stay. */
   | { type: 'load'; saved: SavedCampaign };
@@ -144,6 +148,12 @@ export function wizardReducer(state: WizardDraft, action: WizardAction): WizardD
       };
     case 'reset':
       return action.draft;
+    case 'imageSaved': {
+      if (state.image !== action.image) return state;
+      const kept = { ...state };
+      delete kept.image;
+      return kept;
+    }
     case 'load':
       return {
         ...state,
@@ -371,6 +381,7 @@ export interface SavedCampaign {
   startsAt: string | null;
   audienceOptions?: CampaignAudienceOptions;
   config?: SavedContinuousConfig;
+  hasImage?: boolean;
 }
 
 type CampaignFormFields = Pick<SavedCampaign, 'name' | 'startsAt' | 'audienceOptions'> & {
@@ -384,6 +395,7 @@ export function savedFromCampaign(
       trigger?: unknown;
       steps?: unknown;
       endsAt?: string | null;
+      image?: unknown;
     },
 ): SavedCampaign {
   return {
@@ -393,6 +405,7 @@ export function savedFromCampaign(
     segmentId: c.segmentId ?? '',
     template: c.template ?? '',
     startsAt: c.startsAt,
+    ...(c.image != null ? { hasImage: true } : {}),
     ...(c.audienceOptions ? { audienceOptions: c.audienceOptions } : {}),
     ...(c.trigger != null
       ? { config: { trigger: c.trigger, steps: c.steps, endsAt: c.endsAt ?? null } }
@@ -438,7 +451,18 @@ const AUDIENCE_KEYS = [
 export const chosenAudienceOptions = (o: CampaignAudienceOptions) =>
   AUDIENCE_KEYS.filter((key) => o[key]);
 
-export function createBody(d: WizardDraft, startsAt: string | null | undefined) {
+/** What a save must do with the image: upload this file, remove the stored one, or nothing. */
+export function imageChange(d: WizardDraft, saved: SavedCampaign | null): File | null | undefined {
+  if (d.continuous) return undefined;
+  if (d.image) return d.image;
+  return d.image === null && saved?.hasImage ? null : undefined;
+}
+
+export function createBody(
+  d: WizardDraft,
+  startsAt: string | null | undefined,
+  imageId?: string | null,
+) {
   return {
     name: d.name.trim(),
     branchId: d.branchId,
@@ -448,6 +472,7 @@ export function createBody(d: WizardDraft, startsAt: string | null | undefined) 
     // Nothing is stored yet, so a not-yet-valid start time creates the draft without one.
     startsAt: startsAt ?? null,
     kind: 'broadcast' as const,
+    ...(imageId ? { imageId } : {}),
     ...(d.audienceOptions ? { audienceOptions: d.audienceOptions } : {}),
   };
 }
@@ -459,8 +484,10 @@ export function patchBody(
   saved: SavedCampaign,
   d: WizardDraft,
   startsAt: string | null | undefined,
+  imageId?: string | null,
 ): {
   version: number;
+  imageId?: string | null;
   name?: string;
   segmentId?: string;
   template?: string;
@@ -473,14 +500,19 @@ export function patchBody(
   if (d.segmentId !== saved.segmentId) body.segmentId = d.segmentId;
   if (d.template !== saved.template) body.template = d.template;
   if (startsAt !== undefined && !sameInstant(saved.startsAt, startsAt)) body.startsAt = startsAt;
+  if (imageId !== undefined) body.imageId = imageId;
   const options = audienceOptionsOf(d);
   if (AUDIENCE_KEYS.some((key) => options[key] !== audienceOptionsOf(saved)[key]))
     body.audienceOptions = options;
   return Object.keys(body).length === 1 ? null : body;
 }
 
-export function createCampaignBody(d: WizardDraft, startsAt: string | null | undefined) {
-  if (!d.continuous) return createBody(d, startsAt);
+export function createCampaignBody(
+  d: WizardDraft,
+  startsAt: string | null | undefined,
+  imageId?: string | null,
+) {
+  if (!d.continuous) return createBody(d, startsAt, imageId);
   const config = continuousConfig(d.continuous);
   if (config === null) throw new Error('Invalid continuous campaign draft');
   return {
@@ -497,8 +529,9 @@ export function patchCampaignBody(
   saved: SavedCampaign,
   d: WizardDraft,
   startsAt: string | null | undefined,
+  imageId?: string | null,
 ): ReturnType<typeof patchBody> | CampaignContinuousPatchBody {
-  if (!d.continuous) return patchBody(saved, d, startsAt);
+  if (!d.continuous) return patchBody(saved, d, startsAt, imageId);
   const config = continuousConfig(d.continuous);
   if (config === null) throw new Error('Invalid continuous campaign draft');
   const body: CampaignContinuousPatchBody = { version: saved.version };

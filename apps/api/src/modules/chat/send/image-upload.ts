@@ -65,17 +65,20 @@ const tooLarge = () => new AppException(413, CHAT_IMAGE_ERROR_CODES.IMAGE_TOO_LA
 const invalid = () => new AppException(400, CHAT_IMAGE_ERROR_CODES.IMAGE_INVALID);
 
 /**
- * Raw request body at most MAX_SEND_IMAGE_BYTES (25 MiB): a declared or streamed size over the
+ * Raw request body at most `max` bytes (default 25 MiB): a declared or streamed size over the
  * cap is IMAGE_TOO_LARGE, an empty body IMAGE_INVALID. On refusal the rest of the body is
  * discarded and the caller answers with `Connection: close`.
  */
-export function readReplyImageBody(req: Request): Promise<Uint8Array> {
+export function readReplyImageBody(
+  req: Request,
+  types: readonly string[] = SEND_IMAGE_MIME_TYPES,
+  max: number = MAX_SEND_IMAGE_BYTES,
+): Promise<Uint8Array> {
   const type = req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
-  if (type === undefined || !(SEND_IMAGE_MIME_TYPES as readonly string[]).includes(type))
+  if (type === undefined || !types.includes(type))
     return Promise.reject(new AppException(415, CHAT_IMAGE_ERROR_CODES.IMAGE_UNSUPPORTED));
   const declared = req.headers['content-length'];
-  if (declared !== undefined && Number(declared) > MAX_SEND_IMAGE_BYTES)
-    return Promise.reject(tooLarge());
+  if (declared !== undefined && Number(declared) > max) return Promise.reject(tooLarge());
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -88,7 +91,7 @@ export function readReplyImageBody(req: Request): Promise<Uint8Array> {
     const onData = (chunk: Buffer | string) => {
       const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
       total += bytes.byteLength;
-      if (total > MAX_SEND_IMAGE_BYTES) {
+      if (total > max) {
         stop();
         chunks.length = 0;
         req.resume();

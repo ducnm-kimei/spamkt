@@ -310,7 +310,14 @@ export function createSendHandlers(deps: {
     }
     return {
       ok: true,
-      content: { type: 'image', mimeType: mime, sizeBytes: size, sha256 },
+      content: {
+        type: 'image',
+        mimeType: mime,
+        sizeBytes: size,
+        sha256,
+        // A campaign photo carries its text as the caption (one message); a staff image has none.
+        ...(row.text === null || row.text.trim() === '' ? {} : { caption: row.text }),
+      },
     };
   }
 

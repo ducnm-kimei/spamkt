@@ -501,10 +501,25 @@ export async function queueCampaignMessage(
     readonly accountId: string;
     readonly externalMessageId: string;
     readonly text: string;
+    /** US-CMP-26: the campaign's shared stored image; the message is then one captioned photo. */
+    readonly image?: Omit<OutboundImageAttachment, 'id'> | undefined;
   },
 ): Promise<{ id: string; sentAt: string }> {
   await lockConversationState(tx, input.conversationId);
-  return writeQueued(tx, { ...input, origin: 'campaign', userId: null, claimed: true });
+  const { image, ...message } = input;
+  return writeQueued(tx, {
+    ...message,
+    ...(image === undefined
+      ? {}
+      : {
+          contentKind: 'photo' as const,
+          msgType: 'chat.photo',
+          attachment: { id: uuidv7(), ...image },
+        }),
+    origin: 'campaign',
+    userId: null,
+    claimed: true,
+  });
 }
 
 export type QueueSystemInput = Omit<QueueOutboundInput, 'userId'> & {

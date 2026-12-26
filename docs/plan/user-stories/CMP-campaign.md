@@ -45,7 +45,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Các bước: chọn cơ sở và tài khoản Zalo của cơ sở (chỉ tài khoản `active`) → chọn segment (hoặc tạo nhanh) → soạn nội dung → xem trước → đặt giờ bắt đầu → kiểm quy tắc bảo vệ (chỉ đọc) → lưu nháp hoặc gửi duyệt / lên lịch (US-CMP-04).
-- [ ] Nội dung S6: chữ 1–1.000 ký tự sau khi điền biến (≤ 4.000 của `messaging.ts`), biến `{ten_khach}`, `{co_so}`, `{link_dat_lich}` (Q-56); biến lạ → 422 `TEMPLATE_INVALID`. Không có ảnh ở S6 (Q-56).
+- [ ] Nội dung S6: chữ 1–1.000 ký tự sau khi điền biến (≤ 4.000 của `messaging.ts`), biến `{ten_khach}`, `{co_so}`, `{link_dat_lich}` (Q-56); biến lạ → 422 `TEMPLATE_INVALID`. Kèm được **một** ảnh theo US-CMP-26 (không có ở S6).
 - [ ] `{ten_khach}` lấy họ tên, rồi tên Zalo; thiếu tên hoặc tên trông như SĐT thì dùng "Quý khách" (không bao giờ đưa SĐT vào tin). `{link_dat_lich}` tạo link đặt lịch có token của S4 cho đúng khách + cơ sở lúc đưa vào hàng đợi (hạn 7 ngày), ghi `campaign_id` trên link để S7 tính lịch phát sinh.
 - [ ] Xem trước với một khách mẫu trong phạm vi `customer.view` của người soạn, hoặc tên giả "Ngọc Anh" khi không có quyền.
 - [ ] Giờ bắt đầu phải ở tương lai và trong khung giờ gửi (US-CMP-05); campaign chỉ sửa được ở Nháp, Bị từ chối hoặc Tạm dừng (mọi sửa nội dung, đối tượng hay quy tắc khi Tạm dừng đưa về Chờ duyệt, bất kể tenant bật hay tắt duyệt, không có ngoại lệ theo người sửa; duyệt lại theo đúng luật US-CMP-04).
@@ -340,14 +340,18 @@ Quy ước S7 (thêm vào quy ước chung ở đầu file, không thay):
 
 **Ưu tiên:** Should · **Ước lượng:** S
 
-## US-CMP-26: Ảnh trong tin campaign (xét lại sau PoC, Q-56)
+## US-CMP-26: Ảnh trong tin campaign gửi một lần (Q-56, chủ dự án chốt 26/12/2026)
 
 **Là** Quản lý, **tôi muốn** gửi kèm một ảnh trong tin campaign, **để** ưu đãi trực quan hơn (brief §10 "text, ảnh").
 
 **Tiêu chí nghiệm thu**
-- [ ] **Chỉ làm khi chủ dự án xét lại Q-56 sau PoC** và xác nhận đã kiểm gửi ảnh qua zca-js 2.2.0 trên **tài khoản Zalo thử nghiệm** (danh sách kiểm chứng spike); chưa xác nhận thì task S7 tương ứng `blocked`, không tự mở.
-- [ ] Khi mở: thêm kiểu nội dung ảnh vào `MessagingChannel`/`sendContentSchema` (chừa `zalo_oa`), chỉ `apps/zalo-gateway` gọi zca-js; ảnh JPEG/PNG ≤ 5 MB, kiểm loại theo nội dung, bỏ EXIF, key `tenants/<tenant_id>/campaign/…`; một ảnh mỗi tin.
-- [ ] Tin có ảnh vẫn qua hàng đợi theo tài khoản, tính một tin trong rate limiter; test với `FakeChannel`, smoke với SDK giả.
+[Quyết định 26/12/2026](../decisions/2026-12-26-campaign-image.md).
+
+- [x] Chỉ campaign `broadcast`; loại chạy liên tục vẫn chỉ chữ (CHECK ở DB, API từ chối).
+- [x] Ảnh đi qua `sendContentSchema` kiểu `image` (chừa `zalo_oa`), chỉ `apps/zalo-gateway` gọi zca-js; ảnh JPEG/PNG ≤ 5 MB, kiểm loại theo nội dung, bỏ EXIF, key `tenants/<tenant_id>/campaign/…`; một ảnh, gửi **cùng một tin** với nội dung (chú thích).
+- [x] Tin có ảnh vẫn qua hàng đợi theo tài khoản, tính một tin trong rate limiter; gửi lại giữ một tin, một ảnh; echo về trước hay sau đều ghép đúng tin; test với `FakeChannel` và SDK giả.
+- [x] Đổi/gỡ ảnh theo luật sửa nội dung và duyệt lại; audit chỉ ghi đã đổi; khác tenant / ngoài phạm vi → 404.
+- [ ] Kiểm gửi ảnh kèm chú thích qua zca-js 2.2.0 trên **tài khoản Zalo thử nghiệm** (chưa làm).
 
 **Ưu tiên:** Could · **Ước lượng:** M
 

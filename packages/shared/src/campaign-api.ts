@@ -35,6 +35,7 @@ export const CAMPAIGN_ERROR_CODES = {
   VERSION_CONFLICT: 'VERSION_CONFLICT',
   INVALID_TRANSITION: 'INVALID_TRANSITION',
   CAMPAIGN_SETTINGS_INVALID: 'CAMPAIGN_SETTINGS_INVALID',
+  CAMPAIGN_IMAGE_UNAVAILABLE: 'CAMPAIGN_IMAGE_UNAVAILABLE',
 } as const;
 
 export const CAMPAIGN_LIMITS = {
@@ -67,6 +68,17 @@ export function campaignAccountIdsOf(b: {
   return ids.map((id) => id.toLowerCase());
 }
 
+/** US-CMP-26: the one image of a broadcast campaign (Q-56, owner 26/12/2026). */
+export const CAMPAIGN_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png'] as const;
+export type CampaignImageMimeType = (typeof CAMPAIGN_IMAGE_MIME_TYPES)[number];
+export const MAX_CAMPAIGN_IMAGE_BYTES = 5 * 1024 * 1024;
+export interface CampaignImageDto {
+  mimeType: CampaignImageMimeType;
+  sizeBytes: number;
+  width: number;
+  height: number;
+}
+
 const campaignName = z
   .string()
   .refine((s) => !s.includes('\u0000') && isWellFormedText(s), 'NUL or lone surrogate')
@@ -84,6 +96,8 @@ export const campaignCreateSchema = z
     startsAt: z.iso.datetime({ offset: true }).nullable(),
     kind: z.string().max(40).optional(),
     audienceOptions: campaignAudienceOptionsSchema.optional(),
+    /** An id from POST /campaigns/images; null or absent = text only. */
+    imageId: z.uuid().nullable().optional(),
   })
   .refine(oneAccountForm, { message: 'channelAccountId xor channelAccountIds' });
 export type CampaignCreateBody = z.infer<typeof campaignCreateSchema>;
@@ -98,6 +112,8 @@ export const campaignPatchSchema = z.strictObject({
   template: z.string().max(4000).optional(),
   startsAt: z.iso.datetime({ offset: true }).nullable().optional(),
   audienceOptions: campaignAudienceOptionsSchema.optional(),
+  /** Absent = unchanged; null removes the image. */
+  imageId: z.uuid().nullable().optional(),
 });
 export type CampaignPatchBody = z.infer<typeof campaignPatchSchema>;
 /**
@@ -270,6 +286,8 @@ export interface BroadcastCampaignDto extends CampaignDtoBase {
   audienceOptions?: CampaignAudienceOptions;
   segmentId: string;
   template: string;
+  /** US-CMP-26; absent reads as null. The signed link is GET /campaigns/{id}/image. */
+  image?: CampaignImageDto | null;
   trigger?: null;
   steps?: null;
 }
