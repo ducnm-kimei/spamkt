@@ -169,9 +169,7 @@ describe('buildSegmentWhere v2', () => {
 
   it('resolves merged ids to the surviving profile in the exclude list', () => {
     const { exclude } = buildSegmentParts({ excludeCustomerIds: [U1] });
-    expect(exclude).toBe(
-      listed(1),
-    );
+    expect(exclude).toBe(listed(1));
   });
 
   it('resolves merged ids to the surviving profile in the include list', () => {
