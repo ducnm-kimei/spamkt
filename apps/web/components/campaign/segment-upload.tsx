@@ -56,7 +56,10 @@ export function SegmentUpload({ me }: Readonly<{ me: Me }>) {
             me={me}
             importId={id}
             // An upper bound: a row without a phone is only reported.
-            lookups={(query.data.reasons.not_found ?? 0) + (query.data.reasons.name_many ?? 0)}
+            lookups={
+              LOOKED_UP.reduce((sum, reason) => sum + (query.data.reasons[reason] ?? 0), 0) +
+              (query.data.matchedBy.unique_name ?? 0)
+            }
             onProblem={setProblem}
             onBack={() => {
               setId(null);
@@ -70,6 +73,15 @@ export function SegmentUpload({ me }: Readonly<{ me: Me }>) {
     </div>
   );
 }
+
+/** Nobody found, or only by a name: Zalo tells who it is. */
+const LOOKED_UP = [
+  'not_found',
+  'name_many',
+  'name_only',
+  'name_conflict',
+  'name_duplicate_in_file',
+] as const;
 
 function Confirm({
   me,

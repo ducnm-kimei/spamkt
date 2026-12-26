@@ -49,9 +49,17 @@ const decide = (
   );
 const P1 = '+84835550001';
 const P2 = '+84835550002';
-/** The phone is that of `a`, so the name decides: `phone_name:a` or `name_mismatch:a`. */
-const named = (name: string, alias: string) =>
-  decide([row(2, null, name, P1)], [profile('a', [alias])], [[P1, 'a']]);
+/** The code is typed for `a`, who has another one too: the name decides, `code_name:a` or
+ * `name_mismatch:a`. */
+const named = (name: string, alias: string, code = /HA0592/u.test(alias) ? 'HA0592' : 'KH0592') =>
+  decide(
+    [row(2, code, name)],
+    [
+      profile('a', [alias.includes('0592') ? alias : `${alias} KH0592`], {
+        customerCode: 'ZZ0001',
+      }),
+    ],
+  );
 
 describe('matchRows: code and phone', () => {
   it.each([
@@ -104,31 +112,31 @@ describe('matchRows: code and phone', () => {
     expect(decide([row(2, 'KH0592', 'Trà')], code2)).toEqual(['code_many']);
     const phone2 = [profile('a', ['Trà 0835550001']), profile('b', ['Trà 835550001'])];
     expect(decide([row(2, null, 'Trà', P1)], phone2)).toEqual(['phone_many']);
-    expect(decide([row(2, null, 'Trà', P1)], [profile('a', ['Hoa 0835550001'])])).toEqual([
-      'name_mismatch:a',
-    ]);
   });
 
-  it('takes the code alone, whatever the name', () => {
+  it('takes the phone or the code alone, whatever the name', () => {
+    expect(decide([row(2, null, 'Trà', P1)], [profile('a', ['Hoaa 0835550001'])])).toEqual([
+      'phone_name:a',
+    ]);
     for (const alias of ['KH0592 Hoa', 'mẹ Trà KH 0592', 'KH0592', 'Bích Hoa kh592'])
       expect(decide([row(2, 'KH0592', 'Nguyễn Thu Trà')], [profile('a', [alias])])).toEqual([
         'code_name:a',
       ]);
     const stored = profile('a', [], { customerCode: 'KH0592', fullName: 'Hoa' });
     expect(decide([row(2, 'KH0592', 'Trà')], [stored])).toEqual(['code_name:a']);
-    // The phone too, of the same customer; the beginning of a phone is no code.
+    // The phone comes first; the beginning of a phone is no code.
     expect(
       decide([row(2, 'KH0592', 'Trà', P1)], [profile('a', ['KH0592 Hoa 0835550001'])]),
-    ).toEqual(['code_name:a']);
+    ).toEqual(['phone_name:a']);
     expect(decide([row(2, 'KH0835', 'Trà')], [profile('a', ['KH 0835 550 001 Hoa'])])).toEqual([
       'name_mismatch:a',
     ]);
   });
 
-  it('does not take a code two customers have, also when the phone is that of one', () => {
+  it('takes the phone when two customers have the code', () => {
     const two = [profile('a', ['KH0592 Lan 0835550001']), profile('b', ['KH0592 Hoa'])];
-    expect(decide([row(2, 'KH0592', 'Hoa', P1)], two)).toEqual(['name_mismatch:a']);
-    expect(decide([row(2, 'KH0592', 'Lan', P1)], two)).toEqual(['phone_name:a']);
+    expect(decide([row(2, 'KH0592', 'Hoa', P1)], two)).toEqual(['phone_name:a']);
+    expect(decide([row(2, 'KH0592', 'Lan')], two)).toEqual(['code_many']);
   });
 
   it.each([
@@ -260,7 +268,7 @@ describe('matchRows: ambiguous aliases', () => {
     ['Lê Hoàng Anh', 'KH0592 Hoàng Anh'],
     ['Nguyễn Linh Chi', 'KH0592 chị Chi'],
   ])('keeps a given name that looks like one: %s / %s', (name, alias) => {
-    expect(named(name, alias)).toEqual(['phone_name:a']);
+    expect(named(name, alias)).toEqual(['code_name:a']);
   });
 
   it('sees a repeated name behind a code typed in the name column', () => {
@@ -281,7 +289,7 @@ describe('matchRows: the same whole name', () => {
     ['Lê Uyên Thử (con chị Lan)', 'KH0592 Lê Uyên Thử (con gái chị Lan)'],
     ['Lê Thị Gái', 'KH0592 Lê Thị Gái'],
   ])('matches %s with "%s"', (name, alias) => {
-    expect(named(name, alias)).toEqual(['phone_name:a']);
+    expect(named(name, alias)).toEqual(['code_name:a']);
   });
 
   it.each([
@@ -370,7 +378,7 @@ describe('matchRows: never the wrong person', () => {
     ['Nguyễn Thị Nga1985', 'KH0592 Nga'],
     ['Nguyễn Thị Nga', 'Nguyễn Thị Nga 1985 KH0592'],
   ])('still confirms %s with "%s"', (name, alias) => {
-    expect(named(name, alias)).toEqual(['phone_name:a']);
+    expect(named(name, alias)).toEqual(['code_name:a']);
   });
 
   it('reads forms of address in the file too', () => {
@@ -707,7 +715,7 @@ describe('matchRows: never the wrong person', () => {
     'KH0592 Hoa em Lan',
     'c.Hoa KH0592',
   ])('still confirms Hoa with %s', (alias) => {
-    expect(named('Lê Thị Hoa', alias)).toEqual(['phone_name:a']);
+    expect(named('Lê Thị Hoa', alias)).toEqual(['code_name:a']);
   });
 
   it.each([
@@ -743,10 +751,9 @@ describe('matchRows: never the wrong person', () => {
   );
 
   it('uses the name chosen on Zalo only when there is no other', () => {
-    const a = (fullName: string | null) =>
-      profile('a', [], { hasPhone: true, fullName, displayName: 'Hoa' });
+    const a = (fullName: string | null) => profile('a', [], { fullName, displayName: 'Hoa' });
     const hoa = [row(2, null, 'Lê Hoa', P1)];
-    expect(decide(hoa, [a('Trần Lan')], [[P1, 'a']])).toEqual(['name_mismatch:a']);
+    expect(decide(hoa, [a('Trần Lan')], [[P1, 'a']])).toEqual(['phone_name:a']);
     expect(decide(hoa, [a(null)], [[P1, 'a']])).toEqual(['phone_name:a']);
   });
 

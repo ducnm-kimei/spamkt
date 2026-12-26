@@ -47,8 +47,9 @@ File mẫu riêng cho chế độ ghép, tên file `mau-ghep-khach.xlsx`, dòng 
 - **SĐT trong tên gợi nhớ:** di động Việt Nam 9 số sau số 0 hoặc 84, cho phép dấu cách, chấm, gạch.
 - Chữ và số đứng cạnh nhau có thể là mã, SĐT, hoặc tên kèm năm sinh. Đoạn mơ hồ được ghi nhận theo **mọi** cách đọc, nên chỉ có thể làm import thận trọng hơn.
 - **Từ xưng hô** ("anh Tuấn", "chị Hoa") không được tính là tên khách, trừ khi là từ cuối. Chữ cái của mã (`HA0592`) cũng không.
-- **Mã khớp là đủ** (chủ dự án chốt 26/12/2026): mã khách khớp đúng một hồ sơ thì ghép, tên khác cũng ghép. Các mâu thuẫn khác (mã của nhiều người, mã và SĐT ra hai hồ sơ, mã lặp trong file) vẫn không ghép; khi tên gợi nhớ có hai mã (`KH0600 Lan (con KH0592)`), hoặc mã có thể là đầu một SĐT (`KH 0835 550 001`) hay tên kèm năm sinh (`Ha 1985`), thì vẫn xét tên.
-- **Chỉ khớp SĐT** thì tên phải khớp. Họ tên từ hai chữ trùng nguyên vẹn luôn tính là khớp, bỏ qua ghi chú trong ngoặc ở cuối (`Lê Uyên Thử (con chị Lan)`), trừ khi trong ngoặc có số hoặc có chữ sau ngoặc.
+- **SĐT hoặc mã khớp là đủ** (chủ dự án chốt 26/12/2026): SĐT hay mã khách khớp đúng một hồ sơ thì ghép, tên khác cũng ghép. Các mâu thuẫn khác (nhiều hồ sơ, mã và SĐT ra hai hồ sơ, lặp trong file) vẫn không ghép.
+- **Mã chưa chắc là của khách** thì tên phải khớp: tên gợi nhớ có hai mã (`KH0600 Lan (con KH0592)`), hoặc mã có thể là đầu một SĐT (`KH 0835 550 001`) hay tên kèm năm sinh (`Ha 1985`). Họ tên từ hai chữ trùng nguyên vẹn luôn tính là khớp, bỏ qua ghi chú trong ngoặc ở cuối, trừ khi trong ngoặc có số hoặc có chữ sau ngoặc.
+- **Danh sách tải lên segment** không ghép theo tên khi dòng có SĐT: tra Zalo (`segment-import-spec.md` §3).
 - **Tên khớp:** bỏ dấu, chữ thường; **từ cuối của họ tên** trong file phải là một từ trong tên gợi nhớ sau khi bỏ mã và SĐT. Hồ sơ không có tên gợi nhớ thì so với `full_name`; không có cả hai thì so với `display_name`.
 
 ### 4.3 Quyết định cho mỗi dòng
@@ -61,12 +62,11 @@ Xét theo thứ tự, dừng ở dòng đầu tiên đúng. "Hồ sơ theo SĐT"
 | 2   | Mã hoặc SĐT lặp lại trong file                  | Chưa ghép: `duplicate_in_file` (mọi dòng liên quan) |
 | 3   | SĐT có ở nhiều hồ sơ                            | Chưa ghép: `phone_many`                             |
 | 4   | Theo SĐT ra một hồ sơ, theo mã ra hồ sơ khác    | Chưa ghép: `code_phone_conflict`                    |
-| 5   | Theo SĐT ra một hồ sơ, tên khớp                 | **Ghép** (`phone_name`)                             |
-| 6   | Theo SĐT ra một hồ sơ, tên không khớp           | Có đúng mã thì **ghép**, không thì `name_mismatch`  |
-| 7   | Mã có ở nhiều hồ sơ                             | Chưa ghép: `code_many`                              |
-| 8   | Theo mã ra một hồ sơ, tên gì cũng được          | **Ghép** (`code_name`)                              |
-| 9   | "Mã" không chắc là của khách, tên không khớp     | Chưa ghép: `name_mismatch`                          |
-| 10  | Không ra hồ sơ nào theo mã và SĐT               | Xét theo tên, mục 4.3a                              |
+| 5   | Theo SĐT ra một hồ sơ, tên gì cũng được         | **Ghép** (`phone_name`)                             |
+| 6   | Mã có ở nhiều hồ sơ                             | Chưa ghép: `code_many`                              |
+| 7   | Theo mã ra một hồ sơ, tên gì cũng được          | **Ghép** (`code_name`)                              |
+| 8   | "Mã" không chắc là của khách, tên không khớp     | Chưa ghép: `name_mismatch`                          |
+| 9   | Không ra hồ sơ nào theo mã và SĐT               | Xét theo tên, mục 4.3a                              |
 
 Hai dòng cùng ra một hồ sơ (bằng mã, SĐT hay tên) thì cả hai thành `customer_claimed_twice`.
 

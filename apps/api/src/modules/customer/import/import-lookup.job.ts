@@ -110,7 +110,7 @@ export async function mergeListed(
     userId: string;
     bidx: Buffer | undefined;
   },
-  target: { customerId: string; by: 'zalo_id' | 'zalo_name' | 'staff' },
+  target: { customerId: string; by: 'zalo_id' | 'phone_name' | 'staff' },
   found: FoundPerson | null,
 ): Promise<boolean> {
   const { importId, row, accountId, userId, bidx } = input;
@@ -196,13 +196,10 @@ async function settle(
   await lockProfilePhone(tx, bidx);
   const evidence = await repo.foundEvidence(tx, {
     importId,
-    row,
     accountId,
     bidx,
     uid,
     globalId,
-    name,
-    sharedName: open.sharedName,
   });
   const decision = decideFound(evidence);
   const found = { uid, globalId, name };
@@ -210,15 +207,13 @@ async function settle(
   // open.hint: a person said that this row is not that customer, so only a person may join them.
   if (decision.action === 'merge' && decision.customerId !== open.hint) {
     const target = { customerId: decision.customerId, by: decision.by };
-    if (await mergeListed(tx, input, target, found)) return;
+    // The phone joins the row; it does not prove that a second Zalo is theirs too.
+    const other =
+      decision.by === 'phone_name' && (await repo.hasUid(tx, accountId, decision.customerId));
+    if (await mergeListed(tx, input, target, other ? null : found)) return;
   }
   const hint = decision.action === 'merge' ? decision.customerId : decision.hint;
   await repo.markReview(tx, importId, row.row, { hint, ...found });
-  // Owner 26/12/2026: a person only confirms joins. Nobody to join (the namesakes of the file are other
-  // people on Zalo, or gone): a new customer. Not when some namesakes were left out of the list.
-  if (open.manyNames) return;
-  if ((await repo.reviewRows(tx, importId, [row.row])).get(row.row)?.candidates.length === 0)
-    await createListed(tx, input, found, 'created');
 }
 
 type Turn = { next: 'end' } | { next: 'wait'; ms: number } | { next: 'ask'; row: number };

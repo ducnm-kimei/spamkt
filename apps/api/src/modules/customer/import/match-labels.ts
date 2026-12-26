@@ -13,7 +13,7 @@ export const REASON_LABELS: Record<CustomerMatchReason, string> = {
   name_conflict: 'Trùng tên nhưng khách đã có mã khác hoặc SĐT khác',
   name_duplicate_in_file: 'Tên bị lặp trong file',
   duplicate_in_file: 'Mã hoặc SĐT bị lặp trong file',
-  name_mismatch: 'Mã hoặc SĐT khớp nhưng tên khác',
+  name_mismatch: 'Mã khớp nhưng có thể là của người khác',
   code_many: 'Nhiều khách trên hệ thống cùng mã này',
   phone_many: 'Nhiều khách trên hệ thống cùng SĐT này',
   code_phone_conflict: 'Mã và SĐT thuộc hai khách khác nhau',
@@ -27,8 +27,8 @@ export const REASON_LABELS: Record<CustomerMatchReason, string> = {
   lookup_failed: 'Không tra được SĐT trên Zalo',
 };
 export const KIND_LABELS: Record<CustomerMatchKind, string> = {
-  phone_name: 'SĐT và tên',
-  code_name: 'Mã và tên',
+  phone_name: 'SĐT',
+  code_name: 'Mã khách',
   unique_name: 'Tên duy nhất',
   zalo_id: 'Đúng tài khoản Zalo',
   zalo_name: 'Tên Zalo duy nhất',

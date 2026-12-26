@@ -7,23 +7,22 @@ const none: FoundEvidence = {
   uidOwner: null,
   phoneOwner: null,
   uidOwnerOtherGlobal: false,
-  named: true,
-  sharedName: false,
-  namesakes: [],
-  conflicting: new Set(),
+  claimed: new Set(),
 };
 const decide = (over: Partial<FoundEvidence>) => decideFound({ ...none, ...over });
 
 describe('decideFound', () => {
-  it('trusts the globalId first, then the uid of the asked account', () => {
+  it('joins the owner of the globalId, of the uid on the asked account, or of the phone', () => {
     const merge = { action: 'merge', customerId: 'a', by: 'zalo_id' };
     expect(decide({ globalOwner: 'a' })).toEqual(merge);
     expect(decide({ uidOwner: 'a' })).toEqual(merge);
     expect(decide({ globalOwner: 'a', uidOwner: 'a', phoneOwner: 'a' })).toEqual(merge);
-    // An id wins over any namesake, and needs no name.
-    expect(decide({ globalOwner: 'a', namesakes: ['b', 'c'], named: false })).toEqual(merge);
+    expect(decide({ phoneOwner: 'a' })).toEqual({ ...merge, by: 'phone_name' });
   });
-  it('asks a person when the evidence points at two people', () => {
+  it('creates a customer when nobody has any of them', () => {
+    expect(decide({})).toEqual({ action: 'create' });
+  });
+  it('asks a person when the evidence points at two people, or at one already in the list', () => {
     expect(decide({ globalOwner: 'a', uidOwner: 'b' })).toEqual({ action: 'review', hint: 'a' });
     // The ids are stored with the row, so the hint keeps the one who has the phone.
     expect(decide({ uidOwner: 'a', phoneOwner: 'b' })).toEqual({ action: 'review', hint: 'b' });
@@ -31,27 +30,7 @@ describe('decideFound', () => {
       action: 'review',
       hint: 'a',
     });
-    expect(decide({ phoneOwner: 'a' })).toEqual({ action: 'review', hint: 'a' });
-    for (const over of [{ globalOwner: 'a' }, { uidOwner: 'a' }, { namesakes: ['a'] }])
-      expect(decide({ ...over, conflicting: new Set(['a']) })).toEqual({
-        action: 'review',
-        hint: 'a',
-      });
-  });
-  it('uses the Zalo name only without an id, and only when one customer has it', () => {
-    expect(decide({ namesakes: ['a'] })).toEqual({
-      action: 'merge',
-      customerId: 'a',
-      by: 'zalo_name',
-    });
-    expect(decide({ namesakes: ['a', 'b'] })).toEqual({ action: 'review', hint: null });
-    expect(decide({ named: false })).toEqual({ action: 'review', hint: null });
-    expect(decide({})).toEqual({ action: 'create' });
-  });
-  it('settles a name several customers share only by an id', () => {
-    const review = { action: 'review', hint: null };
-    expect(decide({ sharedName: true })).toEqual(review);
-    expect(decide({ sharedName: true, namesakes: ['a'] })).toEqual(review);
-    expect(decide({ sharedName: true, uidOwner: 'a' })).toMatchObject({ action: 'merge' });
+    for (const over of [{ globalOwner: 'a' }, { uidOwner: 'a' }, { phoneOwner: 'a' }])
+      expect(decide({ ...over, claimed: new Set(['a']) })).toEqual({ action: 'review', hint: 'a' });
   });
 });
