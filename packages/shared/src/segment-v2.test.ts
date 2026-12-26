@@ -26,7 +26,7 @@ const GUARD = "c.source <> 'zalo_sync'";
 // A listed id resolves to the surviving profile when that customer was merged after the list was
 // saved (the merged row keeps its id with merged_into_id = survivor).
 const listed = (n: number) =>
-  `c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customers m WHERE m.tenant_id = c.tenant_id AND m.id = ANY($${n}::uuid[]))`;
+  `c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customers m WHERE m.tenant_id = current_setting('app.tenant_id')::uuid AND m.id = ANY($${n}::uuid[]))`;
 
 function where(version: number, raw: unknown, startIndex = 1) {
   const r = p(version, raw);
@@ -170,7 +170,7 @@ describe('buildSegmentWhere v2', () => {
   it('resolves merged ids to the surviving profile in the exclude list', () => {
     const { exclude } = buildSegmentParts({ excludeCustomerIds: [U1] });
     expect(exclude).toBe(
-      'c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customers m WHERE m.tenant_id = c.tenant_id AND m.id = ANY($1::uuid[]))',
+      listed(1),
     );
   });
 
@@ -178,7 +178,7 @@ describe('buildSegmentWhere v2', () => {
     const { include } = buildSegmentParts({ tiers: ['vip'], includeCustomerIds: [U1] });
     expect(include).toBe(listed(2));
     expect(include).toContain('COALESCE(m.merged_into_id, m.id)');
-    expect(include).toContain('m.tenant_id = c.tenant_id');
+    expect(include).toContain("m.tenant_id = current_setting('app.tenant_id')::uuid");
   });
 
   it('onlyIncluded with merged include ids maps to the survivor behind the zalo_sync guard', () => {
@@ -201,6 +201,18 @@ describe('buildSegmentWhere v2', () => {
     expect(sql).not.toContain('$1');
     expect(sql.indexOf('$5')).toBeLessThan(sql.indexOf('$6'));
     expect(sql.indexOf('$6')).toBeLessThan(sql.indexOf('$7'));
+  });
+
+  // A subquery that names the outer row runs again for every customer: an uploaded list of 3200 rows
+  // over 10000 customers passed statement_timeout (503 on the preview and on campaign creation).
+  it('never refers to the outer customer inside an id-list subquery', () => {
+    const { cond, exclude } = buildSegmentParts({ importId: U1, excludeCustomerIds: [U2] });
+    const { include } = buildSegmentParts({ onlyIncluded: true, includeCustomerIds: [U1] });
+    for (const part of [cond, include, exclude]) {
+      expect(part).toMatch(/^c\.id IN \(SELECT /u);
+      expect(part!.slice('c.id IN '.length)).not.toMatch(/\bc\./u);
+      expect(part).toContain("tenant_id = current_setting('app.tenant_id')::uuid");
+    }
   });
 
   it('exposes the parts', () => {
