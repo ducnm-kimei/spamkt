@@ -9,6 +9,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createCampaignDispatchHandlers,
+  DISPATCH_FAULT_RETRY_MS,
   DISPATCH_GATE_RETRY_MS,
   FEED_FULL_RETRY_MS,
   FEED_TICK_MS,
@@ -50,7 +51,12 @@ const UNTIL_MORNING = 11 * 3_600_000;
 
 /** Runs the registered campaign.dispatch v1 runner (or one on a fixed clock `now`); returns the
  * delay asked for, else null. */
-async function run(campaignId: string, tenantId = w.tenant, now?: number): Promise<number | null> {
+async function run(
+  campaignId: string,
+  tenantId = w.tenant,
+  now?: number,
+  over: Partial<Parameters<JobRunner['run']>[1]> = {},
+): Promise<number | null> {
   const handler =
     now === undefined
       ? WORKER_REGISTRATIONS.filter((r) => r.queue === 'campaign')
@@ -71,6 +77,7 @@ async function run(campaignId: string, tenantId = w.tenant, now?: number): Promi
         rateLimit: async () => {
           throw new Error('UNEXPECTED_RATE_LIMIT');
         },
+        ...over,
       },
     );
   } catch (error) {
@@ -457,6 +464,45 @@ describe('a campaign whose segment is an uploaded list', () => {
     );
     await run(c.id, w.tenant, DAY);
     expect((await statuses(c.id))[later.id]).toBe('queued');
+  });
+
+  it('brings back somebody whom an earlier audience left out, and still ends', async () => {
+    const { c, bring, lookups } = await onList();
+    const back = await person();
+    const unreachable = await customer(freshDay());
+    for (const r of [back, unreachable]) {
+      await w.exec(
+        `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id,
+           customer_id, status, reason_code, decided_at)
+         VALUES ($1, $2, $3, $4, $5, 'skipped', 'audience_changed', now())`,
+        [uuidv7(), w.tenant, c.id, w.accA, r.id],
+      );
+    }
+    await run(c.id, w.tenant, DAY); // Starts with an empty list.
+    await bring(back.id);
+    await bring(unreachable.id);
+    await run(c.id, w.tenant, DAY);
+    expect(await statuses(c.id)).toEqual({
+      [back.id]: 'queued',
+      [unreachable.id]: 'audience_changed',
+    });
+    await allSent(c.id);
+    await lookups('done');
+    expect(await run(c.id, w.tenant, DAY)).toBeNull();
+    expect((await state(c.id)).status).toBe('completed');
+  });
+
+  it('outlives its last retry: a passing fault waits, a delay is left alone', async () => {
+    const { c, bring } = await onList();
+    await bring((await person()).id);
+    const down = {
+      inTenant: () => Promise.reject(Object.assign(new Error('x'), { code: 'ECONNRESET' })),
+    };
+    await expect(run(c.id, w.tenant, DAY, down)).rejects.toThrow();
+    expect(await run(c.id, w.tenant, DAY, { ...down, finalAttempt: true })).toBe(
+      DISPATCH_FAULT_RETRY_MS,
+    );
+    expect(await run(c.id, w.tenant, DAY, { finalAttempt: true })).toBe(FEED_TICK_MS);
   });
 
   it('tells the reader that the list is still growing', async () => {

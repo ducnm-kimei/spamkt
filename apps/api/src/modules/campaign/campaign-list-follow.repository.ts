@@ -19,22 +19,29 @@ function listFilter(row: Followed) {
   return parsed.ok && parsed.filter.importId !== undefined ? parsed.filter : null;
 }
 
-/** Customers of the campaign's list who are not recipients yet, within the campaign's size limit. */
-async function newcomers(tx: Tx, row: Followed): Promise<string[]> {
+/** Recipients that an earlier audience of the campaign left behind: never sent, not in its size. */
+const LEFT_BEHIND = sql`(r.status = 'skipped' AND r.reason_code = 'audience_changed'
+  AND r.message_id IS NULL)`;
+
+/** Customers of the campaign's list who are not recipients yet, within the campaign's size limit.
+ * `returning` adds those left behind by an earlier audience, which addRecipients brings back only
+ * when they can be reached; so they never count as people still to come. */
+async function newcomers(tx: Tx, row: Followed, returning: boolean): Promise<string[]> {
   const filter = listFilter(row);
   if (filter === null) return [];
   const { rows } = await tx.execute<{ id: string }>(sql`SELECT c.id::text AS id FROM customers c
     WHERE ${whereFragment(buildSegmentWhere(filter, 1))} AND NOT ${customerBlockedSql(sql`c.id`)}
       AND NOT EXISTS (SELECT 1 FROM campaign_recipients r
-        WHERE r.campaign_id = ${row.id}::uuid AND r.customer_id = c.id)
+        WHERE r.campaign_id = ${row.id}::uuid AND r.customer_id = c.id
+          ${returning ? sql`AND NOT ${LEFT_BEHIND}` : sql``})
     ORDER BY c.id LIMIT greatest(0, ${CAMPAIGN_LIMITS.recipientsPerCampaign} - (SELECT count(*)
-      FROM campaign_recipients r WHERE r.campaign_id = ${row.id}::uuid))`);
+      FROM campaign_recipients r WHERE r.campaign_id = ${row.id}::uuid AND NOT ${LEFT_BEHIND}))`);
   return rows.map((r) => r.id);
 }
 
 /** Adds them. The caller holds the campaign row lock and has seen it running. */
 export async function addListNewcomers(tx: Tx, row: CampaignRow): Promise<number> {
-  const ids = await newcomers(tx, row);
+  const ids = await newcomers(tx, row, true);
   return ids.length === 0 ? 0 : addRecipients(tx, row, ids);
 }
 
@@ -45,5 +52,5 @@ export async function listMayGrow(tx: Tx, row: Followed): Promise<boolean> {
   if (filter === null) return false;
   const { rows } = await tx.execute(sql`SELECT 1 FROM customer_imports
     WHERE id = ${filter.importId}::uuid AND lookup_status IN ('waiting', 'running')`);
-  return rows.length > 0 || (await newcomers(tx, row)).length > 0;
+  return rows.length > 0 || (await newcomers(tx, row, false)).length > 0;
 }

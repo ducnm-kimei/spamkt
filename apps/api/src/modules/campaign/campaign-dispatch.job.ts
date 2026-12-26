@@ -34,7 +34,12 @@ import {
   WINDOW_CLOSED_RETRY_MS,
 } from '@spamkt/shared';
 import { createLogger, LOG, type AppLogger } from '@spamkt/logger';
-import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
+import {
+  classify,
+  JobError,
+  type JobHandlers,
+  type JobRunner,
+} from '../../platform/queue/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import {
   accountDown,
@@ -74,6 +79,8 @@ import { reconcileReplies } from './campaign-reply.repository.js';
 
 /** Plan without campaign or tenant suspended: look again in an hour. */
 export const DISPATCH_GATE_RETRY_MS = 3_600_000;
+/** A passing fault after the job's last retry: try again later. */
+export const DISPATCH_FAULT_RETRY_MS = 5 * 60_000;
 /** Pause between two feed ticks of a running campaign. */
 export const FEED_TICK_MS = 5_000;
 /** The account already holds MAX_WAITING_PER_ACCOUNT queued recipients, or nothing is pending but
@@ -362,7 +369,24 @@ export function createCampaignDispatchHandlers(
   const logger = deps.logger ?? createLogger('warn');
   const runner: JobRunner = {
     async run(data, job) {
-      await dispatch(String(data.campaignId), job, now, logger, deps.lookup, false);
+      let delaying = false;
+      const tracked: Job = {
+        ...job,
+        delay: (ms) => {
+          delaying = true;
+          return job.delay(ms);
+        },
+      };
+      try {
+        await dispatch(String(data.campaignId), tracked, now, logger, deps.lookup, false);
+      } catch (error) {
+        // A campaign lasts days, its job's retries are eight in all: once spent, a passing fault
+        // only waits, else the campaign would stay running with nobody feeding it.
+        if (delaying || job.finalAttempt !== true || !(classify(error) instanceof JobError))
+          throw error;
+        logger.warn(LOG.requestFailed, { code: 'CAMPAIGN_DISPATCH_FAULT', count: 1 });
+        return job.delay(DISPATCH_FAULT_RETRY_MS);
+      }
     },
   };
   return { 'campaign.dispatch': { 1: runner } };
