@@ -210,15 +210,23 @@ const rowText = (row: MatchRow): string =>
       ? ' '
       : all,
   );
-/** `text` as one whole name of two words or more, else ''. */
-function soleName(text: string): string {
-  if (/\d/u.test(text) || TWO_NAMES.test(text)) return '';
-  const all = wholeName(text);
-  return all.length < 2 ? '' : all.join(' ');
+/** `text` before the notes in brackets that end it. Undefined when a bracket has a digit (`(mẹ KH0592)`)
+ * or text after it (`(mẹ) Hoa`): it may then say whose name this is. */
+function beforeNotes(text: string): string | undefined {
+  const at = text.search(/[([]/u);
+  if (at < 0) return text;
+  const rest = text.slice(at);
+  if (/\d/u.test(rest) || /\p{L}/u.test(rest.replace(BRACKETS, ' '))) return undefined;
+  return text.slice(0, at);
 }
-/** The same of a file row, without anything in brackets. */
-const rowSoleName = (row: MatchRow) =>
-  soleName(rowText({ ...row, name: row.name.replace(BRACKETS, ' ') }));
+/** The words of `text` when it is one whole name, else none. */
+function soleName(text: string | undefined): string[] {
+  if (text === undefined || /\d/u.test(text) || TWO_NAMES.test(text)) return [];
+  const name = wholeName(text);
+  // `em gái Hoa` is not `chị gái Hoa`.
+  return namesRelative(name) ? words(text) : name;
+}
+const rowSoleName = (row: MatchRow) => soleName(beforeNotes(rowText(row)));
 const rowName = (row: MatchRow): string[] => wholeName(rowText(row));
 
 const YEAR = /^(?:19[3-9]\d|20[0-2]\d)$/u;
@@ -247,6 +255,8 @@ interface CodeReading {
   prefix: string;
   /** Its letters may be a name instead: a year or a phone follows them (`Nga 1985`). */
   nameLike: boolean;
+  /** Its digits may be the beginning of a phone. */
+  inPhone: boolean;
   start: number;
   end: number;
 }
@@ -256,9 +266,9 @@ interface Reading {
   /** Words outside every code and phone, for a row with the code `own`. The letters before a year or
    * a phone are a name too (`chị Hoa 1985`), but never those of that code. */
   wordsFor: (own: string | null) => string[];
-  /** The one whole name outside any bracket, for a row with the code `own`; '' when that is unclear:
-   * a digit is left over or stands in a bracket (`(mẹ KH0592)`), or there are two names. */
-  wholeFor: (own: string | null) => string;
+  /** The words of the one whole name, without notes in brackets after it, for a row with the code
+   * `own`; none when that is unclear. */
+  wholeFor: (own: string | null) => string[];
   /** Whole names, lower case with diacritics. */
   names: string[];
 }
@@ -285,6 +295,7 @@ function read(typed: string): Reading {
     const phoneNext =
       more !== null &&
       found.some((p) => p.index === end + more[0].length && /^(?:\+?84|0)/u.test(p[1]!));
+    const inPhone = phoneSpans.some((p) => p.start < end && start < p.end);
     return {
       key: codeKey(`${m[1]}${m[2]}`),
       whole: !/^[A-Za-z]{1,2}(?!\p{L})/u.test(after) && (phoneNext || more === null),
@@ -292,8 +303,8 @@ function read(typed: string): Reading {
       nameLike:
         // `KH 1985` is a code, `Nga 1985` a name; letters before a phone (`CK 0835 550 001`) always
         // count as words too, since they may say who the phone belongs to.
-        (m[1] !== m[1]!.toUpperCase() && YEAR.test(m[2]!)) ||
-        phoneSpans.some((p) => p.start < end && start < p.end),
+        (m[1] !== m[1]!.toUpperCase() && YEAR.test(m[2]!)) || inPhone,
+      inPhone,
       start,
       end,
     };
@@ -309,7 +320,6 @@ function read(typed: string): Reading {
     without(codes),
     ...codes.map((kept) => without(codes.filter((c) => c !== kept))),
   ];
-  const brackets = [...text.matchAll(BRACKETS)];
   const names = texts.flatMap((t) => [words(t).join(' '), wholeName(t).join(' ')]);
   return {
     codes,
@@ -317,14 +327,13 @@ function read(typed: string): Reading {
     wordsFor: (own) =>
       words(without([...codes.filter((c) => !c.nameLike || c.key === own), ...phoneSpans])),
     wholeFor: (own) =>
-      brackets.some((m) => /\d/u.test(m[0]))
-        ? ''
+      // A code or phone after the notes is fine, one inside them is not.
+      [...text.matchAll(BRACKETS)].some((m) => /\d/u.test(m[0]))
+        ? []
         : soleName(
-            without([
-              ...codes.filter((c) => !c.nameLike || c.key === own),
-              ...phoneSpans,
-              ...brackets.map((m) => ({ start: m.index, end: m.index + m[0].length })),
-            ]),
+            beforeNotes(
+              without([...codes.filter((c) => !c.nameLike || c.key === own), ...phoneSpans]),
+            ),
           ),
     names,
   };
@@ -476,6 +485,8 @@ function holdersOfNames<K>(
 interface Indexed {
   profile: MatchProfile;
   codes: Set<string>;
+  /** Those that are certainly codes, not the beginning of a phone (`KH 0835 550 001`). */
+  sureCodes: Set<string>;
   /** Every number typed here, which may be a code: never evidence, only a conflict. */
   numbers: TypedNumber[];
   /** Phones typed here, also in `full_name`: likewise. */
@@ -505,6 +516,10 @@ function index(profile: MatchProfile): Indexed {
     profile,
     codes: new Set([
       ...aliases.flatMap((a) => a.codes.filter((c) => c.whole).map((c) => c.key)),
+      ...stored.map(codeKey),
+    ]),
+    sureCodes: new Set([
+      ...aliases.flatMap((a) => a.codes.filter((c) => c.whole && !c.inPhone).map((c) => c.key)),
       ...stored.map(codeKey),
     ]),
     numbers: [...stored, ...profile.aliases, fullName ?? ''].flatMap(numbersIn),
@@ -669,17 +684,16 @@ export function matchRows(
       return no(row, phoneIds.length === 1 ? 'phone_many' : 'code_phone_conflict');
     const given = rowGiven(row);
     const rowWords = new Set(fold(nameOf(row)));
-    const { readings } = byId.get(id)!;
-    // The whole name is the same: a note in brackets (`KH0592 Lê Thu Hoa (con chị Lan)`) or a word
-    // that may be a relative (`Lê Thị Gái`) does not make it another person.
-    const whole = rowSoleName(row);
-    const sameName = whole !== '' && readings.some((r) => r.wholeFor(code) === whole);
-    if (
-      !sameName &&
-      (given === undefined || !readings.some((r) => confirms(r.wordsFor(code), given, rowWords)))
-    )
-      return no(row, 'name_mismatch', id);
-    const matchedBy = phoneIds.length === 1 ? 'phone_name' : 'code_name';
+    const { readings, sureCodes } = byId.get(id)!;
+    // The spa gives every customer one code, so the code alone is enough (owner 26/12/2026).
+    const sameCodeHere = code !== null && sureCodes.has(code);
+    // A phone may be shared in a family: the name must agree too. The same whole name always does.
+    const whole = rowSoleName(row).join(' ');
+    const sameName =
+      (whole.includes(' ') && readings.some((r) => r.wholeFor(code).join(' ') === whole)) ||
+      (given !== undefined && readings.some((r) => confirms(r.wordsFor(code), given, rowWords)));
+    if (!sameName && !sameCodeHere) return no(row, 'name_mismatch', id);
+    const matchedBy = phoneIds.length === 1 && sameName ? 'phone_name' : 'code_name';
     return { row: row.row, outcome: 'matched', matchedBy, customerId: id };
   };
 

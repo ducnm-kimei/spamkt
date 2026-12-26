@@ -5954,7 +5954,7 @@
       "kept": "Giữ nguyên: {fields}",
       "by": {
         "phone_name": "SĐT và tên",
-        "code_name": "Mã và tên",
+        "code_name": "Mã khách",
         "unique_name": "Tên duy nhất",
         "zalo_id": "Đúng tài khoản Zalo",
         "zalo_name": "Tên Zalo duy nhất",

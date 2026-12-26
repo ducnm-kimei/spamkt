@@ -134,8 +134,10 @@ export type OpenRow = {
   uid: string | null;
   globalId: string | null;
   sharedName: boolean;
+  /** As many namesakes as are kept: there may be more. */
+  manyNames: boolean;
 };
-/** The row, locked, while it still has this reason. */
+/** The row, locked, while it still has this reason. `hint` follows a merge. */
 export async function lockRow(
   tx: Tx,
   id: string,
@@ -143,8 +145,11 @@ export async function lockRow(
   reason: 'lookup_waiting' | 'needs_review' | 'name_mismatch',
 ): Promise<OpenRow | undefined> {
   const { rows } = await tx.execute<OpenRow>(sql`SELECT lookup_attempts::int AS "attempts",
-      hint_customer_id::text AS "hint", found_uid AS "uid", found_global_id AS "globalId",
-      candidate_ids IS NOT NULL AS "sharedName"
+      (SELECT COALESCE(c.merged_into_id, c.id)::text FROM customers c WHERE c.id = hint_customer_id)
+        AS "hint", found_uid AS "uid", found_global_id AS "globalId",
+      candidate_ids IS NOT NULL AS "sharedName",
+      COALESCE(cardinality(candidate_ids), 0) >= ${shared.CUSTOMER_MATCH_CANDIDATES_MAX}::int
+        AS "manyNames"
     FROM customer_import_rows
     WHERE import_id = ${id}::uuid AND row_number = ${row} AND reason = ${reason} FOR UPDATE`);
   return rows[0];
@@ -159,19 +164,30 @@ export async function matchIsOver(tx: Tx, id: string): Promise<boolean> {
 
 /** A person said that this row is not the suggested customer: its phone is looked up like the others.
  * The suggestion stays, so that no answer joins the row to them by itself. The caller holds the import
- * and the row; lookups that ended start again. */
-export async function lookUpRow(tx: Tx, tenantId: string, id: string, row: number): Promise<void> {
+ * and the row; lookups that ended start again. False, with nothing changed, when the Zalo account that
+ * looks phones up is gone. */
+export async function lookUpRow(
+  tx: Tx,
+  tenantId: string,
+  id: string,
+  row: number,
+): Promise<boolean> {
+  const active = await tx.execute(sql`SELECT 1 FROM customer_imports i
+    JOIN channel_accounts a ON a.tenant_id = i.tenant_id AND a.id = i.lookup_account_id
+    WHERE i.id = ${id}::uuid AND a.lifecycle = 'active'`);
+  if (active.rows.length === 0) return false;
   await tx.execute(sql`UPDATE customer_import_rows SET reason = 'lookup_waiting', lookup_attempts = 0,
       updated_at = now() WHERE import_id = ${id}::uuid AND row_number = ${row}`);
   const { rows } = await tx.execute(sql`UPDATE customer_imports SET lookup_status = 'running',
       updated_at = now() WHERE id = ${id}::uuid AND lookup_status IN ('done', 'stopped') RETURNING 1`);
-  if (rows.length === 0) return;
+  if (rows.length === 0) return true;
   await enqueue(
     tx,
     { tenantId, type: 'customer.import_lookup', version: 1, data: { importId: id } },
     undefined,
     { jobId: uuidv5(`${id}/lookup/${row}`, uuidv5.URL) },
   );
+  return true;
 }
 
 export async function countAttempt(tx: Tx, id: string, row: number): Promise<void> {

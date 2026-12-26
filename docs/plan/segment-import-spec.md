@@ -22,7 +22,7 @@ Tên tra ra là tên khách tự đặt trên Zalo, nên **chỉ so với tên Z
 ## 3. Quyết định cho mỗi dòng
 
 1. Ghép theo mã, SĐT, tên như import hiện nay (bước này chưa tra Zalo, vẫn dùng tên gợi nhớ). Ghép được → vào segment, không tra.
-2. Dòng `not_found`, hoặc trùng tên nhiều khách (`name_many`), có SĐT hợp lệ → chờ tra. Dòng `name_many` tra xong mà không khớp ID thì **chờ nhân viên** nếu còn khách trùng tên có thể là họ, không ghép theo tên Zalo (chủ dự án chốt 25/12/2026); màn chờ hiện tối đa 10 khách trùng tên. **Không còn khách nào để gộp** (mọi khách trùng tên có Global ID khác) thì **tự tạo khách mới** (chủ dự án chốt 26/12/2026: nhân viên chỉ xác nhận trường hợp cần gộp). Dòng lỗi (lặp trong file, mã và SĐT ra hai hồ sơ…) giữ nguyên lý do, không tra.
+2. Dòng `not_found`, hoặc trùng tên nhiều khách (`name_many`), có SĐT hợp lệ → chờ tra. Dòng `name_many` tra xong mà không khớp ID thì **chờ nhân viên** nếu còn khách trùng tên có thể là họ, không ghép theo tên Zalo (chủ dự án chốt 25/12/2026); màn chờ hiện tối đa 10 khách trùng tên. **Không còn khách nào để gộp** (mọi khách trùng tên có Global ID khác, hoặc Zalo không trả tên và không ai khớp) thì **tự tạo khách mới** (chủ dự án chốt 26/12/2026: nhân viên chỉ xác nhận trường hợp cần gộp); riêng khi có từ 10 khách trùng tên trở lên thì vẫn chờ, vì danh sách đã bị cắt. Dòng lỗi (lặp trong file, mã và SĐT ra hai hồ sơ…) giữ nguyên lý do, không tra.
 3. Sau khi tra, nhận khách cũ theo thứ tự (chủ dự án chốt 25/12/2026: **Global ID chính xác nhất**), dừng ở dòng đầu tiên đúng:
 
 | # | Điều kiện | Xử lý |
@@ -37,7 +37,7 @@ Tên tra ra là tên khách tự đặt trên Zalo, nên **chỉ so với tên Z
 
    Zalo ID không bao giờ được so giữa hai tài khoản (bất biến 5). Tên gợi nhớ không dùng ở bước này. Cùng ID mà khác tên Zalo thì vẫn ghép và ghi chú "tên Zalo đã đổi" để rà lại.
 
-   Dòng **mã hoặc SĐT khớp nhưng tên khác** (`name_mismatch`; chủ dự án chốt 26/12/2026): tự ghép khi cả họ tên trùng nguyên vẹn, bỏ qua ghi chú trong ngoặc của tên gợi nhớ (`KH0592 Lê Uyên Thử (con chị Lan)`), trừ khi ngoặc có số hoặc còn tên thứ hai. Còn lại nhân viên chọn sau khi ghép file xong: **Gộp vào khách này**, hoặc **Là người khác, tra Zalo** (dòng vào hàng chờ tra; kết quả trỏ về đúng khách vừa bị từ chối thì chờ nhân viên, không tự ghép). Dòng không có SĐT thì tạo khách mới ngay, không có Zalo.
+   **Mã khách khớp đúng một khách thì ghép ngay, không xét tên** (chủ dự án chốt 26/12/2026). Dòng chỉ khớp **SĐT mà tên khác** (`name_mismatch`; người nhà hay dùng chung số) thì nhân viên chọn sau khi ghép file xong: **Gộp vào khách này**, hoặc **Là người khác, tra Zalo** (dòng vào hàng chờ tra; kết quả trỏ về đúng khách vừa bị từ chối thì chờ nhân viên, không tự ghép; Zalo tra số đã gỡ thì không nhận).
 
 4. Màn chờ nhân viên hiện cạnh nhau: họ tên, mã, SĐT trong file · tên Zalo vừa tra · tên gợi nhớ, họ tên, mã của khách cũ. Hai nút: **Gộp vào khách này**, **Khách mới**. Khi ID và SĐT ra nhiều khách thì hiện tất cả; gộp vào khách không giữ Global ID thì Zalo ở lại với khách đang giữ nó.
 
@@ -48,7 +48,7 @@ Tên tra ra là tên khách tự đặt trên Zalo, nên **chỉ so với tên Z
 - Ghép: chỉ điền ô trống, không ghi đè (mục 5 của import ghép). Tên Zalo tra ra không bao giờ ghi đè họ tên hay tên gợi nhớ.
 - Khách mới: họ tên, mã, SĐT từ file; Zalo ID gắn đúng tài khoản đã tra; audit `customer.created`. Không kích hoạt campaign "khách mới".
 - Dòng chờ không lưu SĐT hay tên ngoài file gốc; vì tra lâu (1.000 dòng ≈ 40 giờ) file gốc được giữ thêm 7 ngày sau mỗi lượt tra, tối đa 30 ngày. File bị xóa thì dòng còn chờ thành "không tra được" và tên Zalo tra được cũng bị xóa.
-- Tên Zalo và Global ID lấy ngay từ kết quả tra SĐT (`findUser`). Chỉ khi thiếu mới gọi `getUserInfo`, vì lệnh này giới hạn 10 phút một lần mỗi tài khoản. Không lấy được tên và không khớp ID thì chờ nhân viên.
+- Tên Zalo và Global ID lấy ngay từ kết quả tra SĐT (`findUser`). Chỉ khi thiếu mới gọi `getUserInfo`, vì lệnh này giới hạn 10 phút một lần mỗi tài khoản. Không lấy được tên và không khớp ID thì chỉ chờ nhân viên khi còn khách có thể gộp, không thì tạo khách mới (mục 3).
 - Segment nhận dần khách đã ghép/tạo; campaign gửi cho ai có trong segment lúc bắt đầu gửi.
 
 ## 5. Ghi chú và giới hạn

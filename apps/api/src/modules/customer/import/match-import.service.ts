@@ -216,7 +216,7 @@ export class MatchImportService {
       const { action } = body.data;
       if (action === 'lookup') {
         if (mismatch === undefined || row.phone === null) throw rowChanged();
-        await lookUpRow(tx, tenantId, id, rowNumber);
+        if (!(await lookUpRow(tx, tenantId, id, rowNumber))) throw rowChanged();
         await this.audit.record(tx, {
           action: 'customer.import_row_decided',
           actor: { kind: 'user', id: userId },

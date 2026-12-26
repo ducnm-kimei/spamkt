@@ -215,7 +215,8 @@ async function settle(
   const hint = decision.action === 'merge' ? decision.customerId : decision.hint;
   await repo.markReview(tx, importId, row.row, { hint, ...found });
   // Owner 26/12/2026: a person only confirms joins. Nobody to join (the namesakes of the file are other
-  // people on Zalo, or gone): a new customer.
+  // people on Zalo, or gone): a new customer. Not when some namesakes were left out of the list.
+  if (open.manyNames) return;
   if ((await repo.reviewRows(tx, importId, [row.row])).get(row.row)?.candidates.length === 0)
     await createListed(tx, input, found, 'created');
 }
