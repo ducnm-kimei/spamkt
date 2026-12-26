@@ -74,7 +74,11 @@ export async function snapshotRecipients(tx: Tx, row: CampaignRow): Promise<numb
       : parseSegmentFilter(row.filterVersion ?? 0, row.filterSnapshot);
   // Fixed text, no data: the throw rolls the dispatch transaction back (campaign stays scheduled).
   if (!parsed.ok) throw new Error('campaign filter snapshot is not parseable');
-  const ids = await matchingCustomerIds(tx, parsed.filter);
+  return addRecipients(tx, row, await matchingCustomerIds(tx, parsed.filter));
+}
+
+/** snapshotRecipients for these customers. */
+export async function addRecipients(tx: Tx, row: CampaignRow, ids: string[]): Promise<number> {
   if (ids.length === 0) return 0;
   const options =
     (row.kind === 'broadcast' ? row.audienceOptions : undefined) ?? CAMPAIGN_AUDIENCE_DEFAULTS;

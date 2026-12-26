@@ -22,6 +22,8 @@
 // the job ends, before any recipient is fed. Never from an old result: a resumed campaign runs again
 // once the account is up. A due scheduled campaign of a suspended tenant still starts (scheduled ->
 // running), so its first tick pauses it before any send.
+// Owner 26/12/2026: each tick also adds the customers an uploaded list brought since the last one
+// (campaign-list-follow.repository.ts); while that list is looked up the campaign does not complete.
 // Reply reconciliation failures log only a static code and count.
 import {
   HOUR_MS,
@@ -51,6 +53,7 @@ import {
   nextLookupRecipientId,
   pendingRecipientIds,
 } from './campaign-feed.repository.js';
+import { addListNewcomers } from './campaign-list-follow.repository.js';
 import { settleLookup } from './campaign-lookup.repository.js';
 import {
   advanceCandidates,
@@ -130,9 +133,11 @@ async function feed(
     if (!isInSendWindow(t, rules.sendWindowStart, rules.sendWindowEnd))
       return { next: 'delay', ms: nextWindowStart(t, rules.sendWindowStart) - t };
     // The campaign row first, then recipient rows (campaign-outcome.repository.ts lock order).
-    await lockCampaign(tx, campaignId);
+    const locked = await lockCampaign(tx, campaignId);
+    if (locked?.status !== 'running') return { next: 'done' };
     await expireStaleRecipients(tx, campaignId);
     await syncSettledRecipients(tx, campaignId);
+    await addListNewcomers(tx, locked);
     if ((await evaluateCampaign(tx, campaignId)) !== 'none') return { next: 'done' };
     await expireUnsettledRecipients(tx, campaignId);
     const ids = await pendingRecipientIds(tx, campaignId, FEED_BATCH);

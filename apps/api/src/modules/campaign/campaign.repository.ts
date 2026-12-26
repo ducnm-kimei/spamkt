@@ -43,6 +43,9 @@ export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branc
   CASE WHEN campaigns.image_key IS NOT NULL THEN jsonb_build_object('mimeType', campaigns.image_mime,
     'sizeBytes', campaigns.image_size, 'width', campaigns.image_width,
     'height', campaigns.image_height) END AS image,
+  EXISTS (SELECT 1 FROM customer_imports li WHERE li.tenant_id = campaigns.tenant_id
+    AND li.segment_id = campaigns.segment_id
+    AND li.lookup_status IN ('waiting', 'running')) AS "listGrowing",
   campaigns.trigger, campaigns.steps,
   campaigns.filter_snapshot AS "filterSnapshot", campaigns.filter_version::int AS "filterVersion",
   campaigns.rules_snapshot AS "rulesSnapshot", ${iso(c('starts_at'))} AS "startsAt",
@@ -69,6 +72,7 @@ const strip = (row: Row): CampaignRow => {
   } else {
     delete (rest as Record<string, unknown>)['audienceOptions'];
     delete (rest as Record<string, unknown>)['image'];
+    delete (rest as Record<string, unknown>)['listGrowing'];
   }
   return rest as CampaignRow;
 };

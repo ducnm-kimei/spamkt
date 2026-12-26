@@ -858,6 +858,7 @@
     "detail": {
       "back": "Campaign",
       "loadError": "Không tải được campaign.",
+      "listGrowing": "Danh sách của segment vẫn đang được tra SĐT trên Zalo. Khách tra ra sau sẽ tự được thêm và gửi, không gửi lại người đã nhận. Campaign chỉ kết thúc khi đã tra xong.",
       "content": "Nội dung (xem trước)",
       "guardrails": "Hàng rào an toàn",
       "start": "Bắt đầu",
