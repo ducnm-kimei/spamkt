@@ -3735,7 +3735,7 @@ export interface components {
     };
     MatchRowDecisionDto: {
       /** @enum {string} */
-      action: 'merge' | 'create';
+      action: 'merge' | 'create' | 'lookup';
       /**
        * Format: uuid
        * @description merge: one candidate.

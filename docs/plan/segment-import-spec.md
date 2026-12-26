@@ -22,7 +22,7 @@ Tên tra ra là tên khách tự đặt trên Zalo, nên **chỉ so với tên Z
 ## 3. Quyết định cho mỗi dòng
 
 1. Ghép theo mã, SĐT, tên như import hiện nay (bước này chưa tra Zalo, vẫn dùng tên gợi nhớ). Ghép được → vào segment, không tra.
-2. Dòng `not_found`, hoặc trùng tên nhiều khách (`name_many`), có SĐT hợp lệ → chờ tra. Dòng `name_many` tra xong mà không khớp ID thì luôn **chờ nhân viên**, không ghép theo tên Zalo và không tự tạo khách (chủ dự án chốt 25/12/2026); màn chờ hiện tối đa 10 khách trùng tên. Dòng lỗi (lặp trong file, mã và SĐT ra hai hồ sơ…) giữ nguyên lý do, không tra.
+2. Dòng `not_found`, hoặc trùng tên nhiều khách (`name_many`), có SĐT hợp lệ → chờ tra. Dòng `name_many` tra xong mà không khớp ID thì **chờ nhân viên** nếu còn khách trùng tên có thể là họ, không ghép theo tên Zalo (chủ dự án chốt 25/12/2026); màn chờ hiện tối đa 10 khách trùng tên. **Không còn khách nào để gộp** (mọi khách trùng tên có Global ID khác) thì **tự tạo khách mới** (chủ dự án chốt 26/12/2026: nhân viên chỉ xác nhận trường hợp cần gộp). Dòng lỗi (lặp trong file, mã và SĐT ra hai hồ sơ…) giữ nguyên lý do, không tra.
 3. Sau khi tra, nhận khách cũ theo thứ tự (chủ dự án chốt 25/12/2026: **Global ID chính xác nhất**), dừng ở dòng đầu tiên đúng:
 
 | # | Điều kiện | Xử lý |
@@ -36,6 +36,8 @@ Tên tra ra là tên khách tự đặt trên Zalo, nên **chỉ so với tên Z
 | – | SĐT không có Zalo | Không tạo khách, ghi lý do, tải về được |
 
    Zalo ID không bao giờ được so giữa hai tài khoản (bất biến 5). Tên gợi nhớ không dùng ở bước này. Cùng ID mà khác tên Zalo thì vẫn ghép và ghi chú "tên Zalo đã đổi" để rà lại.
+
+   Dòng **mã hoặc SĐT khớp nhưng tên khác** (`name_mismatch`; chủ dự án chốt 26/12/2026): tự ghép khi cả họ tên trùng nguyên vẹn, bỏ qua ghi chú trong ngoặc của tên gợi nhớ (`KH0592 Lê Uyên Thử (con chị Lan)`), trừ khi ngoặc có số hoặc còn tên thứ hai. Còn lại nhân viên chọn sau khi ghép file xong: **Gộp vào khách này**, hoặc **Là người khác, tra Zalo** (dòng vào hàng chờ tra; kết quả trỏ về đúng khách vừa bị từ chối thì chờ nhân viên, không tự ghép). Dòng không có SĐT thì tạo khách mới ngay, không có Zalo.
 
 4. Màn chờ nhân viên hiện cạnh nhau: họ tên, mã, SĐT trong file · tên Zalo vừa tra · tên gợi nhớ, họ tên, mã của khách cũ. Hai nút: **Gộp vào khách này**, **Khách mới**. Khi ID và SĐT ra nhiều khách thì hiện tất cả; gộp vào khách không giữ Global ID thì Zalo ở lại với khách đang giữ nó.
 

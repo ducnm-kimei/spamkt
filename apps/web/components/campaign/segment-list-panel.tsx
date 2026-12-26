@@ -42,7 +42,12 @@ export function SegmentListPanel({ me, importId }: Readonly<{ me: Me; importId: 
   if (query.data === undefined) return <Skeleton className="h-24" />;
   const { data } = query;
   const waiting = data.reasons.lookup_waiting ?? 0;
-  const review = data.reasons.needs_review ?? 0;
+  // Without its file a row can no longer be decided.
+  const settled =
+    data.status === 'completed' && data.segment?.lookupStatus !== 'waiting' && data.fileAvailable;
+  const uncertain = data.reasons.needs_review ?? 0;
+  const mismatch = settled ? (data.reasons.name_mismatch ?? 0) : 0;
+  const review = uncertain + mismatch;
   const status = data.segment?.lookupStatus;
   const account = health.data?.items.find((a) => a.id === data.segment?.channelAccountId);
   return (
@@ -79,7 +84,8 @@ export function SegmentListPanel({ me, importId }: Readonly<{ me: Me; importId: 
       {status === 'stopped' ? (
         <Notice tone="warning">{t(data.status === 'failed' ? 'matchFailed' : 'stopped')}</Notice>
       ) : null}
-      {review > 0 ? <Review id={importId} onProblem={setProblem} /> : null}
+      {uncertain > 0 ? <Review id={importId} reason="needs_review" onProblem={setProblem} /> : null}
+      {mismatch > 0 ? <Review id={importId} reason="name_mismatch" onProblem={setProblem} /> : null}
       <details>
         <summary className="cursor-pointer text-sm font-medium">{t('details')}</summary>
         <div className="flex flex-col gap-3 pt-3">
@@ -92,18 +98,25 @@ export function SegmentListPanel({ me, importId }: Readonly<{ me: Me; importId: 
 
 function Review({
   id,
+  reason,
   onProblem,
-}: Readonly<{ id: string; onProblem: (problem: Problem) => void }>) {
+}: Readonly<{
+  id: string;
+  reason: 'needs_review' | 'name_mismatch';
+  onProblem: (problem: Problem) => void;
+}>) {
   const t = useTranslations('campaign.segment.upload');
-  const rows = useMatchRows(id, 'unmatched', 'needs_review');
+  const rows = useMatchRows(id, 'unmatched', reason);
   const items = rows.data?.pages.flatMap((page) => page.items) ?? [];
   const title = useRef<HTMLHeadingElement>(null);
   return (
     <div className="flex flex-col gap-3">
       <h3 ref={title} tabIndex={-1} className="text-sm font-semibold text-ink">
-        {t('reviewTitle')}
+        {t(reason === 'name_mismatch' ? 'mismatchTitle' : 'reviewTitle')}
       </h3>
-      <p className="text-sm text-ink-muted">{t('reviewHelp')}</p>
+      <p className="text-sm text-ink-muted">
+        {t(reason === 'name_mismatch' ? 'mismatchHelp' : 'reviewHelp')}
+      </p>
       <ul className="flex flex-col gap-3">
         {items.map((row) => (
           <ReviewCard
@@ -153,6 +166,9 @@ function ReviewCard({
       { onSuccess: onDecided, onError: (error) => onProblem(matchProblem(error)) },
     );
   };
+  const mismatch = row.reason === 'name_mismatch';
+  // Someone else with a phone: looked up on Zalo first, then joined or created.
+  const lookup = mismatch && row.phoneMasked !== null;
   const inFile = [row.name, row.code, row.phoneMasked].filter(Boolean).join(' · ');
   return (
     <li className="flex flex-col gap-3 rounded-control border border-line p-4">
@@ -161,10 +177,12 @@ function ReviewCard({
           <dt className="inline text-ink-muted">{t('inFile', { row: row.row })} </dt>
           <dd className="inline font-medium">{inFile}</dd>
         </div>
-        <div>
-          <dt className="inline text-ink-muted">{t('zaloFound')} </dt>
-          <dd className="inline font-medium">{row.zaloName ?? t('noName')}</dd>
-        </div>
+        {mismatch ? null : (
+          <div>
+            <dt className="inline text-ink-muted">{t('zaloFound')} </dt>
+            <dd className="inline font-medium">{row.zaloName ?? t('noName')}</dd>
+          </div>
+        )}
       </dl>
       {row.candidates.length === 0 ? <p className="text-sm">{t('noCandidate')}</p> : null}
       {row.candidates.map((c) => {
@@ -198,11 +216,11 @@ function ReviewCard({
         size="sm"
         variant="outline"
         className="self-start"
-        aria-label={t('createFor', { row: row.row })}
+        aria-label={t(lookup ? 'lookupFor' : 'createFor', { row: row.row })}
         aria-disabled={decide.isPending}
-        onClick={() => send({ action: 'create' })}
+        onClick={() => send({ action: lookup ? 'lookup' : 'create' })}
       >
-        {t('create')}
+        {t(lookup ? 'lookup' : 'create')}
       </Button>
     </li>
   );

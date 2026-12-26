@@ -83,10 +83,12 @@ export const segmentUploadBodySchema = z.strictObject({
   channelAccountId: z.uuid(),
 });
 export type SegmentUploadBody = z.infer<typeof segmentUploadBodySchema>;
-/** Staff decision on a needs_review row. */
+/** Staff decision on a needs_review or name_mismatch row. lookup: a name_mismatch row is someone else,
+ * whose phone is looked up before a customer is created. */
 export const matchRowDecisionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('merge'), customerId: z.uuid() }),
   z.strictObject({ action: z.literal('create') }),
+  z.strictObject({ action: z.literal('lookup') }),
 ]);
 export type MatchRowDecision = z.infer<typeof matchRowDecisionSchema>;
 
@@ -148,7 +150,7 @@ export const customerMatchRowSchema = z.strictObject({
   customer: z.strictObject({ id: z.uuid(), name: z.string().nullable() }).nullable(),
   /** needs_review: the name Zalo gave for the phone. */
   zaloName: z.string().nullable(),
-  /** needs_review: who it may be; names only with customer.view. */
+  /** needs_review, name_mismatch: who it may be; names only with customer.view. */
   candidates: z.array(customerMatchCandidateSchema).max(CUSTOMER_MATCH_CANDIDATES_MAX),
   filled: z.array(z.enum(CUSTOMER_MATCH_FIELDS)),
   kept: z.array(z.enum(CUSTOMER_MATCH_FIELDS)),

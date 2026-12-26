@@ -47,6 +47,7 @@ File mẫu riêng cho chế độ ghép, tên file `mau-ghep-khach.xlsx`, dòng 
 - **SĐT trong tên gợi nhớ:** di động Việt Nam 9 số sau số 0 hoặc 84, cho phép dấu cách, chấm, gạch.
 - Chữ và số đứng cạnh nhau có thể là mã, SĐT, hoặc tên kèm năm sinh. Đoạn mơ hồ được ghi nhận theo **mọi** cách đọc, nên chỉ có thể làm import thận trọng hơn.
 - **Từ xưng hô** ("anh Tuấn", "chị Hoa") không được tính là tên khách, trừ khi là từ cuối. Chữ cái của mã (`HA0592`) cũng không.
+- **Trùng nguyên họ tên** (26/12/2026): mã hoặc SĐT đã khớp và họ tên từ hai chữ trở lên trùng nguyên vẹn thì tính là khớp, bỏ qua ghi chú trong ngoặc (`KH0592 Lê Uyên Thử (con chị Lan)`). Không áp dụng khi trong ngoặc có số, còn thừa số hoặc còn tên thứ hai.
 - **Tên khớp:** bỏ dấu, chữ thường; **từ cuối của họ tên** trong file phải là một từ trong tên gợi nhớ sau khi bỏ mã và SĐT. Hồ sơ không có tên gợi nhớ thì so với `full_name`; không có cả hai thì so với `display_name`.
 
 ### 4.3 Quyết định cho mỗi dòng

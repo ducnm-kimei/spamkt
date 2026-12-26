@@ -140,7 +140,7 @@ export async function lockRow(
   tx: Tx,
   id: string,
   row: number,
-  reason: 'lookup_waiting' | 'needs_review',
+  reason: 'lookup_waiting' | 'needs_review' | 'name_mismatch',
 ): Promise<OpenRow | undefined> {
   const { rows } = await tx.execute<OpenRow>(sql`SELECT lookup_attempts::int AS "attempts",
       hint_customer_id::text AS "hint", found_uid AS "uid", found_global_id AS "globalId",
@@ -148,6 +148,30 @@ export async function lockRow(
     FROM customer_import_rows
     WHERE import_id = ${id}::uuid AND row_number = ${row} AND reason = ${reason} FOR UPDATE`);
   return rows[0];
+}
+
+/** The file match of a segment list is over, so a person may decide its name_mismatch rows. */
+export async function matchIsOver(tx: Tx, id: string): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_imports
+    WHERE id = ${id}::uuid AND status = 'completed' AND lookup_status <> 'waiting'`);
+  return rows.length > 0;
+}
+
+/** A person said that this row is not the suggested customer: its phone is looked up like the others.
+ * The suggestion stays, so that no answer joins the row to them by itself. The caller holds the import
+ * and the row; lookups that ended start again. */
+export async function lookUpRow(tx: Tx, tenantId: string, id: string, row: number): Promise<void> {
+  await tx.execute(sql`UPDATE customer_import_rows SET reason = 'lookup_waiting', lookup_attempts = 0,
+      updated_at = now() WHERE import_id = ${id}::uuid AND row_number = ${row}`);
+  const { rows } = await tx.execute(sql`UPDATE customer_imports SET lookup_status = 'running',
+      updated_at = now() WHERE id = ${id}::uuid AND lookup_status IN ('done', 'stopped') RETURNING 1`);
+  if (rows.length === 0) return;
+  await enqueue(
+    tx,
+    { tenantId, type: 'customer.import_lookup', version: 1, data: { importId: id } },
+    undefined,
+    { jobId: uuidv5(`${id}/lookup/${row}`, uuidv5.URL) },
+  );
 }
 
 export async function countAttempt(tx: Tx, id: string, row: number): Promise<void> {
@@ -324,7 +348,8 @@ export type ReviewRow = {
   candidates: shared.CustomerMatchCandidate[];
 };
 /** For needs_review rows: the Zalo name found and who it may be: the owners of the ids found and the
- * hint, or without any of them those of the file's name and the namesakes. */
+ * hint, or without any of them those of the file's name and the namesakes. For name_mismatch rows of a
+ * segment list: the customer with that code or phone (the hint). */
 export async function reviewRows(
   tx: Tx,
   id: string,
@@ -350,7 +375,8 @@ export async function reviewRows(
         OR h.id IN (SELECT g.customer_id FROM customer_global_ids g WHERE g.global_id = r.found_global_id)
         OR h.id IN (SELECT i.customer_id FROM customer_identities i WHERE i.kind = 'zalo_uid'
           AND i.channel_account_id = i0.lookup_account_id AND i.value = r.found_uid)) AS ids) o
-    WHERE r.import_id = ${id}::uuid AND r.reason = 'needs_review'
+    WHERE r.import_id = ${id}::uuid AND (r.reason = 'needs_review'
+        OR (r.reason = 'name_mismatch' AND i0.segment_id IS NOT NULL))
       AND r.row_number = ANY(${sql.param([...rowNumbers])}::int[])`);
   return new Map(rows.map((r) => [r.row, r]));
 }

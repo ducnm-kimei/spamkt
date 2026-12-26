@@ -146,6 +146,33 @@ it('shows progress and sends the decision of a person', async () => {
   expect(decided[1]).toEqual({ action: 'create' });
 });
 
+it('lets a person join a row with another name, or have someone else looked up', async () => {
+  params = new URLSearchParams({ sua: SEGMENT });
+  const decided: unknown[] = [];
+  const row = { ...review, reason: 'name_mismatch', code: 'KH01', zaloName: null };
+  setup((c) => {
+    if (c.path === `/customers/match-imports/${IMPORT}`)
+      return json(list({ reasons: { name_mismatch: 2 } }));
+    if (c.path === `/customers/match-imports/${IMPORT}/rows`)
+      return json({ items: [row, { ...row, row: 8, phoneMasked: null }], nextCursor: null });
+    if (!c.path.endsWith('/decision')) return undefined;
+    decided.push([c.path.split('/').at(-2), c.body]);
+    return json(list({ reasons: { name_mismatch: 2 } }));
+  });
+  renderScreen(<SegmentListPage me={me} />);
+  await screen.findByRole('heading', { name: 'Mã hoặc SĐT khớp nhưng tên khác' });
+  expect(screen.queryByText('Tên Zalo tra được:')).toBeNull();
+  await userEvent.click(
+    (await screen.findAllByRole('button', { name: 'Gộp vào chị Thu nail' }))[0]!,
+  );
+  await waitFor(() => expect(decided).toEqual([['7', { action: 'merge', customerId: OLD }]]));
+  await userEvent.click(screen.getByRole('button', { name: 'Dòng 7 là người khác, tra Zalo' }));
+  await waitFor(() => expect(decided[1]).toEqual(['7', { action: 'lookup' }]));
+  // Nothing to look up without a phone.
+  await userEvent.click(screen.getByRole('button', { name: 'Tạo khách mới cho dòng 8' }));
+  await waitFor(() => expect(decided[2]).toEqual(['8', { action: 'create' }]));
+});
+
 const health = (sessionState: string) =>
   json({
     items: [

@@ -242,6 +242,34 @@ describe('matchRows: ambiguous aliases', () => {
 });
 
 // Second review: digits after letters may be a code, a phone or a year; every reading counts.
+describe('matchRows: the same whole name', () => {
+  const one = (name: string, alias: string) =>
+    decide([row(2, 'KH0592', name)], [profile('a', [alias])]);
+
+  it.each([
+    ['Lê Uyên Thử', 'KH0592  Lê Uyên Thử ( con gái chị Lan )'],
+    ['Lê Uyên Thử', 'KH0592 Lê Uyên Thử (bạn Hoa'],
+    ['Lê Uyên Thử', 'chị Lê Uyên Thử [vợ anh Nam] KH0592'],
+    ['Lê Uyên Thử (con chị Lan)', 'KH0592 Lê Uyên Thử (con gái chị Lan)'],
+    ['Lê Thị Gái', 'KH0592 Lê Thị Gái'],
+  ])('matches %s with "%s"', (name, alias) => {
+    expect(one(name, alias)).toEqual(['code_name:a']);
+  });
+
+  it.each([
+    ['Lê Uyên Thử', 'KH0592 chị Lan (con gái Lê Uyên Thử)'],
+    ['Lê Uyên Thử', 'Lê Uyên Thử (con chị Lan KH0592)'],
+    ['Lê Uyên Thử', 'KH0592 mẹ Lê Uyên Thử'],
+    ['Lê Uyên Thử', 'KH0592 Lê Uyên Thử con chị Lan'],
+    ['Lê Uyên Thử', 'KH0592 Lê Uyển Thư (con chị Lan)'],
+    ['Lê Uyên Thử', 'KH0592 Lê Uyên - Thử (con chị Lan)'],
+    ['Lê Uyên Thử 2', 'KH0592 Lê Uyên Thử (con chị Lan)'],
+    ['Thử', 'KH0592 Thử (con chị Lan)'],
+  ])('still leaves %s / "%s" to a person', (name, alias) => {
+    expect(one(name, alias)).toEqual(['name_mismatch:a']);
+  });
+});
+
 describe('matchRows: text with more than one reading', () => {
   const nga = row(2, 'KH0555', 'Nguyễn Thị Nga');
 

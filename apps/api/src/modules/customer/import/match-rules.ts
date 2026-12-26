@@ -137,6 +137,7 @@ const ADDRESS_WORDS = new Set('anh chi em co chu bac ba ong be chau a c e'.split
 const LEADING_ADDRESS = new Set(
   'anh chị chi em cô co chú bác bac bà ông ong bé be a c e'.split(' '),
 );
+const BRACKETS = /[([][^)\]]*[)\]]?/gu;
 /** Words of a whole name, lower case with diacritics, without a form of address before it. */
 function wholeName(text: string): string[] {
   const all = words(text);
@@ -189,7 +190,7 @@ function confirms(all: readonly string[], given: string, rowWords: ReadonlySet<s
  * brackets. When it may be a note (`vip`, `Q1`) there is none: an earlier word is never a guess.
  */
 function rowGiven(row: MatchRow): string | undefined {
-  const text = rowText({ ...row, name: row.name.replace(/[([][^)\]]*[)\]]?/gu, ' ') });
+  const text = rowText({ ...row, name: row.name.replace(BRACKETS, ' ') });
   const digits = /(\d+)[^\p{L}\d]*$/u.exec(text)?.[1];
   if (digits !== undefined && !YEAR.test(digits) && digits.length < 9) return undefined;
   const all = words(text);
@@ -209,6 +210,15 @@ const rowText = (row: MatchRow): string =>
       ? ' '
       : all,
   );
+/** `text` as one whole name of two words or more, else ''. */
+function soleName(text: string): string {
+  if (/\d/u.test(text) || TWO_NAMES.test(text)) return '';
+  const all = wholeName(text);
+  return all.length < 2 ? '' : all.join(' ');
+}
+/** The same of a file row, without anything in brackets. */
+const rowSoleName = (row: MatchRow) =>
+  soleName(rowText({ ...row, name: row.name.replace(BRACKETS, ' ') }));
 const rowName = (row: MatchRow): string[] => wholeName(rowText(row));
 
 const YEAR = /^(?:19[3-9]\d|20[0-2]\d)$/u;
@@ -246,6 +256,9 @@ interface Reading {
   /** Words outside every code and phone, for a row with the code `own`. The letters before a year or
    * a phone are a name too (`chị Hoa 1985`), but never those of that code. */
   wordsFor: (own: string | null) => string[];
+  /** The one whole name outside any bracket, for a row with the code `own`; '' when that is unclear:
+   * a digit is left over or stands in a bracket (`(mẹ KH0592)`), or there are two names. */
+  wholeFor: (own: string | null) => string;
   /** Whole names, lower case with diacritics. */
   names: string[];
 }
@@ -296,12 +309,23 @@ function read(typed: string): Reading {
     without(codes),
     ...codes.map((kept) => without(codes.filter((c) => c !== kept))),
   ];
+  const brackets = [...text.matchAll(BRACKETS)];
   const names = texts.flatMap((t) => [words(t).join(' '), wholeName(t).join(' ')]);
   return {
     codes,
     phones: found.map((m) => `+84${m[2]!.replace(/\D/gu, '')}`),
     wordsFor: (own) =>
       words(without([...codes.filter((c) => !c.nameLike || c.key === own), ...phoneSpans])),
+    wholeFor: (own) =>
+      brackets.some((m) => /\d/u.test(m[0]))
+        ? ''
+        : soleName(
+            without([
+              ...codes.filter((c) => !c.nameLike || c.key === own),
+              ...phoneSpans,
+              ...brackets.map((m) => ({ start: m.index, end: m.index + m[0].length })),
+            ]),
+          ),
     names,
   };
 }
@@ -646,7 +670,14 @@ export function matchRows(
     const given = rowGiven(row);
     const rowWords = new Set(fold(nameOf(row)));
     const { readings } = byId.get(id)!;
-    if (given === undefined || !readings.some((r) => confirms(r.wordsFor(code), given, rowWords)))
+    // The whole name is the same: a note in brackets (`KH0592 Lê Thu Hoa (con chị Lan)`) or a word
+    // that may be a relative (`Lê Thị Gái`) does not make it another person.
+    const whole = rowSoleName(row);
+    const sameName = whole !== '' && readings.some((r) => r.wholeFor(code) === whole);
+    if (
+      !sameName &&
+      (given === undefined || !readings.some((r) => confirms(r.wordsFor(code), given, rowWords)))
+    )
       return no(row, 'name_mismatch', id);
     const matchedBy = phoneIds.length === 1 ? 'phone_name' : 'code_name';
     return { row: row.row, outcome: 'matched', matchedBy, customerId: id };
