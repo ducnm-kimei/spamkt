@@ -207,7 +207,10 @@ async function settle(
   // open.hint: a person said that this row is not that customer, so only a person may join them.
   if (decision.action === 'merge' && decision.customerId !== open.hint) {
     const target = { customerId: decision.customerId, by: decision.by };
-    if (await mergeListed(tx, input, target, found)) return;
+    // The phone joins the row; it does not prove that a second Zalo is theirs too.
+    const other =
+      decision.by === 'phone_name' && (await repo.hasUid(tx, accountId, decision.customerId));
+    if (await mergeListed(tx, input, target, other ? null : found)) return;
   }
   const hint = decision.action === 'merge' ? decision.customerId : decision.hint;
   await repo.markReview(tx, importId, row.row, { hint, ...found });

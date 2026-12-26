@@ -234,6 +234,15 @@ export async function uidOwner(tx: Tx, accountId: string, uid: string): Promise<
   return rows[0]?.id ?? null;
 }
 
+/** The customer, or a profile merged into them, has a Zalo on the account. */
+export async function hasUid(tx: Tx, accountId: string, customerId: string): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_identities i
+    JOIN customers c ON c.tenant_id = i.tenant_id AND c.id = i.customer_id
+    WHERE COALESCE(c.merged_into_id, c.id) = ${customerId}::uuid AND i.kind = 'zalo_uid'
+      AND i.channel_account_id = ${accountId}::uuid LIMIT 1`);
+  return rows.length > 0;
+}
+
 export async function isMerged(tx: Tx, id: string): Promise<boolean> {
   const { rows } = await tx.execute(sql`SELECT 1 FROM customers
     WHERE id = ${id}::uuid AND merged_into_id IS NOT NULL`);

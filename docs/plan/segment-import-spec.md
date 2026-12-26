@@ -6,8 +6,8 @@ Trạng thái: **đã code, chưa merge** (quyết định 106 của `erd.md`) �
 
 - Tra Zalo theo SĐT: tra nền 25 lượt/giờ **mỗi** tài khoản Zalo (25/12/2026; trước đó 30).
 - Tra ra Zalo chưa có trong hệ thống: **tạo khách mới** (25/12/2026).
-- Global ID là căn cứ chính xác nhất để nhận khách cũ; tên chỉ dùng khi không có ID để so (25/12/2026).
-- Không chắc chắn là ai: **chờ nhân viên** chọn gộp hoặc khách mới (25/12/2026).
+- Global ID là căn cứ chính xác nhất để nhận khách cũ (25/12/2026); tên không bao giờ quyết định (26/12/2026).
+- Bằng chứng trỏ về hai khách: **chờ nhân viên** chọn gộp hoặc khách mới (25/12/2026).
 - Không ghép chỉ vì trùng tên Zalo; việc tra SĐT mới là bằng chứng (24/12/2026).
 
 ## 2. Vì sao không so một tên
@@ -32,7 +32,7 @@ Chủ dự án chốt 26/12/2026: *SĐT hoặc mã trùng là ghép; chỉ trùn
 | 1 | Global ID, Zalo ID và SĐT ra hai khách khác nhau; hoặc khách đó đã khớp với một dòng khác của file | Chờ nhân viên |
 | 2 | **Global ID** tra ra đã thuộc khách cũ, trên bất kỳ Zalo nào của spa | Ghép, kể cả khi tên, mã khác |
 | 3 | **Zalo ID** đã thuộc khách cũ trên đúng tài khoản vừa tra | Ghép, kể cả khi tên, mã khác |
-| 4 | SĐT vừa được lưu cho một khách trong lúc chờ | Ghép |
+| 4 | SĐT vừa được lưu cho một khách trong lúc chờ | Ghép; không gắn thêm Zalo vừa tra nếu khách đã có Zalo khác trên tài khoản này |
 | 5 | Còn lại, kể cả khi trùng tên với khách cũ hoặc Zalo không trả tên | Tạo khách mới |
 | – | SĐT không có Zalo | Không tạo khách, ghi lý do, tải về được |
 

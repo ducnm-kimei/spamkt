@@ -160,7 +160,7 @@ it('lets a person join a row with another name, or have someone else looked up',
     return json(list({ reasons: { name_mismatch: 2 } }));
   });
   renderScreen(<SegmentListPage me={me} />);
-  await screen.findByRole('heading', { name: 'Mã hoặc SĐT khớp nhưng tên khác' });
+  await screen.findByRole('heading', { name: 'Mã khớp nhưng có thể là của người khác' });
   expect(screen.queryByText('Tên Zalo tra được:')).toBeNull();
   await userEvent.click(
     (await screen.findAllByRole('button', { name: 'Gộp vào chị Thu nail' }))[0]!,

@@ -63,10 +63,10 @@ Xét theo thứ tự, dừng ở dòng đầu tiên đúng. "Hồ sơ theo SĐT"
 | 3   | SĐT có ở nhiều hồ sơ                            | Chưa ghép: `phone_many`                             |
 | 4   | Theo SĐT ra một hồ sơ, theo mã ra hồ sơ khác    | Chưa ghép: `code_phone_conflict`                    |
 | 5   | Theo SĐT ra một hồ sơ, tên gì cũng được         | **Ghép** (`phone_name`)                             |
-| 7   | Mã có ở nhiều hồ sơ                             | Chưa ghép: `code_many`                              |
-| 8   | Theo mã ra một hồ sơ, tên gì cũng được          | **Ghép** (`code_name`)                              |
-| 9   | "Mã" không chắc là của khách, tên không khớp     | Chưa ghép: `name_mismatch`                          |
-| 10  | Không ra hồ sơ nào theo mã và SĐT               | Xét theo tên, mục 4.3a                              |
+| 6   | Mã có ở nhiều hồ sơ                             | Chưa ghép: `code_many`                              |
+| 7   | Theo mã ra một hồ sơ, tên gì cũng được          | **Ghép** (`code_name`)                              |
+| 8   | "Mã" không chắc là của khách, tên không khớp     | Chưa ghép: `name_mismatch`                          |
+| 9   | Không ra hồ sơ nào theo mã và SĐT               | Xét theo tên, mục 4.3a                              |
 
 Hai dòng cùng ra một hồ sơ (bằng mã, SĐT hay tên) thì cả hai thành `customer_claimed_twice`.
 

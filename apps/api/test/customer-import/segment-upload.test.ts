@@ -14,6 +14,8 @@ import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import { phoneBlindIndex } from '../../src/modules/customer/customer-write.service.js';
+import { writePhoneIdentity } from '../../src/modules/customer/customer-identity.repository.js';
 import { createFilePurgeHandlers } from '../../src/modules/customer/file-purge.job.js';
 import { CUSTOMER_IMPORT_HANDLERS } from '../../src/modules/customer/import/import.job.js';
 import { createImportLookupHandlers } from '../../src/modules/customer/import/import-lookup.job.js';
@@ -515,6 +517,35 @@ describe('customer list into a segment', () => {
     const ids = await members(id);
     expect(ids).toHaveLength(6);
     expect(ids.filter((c) => olds.includes(c))).toEqual([olds[1]]);
+  });
+
+  it('joins who got the phone meanwhile, but adds no second Zalo to them', async () => {
+    const [has, hasNot] = [phone(), phone()];
+    const own = `u${randomUUID()}`;
+    const olds = [await customer({ name: word(), uid: own }), await customer({ name: word() })];
+    const strangers = [`u${randomUUID()}`, `u${randomUUID()}`];
+    for (const [i, p] of [has, hasNot].entries())
+      zalo.set(e164(p), { uid: strangers[i]!, globalId: `g${randomUUID()}`, name: word() });
+    const { id } = await listed([has, hasNot].map((p) => ['', `${word()} Mai`, p]));
+    const crypto = w.server.app.get(CryptoService);
+    for (const [i, p] of [has, hasNot].entries())
+      await withTenant(w.ta, async (tx) => {
+        const bidx = await phoneBlindIndex(crypto, tx, w.ta, e164(p));
+        await writePhoneIdentity(tx, { customerId: olds[i]!, e164: e164(p), bidx });
+      });
+    await lookAllUp(id);
+    expect((await status(id)).matchedBy).toEqual({ phone_name: 2 });
+    expect((await members(id)).sort()).toEqual([...olds].sort());
+    const uids = await q<{ c: string; uid: string }>(sql`SELECT customer_id::text AS c, value AS uid
+      FROM customer_identities WHERE kind = 'zalo_uid'
+        AND customer_id = ANY(${sql.param(olds)}::uuid[])`);
+    expect(uids).toHaveLength(2);
+    expect(uids).toEqual(
+      expect.arrayContaining([
+        { c: olds[0], uid: own },
+        { c: olds[1], uid: strangers[1] },
+      ]),
+    );
   });
 
   it('creates the customer when nobody is left to join', async () => {

@@ -1,5 +1,5 @@
 // Match import, pure rules (customer-import-match-spec.md §3-§4; no I/O). A row is matched only on
-// certain evidence: phone + name, code + name, or a full name that exactly one customer without any
+// certain evidence: a phone or code only one customer has, or a full name that exactly one customer without any
 // code carries. Everything else is reported with a reason, never guessed.
 import { randomFillSync } from 'node:crypto';
 import {
