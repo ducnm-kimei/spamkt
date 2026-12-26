@@ -7,6 +7,10 @@ import {
   type SegmentFilter,
 } from './segment-filter.ts';
 
+// Id-list subqueries name the tenant this way, never through `c.tenant_id`: a subquery that refers to
+// the outer row runs again for every customer (statement_timeout on an uploaded list).
+const TENANT = "current_setting('app.tenant_id')::uuid";
+
 export type SegmentParts = {
   guard: string;
   cond: string;
@@ -38,7 +42,7 @@ export function buildSegmentParts(filter: SegmentFilter, startIndex = 1): Segmen
   if (filter.importId) {
     // Uploaded by the spa on purpose, so friend-list customers count (invariant 6 names the source).
     parts.push(
-      `c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customer_import_rows r JOIN customers m ON m.tenant_id = r.tenant_id AND m.id = r.customer_id WHERE r.tenant_id = c.tenant_id AND r.import_id = ${add(filter.importId)}::uuid AND r.applied_at IS NOT NULL)`,
+      `c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customer_import_rows r JOIN customers m ON m.tenant_id = r.tenant_id AND m.id = r.customer_id WHERE r.tenant_id = ${TENANT} AND r.import_id = ${add(filter.importId)}::uuid AND r.applied_at IS NOT NULL)`,
     );
   } else if (!onlyIncluded) {
     if (filter.tagIdsAny) parts.push(tag(false, filter.tagIdsAny));
@@ -80,7 +84,7 @@ export function buildSegmentParts(filter: SegmentFilter, startIndex = 1): Segmen
   // with merged_into_id = survivor, and the base guard drops it. Resolve each listed id to its
   // surviving profile (COALESCE(merged_into_id, id), the repo's customer-lineage convention).
   const listed = (ids: string[]) =>
-    `c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customers m WHERE m.tenant_id = c.tenant_id AND m.id = ANY(${add(ids)}::uuid[]))`;
+    `c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customers m WHERE m.tenant_id = ${TENANT} AND m.id = ANY(${add(ids)}::uuid[]))`;
   const include = filter.includeCustomerIds ? listed(filter.includeCustomerIds) : null;
   const exclude = filter.excludeCustomerIds ? listed(filter.excludeCustomerIds) : null;
   return {
