@@ -241,13 +241,15 @@ async function run(
     message?: boolean;
     priority?: 'manual' | 'campaign';
     beforeTx?: (n: number) => Promise<void>;
+    loadMedia?: () => Promise<Uint8Array>;
   } = {},
 ): Promise<{ delay: number } | { rateLimit: number } | null> {
   const handlers = createSendHandlers({
     connect: () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 }),
     timing: TIMING,
     campaignNow: () => opts.now ?? NOW,
-    loadMedia: (tenantId, key) => mediaStorageFixture().storage.getObject(tenantId, key),
+    loadMedia:
+      opts.loadMedia ?? ((tenantId, key) => mediaStorageFixture().storage.getObject(tenantId, key)),
   });
   const job = opts.message === true ? 'message.send' : 'campaign.send';
   const runner = handlers.handlers[job]?.[1] as JobRunner;
@@ -1467,3 +1469,30 @@ it(
   LONG,
 );
 const messageId = async (conversation: string) => (await messagesOf(conversation))[0]!.id;
+
+// Nothing was pushed, so the recipient is never counted as sent: attempt 0 is retried.
+it(
+  'a photo that cannot be loaded on attempt 0 is retried, never recorded as sent',
+  async () => {
+    const gw = gateway();
+    const t = await target();
+    await withImage(t);
+    const failed = await run(t.recipientId, {
+      loadMedia: () => Promise.reject(new Error('TEST_STORAGE_DOWN')),
+    });
+    expect(failed).toMatchObject({ delay: expect.any(Number) });
+    expect(gw.commands).toHaveLength(0);
+    expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued' });
+    const [queued] = await photosOf(t.conversation);
+    expect(queued).toMatchObject({ status: 'queued' });
+    const id = await messageId(t.conversation);
+    expect(await sendErrorOf(id)).toBe('temporary');
+
+    await redis.del(...limiterKeys(w.accA));
+    expect(await run(id, { message: true })).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    expect(gw.commands[0]!.attempt).toBe(1);
+    expect(await recipient(t.recipientId)).toMatchObject({ status: 'sent' });
+  },
+  LONG,
+);

@@ -475,6 +475,9 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
           );
     } catch (err) {
       this.#notice(this.#o.ingress.sendFailed(send));
+      // Nothing was posted: the core stages the image again and retries.
+      if (err instanceof ZcaPortError && err.code === 'upload_failed')
+        return failed(command, 'temporary', true);
       // Only `send_failed` comes from the SDK call itself; the others refuse before it.
       const ambiguous = !(err instanceof ZcaPortError) || err.code === 'send_failed';
       return ambiguous ? failed(command, 'unknown', false) : failed(command, 'not_connected', true);

@@ -6,6 +6,8 @@ import sharp from 'sharp';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MAX_CAMPAIGN_IMAGE_BYTES } from '@spamkt/shared';
+import { resolveCampaignImage } from '../../src/modules/campaign/campaign-image.js';
+import { MediaStorageError } from '../../src/platform/storage/media-storage.js';
 import { send } from '../support/http.js';
 import { GIF_1X1, PNG_1X1 } from '../support/images.js';
 import { mediaStorageFixture } from '../support/media-storage.js';
@@ -186,5 +188,28 @@ describe('campaign image on create, edit and view', () => {
         [c.id, storage.campaignImageKey(w.tenant, w.A, uuidv7())],
       ),
     ).rejects.toThrow(/campaigns_image_broadcast/);
+  });
+});
+
+describe('reading the stored image back', () => {
+  const storageFailing = (error: Error) => ({
+    campaignImageKey: () => 'key',
+    putObject: () => Promise.reject(error),
+    createReadUrl: () => Promise.reject(error),
+    getObject: () => Promise.reject(error),
+  });
+  const resolve = (error: Error) =>
+    resolveCampaignImage(storageFailing(error), w.tenant, w.A, uuidv7());
+
+  it('is 503 for a transient storage failure and 422 only for a missing object', async () => {
+    await expect(resolve(new MediaStorageError('storage_failed'))).rejects.toMatchObject({
+      status: 503,
+    });
+    await expect(resolve(new MediaStorageError('storage_failed', true))).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(
+      storage.getObject(w.tenant, storage.campaignImageKey(w.tenant, w.A, uuidv7())),
+    ).rejects.toMatchObject({ code: 'storage_failed', missing: true });
   });
 });

@@ -14,7 +14,11 @@ export const AVATAR_KINDS = ['user', 'group'] as const;
 export type AvatarKind = (typeof AVATAR_KINDS)[number];
 
 export class MediaStorageError extends Error {
-  constructor(readonly code: 'invalid_key' | 'storage_failed') {
+  constructor(
+    readonly code: 'invalid_key' | 'storage_failed',
+    /** getObject only: the store answered that there is no such object (not a transient error). */
+    readonly missing = false,
+  ) {
     super(code === 'invalid_key' ? 'invalid media object key' : 'media storage failed');
     this.name = 'MediaStorageError';
   }
@@ -140,7 +144,8 @@ export class MediaStorage {
       return bytes;
     } catch (error) {
       if (error instanceof MediaStorageError) throw error;
-      throw new MediaStorageError('storage_failed');
+      const name = (error as { name?: unknown } | null)?.name;
+      throw new MediaStorageError('storage_failed', name === 'NoSuchKey');
     }
   }
 

@@ -28,7 +28,7 @@ export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign
   const t = useTranslations('campaign');
   const guardId = useId();
   const history = useCampaignHistory(campaign.id);
-  const imageUrl = useCampaignImageUrl(campaign.id, campaign.version, campaign.image != null);
+  const image = useCampaignImageUrl(campaign.id, campaign.version, campaign.image != null);
   const counts = countsOf(campaign);
   const guardrails = guardrailItems(campaign.rulesSnapshot, campaign.audienceOptions);
   const alsoSend = chosenAudienceOptions(audienceOptionsOf(campaign));
@@ -41,9 +41,10 @@ export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign
             <h2 className="text-base font-semibold text-ink">{t('detail.content')}</h2>
             <CampaignBubble
               text={campaign.template ?? null}
-              imageUrl={imageUrl}
+              imageUrl={image.url}
               className="rounded-bl-sm bg-brand-soft text-brand-deep"
             />
+            {image.failed ? <Notice tone="warning">{t('image.unavailable')}</Notice> : null}
           </CardContent>
         </Card>
         <Card>

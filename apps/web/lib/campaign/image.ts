@@ -5,7 +5,6 @@ import { useEffect, useState } from 'react';
 import { CAMPAIGN_IMAGE_MIME_TYPES, MAX_CAMPAIGN_IMAGE_BYTES } from '@spamkt/shared';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
-import { CAMPAIGNS_KEY } from './queries';
 
 export const CAMPAIGN_IMAGE_ACCEPT = CAMPAIGN_IMAGE_MIME_TYPES.join(',');
 
@@ -31,11 +30,12 @@ export function useUploadCampaignImage() {
   });
 }
 
-/** The signed link lives 5 minutes; `version` reloads it after the image was replaced. */
+/** The signed link lives 5 minutes; `version` reloads it after the image was replaced. Its own key:
+ * under the campaigns key every campaign.changed would sign a new link and download it again. */
 export function useCampaignImageUrl(id: string | undefined, version: number, enabled: boolean) {
   const session = useAuthSession();
   const query = useQuery({
-    queryKey: [...CAMPAIGNS_KEY, 'image', id, version],
+    queryKey: ['campaign-image', id, version],
     enabled: enabled && id !== undefined,
     retry: false,
     staleTime: 240_000,
@@ -43,7 +43,10 @@ export function useCampaignImageUrl(id: string | undefined, version: number, ena
     queryFn: ({ signal }) =>
       unwrap(session.api().GET('/campaigns/{id}/image', { params: { path: { id: id! } }, signal })),
   });
-  return enabled ? (query.data?.url ?? null) : null;
+  return {
+    url: enabled ? (query.data?.url ?? null) : null,
+    failed: enabled && query.isError,
+  };
 }
 
 /** A local preview URL of a chosen file, revoked when the choice changes. */

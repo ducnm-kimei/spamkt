@@ -67,7 +67,8 @@ export async function storeCampaignImage(
 }
 
 /** The stored image `imageId` of this tenant and branch, read back from its object; 422 when there
- * is none (another branch's or tenant's id looks the same as a missing one). */
+ * is none (another branch's or tenant's id looks the same as a missing one), 503 when the store
+ * cannot be read. */
 export async function resolveCampaignImage(
   storage: CampaignImageStorage,
   tenantId: string,
@@ -82,7 +83,7 @@ export async function resolveCampaignImage(
     bytes = await storage.getObject(tenantId, storageKey);
   } catch (error) {
     if (!(error instanceof MediaStorageError)) throw error;
-    throw gone();
+    throw error.missing ? gone() : unavailable();
   }
   const mimeType = typeOf(bytes);
   if (mimeType === undefined || bytes.byteLength > MAX_CAMPAIGN_IMAGE_BYTES) throw gone();

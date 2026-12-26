@@ -133,7 +133,7 @@ export function CampaignWizard({
   const upload = useUploadCampaignImage();
   const picked = useObjectUrl(draft.image);
   const keepsStored = draft.image === undefined && saved?.hasImage === true;
-  const storedUrl = useCampaignImageUrl(saved?.id, saved?.version ?? 0, keepsStored);
+  const { url: storedUrl } = useCampaignImageUrl(saved?.id, saved?.version ?? 0, keepsStored);
   const imageUrl = draft.continuous ? null : (picked ?? storedUrl);
   const hasImage = draft.image ? true : keepsStored;
   const errorText = useCampaignErrorText();

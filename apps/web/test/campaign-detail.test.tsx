@@ -258,6 +258,35 @@ describe('campaign detail', () => {
       expect(call.path.startsWith(`/campaigns/${ID}`)).toBe(true);
   });
 
+  // US-CMP-26: the signed image link.
+  const withImage = () => json(detail({ image: { mimeType: 'image/png', sizeBytes: 3 } }));
+  const imagePath = `/campaigns/${ID}/image`;
+  const imageApi = (link: () => Response) =>
+    mockApi((c) => {
+      if (c.path === '/me') return json(me);
+      if (c.path === `/campaigns/${ID}`) return withImage();
+      if (c.path === `/campaigns/${ID}/history`) return json(HISTORY);
+      if (c.path === imagePath) return link();
+      return undefined;
+    });
+
+  it('does not download the image again on campaign.changed', async () => {
+    const calls = imageApi(() => json({ url: 'https://files.test/a.png' }));
+    renderScreen(<CampaignDetailPage id={ID} />);
+    await screen.findByRole('img', { name: 'Ảnh gửi kèm tin' });
+    captured();
+    await waitFor(() => expect(gets(calls)).toHaveLength(2));
+    expect(calls.filter((c) => c.path === imagePath)).toHaveLength(1);
+  });
+
+  it('says so when the campaign has an image but its link fails', async () => {
+    imageApi(() => problem(503, 'SERVICE_UNAVAILABLE'));
+    renderScreen(<CampaignDetailPage id={ID} />);
+    expect(
+      await screen.findByText('Campaign có ảnh gửi kèm nhưng hiện chưa tải được ảnh.'),
+    ).toBeTruthy();
+  });
+
   it('route page rejects a non-uuid id', async () => {
     await expect(Page({ params: Promise.resolve({ id: 'nope' }) })).rejects.toThrow(
       'NEXT_NOT_FOUND',

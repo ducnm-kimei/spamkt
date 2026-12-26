@@ -154,9 +154,12 @@ export function wizardReducer(state: WizardDraft, action: WizardAction): WizardD
       delete kept.image;
       return kept;
     }
-    case 'load':
+    case 'load': {
+      // The server's image stays: a pick or removal made over the older copy is dropped.
+      const kept = { ...state };
+      delete kept.image;
       return {
-        ...state,
+        ...kept,
         ...savedFields(action.saved),
         ...(state.continuous && action.saved.config
           ? {
@@ -167,6 +170,7 @@ export function wizardReducer(state: WizardDraft, action: WizardAction): WizardD
             }
           : {}),
       };
+    }
   }
 }
 

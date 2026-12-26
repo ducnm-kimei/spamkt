@@ -65,6 +65,8 @@ export interface ZcaImagePayload {
 export interface ZcaApi {
   readonly listener: ZcaListener;
   getOwnId(): string;
+  /** Used by sendMessage itself for attachments; wrapped by guardUpload. */
+  uploadAttachment?: (...args: unknown[]) => Promise<unknown>;
   sendMessage(
     text: string | ZcaImagePayload,
     threadId: string,
@@ -129,6 +131,25 @@ const lookupName = (raw: unknown): { name?: string } => {
     normalizeZaloDisplayName(user.display_name) ?? normalizeZaloDisplayName(user.zalo_name);
   return name === null ? {} : { name };
 };
+const guardedUploads = new WeakSet<ZcaApi>();
+/** zca-js 2.2.0 `sendMessage` uploads a photo through `api.uploadAttachment` and only then posts the
+ * message, so a failure there is provably unsent. An upload Zalo refuses with photoId -1 resolves
+ * empty and posts nothing: the same failure. zca-port.test.ts pins both on the installed SDK. */
+function guardUpload(api: ZcaApi): void {
+  const upload = api.uploadAttachment;
+  if (upload === undefined || guardedUploads.has(api)) return;
+  guardedUploads.add(api);
+  api.uploadAttachment = async (...args) => {
+    let files: unknown;
+    try {
+      files = await upload.apply(api, args);
+    } catch {
+      throw new ZcaPortError('upload_failed');
+    }
+    if (!Array.isArray(files) || files.length === 0) throw new ZcaPortError('upload_failed');
+    return files;
+  };
+}
 type PortLookupResult =
   | ({ status: 'found'; name?: string } & z.infer<typeof lookupIdentitySchema>)
   | { status: 'not_connected' }
@@ -186,6 +207,7 @@ export type ZcaPortErrorCode =
   | 'stopped'
   | 'history_failed'
   | 'send_failed'
+  | 'upload_failed' // the photo never reached Zalo's file store, so no message was posted
   | 'profile_failed'
   | 'contacts_failed'
   | 'busy' // a contact collection already runs for this account (S15-15c)
@@ -384,6 +406,7 @@ export class ZcaPort {
     caption?: string,
   ): Promise<SentIds> {
     const api = this.#ready();
+    guardUpload(api);
     const extensions: Record<SendImageMimeType, string> = {
       'image/jpeg': 'jpg',
       'image/png': 'png',
@@ -410,7 +433,8 @@ export class ZcaPort {
         THREAD[threadType],
       );
       id = result.attachment?.[0]?.msgId ?? result.message?.msgId;
-    } catch {
+    } catch (error) {
+      if (error instanceof ZcaPortError && error.code === 'upload_failed') throw error;
       throw new ZcaPortError('send_failed');
     }
     const valid = (typeof id === 'number' && Number.isSafeInteger(id)) || typeof id === 'string';

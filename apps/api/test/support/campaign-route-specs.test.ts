@@ -7,8 +7,8 @@ import {
 } from './campaign-route-specs.js';
 
 describe('S6 handwritten route table', () => {
-  it('has exactly 23 campaign, segment and settings routes', () => {
-    expect(Object.keys(CAMPAIGN_ROUTE_TABLE)).toHaveLength(23);
+  it('has exactly 25 campaign, segment and settings routes', () => {
+    expect(Object.keys(CAMPAIGN_ROUTE_TABLE)).toHaveLength(25);
     for (const [route, row] of Object.entries(CAMPAIGN_ROUTE_TABLE)) {
       expect(isCampaignRoute({ route }), route).toBe(true);
       expect(row.needs, route).toBe('any');
@@ -22,7 +22,7 @@ describe('S6 handwritten route table', () => {
 
   it('reports every row as stale when no routes are mounted', () => {
     expect(staleRows([])).toEqual(Object.keys(CAMPAIGN_ROUTE_TABLE).sort());
-    expect(staleRows([])).toHaveLength(23);
+    expect(staleRows([])).toHaveLength(25);
   });
 
   it('has no missing or stale rows when its routes are mounted', () => {

@@ -271,7 +271,7 @@ export function createSendHandlers(deps: {
 
   /** Builds the send content of one row. An image's stored bytes are staged in Redis for the
    * gateway under zaloSendMediaKey (the command carries only mime/size/sha256). A staging failure
-   * is a pre-push failure: retryable on a fresh attempt, unknown while settling a claimed one. */
+   * is a pre-push failure; the runner decides what that proves about a claimed attempt. */
   async function contentFor(row: Row, tenantId: string): Promise<PreparedContent> {
     if (row.contentKind !== 'photo') {
       return { ok: true, content: { type: 'text', text: row.text } };
@@ -428,7 +428,21 @@ export function createSendHandlers(deps: {
       }
       let outcome: result.SendOutcome | undefined;
       if (!prepared.ok) {
-        outcome = settle
+        // Settling: an earlier run may have pushed this attempt. Winning the fence proves the
+        // gateway never took it (attempt 0 of a campaign is always settled here), so it did not
+        // leave: retried or failed, never `unknown` (which a campaign records as sent).
+        let neverPushed = !settle;
+        if (settle) {
+          const fenced = await fenceSendAttempt(
+            conn(),
+            account,
+            row.externalMessageId,
+            attempt,
+          ).catch(() => undefined);
+          if (fenced === undefined) return ctx.delay(result.SEND_RETRY_BASE_MS);
+          neverPushed = fenced;
+        }
+        outcome = !neverPushed
           ? { kind: 'no_result' }
           : {
               kind: 'result',

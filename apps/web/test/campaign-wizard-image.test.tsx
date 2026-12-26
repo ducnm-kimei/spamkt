@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CampaignWizard } from '../components/campaign/campaign-wizard';
 import type { Me } from '../lib/auth/use-me';
 import type { Campaign } from '../lib/campaign/model';
+import { emptyWizardDraft, wizardReducer } from '../lib/campaign/wizard';
 import { json, managerMe, mockApi, renderScreen, uid } from './helpers/api-harness';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -119,5 +120,28 @@ describe('campaign image in the wizard', () => {
     expect(screen.getByRole('alert').textContent).toBe('Ảnh tối đa 5 MB.');
     expect(preview()).toBeNull();
     expect(calls.some((c) => c.path === '/campaigns/images')).toBe(false);
+  });
+});
+
+describe('reload after a conflict', () => {
+  const saved = {
+    name: 'Ưu đãi',
+    segmentId: uid(50),
+    template: 'Chào',
+    startDate: '',
+    startTime: '',
+  } as unknown as Parameters<typeof wizardReducer>[1] extends infer A
+    ? A extends { type: 'load'; saved: infer S }
+      ? S
+      : never
+    : never;
+
+  it.each([
+    ['a removal', null],
+    ['a pending file', png()],
+  ])('drops %s made over the older copy, so the server image stays', (_name, image) => {
+    const draft = { ...emptyWizardDraft(uid(2)), image };
+    const loaded = wizardReducer(draft, { type: 'load', saved });
+    expect(loaded.image).toBeUndefined();
   });
 });
