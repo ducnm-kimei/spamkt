@@ -288,6 +288,8 @@ export interface BroadcastCampaignDto extends CampaignDtoBase {
   template: string;
   /** US-CMP-26; absent reads as null. The signed link is GET /campaigns/{id}/image. */
   image?: CampaignImageDto | null;
+  /** The uploaded list of its segment is still being looked up, so recipients may be added. */
+  listGrowing?: boolean;
   trigger?: null;
   steps?: null;
 }

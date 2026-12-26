@@ -155,6 +155,17 @@ describe('campaign detail', () => {
       expect(screen.queryByRole('button', { name })).toBeNull();
   });
 
+  it('says that an uploaded list still brings customers, until the campaign is over', async () => {
+    setup(() => json(detail({ listGrowing: true })));
+    const { unmount } = renderScreen(<CampaignDetailPage id={ID} />);
+    expect(await screen.findByText(/vẫn đang được tra SĐT trên Zalo/)).toBeTruthy();
+    unmount();
+    setup(() => json(detail({ listGrowing: true, status: 'cancelled' })));
+    renderScreen(<CampaignDetailPage id={ID} />);
+    await screen.findByRole('heading', { level: 1, name: 'Khuyến mãi tháng 12' });
+    expect(screen.queryByText(/vẫn đang được tra SĐT trên Zalo/)).toBeNull();
+  });
+
   it('renders a template as text', async () => {
     setup(() => json(detail({ template: '<script>x</script>' })));
     renderScreen(<CampaignDetailPage id={ID} />);

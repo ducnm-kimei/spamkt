@@ -2,7 +2,7 @@
 // final message send_status inside the caller's withTenant: sent or unknown -> sent (unknown is
 // never resent, decision 46), failed -> failed(send_error). Only a `queued` row changes (a recipient
 // the S6-09c recheck skipped stays skipped). A running campaign with no recipient left pending or
-// queued completes only for a broadcast (system transition, audit campaign.stopped reason
+// queued, and no uploaded list still bringing customers (listMayGrow), completes only for a broadcast (system transition, audit campaign.stopped reason
 // completed); continuous campaigns end only at ends_at.
 // Lock order of a settle (send result, failed/unknown finish, echo merge): the caller's account
 // lock (send result and echo only, unchanged) -> campaign_recipients FOR UPDATE of the message
@@ -31,6 +31,7 @@ import type { Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign.repository.js';
 import { feedRules } from './campaign-feed.repository.js';
+import { listMayGrow } from './campaign-list-follow.repository.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
 
 const audit = new AuditWriter();
@@ -107,6 +108,7 @@ async function completeLocked(tx: Tx, row: CampaignRow): Promise<boolean> {
   if (row.kind !== 'broadcast') return false;
   if (row.status !== 'running') return false;
   if (await hasWorkLeft(tx, row.id)) return false;
+  if (await listMayGrow(tx, row)) return false;
   await applyCampaignTransition(tx, audit, {
     row,
     to: 'completed',

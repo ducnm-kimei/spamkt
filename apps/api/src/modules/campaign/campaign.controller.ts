@@ -275,6 +275,11 @@ export class CampaignDto {
   @ApiProperty({ type: String, nullable: true }) template!: string | null;
   @ApiPropertyOptional({ type: CampaignAudienceOptionsDto, description: 'Broadcast only.' })
   audienceOptions?: CampaignAudienceOptionsDto;
+  @ApiPropertyOptional({
+    type: Boolean,
+    description: 'Broadcast only: the uploaded list of its segment is still being looked up.',
+  })
+  listGrowing?: boolean;
   @ApiPropertyOptional(OBJECT) trigger?: shared.CampaignTrigger | null;
   @ApiPropertyOptional({ type: 'array', items: { type: 'object' }, nullable: true })
   steps?: shared.CampaignStep[] | null;

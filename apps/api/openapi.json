@@ -2105,6 +2105,10 @@
             "nullable": true,
             "type": "string"
           },
+          "listGrowing": {
+            "description": "Broadcast only: the uploaded list of its segment is still being looked up.",
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           },

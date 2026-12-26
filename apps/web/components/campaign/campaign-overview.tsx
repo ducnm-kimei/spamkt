@@ -89,6 +89,11 @@ export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign
               {t('card.expected', { count: counts.expected })}
             </p>
             <CampaignStats counts={counts} />
+            {campaign.listGrowing === true &&
+            campaign.status !== 'completed' &&
+            campaign.status !== 'cancelled' ? (
+              <Notice tone="info">{t('detail.listGrowing')}</Notice>
+            ) : null}
             {pause ? (
               <Notice tone="warning">
                 {pause.key === 'error_rate'

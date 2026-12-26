@@ -6481,6 +6481,8 @@ export interface components {
       kind: 'broadcast' | 'event' | 'drip' | 'reactivation';
       /** Format: date-time */
       lastTickAt?: string | null;
+      /** @description Broadcast only: the uploaded list of its segment is still being looked up. */
+      listGrowing?: boolean;
       name: string;
       /** @enum {string|null} */
       pauseReason: 'manual' | 'error_rate' | 'channel_down' | 'tenant_suspended' | null;

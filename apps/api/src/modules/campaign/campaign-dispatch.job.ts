@@ -22,6 +22,8 @@
 // the job ends, before any recipient is fed. Never from an old result: a resumed campaign runs again
 // once the account is up. A due scheduled campaign of a suspended tenant still starts (scheduled ->
 // running), so its first tick pauses it before any send.
+// Owner 26/12/2026: each tick also adds the customers an uploaded list brought since the last one
+// (campaign-list-follow.repository.ts); while that list is looked up the campaign does not complete.
 // Reply reconciliation failures log only a static code and count.
 import {
   HOUR_MS,
@@ -32,7 +34,12 @@ import {
   WINDOW_CLOSED_RETRY_MS,
 } from '@spamkt/shared';
 import { createLogger, LOG, type AppLogger } from '@spamkt/logger';
-import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
+import {
+  classify,
+  JobError,
+  type JobHandlers,
+  type JobRunner,
+} from '../../platform/queue/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import {
   accountDown,
@@ -51,6 +58,7 @@ import {
   nextLookupRecipientId,
   pendingRecipientIds,
 } from './campaign-feed.repository.js';
+import { addListNewcomers } from './campaign-list-follow.repository.js';
 import { settleLookup } from './campaign-lookup.repository.js';
 import {
   advanceCandidates,
@@ -71,6 +79,8 @@ import { reconcileReplies } from './campaign-reply.repository.js';
 
 /** Plan without campaign or tenant suspended: look again in an hour. */
 export const DISPATCH_GATE_RETRY_MS = 3_600_000;
+/** A passing fault after the job's last retry: try again later. */
+export const DISPATCH_FAULT_RETRY_MS = 5 * 60_000;
 /** Pause between two feed ticks of a running campaign. */
 export const FEED_TICK_MS = 5_000;
 /** The account already holds MAX_WAITING_PER_ACCOUNT queued recipients, or nothing is pending but
@@ -130,9 +140,11 @@ async function feed(
     if (!isInSendWindow(t, rules.sendWindowStart, rules.sendWindowEnd))
       return { next: 'delay', ms: nextWindowStart(t, rules.sendWindowStart) - t };
     // The campaign row first, then recipient rows (campaign-outcome.repository.ts lock order).
-    await lockCampaign(tx, campaignId);
+    const locked = await lockCampaign(tx, campaignId);
+    if (locked?.status !== 'running') return { next: 'done' };
     await expireStaleRecipients(tx, campaignId);
     await syncSettledRecipients(tx, campaignId);
+    await addListNewcomers(tx, locked);
     if ((await evaluateCampaign(tx, campaignId)) !== 'none') return { next: 'done' };
     await expireUnsettledRecipients(tx, campaignId);
     const ids = await pendingRecipientIds(tx, campaignId, FEED_BATCH);
@@ -357,7 +369,24 @@ export function createCampaignDispatchHandlers(
   const logger = deps.logger ?? createLogger('warn');
   const runner: JobRunner = {
     async run(data, job) {
-      await dispatch(String(data.campaignId), job, now, logger, deps.lookup, false);
+      let delaying = false;
+      const tracked: Job = {
+        ...job,
+        delay: (ms) => {
+          delaying = true;
+          return job.delay(ms);
+        },
+      };
+      try {
+        await dispatch(String(data.campaignId), tracked, now, logger, deps.lookup, false);
+      } catch (error) {
+        // A campaign lasts days, its job's retries are eight in all: once spent, a passing fault
+        // only waits, else the campaign would stay running with nobody feeding it.
+        if (delaying || job.finalAttempt !== true || !(classify(error) instanceof JobError))
+          throw error;
+        logger.warn(LOG.requestFailed, { code: 'CAMPAIGN_DISPATCH_FAULT', count: 1 });
+        return job.delay(DISPATCH_FAULT_RETRY_MS);
+      }
     },
   };
   return { 'campaign.dispatch': { 1: runner } };

@@ -6,12 +6,15 @@
 import { CAMPAIGN_LIMITS, PLAN_FEATURE_CAMPAIGN } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createCampaignDispatchHandlers,
+  DISPATCH_FAULT_RETRY_MS,
   DISPATCH_GATE_RETRY_MS,
+  FEED_FULL_RETRY_MS,
   FEED_TICK_MS,
 } from '../../src/modules/campaign/campaign-dispatch.job.js';
+import { evaluateCampaign } from '../../src/modules/campaign/campaign-outcome.repository.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
 import { WORKER_REGISTRATIONS } from '../../src/platform/queue/worker.module.js';
@@ -48,7 +51,12 @@ const UNTIL_MORNING = 11 * 3_600_000;
 
 /** Runs the registered campaign.dispatch v1 runner (or one on a fixed clock `now`); returns the
  * delay asked for, else null. */
-async function run(campaignId: string, tenantId = w.tenant, now?: number): Promise<number | null> {
+async function run(
+  campaignId: string,
+  tenantId = w.tenant,
+  now?: number,
+  over: Partial<Parameters<JobRunner['run']>[1]> = {},
+): Promise<number | null> {
   const handler =
     now === undefined
       ? WORKER_REGISTRATIONS.filter((r) => r.queue === 'campaign')
@@ -69,6 +77,7 @@ async function run(campaignId: string, tenantId = w.tenant, now?: number): Promi
         rateLimit: async () => {
           throw new Error('UNEXPECTED_RATE_LIMIT');
         },
+        ...over,
       },
     );
   } catch (error) {
@@ -340,6 +349,171 @@ it('feeds a due campaign inside the send window: queued recipients, then the nex
       AND payload->'data'->>'recipientId' IN (SELECT id::text FROM campaign_recipients
         WHERE campaign_id = ${c.id}::uuid)`);
   expect(jobs).toHaveLength(2);
+});
+
+// Owner 26/12/2026 (segment-import-spec.md §4): a campaign on an uploaded list keeps up with it.
+describe('a campaign whose segment is an uploaded list', () => {
+  const DAY = tomorrowAt('10:00');
+  /** The campaign, its list (lookups running) and `bring`, which joins a customer to the list. */
+  async function onList() {
+    const importId = uuidv7();
+    // The fixture's campaigns share one segment: the lists of earlier cases are over.
+    await w.exec(`UPDATE customer_imports SET lookup_status = 'done' WHERE segment_id IS NOT NULL`);
+    const c = await scheduled({ importId }, past(), 2);
+    await w.exec(
+      `INSERT INTO customer_imports (id, tenant_id, created_by, confirmed_by, confirmed_at, status,
+         file_key, file_bytes, row_count, branch_ids, preview_valid, preview_duplicate,
+         preview_invalid, file_expires_at, completed_at, kind, lookup_account_id, segment_id,
+         lookup_status)
+       SELECT $1::uuid, tenant_id, $2::uuid, $2::uuid, now(), 'completed', 'tenants/' || tenant_id || '/imports/list',
+         10, 10, '{}', 0, 0, 0, now() + interval '1 day', now(), 'match', $3, segment_id, 'running'
+       FROM campaigns WHERE id = $4`,
+      [importId, w.actors.owner.userId, w.accA, c.id],
+    );
+    let row = 1;
+    const bring = async (customerId: string) => {
+      await w.exec(
+        `INSERT INTO customer_import_rows (tenant_id, import_id, row_number, outcome, matched_by,
+           customer_id, applied_at) VALUES ($1, $2, $3, 'matched', 'zalo_id', $4, now())`,
+        [w.tenant, importId, ++row, customerId],
+      );
+    };
+    const lookups = (status: string) =>
+      w.exec(`UPDATE customer_imports SET lookup_status = $2 WHERE id = $1`, [importId, status]);
+    return { c, bring, lookups };
+  }
+  const person = async () => {
+    const made = await customer(freshDay(), { thread: 'A' });
+    await w.exec(`UPDATE conversations SET status = 'done' WHERE id = $1`, [made.conversation]);
+    return made;
+  };
+  /** Every recipient of the campaign got their message. */
+  const allSent = (id: string) =>
+    w.exec(
+      `UPDATE campaign_recipients SET status = 'sent', decided_at = now(),
+         message_id = coalesce(message_id, gen_random_uuid()), message_sent_at = now()
+       WHERE campaign_id = $1 AND status = 'queued'`,
+      [id],
+    );
+  const statuses = async (id: string) =>
+    Object.fromEntries((await state(id)).recipients.map((r) => [r.customer, r.reason ?? r.status]));
+
+  it('sends to those the list brings later, once each, and ends only after the lookups', async () => {
+    const { c, bring, lookups } = await onList();
+    const first = await person();
+    await bring(first.id);
+    await run(c.id, w.tenant, DAY);
+    expect(await statuses(c.id)).toEqual({ [first.id]: 'queued' });
+    await allSent(c.id);
+
+    // Nothing left to send, but the list is still being looked up.
+    expect(await run(c.id, w.tenant, DAY)).toBe(FEED_FULL_RETRY_MS);
+    expect((await state(c.id)).status).toBe('running');
+
+    const later = await person();
+    await bring(later.id);
+    await run(c.id, w.tenant, DAY);
+    expect(await statuses(c.id)).toEqual({ [first.id]: 'sent', [later.id]: 'queued' });
+    await allSent(c.id);
+
+    // The last customer arrives together with the end of the lookups: a send result must not
+    // complete the campaign before the next tick has added them.
+    const last = await person();
+    await bring(last.id);
+    await lookups('done');
+    expect(await withTenant(w.tenant, (tx) => evaluateCampaign(tx, c.id))).toBe('none');
+    await run(c.id, w.tenant, DAY);
+    expect((await statuses(c.id))[last.id]).toBe('queued');
+    await allSent(c.id);
+
+    expect(await run(c.id, w.tenant, DAY)).toBeNull();
+    expect((await state(c.id)).status).toBe('completed');
+    expect(Object.values(await statuses(c.id))).toEqual(['sent', 'sent', 'sent']);
+  });
+
+  it('does not message again somebody reached under a profile merged since', async () => {
+    const { c, bring } = await onList();
+    const reached = await person();
+    await bring(reached.id);
+    await run(c.id, w.tenant, DAY);
+    await allSent(c.id);
+    const kept = await person();
+    await w.exec(`UPDATE customers SET merged_into_id = $2, merged_at = now() WHERE id = $1`, [
+      reached.id,
+      kept.id,
+    ]);
+    await run(c.id, w.tenant, DAY);
+    expect(await statuses(c.id)).toEqual({ [reached.id]: 'sent', [kept.id]: 'merged' });
+  });
+
+  it('adds nobody while paused, and catches up once it runs again', async () => {
+    const { c, bring } = await onList();
+    await bring((await person()).id);
+    await run(c.id, w.tenant, DAY);
+    await w.exec(
+      `UPDATE campaigns SET status = 'paused', pause_reason = 'manual', paused_at = now(), paused_by = $2 WHERE id = $1`,
+      [c.id, w.actors.owner.userId],
+    );
+    const later = await person();
+    await bring(later.id);
+    expect(await run(c.id, w.tenant, DAY)).toBeNull();
+    expect((await statuses(c.id))[later.id]).toBeUndefined();
+    await w.exec(
+      `UPDATE campaigns SET status = 'running', pause_reason = NULL, paused_at = NULL, paused_by = NULL WHERE id = $1`,
+      [c.id],
+    );
+    await run(c.id, w.tenant, DAY);
+    expect((await statuses(c.id))[later.id]).toBe('queued');
+  });
+
+  it('brings back somebody whom an earlier audience left out, and still ends', async () => {
+    const { c, bring, lookups } = await onList();
+    const back = await person();
+    const unreachable = await customer(freshDay());
+    for (const r of [back, unreachable]) {
+      await w.exec(
+        `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id,
+           customer_id, status, reason_code, decided_at)
+         VALUES ($1, $2, $3, $4, $5, 'skipped', 'audience_changed', now())`,
+        [uuidv7(), w.tenant, c.id, w.accA, r.id],
+      );
+    }
+    await run(c.id, w.tenant, DAY); // Starts with an empty list.
+    await bring(back.id);
+    await bring(unreachable.id);
+    await run(c.id, w.tenant, DAY);
+    expect(await statuses(c.id)).toEqual({
+      [back.id]: 'queued',
+      [unreachable.id]: 'audience_changed',
+    });
+    await allSent(c.id);
+    await lookups('done');
+    expect(await run(c.id, w.tenant, DAY)).toBeNull();
+    expect((await state(c.id)).status).toBe('completed');
+  });
+
+  it('outlives its last retry: a passing fault waits, a delay is left alone', async () => {
+    const { c, bring } = await onList();
+    await bring((await person()).id);
+    const down = {
+      inTenant: () => Promise.reject(Object.assign(new Error('x'), { code: 'ECONNRESET' })),
+    };
+    await expect(run(c.id, w.tenant, DAY, down)).rejects.toThrow();
+    expect(await run(c.id, w.tenant, DAY, { ...down, finalAttempt: true })).toBe(
+      DISPATCH_FAULT_RETRY_MS,
+    );
+    expect(await run(c.id, w.tenant, DAY, { finalAttempt: true })).toBe(FEED_TICK_MS);
+  });
+
+  it('tells the reader that the list is still growing', async () => {
+    const { c, lookups } = await onList();
+    const growing = async () =>
+      (json((await w.call('owner', 'GET', `/campaigns/${c.id}`)).text) as { listGrowing?: boolean })
+        .listGrowing;
+    expect(await growing()).toBe(true);
+    await lookups('done');
+    expect(await growing()).toBe(false);
+  });
 });
 
 it.each(['paused', 'cancelled'] as const)('leaves a %s campaign unchanged', async (status) => {

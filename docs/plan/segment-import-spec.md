@@ -50,7 +50,7 @@ Chủ dự án chốt 26/12/2026: *SĐT hoặc mã trùng là ghép; chỉ trùn
 - Khách mới: họ tên, mã, SĐT từ file; Zalo ID gắn đúng tài khoản đã tra; audit `customer.created`. Không kích hoạt campaign "khách mới".
 - Dòng chờ không lưu SĐT hay tên ngoài file gốc; vì tra lâu (1.000 dòng ≈ 40 giờ) file gốc được giữ thêm 7 ngày sau mỗi lượt tra, tối đa 30 ngày. File bị xóa thì dòng còn chờ thành "không tra được" và tên Zalo tra được cũng bị xóa.
 - Tên Zalo và Global ID lấy ngay từ kết quả tra SĐT (`findUser`). Chỉ khi thiếu mới gọi `getUserInfo`, vì lệnh này giới hạn 10 phút một lần mỗi tài khoản. Không lấy được tên và không khớp ID thì tạo khách mới (mục 3).
-- Segment nhận dần khách đã ghép/tạo; campaign gửi cho ai có trong segment lúc bắt đầu gửi.
+- Segment nhận dần khách đã ghép/tạo; campaign gửi một lần chọn segment đó cũng nhận dần (chủ dự án 26/12/2026): mỗi nhịp gửi thêm khách mới vào segment làm người nhận, tối đa 5.000 người mỗi campaign, mỗi khách một lần (hồ sơ gộp với người đã nhận thì bỏ qua), mọi quy tắc gửi giữ nguyên. Campaign chưa kết thúc khi `lookup_status` còn `waiting`/`running`; tạm dừng thì chạy lại mới thêm; đã kết thúc hoặc hủy thì không mở lại, nên dòng chờ người xác nhận sau đó không được gửi.
 
 ## 5. Ghi chú và giới hạn
 
