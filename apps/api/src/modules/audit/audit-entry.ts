@@ -522,10 +522,10 @@ export const AUDIT_ACTIONS = Object.freeze({
     segmentId: uuid,
     channelAccountId: uuid,
   }),
-  // Staff decided a row whose Zalo was not certain.
+  // Staff decided an uncertain row; lookup (it is someone else) has no customer yet.
   'customer.import_row_decided': define('customer_import', BY_USER, REQUIRED, {
-    decision: z.enum(['merge', 'create']),
-    customerId: uuid,
+    decision: z.enum(['merge', 'create', 'lookup']),
+    customerId: uuid.optional(),
   }),
   // A result list of a match import downloaded as .xlsx.
   'customer.import_downloaded': define('customer_import', BY_USER, REQUIRED, {

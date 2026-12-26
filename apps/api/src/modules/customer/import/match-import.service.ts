@@ -20,7 +20,13 @@ import { phoneBlindIndex } from '../customer-write.service.js';
 import { lockGlobalId } from '../customer-global-id.js';
 import { lockProfilePhone } from '../zalo-profile-link.js';
 import { createListed, mergeListed } from './import-lookup.job.js';
-import { lockRow, lockSegmentImport, reviewRows } from './import-lookup.repository.js';
+import {
+  lockRow,
+  lockSegmentImport,
+  lookUpRow,
+  matchIsOver,
+  reviewRows,
+} from './import-lookup.repository.js';
 import { countPreviewsToday, localToday } from './import.repository.js';
 import { cellText } from './import-rows.js';
 import {
@@ -54,6 +60,10 @@ async function importerPermissions(tx: Tx, actor: Actor) {
 const textOf = (row: XlsxRow | undefined, column: number) =>
   row === undefined ? '' : cellText(row, column).trim();
 const maskedText = (text: string) => (text === '' ? null : shared.maskPhonesInText(text));
+
+/** Rows a person may decide. */
+const isOpen = (reason: shared.CustomerMatchReason | null) =>
+  reason === 'needs_review' || reason === 'name_mismatch';
 
 @Injectable()
 export class MatchImportService {
@@ -125,7 +135,7 @@ export class MatchImportService {
       const file = await repo.matchFileOf(tx, id, actor.userId);
       if (file === undefined) throw notFound();
       const listed = await repo.listRows(tx, id, { ...query.data, limit: size + 1 });
-      const open = listed.filter((r) => r.reason === 'needs_review').map((r) => r.row);
+      const open = listed.filter((r) => isOpen(r.reason)).map((r) => r.row);
       return { file, permissions, listed, reviews: await reviewRows(tx, id, open) };
     });
     const cells = file.fileAvailable ? await this.cellsOf(actor, file.fileKey) : undefined;
@@ -171,7 +181,9 @@ export class MatchImportService {
     });
   }
 
-  /** Staff settle a needs_review row: this customer, or a new one (segment-import-spec.md §3). */
+  /** Staff settle a needs_review row: this customer, or a new one (segment-import-spec.md §3). A
+   * name_mismatch row: the suggested customer, or someone else, whose phone is then looked up first (a
+   * customer made without that could duplicate one who is only known by their Zalo). */
   async decideRow(
     actor: Actor,
     id: string,
@@ -196,8 +208,25 @@ export class MatchImportService {
       await importerPermissions(tx, actor);
       const [accountId] = await lockSegmentImport(tx, id, userId);
       if (accountId === undefined) throw notFound();
-      const open = await lockRow(tx, id, rowNumber, 'needs_review');
+      const mismatch = (await matchIsOver(tx, id))
+        ? await lockRow(tx, id, rowNumber, 'name_mismatch')
+        : undefined;
+      const open = mismatch ?? (await lockRow(tx, id, rowNumber, 'needs_review'));
       if (open === undefined) throw rowChanged();
+      const { action } = body.data;
+      if (action === 'lookup') {
+        if (mismatch === undefined || row.phone === null) throw rowChanged();
+        if (!(await lookUpRow(tx, tenantId, id, rowNumber))) throw rowChanged();
+        await this.audit.record(tx, {
+          action: 'customer.import_row_decided',
+          actor: { kind: 'user', id: userId },
+          objectId: id,
+          after: { decision: action },
+          ...(context === undefined ? {} : { context }),
+        });
+        return this.statusIn(tx, actor, id);
+      }
+      if (mismatch !== undefined && action === 'create' && row.phone !== null) throw rowChanged();
       const review = (await reviewRows(tx, id, [rowNumber])).get(rowNumber);
       const found =
         open.uid === null

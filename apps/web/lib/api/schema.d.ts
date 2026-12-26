@@ -2030,7 +2030,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description Settles a needs_review row of a list uploaded into a segment: merge it into one of its candidates, or create a customer. Only empty fields are filled. */
+    /** @description Settles a needs_review or name_mismatch row of a list uploaded into a segment: merge it into one of its candidates, or create a customer. A name_mismatch row with a phone is looked up on Zalo (lookup) instead of created. Only empty fields are filled. */
     post: operations['decideCustomerMatchRow'];
     delete?: never;
     options?: never;
@@ -8952,7 +8952,7 @@ export interface components {
     };
     MatchRowDecisionDto: {
       /** @enum {string} */
-      action: 'merge' | 'create';
+      action: 'merge' | 'create' | 'lookup';
       /**
        * Format: uuid
        * @description merge: one candidate.

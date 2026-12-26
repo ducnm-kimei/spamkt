@@ -8892,7 +8892,7 @@
       "MatchRowDecisionDto": {
         "properties": {
           "action": {
-            "enum": ["merge", "create"],
+            "enum": ["merge", "create", "lookup"],
             "type": "string"
           },
           "customerId": {
@@ -32336,7 +32336,7 @@
     },
     "/customers/match-imports/{id}/rows/{row}/decision": {
       "post": {
-        "description": "Settles a needs_review row of a list uploaded into a segment: merge it into one of its candidates, or create a customer. Only empty fields are filled.",
+        "description": "Settles a needs_review or name_mismatch row of a list uploaded into a segment: merge it into one of its candidates, or create a customer. A name_mismatch row with a phone is looked up on Zalo (lookup) instead of created. Only empty fields are filled.",
         "operationId": "decideCustomerMatchRow",
         "parameters": [
           {

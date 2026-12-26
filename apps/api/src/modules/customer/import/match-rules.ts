@@ -137,6 +137,7 @@ const ADDRESS_WORDS = new Set('anh chi em co chu bac ba ong be chau a c e'.split
 const LEADING_ADDRESS = new Set(
   'anh chị chi em cô co chú bác bac bà ông ong bé be a c e'.split(' '),
 );
+const BRACKETS = /[([][^)\]]*[)\]]?/gu;
 /** Words of a whole name, lower case with diacritics, without a form of address before it. */
 function wholeName(text: string): string[] {
   const all = words(text);
@@ -189,7 +190,7 @@ function confirms(all: readonly string[], given: string, rowWords: ReadonlySet<s
  * brackets. When it may be a note (`vip`, `Q1`) there is none: an earlier word is never a guess.
  */
 function rowGiven(row: MatchRow): string | undefined {
-  const text = rowText({ ...row, name: row.name.replace(/[([][^)\]]*[)\]]?/gu, ' ') });
+  const text = rowText({ ...row, name: row.name.replace(BRACKETS, ' ') });
   const digits = /(\d+)[^\p{L}\d]*$/u.exec(text)?.[1];
   if (digits !== undefined && !YEAR.test(digits) && digits.length < 9) return undefined;
   const all = words(text);
@@ -209,6 +210,23 @@ const rowText = (row: MatchRow): string =>
       ? ' '
       : all,
   );
+/** `text` before the notes in brackets that end it. Undefined when a bracket has a digit (`(mẹ KH0592)`)
+ * or text after it (`(mẹ) Hoa`): it may then say whose name this is. */
+function beforeNotes(text: string): string | undefined {
+  const at = text.search(/[([]/u);
+  if (at < 0) return text;
+  const rest = text.slice(at);
+  if (/\d/u.test(rest) || /\p{L}/u.test(rest.replace(BRACKETS, ' '))) return undefined;
+  return text.slice(0, at);
+}
+/** The words of `text` when it is one whole name, else none. */
+function soleName(text: string | undefined): string[] {
+  if (text === undefined || /\d/u.test(text) || TWO_NAMES.test(text)) return [];
+  const name = wholeName(text);
+  // `em gái Hoa` is not `chị gái Hoa`.
+  return namesRelative(name) ? words(text) : name;
+}
+const rowSoleName = (row: MatchRow) => soleName(beforeNotes(rowText(row)));
 const rowName = (row: MatchRow): string[] => wholeName(rowText(row));
 
 const YEAR = /^(?:19[3-9]\d|20[0-2]\d)$/u;
@@ -246,6 +264,9 @@ interface Reading {
   /** Words outside every code and phone, for a row with the code `own`. The letters before a year or
    * a phone are a name too (`chị Hoa 1985`), but never those of that code. */
   wordsFor: (own: string | null) => string[];
+  /** The words of the one whole name, without notes in brackets after it, for a row with the code
+   * `own`; none when that is unclear. */
+  wholeFor: (own: string | null) => string[];
   /** Whole names, lower case with diacritics. */
   names: string[];
 }
@@ -302,6 +323,15 @@ function read(typed: string): Reading {
     phones: found.map((m) => `+84${m[2]!.replace(/\D/gu, '')}`),
     wordsFor: (own) =>
       words(without([...codes.filter((c) => !c.nameLike || c.key === own), ...phoneSpans])),
+    wholeFor: (own) =>
+      // A code or phone after the notes is fine, one inside them is not.
+      [...text.matchAll(BRACKETS)].some((m) => /\d/u.test(m[0]))
+        ? []
+        : soleName(
+            beforeNotes(
+              without([...codes.filter((c) => !c.nameLike || c.key === own), ...phoneSpans]),
+            ),
+          ),
     names,
   };
 }
@@ -452,6 +482,9 @@ function holdersOfNames<K>(
 interface Indexed {
   profile: MatchProfile;
   codes: Set<string>;
+  /** Those that are certainly this customer's: stored ones, or the only code typed, when it cannot be a
+   * phone or a year. `KH0600 Lan (con KH0592)` has two, one of them somebody else's. */
+  sureCodes: Set<string>;
   /** Every number typed here, which may be a code: never evidence, only a conflict. */
   numbers: TypedNumber[];
   /** Phones typed here, also in `full_name`: likewise. */
@@ -477,10 +510,13 @@ function index(profile: MatchProfile): Indexed {
   const trusted = profile.selfNamed ? aliases : [...aliases, ...full];
   const display = displayName === null ? [] : [read(displayName)];
   const phones = aliases.flatMap((a) => a.phones);
+  const typed = aliases.flatMap((a) => a.codes.filter((c) => c.whole));
+  const codes = new Set([...typed.map((c) => c.key), ...stored.map(codeKey)]);
   return {
     profile,
-    codes: new Set([
-      ...aliases.flatMap((a) => a.codes.filter((c) => c.whole).map((c) => c.key)),
+    codes,
+    sureCodes: new Set([
+      ...(codes.size === 1 ? typed.filter((c) => !c.nameLike).map((c) => c.key) : []),
       ...stored.map(codeKey),
     ]),
     numbers: [...stored, ...profile.aliases, fullName ?? ''].flatMap(numbersIn),
@@ -645,10 +681,16 @@ export function matchRows(
       return no(row, phoneIds.length === 1 ? 'phone_many' : 'code_phone_conflict');
     const given = rowGiven(row);
     const rowWords = new Set(fold(nameOf(row)));
-    const { readings } = byId.get(id)!;
-    if (given === undefined || !readings.some((r) => confirms(r.wordsFor(code), given, rowWords)))
-      return no(row, 'name_mismatch', id);
-    const matchedBy = phoneIds.length === 1 ? 'phone_name' : 'code_name';
+    const { readings, sureCodes } = byId.get(id)!;
+    // The spa gives every customer one code, so a code only they have is enough (owner 26/12/2026).
+    const sameCodeHere = code !== null && sureCodes.has(code) && !others(codeHolders, id);
+    // A phone may be shared in a family: the name must agree too. The same whole name always does.
+    const whole = rowSoleName(row).join(' ');
+    const sameName =
+      (whole.includes(' ') && readings.some((r) => r.wholeFor(code).join(' ') === whole)) ||
+      (given !== undefined && readings.some((r) => confirms(r.wordsFor(code), given, rowWords)));
+    if (!sameName && !sameCodeHere) return no(row, 'name_mismatch', id);
+    const matchedBy = phoneIds.length === 1 && sameName ? 'phone_name' : 'code_name';
     return { row: row.row, outcome: 'matched', matchedBy, customerId: id };
   };
 

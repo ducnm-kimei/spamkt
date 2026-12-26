@@ -1050,6 +1050,8 @@
         "details": "Xem từng dòng",
         "reviewTitle": "Dòng cần bạn xác nhận",
         "reviewHelp": "Hệ thống chưa chắc đây là khách nào. Hãy chọn khách cũ để gộp hoặc tạo khách mới.",
+        "mismatchTitle": "Mã hoặc SĐT khớp nhưng tên khác",
+        "mismatchHelp": "Khách trên hệ thống có cùng mã hoặc SĐT nhưng tên không giống trong file. Đúng là một người thì gộp. Nếu là người khác, hệ thống tra SĐT trên Zalo rồi mới gộp hoặc tạo khách.",
         "more": "Xem thêm",
         "inFile": "Dòng {row} trong file:",
         "zaloFound": "Tên Zalo tra được:",
@@ -1058,7 +1060,9 @@
         "merge": "Gộp vào khách này",
         "mergeInto": "Gộp vào {name}",
         "create": "Khách mới",
-        "createFor": "Tạo khách mới cho dòng {row}"
+        "createFor": "Tạo khách mới cho dòng {row}",
+        "lookup": "Là người khác, tra Zalo",
+        "lookupFor": "Dòng {row} là người khác, tra Zalo"
       }
     },
     "wizard": {
@@ -5950,7 +5954,7 @@
       "kept": "Giữ nguyên: {fields}",
       "by": {
         "phone_name": "SĐT và tên",
-        "code_name": "Mã và tên",
+        "code_name": "Mã khách",
         "unique_name": "Tên duy nhất",
         "zalo_id": "Đúng tài khoản Zalo",
         "zalo_name": "Tên Zalo duy nhất",
