@@ -47,7 +47,7 @@ File mẫu riêng cho chế độ ghép, tên file `mau-ghep-khach.xlsx`, dòng 
 - **SĐT trong tên gợi nhớ:** di động Việt Nam 9 số sau số 0 hoặc 84, cho phép dấu cách, chấm, gạch.
 - Chữ và số đứng cạnh nhau có thể là mã, SĐT, hoặc tên kèm năm sinh. Đoạn mơ hồ được ghi nhận theo **mọi** cách đọc, nên chỉ có thể làm import thận trọng hơn.
 - **Từ xưng hô** ("anh Tuấn", "chị Hoa") không được tính là tên khách, trừ khi là từ cuối. Chữ cái của mã (`HA0592`) cũng không.
-- **Mã khớp là đủ** (chủ dự án chốt 26/12/2026): mã khách khớp đúng một hồ sơ thì ghép, tên khác cũng ghép. Các mâu thuẫn khác (mã của nhiều người, mã và SĐT ra hai hồ sơ, mã lặp trong file) vẫn không ghép; chữ số đầu của một SĐT (`KH 0835 550 001`) không phải là mã.
+- **Mã khớp là đủ** (chủ dự án chốt 26/12/2026): mã khách khớp đúng một hồ sơ thì ghép, tên khác cũng ghép. Các mâu thuẫn khác (mã của nhiều người, mã và SĐT ra hai hồ sơ, mã lặp trong file) vẫn không ghép; khi tên gợi nhớ có hai mã (`KH0600 Lan (con KH0592)`), hoặc mã có thể là đầu một SĐT (`KH 0835 550 001`) hay tên kèm năm sinh (`Ha 1985`), thì vẫn xét tên.
 - **Chỉ khớp SĐT** thì tên phải khớp. Họ tên từ hai chữ trùng nguyên vẹn luôn tính là khớp, bỏ qua ghi chú trong ngoặc ở cuối (`Lê Uyên Thử (con chị Lan)`), trừ khi trong ngoặc có số hoặc có chữ sau ngoặc.
 - **Tên khớp:** bỏ dấu, chữ thường; **từ cuối của họ tên** trong file phải là một từ trong tên gợi nhớ sau khi bỏ mã và SĐT. Hồ sơ không có tên gợi nhớ thì so với `full_name`; không có cả hai thì so với `display_name`.
 
@@ -65,7 +65,7 @@ Xét theo thứ tự, dừng ở dòng đầu tiên đúng. "Hồ sơ theo SĐT"
 | 6   | Theo SĐT ra một hồ sơ, tên không khớp           | Có đúng mã thì **ghép**, không thì `name_mismatch`  |
 | 7   | Mã có ở nhiều hồ sơ                             | Chưa ghép: `code_many`                              |
 | 8   | Theo mã ra một hồ sơ, tên gì cũng được          | **Ghép** (`code_name`)                              |
-| 9   | "Mã" có thể là đầu một SĐT, tên không khớp      | Chưa ghép: `name_mismatch`                          |
+| 9   | "Mã" không chắc là của khách, tên không khớp     | Chưa ghép: `name_mismatch`                          |
 | 10  | Không ra hồ sơ nào theo mã và SĐT               | Xét theo tên, mục 4.3a                              |
 
 Hai dòng cùng ra một hồ sơ (bằng mã, SĐT hay tên) thì cả hai thành `customer_claimed_twice`.
@@ -84,7 +84,7 @@ Chủ dự án chốt 24/12/2026: tự ghép theo tên khi và chỉ khi hệ th
 | 3   | Tên đó lặp lại trong file                                                                                               | Chưa ghép: `name_duplicate_in_file`         |
 | 4   | Hồ sơ duy nhất **đã có mã**, hoặc có SĐT khác với dòng trong file                                                       | Chưa ghép: `name_conflict`, kèm hồ sơ gợi ý |
 | 5   | Hồ sơ đã ghép với dòng khác, tên chỉ giống khi bỏ dấu, hoặc tên trong file không rõ là một người (`Nga 2`, `Hoa - Lan`) | Chưa ghép: `name_only`, kèm hồ sơ gợi ý     |
-| 6   | Theo SĐT ra một hồ sơ, tên không khớp           | Có đúng mã thì **ghép**, không thì `name_mismatch`  |
+| 6   | Còn lại: đúng một hồ sơ, tên giống cả dấu                                                                               | **Ghép** (`unique_name`)                    |
 
 "Chưa có mã" nghĩa là `customer_code` trống (cả ở các hồ sơ đã gộp vào nó) **và** mọi tên gợi nhớ (cùng `full_name`) của hồ sơ không có chữ số nào (trừ SĐT viết liền, đủ đầu 0/84), vì chữ số đó có thể là mã viết theo dạng lạ. Khi nghi ngờ thì coi là đã có mã. Phần chặn SĐT khác do thiết kế thêm: SĐT khác cũng là dấu hiệu của người khác.
 
@@ -225,7 +225,7 @@ API, đều cần `customer.import` phạm vi `all`, chỉ người tạo import
 | 3   | API xem trước                                          | 1, 2      |
 | 4   | Job ghép và điền hồ sơ, audit                          | 3         |
 | 5   | API danh sách và tải `.xlsx`                           | 4         |
-| 6   | Theo SĐT ra một hồ sơ, tên không khớp           | Có đúng mã thì **ghép**, không thì `name_mismatch`  |
+| 6   | Giao diện: chọn chế độ, xem trước, hai danh sách       | 5         |
 
 ## 11. Đã chốt (chủ dự án, 24/12/2026)
 

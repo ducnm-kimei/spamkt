@@ -255,8 +255,6 @@ interface CodeReading {
   prefix: string;
   /** Its letters may be a name instead: a year or a phone follows them (`Nga 1985`). */
   nameLike: boolean;
-  /** Its digits may be the beginning of a phone. */
-  inPhone: boolean;
   start: number;
   end: number;
 }
@@ -295,7 +293,6 @@ function read(typed: string): Reading {
     const phoneNext =
       more !== null &&
       found.some((p) => p.index === end + more[0].length && /^(?:\+?84|0)/u.test(p[1]!));
-    const inPhone = phoneSpans.some((p) => p.start < end && start < p.end);
     return {
       key: codeKey(`${m[1]}${m[2]}`),
       whole: !/^[A-Za-z]{1,2}(?!\p{L})/u.test(after) && (phoneNext || more === null),
@@ -303,8 +300,8 @@ function read(typed: string): Reading {
       nameLike:
         // `KH 1985` is a code, `Nga 1985` a name; letters before a phone (`CK 0835 550 001`) always
         // count as words too, since they may say who the phone belongs to.
-        (m[1] !== m[1]!.toUpperCase() && YEAR.test(m[2]!)) || inPhone,
-      inPhone,
+        (m[1] !== m[1]!.toUpperCase() && YEAR.test(m[2]!)) ||
+        phoneSpans.some((p) => p.start < end && start < p.end),
       start,
       end,
     };
@@ -485,7 +482,8 @@ function holdersOfNames<K>(
 interface Indexed {
   profile: MatchProfile;
   codes: Set<string>;
-  /** Those that are certainly codes, not the beginning of a phone (`KH 0835 550 001`). */
+  /** Those that are certainly this customer's: stored ones, or the only code typed, when it cannot be a
+   * phone or a year. `KH0600 Lan (con KH0592)` has two, one of them somebody else's. */
   sureCodes: Set<string>;
   /** Every number typed here, which may be a code: never evidence, only a conflict. */
   numbers: TypedNumber[];
@@ -512,14 +510,13 @@ function index(profile: MatchProfile): Indexed {
   const trusted = profile.selfNamed ? aliases : [...aliases, ...full];
   const display = displayName === null ? [] : [read(displayName)];
   const phones = aliases.flatMap((a) => a.phones);
+  const typed = aliases.flatMap((a) => a.codes.filter((c) => c.whole));
+  const codes = new Set([...typed.map((c) => c.key), ...stored.map(codeKey)]);
   return {
     profile,
-    codes: new Set([
-      ...aliases.flatMap((a) => a.codes.filter((c) => c.whole).map((c) => c.key)),
-      ...stored.map(codeKey),
-    ]),
+    codes,
     sureCodes: new Set([
-      ...aliases.flatMap((a) => a.codes.filter((c) => c.whole && !c.inPhone).map((c) => c.key)),
+      ...(codes.size === 1 ? typed.filter((c) => !c.nameLike).map((c) => c.key) : []),
       ...stored.map(codeKey),
     ]),
     numbers: [...stored, ...profile.aliases, fullName ?? ''].flatMap(numbersIn),
@@ -685,8 +682,8 @@ export function matchRows(
     const given = rowGiven(row);
     const rowWords = new Set(fold(nameOf(row)));
     const { readings, sureCodes } = byId.get(id)!;
-    // The spa gives every customer one code, so the code alone is enough (owner 26/12/2026).
-    const sameCodeHere = code !== null && sureCodes.has(code);
+    // The spa gives every customer one code, so a code only they have is enough (owner 26/12/2026).
+    const sameCodeHere = code !== null && sureCodes.has(code) && !others(codeHolders, id);
     // A phone may be shared in a family: the name must agree too. The same whole name always does.
     const whole = rowSoleName(row).join(' ');
     const sameName =

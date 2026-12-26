@@ -125,6 +125,20 @@ describe('matchRows: code and phone', () => {
     ]);
   });
 
+  it('does not take a code two customers have, also when the phone is that of one', () => {
+    const two = [profile('a', ['KH0592 Lan 0835550001']), profile('b', ['KH0592 Hoa'])];
+    expect(decide([row(2, 'KH0592', 'Hoa', P1)], two)).toEqual(['name_mismatch:a']);
+    expect(decide([row(2, 'KH0592', 'Lan', P1)], two)).toEqual(['phone_name:a']);
+  });
+
+  it.each([
+    ['KH0592', profile('a', ['KH0600 Lan (con KH0592)'])],
+    ['KH0592', profile('a', ['Lan (con KH0592)'], { customerCode: 'KH0600' })],
+    ['HA1985', profile('a', ['Ha 1985'])],
+  ])('needs the name too when %s may not be the code of the customer', (code, a) => {
+    expect(decide([row(2, code, 'Trần Mai')], [a])).toEqual(['name_mismatch:a']);
+  });
+
   it('refuses every row of a code or phone repeated in the file', () => {
     const a = [profile('a', ['KH0592 Trà'])];
     expect(decide([row(2, 'KH0592', 'Trà'), row(3, 'kh592', 'Trà')], a)).toEqual([
