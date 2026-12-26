@@ -296,11 +296,13 @@ describe('OpenAPI generation', () => {
       '/brand/info',
       '/campaigns', // S6
       '/campaigns/eligibility-preview', // S7-06g
+      '/campaigns/images', // US-CMP-26
       '/campaigns/{id}',
       '/campaigns/{id}/approve',
       '/campaigns/{id}/cancel',
       '/campaigns/{id}/enrollments',
       '/campaigns/{id}/history',
+      '/campaigns/{id}/image',
       '/campaigns/{id}/pause',
       '/campaigns/{id}/recipients',
       '/campaigns/{id}/reject',
@@ -984,6 +986,10 @@ describe('pagination schemas', () => {
     expect(Object.keys(doc.components?.schemas ?? {}).sort()).toEqual(
       [
         ...Object.keys(AUTH_MODELS),
+        // US-CMP-26: the one image of a broadcast campaign.
+        'CampaignImageMetaDto',
+        'CampaignImageUploadDto',
+        'CampaignImageUrlDto',
         ...Object.keys(OTP_MODELS),
         ...Object.keys(PLATFORM_AUTH_MODELS),
         ...Object.keys(PLATFORM_TENANT_MODELS),
@@ -1237,6 +1243,7 @@ describe('pagination schemas', () => {
         '$.channelAccountId',
         '$.channelAccountIds[]',
         '$.segmentId',
+        '$.imageId',
         '$.trigger.serviceIds[]',
       ]);
       const walk = (raw: Input, path: string) => {
@@ -1294,6 +1301,7 @@ describe('pagination schemas', () => {
         'steps',
         'endsAt',
         'audienceOptions',
+        'imageId',
       ],
       '$.audienceOptions': audienceOptions,
       '$.trigger': trigger,
@@ -1310,6 +1318,7 @@ describe('pagination schemas', () => {
         'steps',
         'endsAt',
         'audienceOptions',
+        'imageId',
       ],
       '$.audienceOptions': audienceOptions,
       '$.trigger': trigger,

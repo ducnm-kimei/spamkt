@@ -25,6 +25,7 @@ import {
 } from '../../../src/modules/channel/inbound/core-consumer.js';
 import { createMessageHandler } from '../../../src/modules/chat/inbound/message-ingest.js';
 import { applySentResult } from '../../../src/modules/chat/inbound/echo-merge.js';
+import { queueCampaignMessage } from '../../../src/modules/chat/send/outbound.repository.js';
 import { recallHandler } from '../../../src/modules/chat/inbound/recall.js';
 import { applySlaMessage } from '../../../src/modules/chat/sla/sla.repository.js';
 import type { LockedAccount } from '../../../src/modules/channel/inbound/ingest.js';
@@ -512,6 +513,83 @@ describe('echo merge', () => {
 
 // S15-15e fix: an excluded group drops only events that would create a message; echoes of our
 // own sends into that group are still matched/claimed (invariant 4).
+// US-CMP-26: a campaign photo is one message with its caption; its self echo (a photo card with a
+// CDN link) merges in either order and never loses the text or adds a second message.
+describe('captioned campaign photo echo', () => {
+  it.each(['before_result', 'after_result'] as const)(
+    'keeps one captioned photo when the echo arrives %s',
+    async (order) => {
+      const f = await fixture();
+      const outcomes = consume(f);
+      const seed = event(f);
+      await f.fake.inject(seed);
+      await drained(f, outcomes, 1);
+      const conversationId = (await snapshot(f)).conversations[0]!.id as string;
+      const externalMessageId = uuidv7();
+      const caption = `caption-${uuidv7()}`;
+      secrets.push(caption);
+      const storageKey = `tenants/${f.tenantId}/campaign/${f.branchId}/${uuidv7()}`;
+      const { id } = await withTenant(f.tenantId, (tx) =>
+        queueCampaignMessage(tx, {
+          tenantId: f.tenantId,
+          conversationId,
+          accountId: f.channelAccountId,
+          externalMessageId,
+          text: caption,
+          image: { storageKey, mimeType: 'image/png', sizeBytes: 3, width: 1, height: 1 },
+        }),
+      );
+      const zaloId = uuidv7();
+      const echo = event(f, {
+        origin: 'other_device',
+        direction: 'outbound',
+        externalMessageId: null,
+        externalEventId: zaloId,
+        threadId: seed.threadId,
+        msgType: 'chat.photo',
+        text: caption,
+        attachment: {
+          href: 'https://photo-stal.zdn.vn/p.jpg',
+          thumb: null,
+          description: null,
+          params: null,
+        },
+      });
+      const sent: SendResult = {
+        status: 'sent',
+        tenantId: f.tenantId,
+        channelAccountId: f.channelAccountId,
+        externalMessageId,
+        externalEventId: zaloId,
+        cliMsgId: null,
+        sentAt: f.at,
+      };
+      if (order === 'after_result') await apply(f, sent);
+      await f.fake.inject(echo);
+      await drained(f, outcomes, 2);
+      await apply(f, sent);
+      const live = (await snapshot(f)).messages.filter(
+        (m) => m.merged_into_id === null && m.origin !== 'customer',
+      );
+      expect(live).toEqual([
+        expect.objectContaining({
+          id,
+          origin: 'campaign',
+          send_status: 'sent',
+          zalo_msg_id: zaloId,
+          text: caption,
+        }),
+      ]);
+      const attachments = await withTenant(f.tenantId, (tx) =>
+        tx.execute<{ key: string | null }>(
+          sql`SELECT storage_key AS key FROM attachments WHERE message_id = ${id}::uuid`,
+        ),
+      );
+      expect(attachments.rows).toEqual([{ key: storageKey }]);
+    },
+  );
+});
+
 async function excludedGroup(f: Fixture, group: string) {
   const id = uuidv7();
   await onGatewayConnection(async (query) => {

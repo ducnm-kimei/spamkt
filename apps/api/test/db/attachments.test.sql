@@ -120,6 +120,12 @@ BEGIN
   RAISE EXCEPTION 'expected check_violation';
  EXCEPTION WHEN check_violation THEN NULL; END;
  INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind,status,storage_key,stored_at) VALUES(gen_random_uuid(),a,mid,ts,10,'photo','stored','tenants/'||a::text||'/media/'||repeat('x',1024-char_length('tenants/'||a::text||'/media/')),ts);
+ -- 0146 (US-CMP-26): a campaign image is admitted too, only under the row's own tenant.
+ INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind,status,storage_key,stored_at) VALUES(gen_random_uuid(),a,mid,ts,90,'photo','stored','tenants/'||a::text||'/campaign/x',ts);
+ BEGIN
+  INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind,status,storage_key,stored_at) VALUES(gen_random_uuid(),a,mid,ts,91,'photo','stored','tenants/'||b::text||'/campaign/x',ts);
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
  BEGIN
   INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind,thumbnail_key) VALUES(gen_random_uuid(),a,mid,ts,11,'photo','tenants/'||a::text||'/media/'||'thumb');
   RAISE EXCEPTION 'expected check_violation';

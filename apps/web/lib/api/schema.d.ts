@@ -919,6 +919,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/campaigns/images': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Store one image for a broadcast campaign of a branch.
+     * @description Raw body, image/jpeg or image/png, at most 5 MB; checked by content and stored without metadata. Attach the returned imageId with create or patch.
+     */
+    post: operations['uploadCampaignImage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/campaigns/{id}': {
     parameters: {
       query?: never;
@@ -997,6 +1017,23 @@ export interface paths {
     };
     /** Status transitions of one campaign in scope, oldest first. */
     get: operations['listCampaignHistory'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/campaigns/{id}/image': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Signed link to the image of a campaign in scope. */
+    get: operations['getCampaignImage'];
     put?: never;
     post?: never;
     delete?: never;
@@ -6438,6 +6475,8 @@ export interface components {
       filterVersion: number | null;
       /** Format: uuid */
       id: string;
+      /** @description Broadcast only; the link is GET /campaigns/{id}/image. */
+      image?: components['schemas']['CampaignImageMetaDto'] | null;
       /** @enum {string} */
       kind: 'broadcast' | 'event' | 'drip' | 'reactivation';
       /** Format: date-time */
@@ -6604,6 +6643,26 @@ export interface components {
     };
     CampaignHistoryListDto: {
       items: components['schemas']['CampaignHistoryDto'][];
+    };
+    CampaignImageMetaDto: {
+      height: number;
+      /** @enum {string} */
+      mimeType: 'image/jpeg' | 'image/png';
+      sizeBytes: number;
+      width: number;
+    };
+    CampaignImageUploadDto: {
+      height: number;
+      /** Format: uuid */
+      imageId: string;
+      /** @enum {string} */
+      mimeType: 'image/jpeg' | 'image/png';
+      sizeBytes: number;
+      width: number;
+    };
+    CampaignImageUrlDto: {
+      /** @description Signed, short-lived. */
+      url: string;
     };
     CampaignListDto: {
       items: components['schemas']['CampaignDto'][];
@@ -7517,6 +7576,11 @@ export interface components {
        * @description Required for continuous kinds: after activation, at most 90 days from it.
        */
       endsAt?: string;
+      /**
+       * Format: uuid
+       * @description Broadcast only: an imageId of POST /campaigns/images for the same branch.
+       */
+      imageId?: string | null;
       /** @enum {string} */
       kind?: 'broadcast' | 'event' | 'drip' | 'reactivation';
       name: string;
@@ -9319,6 +9383,11 @@ export interface components {
        * @description Required for continuous kinds: after activation, at most 90 days from it.
        */
       endsAt?: string;
+      /**
+       * Format: uuid
+       * @description Broadcast only; absent keeps the image, null removes it.
+       */
+      imageId?: string | null;
       name?: string;
       /**
        * Format: uuid
@@ -16420,7 +16489,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -16519,7 +16588,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -16631,6 +16700,99 @@ export interface operations {
       };
     };
   };
+  uploadCampaignImage: {
+    parameters: {
+      query: {
+        branchId: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'image/jpeg': string;
+        'image/png': string;
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignImageUploadDto'];
+        };
+      };
+      /** @description Unreadable image (IMAGE_INVALID) or invalid branchId (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing campaign.create or plan without campaign. Not a same-origin request (FORBIDDEN). The user lacks the functional permission campaign.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch outside scope, inactive or in another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Image over 5 MB (IMAGE_TOO_LARGE). */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a JPEG or PNG (IMAGE_UNSUPPORTED). Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Media storage unavailable (SERVICE_UNAVAILABLE). Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   getCampaign: {
     parameters: {
       query?: never;
@@ -16697,7 +16859,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -16798,7 +16960,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -16899,7 +17061,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -17000,7 +17162,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -17175,7 +17337,95 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getCampaignImage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignImageUrlDto'];
+        };
+      };
+      /** @description Invalid body or query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing campaign.create or campaign.approve (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Campaign, branch or segment outside scope, missing, inactive or in another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Too many recipient candidates (CAMPAIGN_LIMIT_REACHED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -17276,7 +17526,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -17371,7 +17621,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -17472,7 +17722,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -17646,7 +17896,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -17747,7 +17997,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -17848,7 +18098,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Image not uploaded for this branch (CAMPAIGN_IMAGE_UNAVAILABLE), invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;

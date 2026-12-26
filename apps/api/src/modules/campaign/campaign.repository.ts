@@ -12,6 +12,7 @@ import type { Tx } from '../../platform/db/index.js';
 import { isUuid } from '../booking/booking-access.js';
 import { encodeInboxCursor } from '../chat/inbox-cursor.js';
 import { countCandidatesOn } from './campaign-eligibility.repository.js';
+import type { StoredCampaignImage } from './campaign-image.js';
 
 export type CampaignRow = CampaignDto;
 type Row = CampaignRow & { cursorAt: string } & Record<string, unknown>;
@@ -39,6 +40,9 @@ export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branc
     'includeOpenConversations', campaigns.include_open_conversations,
     'includeRecentContacts', campaigns.include_recent_contacts,
     'lookupUnknown', campaigns.lookup_unknown) AS "audienceOptions",
+  CASE WHEN campaigns.image_key IS NOT NULL THEN jsonb_build_object('mimeType', campaigns.image_mime,
+    'sizeBytes', campaigns.image_size, 'width', campaigns.image_width,
+    'height', campaigns.image_height) END AS image,
   campaigns.trigger, campaigns.steps,
   campaigns.filter_snapshot AS "filterSnapshot", campaigns.filter_version::int AS "filterVersion",
   campaigns.rules_snapshot AS "rulesSnapshot", ${iso(c('starts_at'))} AS "startsAt",
@@ -62,7 +66,10 @@ const strip = (row: Row): CampaignRow => {
     delete optional['endsAt'];
     delete optional['segmentBaselineAt'];
     delete optional['lastTickAt'];
-  } else delete (rest as Record<string, unknown>)['audienceOptions'];
+  } else {
+    delete (rest as Record<string, unknown>)['audienceOptions'];
+    delete (rest as Record<string, unknown>)['image'];
+  }
   return rest as CampaignRow;
 };
 const rowsOf = async (tx: Tx, query: SQL) => (await tx.execute<Row>(query)).rows;
@@ -87,6 +94,8 @@ export interface CampaignContent {
   template: string;
   startsAt: string | null;
   audienceOptions: CampaignAudienceOptions;
+  /** US-CMP-26: undefined = leave the stored image, null = remove it. */
+  image?: StoredCampaignImage | null | undefined;
 }
 /** SET items for the editable content (S6-08b); identity columns are never written. */
 export const contentSet = (b: CampaignContent): SQL[] => [
@@ -98,7 +107,26 @@ export const contentSet = (b: CampaignContent): SQL[] => [
   sql`include_open_conversations = ${b.audienceOptions.includeOpenConversations}`,
   sql`include_recent_contacts = ${b.audienceOptions.includeRecentContacts}`,
   sql`lookup_unknown = ${b.audienceOptions.lookupUnknown}`,
+  ...(b.image === undefined
+    ? []
+    : [
+        sql`image_key = ${b.image?.storageKey ?? null}, image_mime = ${b.image?.mimeType ?? null},
+          image_size = ${b.image?.sizeBytes ?? null}::int, image_width = ${b.image?.width ?? null}::int,
+          image_height = ${b.image?.height ?? null}::int`,
+      ]),
 ];
+
+/** The stored object of a campaign's image (never part of a DTO); null = text only. */
+export async function campaignImageOf(
+  tx: Tx,
+  id: string,
+): Promise<{ storageKey: string; mimeType: string } | null> {
+  const { rows } = await tx.execute<{ storageKey: string; mimeType: string }>(
+    sql`SELECT image_key AS "storageKey", image_mime AS "mimeType" FROM campaigns
+      WHERE id = ${id}::uuid AND image_key IS NOT NULL`,
+  );
+  return rows[0] ?? null;
+}
 
 /** Draft or rejected edit: status unchanged, CAS on version; undefined when the version moved. */
 export const updateCampaignContent = (tx: Tx, id: string, version: number, b: CampaignContent) =>
@@ -186,17 +214,21 @@ export async function insertCampaign(
     template: string;
     startsAt: string | null;
     audienceOptions: CampaignAudienceOptions;
+    image: StoredCampaignImage | null;
   },
 ): Promise<CampaignRow> {
   const id = uuidv7();
   await tx.execute(sql`INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind,
       name, status, segment_id, template, starts_at, created_by, message_first,
-      include_open_conversations, include_recent_contacts, lookup_unknown)
+      include_open_conversations, include_recent_contacts, lookup_unknown, image_key, image_mime,
+      image_size, image_width, image_height)
     VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${b.branchId}::uuid,
       ${b.channelAccountIds[0]!}::uuid, 'broadcast', ${b.name}, 'draft', ${b.segmentId}::uuid,
       ${b.template}, ${b.startsAt}::timestamptz, ${userId}::uuid, ${b.audienceOptions.messageFirst},
       ${b.audienceOptions.includeOpenConversations}, ${b.audienceOptions.includeRecentContacts},
-      ${b.audienceOptions.lookupUnknown})`);
+      ${b.audienceOptions.lookupUnknown}, ${b.image?.storageKey ?? null},
+      ${b.image?.mimeType ?? null}, ${b.image?.sizeBytes ?? null}::int,
+      ${b.image?.width ?? null}::int, ${b.image?.height ?? null}::int)`);
   await insertCampaignAccounts(tx, id, b.channelAccountIds);
   await tx.execute(sql`INSERT INTO campaign_status_history (id, tenant_id, campaign_id, from_status,
       to_status, actor_user_id, reason_code)

@@ -2,7 +2,7 @@
 // One mapping from an API error to the campaign/segment error sentence (S6-13). Code first, then
 // status; anything that is not an ApiError is generic.
 import { useTranslations } from 'use-intl';
-import { CAMPAIGN_ERROR_CODES, SEGMENT_ERROR_CODES } from '@spamkt/shared';
+import { CAMPAIGN_ERROR_CODES, CHAT_IMAGE_ERROR_CODES, SEGMENT_ERROR_CODES } from '@spamkt/shared';
 import { ApiError } from '@/lib/api/client';
 
 export type CampaignErrorKey =
@@ -17,6 +17,10 @@ export type CampaignErrorKey =
   | 'channelUnavailable'
   | 'segmentUnavailable'
   | 'selfApproval'
+  | 'imageUnavailable'
+  | 'imageTooLarge'
+  | 'imageUnsupported'
+  | 'imageInvalid'
   | 'disabled'
   | 'invalid'
   | 'forbidden'
@@ -36,6 +40,10 @@ const BY_CODE: Readonly<Record<string, CampaignErrorKey>> = {
   [CAMPAIGN_ERROR_CODES.CAMPAIGN_SEGMENT_UNAVAILABLE]: 'segmentUnavailable',
   [CAMPAIGN_ERROR_CODES.CAMPAIGN_SELF_APPROVAL]: 'selfApproval',
   [CAMPAIGN_ERROR_CODES.CAMPAIGN_DISABLED]: 'disabled',
+  [CAMPAIGN_ERROR_CODES.CAMPAIGN_IMAGE_UNAVAILABLE]: 'imageUnavailable',
+  [CHAT_IMAGE_ERROR_CODES.IMAGE_TOO_LARGE]: 'imageTooLarge',
+  [CHAT_IMAGE_ERROR_CODES.IMAGE_UNSUPPORTED]: 'imageUnsupported',
+  [CHAT_IMAGE_ERROR_CODES.IMAGE_INVALID]: 'imageInvalid',
 };
 
 const BY_STATUS: Readonly<Record<number, CampaignErrorKey>> = {

@@ -541,3 +541,27 @@ describe('FakeChannel media', () => {
     expect((await channel.downloadMedia(ref)).bytes).toHaveLength(3);
   });
 });
+
+describe('captioned image echo (US-CMP-26)', () => {
+  it.each(['before_result', 'after_result'] as const)(
+    'echoes a photo carrying the caption (%s)',
+    async (echo) => {
+      const { channel, events } = await started({ echo });
+      await channel.send(
+        command({
+          content: {
+            type: 'image',
+            mimeType: 'image/png',
+            sizeBytes: 1,
+            sha256: 'a'.repeat(64),
+            caption: 'Ưu đãi',
+          },
+        }),
+      );
+      await channel.flushEchoes();
+      expect(events.filter((e) => e.type === 'message')).toEqual([
+        expect.objectContaining({ msgType: 'chat.photo', text: 'Ưu đãi' }),
+      ]);
+    },
+  );
+});

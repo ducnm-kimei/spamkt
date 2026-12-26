@@ -1,6 +1,6 @@
 'use client';
-// S6-13f: wizard step 3. Text-only template (Q-56) with variable buttons and a Zalo-bubble
-// preview; the preview is plain text, never HTML. The server validates again (422).
+// S6-13f: wizard step 3. Template with variable buttons, one optional image (US-CMP-26) and a
+// Zalo-bubble preview; the text is plain, never HTML. The server validates again (422).
 import { useId, useLayoutEffect, useRef, type Dispatch } from 'react';
 import { useTranslations } from 'use-intl';
 import { CAMPAIGN_TEMPLATE_MAX, type CAMPAIGN_TEMPLATE_VARIABLES } from '@spamkt/shared';
@@ -13,7 +13,9 @@ import {
   type WizardError,
 } from '@/lib/campaign/wizard';
 import { cn } from '@/lib/utils';
+import { CampaignBubble } from './campaign-bubble';
 import { FieldError } from './wizard-step-basics';
+import { WizardImageField } from './wizard-image-field';
 
 const VARIABLES = [
   'ten_khach',
@@ -27,12 +29,16 @@ export function WizardStepContent({
   errors,
   branchName,
   sampleName,
+  imageUrl = null,
+  hasImage = false,
 }: Readonly<{
   draft: WizardDraft;
   dispatch: Dispatch<WizardAction>;
   errors: readonly WizardError[];
   branchName: string;
   sampleName: string | null;
+  imageUrl?: string | null;
+  hasImage?: boolean;
 }>) {
   const t = useTranslations('campaign.wizard');
   const id = useId();
@@ -100,19 +106,23 @@ export function WizardStepContent({
           </Button>
         ))}
       </div>
-      <p className="text-sm text-ink-muted">{t('noImage')}</p>
+      <WizardImageField
+        chosen={draft.image}
+        hasImage={hasImage}
+        onChange={(image) => dispatch({ type: 'set', patch: { image } })}
+      />
       <section aria-labelledby={`${id}-preview`} className="flex flex-col gap-2">
         <h3 id={`${id}-preview`} className="text-sm font-medium text-ink">
           {t('previewTitle')}
         </h3>
-        <p
+        <CampaignBubble
+          text={preview ?? t('previewEmpty')}
+          imageUrl={imageUrl}
           className={cn(
-            'max-w-sm self-start whitespace-pre-wrap break-words rounded-2xl border border-line bg-surface-raised px-4 py-3 text-sm',
+            'border border-line bg-surface-raised',
             preview === null ? 'text-ink-muted' : 'text-ink',
           )}
-        >
-          {preview ?? t('previewEmpty')}
-        </p>
+        />
       </section>
     </div>
   );

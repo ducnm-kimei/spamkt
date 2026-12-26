@@ -3655,7 +3655,7 @@ export const attachments = pgTable(
     check('attachments_stored_at', sql`(${t.status} = 'stored') = (${t.storedAt} IS NOT NULL)`),
     check(
       'attachments_storage_key_prefix',
-      sql`${t.storageKey} LIKE 'tenants/' || ${t.tenantId}::text || '/media/%' AND char_length(${t.storageKey}) <= 1024 AND position('..' IN ${t.storageKey}) = 0`,
+      sql`(${t.storageKey} LIKE 'tenants/' || ${t.tenantId}::text || '/media/%' OR ${t.storageKey} LIKE 'tenants/' || ${t.tenantId}::text || '/campaign/%') AND char_length(${t.storageKey}) <= 1024 AND position('..' IN ${t.storageKey}) = 0`,
     ),
     check(
       'attachments_thumbnail_key_prefix',
@@ -5082,6 +5082,12 @@ export const campaigns = pgTable(
     includeOpenConversations: boolean('include_open_conversations').notNull().default(false),
     includeRecentContacts: boolean('include_recent_contacts').notNull().default(false),
     lookupUnknown: boolean('lookup_unknown').notNull().default(false),
+    // Migration 0146 (US-CMP-26): the one image of a broadcast; all five set or all null.
+    imageKey: text('image_key'),
+    imageMime: text('image_mime'),
+    imageSize: integer('image_size'),
+    imageWidth: integer('image_width'),
+    imageHeight: integer('image_height'),
     version: integer('version').notNull().default(1),
     ...timestamps(),
   },
@@ -5133,6 +5139,21 @@ export const campaigns = pgTable(
     ),
     check('campaigns_lookup_unknown', sql`${t.messageFirst} OR NOT ${t.lookupUnknown}`),
     check('campaigns_name', sql`char_length(${t.name}) BETWEEN 1 AND 120`),
+    check(
+      'campaigns_image_complete',
+      sql`num_nonnulls(${t.imageKey}, ${t.imageMime}, ${t.imageSize}, ${t.imageWidth}, ${t.imageHeight}) IN (0, 5)`,
+    ),
+    check('campaigns_image_broadcast', sql`${t.kind} = 'broadcast' OR ${t.imageKey} IS NULL`),
+    check(
+      'campaigns_image_key_prefix',
+      sql`${t.imageKey} LIKE 'tenants/' || ${t.tenantId}::text || '/campaign/%' AND char_length(${t.imageKey}) <= 1024 AND position('..' IN ${t.imageKey}) = 0`,
+    ),
+    check('campaigns_image_mime', sql`${t.imageMime} IN ('image/jpeg', 'image/png')`),
+    check('campaigns_image_size', sql`${t.imageSize} BETWEEN 1 AND 5242880`),
+    check(
+      'campaigns_image_dimensions',
+      sql`${t.imageWidth} BETWEEN 1 AND 16384 AND ${t.imageHeight} BETWEEN 1 AND 16384`,
+    ),
     check('campaigns_template', sql`char_length(${t.template}) BETWEEN 1 AND 1000`),
     check(
       'campaigns_kind_config',

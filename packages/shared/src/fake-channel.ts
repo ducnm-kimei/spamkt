@@ -293,7 +293,8 @@ export class FakeChannel implements MessagingChannel {
       ts: now,
       receivedAt: now,
       quoteMsgId: command.quoteMsgId,
-      text: command.content.type === 'text' ? command.content.text : null,
+      text:
+        command.content.type === 'text' ? command.content.text : (command.content.caption ?? null),
       attachment: null,
     } as const;
   }

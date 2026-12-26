@@ -183,6 +183,7 @@ describe('phone lookup through the gateway and its fake-SDK session child', () =
       status: 'found',
       uid: 'seam-uid-1',
       globalId: 'seam-global-1',
+      name: 'Smoke Lookup', // PhoneLookupResult.name, the profile's Zalo name
     });
   });
 
@@ -194,6 +195,7 @@ describe('phone lookup through the gateway and its fake-SDK session child', () =
       status: 'found',
       uid: 'seam-uid-2',
       globalId: null,
+      name: 'Smoke Lookup', // PhoneLookupResult.name, the profile's Zalo name
     });
   });
 

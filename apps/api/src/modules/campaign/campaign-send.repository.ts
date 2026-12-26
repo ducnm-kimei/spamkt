@@ -124,6 +124,11 @@ type CampaignLock = {
   kind: string;
   status: string;
   template: string | null;
+  imageKey: string | null;
+  imageMime: string;
+  imageSize: number;
+  imageWidth: number;
+  imageHeight: number;
   trigger: { type: string } | null;
   steps: { template: string }[] | null;
   endsAtMs: number | null;
@@ -255,6 +260,8 @@ export async function prepareCampaignSend(
   if (campaignId === undefined || customerId === undefined) return { kind: 'gone' };
 
   const locked = await tx.execute<CampaignLock>(sql`SELECT kind, status, template, trigger, steps,
+      image_key AS "imageKey", image_mime AS "imageMime", image_size AS "imageSize",
+      image_width AS "imageWidth", image_height AS "imageHeight",
       (extract(epoch FROM ends_at) * 1000)::float8 AS "endsAtMs",
       link_origin AS "linkOrigin", created_by::text AS "createdBy", branch_id::text AS "branchId",
       rules_snapshot AS "rulesSnapshot", message_first AS "messageFirst",
@@ -464,6 +471,18 @@ export async function prepareCampaignSend(
       ? campaignStepExternalMessageId(campaignId, enrollmentId!, stepNo!)
       : campaignExternalMessageId(campaignId, r.customer),
     text: rendered.text,
+    // US-CMP-26: one shared object, one attachment row per recipient; read under the campaign lock.
+    ...(campaign.imageKey === null
+      ? {}
+      : {
+          image: {
+            storageKey: campaign.imageKey,
+            mimeType: campaign.imageMime,
+            sizeBytes: campaign.imageSize,
+            width: campaign.imageWidth,
+            height: campaign.imageHeight,
+          },
+        }),
   });
   await tx.execute(sql`UPDATE campaign_recipients SET message_id = ${id}::uuid,
       message_sent_at = ${sentAt}::timestamptz, updated_at = clock_timestamp()

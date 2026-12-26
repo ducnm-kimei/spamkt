@@ -223,6 +223,7 @@ export const SHIFT_CHANGE_MODES = [
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
+  image: changed, // US-CMP-26: no file name or key
   audience: changed,
   audienceOptions: changed,
   startsAt: changed, // S6-08b

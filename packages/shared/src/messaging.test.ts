@@ -3,6 +3,7 @@ import * as shared from '@spamkt/shared';
 import {
   DEFAULT_MEDIA_MAX_BYTES,
   SEND_TEXT_MAX,
+  sendContentSchema,
   SESSION_STATES,
   UNKNOWN_MSG_TYPE,
   UNKNOWN_STATUS_REASON,
@@ -821,5 +822,22 @@ describe('system origin stays inside the core', () => {
         message({ origin: 'system', direction: 'outbound', externalMessageId: MSG_ID }),
       ).success,
     ).toBe(false);
+  });
+});
+
+describe('image content caption (US-CMP-26)', () => {
+  const image = {
+    type: 'image',
+    mimeType: 'image/jpeg',
+    sizeBytes: 3,
+    sha256: 'a'.repeat(64),
+  } as const;
+  const parse = (extra: object) => sendContentSchema.safeParse({ ...image, ...extra }).success;
+
+  it('is optional and follows the text rules', () => {
+    expect(parse({})).toBe(true);
+    expect(parse({ caption: 'Chào chị' })).toBe(true);
+    for (const caption of ['', '   ', 'a'.repeat(4001), 'a\u0000', '\ud800', null])
+      expect(parse({ caption })).toBe(false);
   });
 });

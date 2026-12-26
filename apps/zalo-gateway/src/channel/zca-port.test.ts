@@ -1,4 +1,7 @@
 // The zca-js port against a fake SDK: no network, no real Zalo (invariant 10).
+import { createRequire } from 'node:module';
+import { dirname } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -22,6 +25,66 @@ import {
 const SECRET = 'cookie=zpw_sek_SECRET display_name=Chị Lan';
 const CREDS = { imei: 'imei-1', userAgent: 'UA/1', cookie: [{ key: 'zpw_sek', value: 'x' }] };
 const NOW = Date.parse('2026-10-22T03:00:00.000Z');
+
+// zca-js 2.2.0 uploads the photo (api.uploadAttachment) before it posts the message. These run the
+// installed sendMessage, so an upgrade that changes that order turns them red.
+describe('ZcaPort.sendImage: an upload failure is provably unsent', () => {
+  const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
+  async function realSend(upload: () => Promise<unknown>) {
+    const dist = join(dirname(createRequire(import.meta.url).resolve('zca-js')), '..');
+    const { sendMessageFactory } = (await import(
+      pathToFileURL(join(dist, 'apis', 'sendMessage.js')).href
+    )) as { sendMessageFactory: (ctx: unknown, api: unknown) => ZcaApi['sendMessage'] };
+    const post = vi.fn(async () => {
+      throw new Error(SECRET);
+    });
+    const { port, api } = await started();
+    const real = api as unknown as Record<string, unknown>;
+    real['zpwServiceMap'] = {
+      chat: ['https://chat.test'],
+      group: ['https://group.test'],
+      file: ['https://file.test'],
+    };
+    real['uploadAttachment'] = vi.fn(upload);
+    api.sendMessage = sendMessageFactory(
+      {
+        secretKey: Buffer.alloc(16, 1).toString('base64'),
+        API_TYPE: 30,
+        API_VERSION: 1,
+        imei: 'imei',
+        userAgent: 'test',
+        language: 'vi',
+        cookie: { getCookieString: async () => '' },
+        options: { polyfill: post, logging: false },
+        settings: { features: { sharefile: { max_file: 10, max_size_share_file_v3: 10 } } },
+      },
+      api,
+    );
+    const send = () => port.sendImage(bytes, 'image/jpeg', 'uid-1', 'user', 'Ưu đãi');
+    return { send, post };
+  }
+  const uploaded = [
+    { fileType: 'image', photoId: '12', width: 1, height: 1, totalSize: 4, normalUrl: 'u' },
+  ];
+
+  it('a rejected upload posts nothing: upload_failed', async () => {
+    const { send, post } = await realSend(() => Promise.reject(new Error(SECRET)));
+    await expect(send()).rejects.toMatchObject({ code: 'upload_failed' });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('an empty upload (photoId -1) posts nothing and is not a send: upload_failed', async () => {
+    const { send, post } = await realSend(async () => []);
+    await expect(send()).rejects.toMatchObject({ code: 'upload_failed' });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('a failure of the post after the upload stays ambiguous: send_failed', async () => {
+    const { send, post } = await realSend(async () => uploaded);
+    await expect(send()).rejects.toMatchObject({ code: 'send_failed' });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+});
 
 class FakeListener extends EventEmitter {
   start = vi.fn();
@@ -1069,5 +1132,24 @@ describe('ZcaPort syncMessages failures (stable code + numeric SDK code, never S
     listener.emit('connected');
     api.syncMessages = undefined as never;
     expect(await failure(port)).toMatchObject({ code: 'sync_unsupported' });
+  });
+});
+
+describe('ZcaPort sendImage with a caption (US-CMP-26)', () => {
+  const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
+
+  it('passes the caption as msg of the one attachment message', async () => {
+    const { port, api } = await started();
+    vi.mocked(api.sendMessage).mockResolvedValueOnce({
+      message: null,
+      attachment: [{ msgId: 555 }],
+    });
+    await expect(
+      port.sendImage(bytes, 'image/jpeg', 'uid-1', 'user', 'Ưu đãi tuần này'),
+    ).resolves.toEqual({ externalEventId: '555', cliMsgId: null });
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.sendMessage).mock.calls[0]?.[0]).toMatchObject({
+      msg: 'Ưu đãi tuần này',
+    });
   });
 });

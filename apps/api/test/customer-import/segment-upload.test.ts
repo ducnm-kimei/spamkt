@@ -7,11 +7,13 @@ import {
   CUSTOMER_MATCH_HEADERS,
   type CustomerMatchImport,
   type CustomerMatchRow,
+  type Permission,
   type PhoneLookupResult,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
 import { createFilePurgeHandlers } from '../../src/modules/customer/file-purge.job.js';
 import { CUSTOMER_IMPORT_HANDLERS } from '../../src/modules/customer/import/import.job.js';
 import { createImportLookupHandlers } from '../../src/modules/customer/import/import-lookup.job.js';
@@ -28,6 +30,7 @@ import {
 } from '../customer/customer-profile-fixture.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { giveCampaignPlan } from '../support/campaign-plan.js';
+import { signedIn, type SignedIn } from '../support/session-http.js';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const BASE = '/customers/match-imports';
@@ -44,7 +47,7 @@ const zalo = new Map<string, Person | 'not_found' | 'failed' | 'rate_limited'>()
 const asked: string[] = [];
 const profiled: string[] = [];
 
-async function call(who: Key, method: string, path: string, body?: Uint8Array | object) {
+async function call(who: Key | SignedIn, method: string, path: string, body?: Uint8Array | object) {
   const host = `${who === 'ownerT2' ? w.foreignHost : w.host}:${w.server.port}`;
   const { request } = await import('node:http');
   const bytes = body instanceof Uint8Array ? body : body && Buffer.from(JSON.stringify(body));
@@ -59,7 +62,7 @@ async function call(who: Key, method: string, path: string, body?: Uint8Array | 
           host,
           origin: `http://${host}`,
           'sec-fetch-site': 'same-origin',
-          authorization: `Bearer ${w.actors[who].token}`,
+          authorization: `Bearer ${(typeof who === 'string' ? w.actors[who] : who).token}`,
           ...(bytes
             ? {
                 'content-type': body instanceof Uint8Array ? XLSX : 'application/json',
@@ -79,6 +82,31 @@ async function call(who: Key, method: string, path: string, body?: Uint8Array | 
     req.on('error', reject);
     req.end(bytes);
   });
+}
+type Grant = [Permission, 'all' | 'branch'];
+/** A signed-in person of tenant A holding exactly `grants` at one branch or spa-wide. */
+async function staff(grants: Grant[]): Promise<SignedIn> {
+  const actor = await signedIn(w.ta, `Staff ${word()}`);
+  const roleId = uuidv7();
+  const atBranch = grants.some(([, scope]) => scope === 'branch');
+  await withTenant(w.ta, async (tx) => {
+    await tx.insert(roles).values({ id: roleId, tenantId: w.ta, name: word() });
+    await tx.insert(rolePermissions).values(
+      grants.map(([permissionKey, scope]) => ({
+        tenantId: w.ta,
+        roleId,
+        permissionKey,
+        scope,
+      })),
+    );
+    await tx.insert(userBranchRoles).values({
+      tenantId: w.ta,
+      userId: actor.userId,
+      roleId,
+      branchId: atBranch ? w.B : null,
+    });
+  });
+  return actor;
 }
 const q = async <T extends Record<string, unknown>>(query: SQL) =>
   withTenant(w.ta, async (tx) => (await tx.execute<T>(query)).rows);
@@ -111,16 +139,16 @@ async function tick(id: string): Promise<number[]> {
   });
   return delays;
 }
-const upload = (who: Key, importId: string, over: object = {}) =>
+const upload = (who: Key | SignedIn, importId: string, over: object = {}) =>
   call(who, 'POST', `${BASE}/${importId}/segment`, {
     name: `List ${randomUUID()}`,
     branchId: null,
     channelAccountId: account,
     ...over,
   });
-async function preview(rows: string[][]): Promise<string> {
+async function preview(rows: string[][], who: Key | SignedIn = 'owner'): Promise<string> {
   const reply = await call(
-    'owner',
+    who,
     'POST',
     BASE,
     await workbook(
@@ -483,6 +511,32 @@ describe('customer list into a segment', () => {
       ).status,
     ).toBe(400);
     await match.run({ importId: id }, context());
+  });
+
+  it('lets only the uploader with customer.import (all) and campaign.create through', async () => {
+    const id = await preview([['', `${word()} Mai`, phone()]]);
+    const segments = async () => (await q(sql`SELECT id FROM segments`)).length;
+    const before = await segments();
+    const statusCodes = async (who: SignedIn) => [
+      (await upload(who, id)).status,
+      (await call(who, 'POST', `${BASE}/${id}/rows/2/decision`, { action: 'create' })).status,
+    ];
+    const importAll: Grant = ['customer.import', 'all'];
+    const campaignAll: Grant = ['campaign.create', 'all'];
+    // Same permissions as the uploader, another person of the same spa.
+    expect.soft(await statusCodes(await staff([importAll, campaignAll]))).toEqual([404, 404]);
+    expect.soft(await statusCodes(await staff([campaignAll]))).toEqual([403, 403]);
+    // ADR 0003 M6: customer.import at a branch counts as not granted.
+    expect
+      .soft(await statusCodes(await staff([['customer.import', 'branch'], campaignAll])))
+      .toEqual([403, 403]);
+    const noCampaign = await staff([importAll]);
+    const own = await preview([['', `${word()} Lan`, phone()]], noCampaign);
+    expect((await upload(noCampaign, own)).status).toBe(403);
+    expect(await segments()).toBe(before);
+    expect(
+      await q(sql`SELECT status FROM customer_imports WHERE id IN (${id}::uuid, ${own}::uuid)`),
+    ).toEqual([{ status: 'previewed' }, { status: 'previewed' }]);
   });
 
   it('reports a row that cannot be stored and a job that cannot go on', async () => {

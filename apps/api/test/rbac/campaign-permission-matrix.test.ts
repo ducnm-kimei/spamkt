@@ -17,6 +17,7 @@ import {
   staleRows,
 } from '../support/campaign-route-specs.js';
 import { send, type Reply } from '../support/http.js';
+import { PNG_1X1 } from '../support/images.js';
 import { discover } from '../support/permission-driver.js';
 import {
   addRoleHolder,
@@ -60,7 +61,7 @@ const who = {} as Record<Key, Who>;
 const deniedWithoutPlan = {} as Record<Denied, Who>;
 const accounts = {} as Record<'q1' | 'q3', string>;
 const segments = {} as Record<'q1' | 'q3' | 'chain', string>;
-const campaigns = {} as Record<State | 'q3', Campaign>;
+const campaigns = {} as Record<State | 'q3' | 'image', Campaign>;
 let createPending: Campaign;
 let planlessCustomer: string;
 const forbidden = '403 PERMISSION_DENIED';
@@ -71,7 +72,7 @@ const SINGLE_PERMISSIONS = [
   ['settingsOnly', 'tenant.settings'],
 ] as const;
 const successCode = (route: string) =>
-  route === 'POST /campaigns' || route === 'POST /segments' ? '201' : '200';
+  ['POST /campaigns', 'POST /campaigns/images', 'POST /segments'].includes(route) ? '201' : '200';
 
 // permissions.md §7.6 item 3: while approvalRequired is true, approving/rejecting/scheduling
 // needs campaign.approve at all scope (campaign-transition.service.ts:295-301).
@@ -157,7 +158,8 @@ const GRANTS: Record<
 
 function call(actor: Who, method: string, url: string, body?: unknown): Promise<Reply> {
   return send(server.port, method, `${actor.tenant.host}:${server.port}`, url, {
-    body: body === undefined ? null : JSON.stringify(body),
+    body: body === undefined ? null : Buffer.isBuffer(body) ? body : JSON.stringify(body),
+    ...(Buffer.isBuffer(body) ? { headers: { 'content-type': 'image/png' } } : {}),
     lines: [['authorization', `Bearer ${actor.token}`]],
   });
 }
@@ -215,6 +217,17 @@ async function newCampaign(
   return campaign;
 }
 
+async function newImageCampaign(): Promise<Campaign> {
+  const upload = await hit('mgrQ1', 'POST', `/campaigns/images?branchId=${world.a.q1}`, PNG_1X1);
+  expect(upload.status, upload.text).toBe(201);
+  const reply = await hit('mgrQ1', 'POST', '/campaigns', {
+    ...campaignBody(),
+    imageId: json(upload.text).imageId,
+  });
+  expect(reply.status, reply.text).toBe(201);
+  return json(reply.text) as unknown as Campaign;
+}
+
 async function target(route: string, fresh = false): Promise<Target> {
   const [method, path] = route.split(' ') as [string, string];
   if (path === '/campaigns') {
@@ -232,6 +245,12 @@ async function target(route: string, fresh = false): Promise<Target> {
         trigger: { type: 'reactivation' },
       },
     };
+  }
+  if (path === '/campaigns/images') {
+    return { method, url: `${path}?branchId=${world.a.q1}`, body: PNG_1X1 };
+  }
+  if (path === '/campaigns/:id/image') {
+    return { method, url: path.replace(':id', campaigns.image.id) };
   }
   if (path.startsWith('/campaigns/')) {
     const state: State = /\/(approve|reject)$/.test(path)
@@ -403,6 +422,7 @@ beforeAll(async () => {
     campaigns[state] = await newCampaign(state);
   }
   campaigns.q3 = await newCampaign('draft', 'owner', 'q3');
+  campaigns.image = await newImageCampaign();
   createPending = await newCampaign('pending_approval', 'createQ1');
   planlessCustomer = uuid();
   await withTenant(planless.tenantId, (tx) =>
@@ -420,7 +440,7 @@ describe('S6 route coverage checker', () => {
   it('has a handwritten row for every mounted S6 route and no stale rows', () => {
     expect(missingRows(mounted)).toEqual([]);
     expect(staleRows(mounted.filter(isCampaignRoute))).toEqual([]);
-    expect(mounted.filter(isCampaignRoute)).toHaveLength(23);
+    expect(mounted.filter(isCampaignRoute)).toHaveLength(25);
   });
 });
 

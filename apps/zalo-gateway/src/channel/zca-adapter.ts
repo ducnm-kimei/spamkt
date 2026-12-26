@@ -419,7 +419,7 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
   async send(command: SendCommand): Promise<SendResult> {
     if (!this.#live()) return failed(command, 'not_connected', true);
     const content = command.content;
-    let image: { bytes: Uint8Array; mimeType: SendImageMimeType } | undefined;
+    let image: { bytes: Uint8Array; mimeType: SendImageMimeType; caption?: string } | undefined;
     if (content.type === 'image') {
       if (!(SEND_IMAGE_MIME_TYPES as readonly string[]).includes(content.mimeType))
         return failed(command, 'invalid_command', false);
@@ -448,7 +448,11 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
       } catch {
         // Best effort: the key still expires at TTL.
       }
-      image = { bytes, mimeType: content.mimeType };
+      image = {
+        bytes,
+        mimeType: content.mimeType,
+        ...(content.caption === undefined ? {} : { caption: content.caption }),
+      };
     }
     const send = identity(command);
     const begun = await this.#begin(send);
@@ -462,6 +466,7 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
             image.mimeType,
             command.threadId,
             command.threadType,
+            image.caption,
           )
         : await this.#port.sendText(
             command.content.type === 'text' ? command.content.text : '',
@@ -470,6 +475,9 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
           );
     } catch (err) {
       this.#notice(this.#o.ingress.sendFailed(send));
+      // Nothing was posted: the core stages the image again and retries.
+      if (err instanceof ZcaPortError && err.code === 'upload_failed')
+        return failed(command, 'temporary', true);
       // Only `send_failed` comes from the SDK call itself; the others refuse before it.
       const ambiguous = !(err instanceof ZcaPortError) || err.code === 'send_failed';
       return ambiguous ? failed(command, 'unknown', false) : failed(command, 'not_connected', true);

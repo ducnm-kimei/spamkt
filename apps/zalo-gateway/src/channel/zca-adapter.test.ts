@@ -660,6 +660,27 @@ describe('zca adapter sends', () => {
     expect(deleted).toEqual([key]);
   });
 
+  it('retries a photo whose upload failed: nothing was posted, never sent or unknown', async () => {
+    const bytes = Uint8Array.of(1, 2, 3);
+    const s = setup({ readMedia: async () => bytes });
+    await s.connect();
+    s.api.sendMessage.mockRejectedValueOnce(new ZcaPortError('upload_failed'));
+    const image: SendCommand = {
+      ...command(),
+      content: {
+        type: 'image',
+        mimeType: 'image/png',
+        sizeBytes: bytes.byteLength,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      },
+    };
+    await expect(s.channel.send(image)).resolves.toMatchObject({
+      status: 'failed',
+      error: 'temporary',
+      retryable: true,
+    });
+  });
+
   it('refuses an image whose staged bytes are missing or do not match before sendStarted', async () => {
     const bytes = Uint8Array.of(1, 2, 3);
     const s = setup({ readMedia: async () => null });

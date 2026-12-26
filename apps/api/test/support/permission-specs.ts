@@ -718,6 +718,25 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'BAD_REQUEST',
     note: 'Creator-only; dedicated cases: test/customer-import/match-import.test.ts',
   },
+  // segment-import-spec.md §5: uploader only, customer.import at all; the segment also needs
+  // campaign.create. Uploader and role cases: test/customer-import/segment-upload.test.ts
+  'POST /customers/match-imports/:id/segment': {
+    kind: 'none',
+    scopeAll: true,
+    allOf: ['campaign.create'],
+    body: () => ({ name: `List ${uuidv7()}`, branchId: null, channelAccountId: uuidv7() }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'The list and the account are absent (404 after the permission gates).',
+  },
+  'POST /customers/match-imports/:id/rows/:row/decision': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ action: 'create' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'The list is absent (404 after the permission gate).',
+  },
   'GET /customers/match-imports/:id/rows/download': {
     kind: 'none',
     ok: 400,
@@ -1206,6 +1225,23 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
     note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-recipients-http.test.ts.',
+  },
+  // US-CMP-26. Four cases with a real branch and image: test/campaign/campaign-image-http.test.ts
+  // and test/rbac/campaign-permission-matrix.test.ts.
+  'POST /campaigns/images': {
+    kind: 'none',
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+    body: () => PNG_1X1,
+    request: () => ({ contentType: 'image/png' }),
+    note: 'No branchId query: 400 only after the permission gate.',
+  },
+  'GET /campaigns/:id/image': {
+    kind: 'none',
+    anyOf: ['campaign.create', 'campaign.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Literal campaign is absent; 200 and scope: test/rbac/campaign-permission-matrix.test.ts.',
   },
   'GET /tenant/campaign': { kind: 'none' },
   'PATCH /tenant/campaign': {

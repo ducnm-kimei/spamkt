@@ -1258,6 +1258,8 @@ export interface components {
       filterVersion: number | null;
       /** Format: uuid */
       id: string;
+      /** @description Broadcast only; the link is GET /campaigns/{id}/image. */
+      image?: components['schemas']['CampaignImageMetaDto'] | null;
       /** @enum {string} */
       kind: 'broadcast' | 'event' | 'drip' | 'reactivation';
       /** Format: date-time */
@@ -1424,6 +1426,26 @@ export interface components {
     };
     CampaignHistoryListDto: {
       items: components['schemas']['CampaignHistoryDto'][];
+    };
+    CampaignImageMetaDto: {
+      height: number;
+      /** @enum {string} */
+      mimeType: 'image/jpeg' | 'image/png';
+      sizeBytes: number;
+      width: number;
+    };
+    CampaignImageUploadDto: {
+      height: number;
+      /** Format: uuid */
+      imageId: string;
+      /** @enum {string} */
+      mimeType: 'image/jpeg' | 'image/png';
+      sizeBytes: number;
+      width: number;
+    };
+    CampaignImageUrlDto: {
+      /** @description Signed, short-lived. */
+      url: string;
     };
     CampaignListDto: {
       items: components['schemas']['CampaignDto'][];
@@ -2337,6 +2359,11 @@ export interface components {
        * @description Required for continuous kinds: after activation, at most 90 days from it.
        */
       endsAt?: string;
+      /**
+       * Format: uuid
+       * @description Broadcast only: an imageId of POST /campaigns/images for the same branch.
+       */
+      imageId?: string | null;
       /** @enum {string} */
       kind?: 'broadcast' | 'event' | 'drip' | 'reactivation';
       name: string;
@@ -4139,6 +4166,11 @@ export interface components {
        * @description Required for continuous kinds: after activation, at most 90 days from it.
        */
       endsAt?: string;
+      /**
+       * Format: uuid
+       * @description Broadcast only; absent keeps the image, null removes it.
+       */
+      imageId?: string | null;
       name?: string;
       /**
        * Format: uuid

@@ -30,6 +30,7 @@ export type CampaignTransitionAudit =
         Record<
           | 'name'
           | 'template'
+          | 'image'
           | 'audience'
           | 'audienceOptions'
           | 'startsAt'

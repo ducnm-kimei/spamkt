@@ -464,7 +464,7 @@ describe('campaign wizard: content, schedule and draft', () => {
     await toContent();
     fill('Chào {ten_khach} tại {co_so}');
     expect(screen.getByText('Chào Ngọc Anh tại Cơ sở Q1')).toBeTruthy();
-    expect(screen.getByText('Campaign hiện chỉ gửi chữ, chưa gửi ảnh.')).toBeTruthy();
+    expect(screen.getByLabelText('Ảnh gửi kèm (không bắt buộc)')).toBeTruthy();
   });
 
   it('never renders the template as HTML and names the allowed variables', async () => {

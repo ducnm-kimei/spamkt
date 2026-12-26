@@ -619,6 +619,7 @@ describe('route access metadata', () => {
           'GET /campaigns': 'authenticated',
           'GET /campaigns/:id': 'authenticated',
           'GET /campaigns/:id/history': 'authenticated',
+          'GET /campaigns/:id/image': 'authenticated', // US-CMP-26: scope checked in the service
           'GET /campaigns/:id/recipients': 'authenticated',
           'GET /campaigns/:id/enrollments': 'authenticated',
           'GET /campaigns/:id/report': 'authenticated', // S7-11a
@@ -627,6 +628,7 @@ describe('route access metadata', () => {
           'POST /campaigns/:id/pause': 'authenticated',
           'POST /campaigns/:id/resume': 'authenticated',
           'POST /campaigns': 'permission:campaign.create',
+          'POST /campaigns/images': 'permission:campaign.create', // US-CMP-26
           'POST /campaigns/eligibility-preview': 'permission:campaign.create',
           'PATCH /campaigns/:id': 'permission:campaign.create',
           'POST /campaigns/:id/submit': 'permission:campaign.create',
@@ -813,6 +815,8 @@ describe('route access metadata', () => {
           'POST /customers/match-imports': 'permission:customer.import',
           'GET /customers/match-imports/:id': 'permission:customer.import',
           'POST /customers/match-imports/:id/confirm': 'permission:customer.import',
+          'POST /customers/match-imports/:id/segment': 'permission:customer.import',
+          'POST /customers/match-imports/:id/rows/:row/decision': 'permission:customer.import',
           'GET /customers/match-imports/:id/rows': 'permission:customer.import',
           'GET /customers/match-imports/:id/rows/download': 'permission:customer.import',
           'POST /customers/exports': 'permission:customer.export', // S7-15c

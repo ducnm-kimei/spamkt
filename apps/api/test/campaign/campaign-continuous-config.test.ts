@@ -1122,6 +1122,7 @@ describe('OpenAPI: strict continuous request bodies', () => {
           'steps',
           'endsAt',
           'audienceOptions',
+          'imageId',
         ],
       ],
       [
@@ -1137,6 +1138,7 @@ describe('OpenAPI: strict continuous request bodies', () => {
           'steps',
           'endsAt',
           'audienceOptions',
+          'imageId',
         ],
       ],
     ] as const) {
