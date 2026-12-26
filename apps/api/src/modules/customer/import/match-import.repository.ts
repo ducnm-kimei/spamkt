@@ -223,6 +223,19 @@ export async function markChanged(tx: Tx, id: string, row: number): Promise<void
     WHERE import_id = ${id}::uuid AND row_number = ${row}`);
 }
 
+/** Its rows with only a unique name are looked up on Zalo instead of joined. */
+export async function isSegmentList(tx: Tx, id: string): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_imports
+    WHERE id = ${id}::uuid AND segment_id IS NOT NULL`);
+  return rows.length > 0;
+}
+
+export async function markNameOnly(tx: Tx, id: string, row: number): Promise<void> {
+  await tx.execute(sql`UPDATE customer_import_rows SET outcome = 'unmatched', reason = 'name_only',
+      matched_by = NULL, hint_customer_id = customer_id, customer_id = NULL, updated_at = now()
+    WHERE import_id = ${id}::uuid AND row_number = ${row}`);
+}
+
 export async function advance(tx: Tx, id: string, processedRows: number): Promise<void> {
   await tx.execute(sql`UPDATE customer_imports SET processed_rows = ${processedRows},
       version = version + 1, updated_at = now() WHERE id = ${id}::uuid`);

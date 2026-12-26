@@ -153,12 +153,16 @@ async function runBatch(
     ids.every((c) => isDeepStrictEqual(fresh.get(c), start.profiles.get(c))) &&
     phones.every((p) => owners.get(p.toString('hex')) === start.owners.get(p.toString('hex')));
   const { results } = same ? start : await decideAll(tx, rows, indexes);
+  const segment = await repo.isSegmentList(tx, id);
   for (const row of batch) {
     const customerId = pending.get(row.row);
     if (customerId === undefined) continue;
     const now = results.get(row.row);
     if (now?.outcome !== 'matched' || now.customerId !== customerId)
       await repo.markChanged(tx, id, row.row);
+    // Owner 26/12/2026: with a phone, Zalo tells who it is, not the name.
+    else if (segment && now.matchedBy === 'unique_name' && row.phone !== null)
+      await repo.markNameOnly(tx, id, row.row);
     else
       await applyRow(tx, id, row, {
         customerId,

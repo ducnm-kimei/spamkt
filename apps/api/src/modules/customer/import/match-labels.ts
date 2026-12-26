@@ -27,8 +27,8 @@ export const REASON_LABELS: Record<CustomerMatchReason, string> = {
   lookup_failed: 'Không tra được SĐT trên Zalo',
 };
 export const KIND_LABELS: Record<CustomerMatchKind, string> = {
-  phone_name: 'SĐT và tên',
-  code_name: 'Mã và tên',
+  phone_name: 'SĐT',
+  code_name: 'Mã khách',
   unique_name: 'Tên duy nhất',
   zalo_id: 'Đúng tài khoản Zalo',
   zalo_name: 'Tên Zalo duy nhất',

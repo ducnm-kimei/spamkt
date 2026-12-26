@@ -226,6 +226,9 @@ async function customer(over: {
 let seq = 0;
 const phone = () => `09${String(31000000 + (seq += 1))}`;
 const e164 = (p: string) => `+84${p.slice(1)}`;
+const code = () => `ZT${String(100000 + (seq += 1))}`;
+/** Another customer, whose typed name also has the code: whose is it? */
+const relativeOf = (c: string) => `${code()} Lan (con ${c})`;
 const word = () => `N${randomUUID().replace(/[^a-f]/gu, '')}`;
 
 beforeAll(async () => {
@@ -353,14 +356,14 @@ describe('customer list into a segment', () => {
   it('leaves the uncertain to a person, who merges or creates', async () => {
     const [two, code] = [phone(), phone()];
     const shared = word();
+    const [g, uid, uid2] = [`g${randomUUID()}`, `u${randomUUID()}`, `u${randomUUID()}`];
     const [first, second] = [
-      await customer({ name: shared, alias: 'chị A' }),
-      await customer({ name: shared, alias: 'chị B' }),
+      await customer({ name: shared, alias: 'chị A', globalId: g }),
+      await customer({ name: shared, alias: 'chị B', uid }),
     ];
-    const uid = `u${randomUUID()}`;
-    const other = await customer({ name: word(), code: 'KH9001', uid });
-    zalo.set(e164(two), { uid: `u${randomUUID()}`, name: shared });
-    zalo.set(e164(code), { uid, name: word() });
+    const other = await customer({ name: word(), globalId: `g${randomUUID()}`, uid: uid2 });
+    zalo.set(e164(two), { uid, globalId: g, name: shared });
+    zalo.set(e164(code), { uid: uid2, globalId: `g${randomUUID()}`, name: word() });
     const { id } = await listed([
       ['', `${word()} Mai`, two],
       ['KH9002', `${word()} Lan`, code],
@@ -391,15 +394,16 @@ describe('customer list into a segment', () => {
     expect(rows).toEqual([]);
   });
 
-  it('leaves a phone with another name to a person, who joins it or has it looked up', async () => {
+  it('leaves a code that may be of somebody else to a person, who joins it or has it looked up', async () => {
     const uid = `u${randomUUID()}`;
     const [one, two, three] = [phone(), phone(), phone()];
+    const codes = [code(), code(), code()];
     const olds: string[] = [];
-    for (const [i, p] of [one, two, three].entries())
-      olds.push(await customer({ typed: `${word()} Lan ${p}`, ...(i === 2 ? { uid } : {}) }));
+    for (const [i, c] of codes.entries())
+      olds.push(await customer({ typed: relativeOf(c), ...(i === 2 ? { uid } : {}) }));
     zalo.set(e164(two), { uid: `u${randomUUID()}`, name: word() });
     zalo.set(e164(three), { uid, name: word() }); // the Zalo of the customer the person refused
-    const { id } = await listed([one, two, three].map((p) => ['', `${word()} Mai`, p]));
+    const { id } = await listed([one, two, three].map((p, i) => [codes[i]!, `${word()} Mai`, p]));
     expect(await status(id)).toMatchObject({
       reasons: { name_mismatch: 3 },
       segment: { lookupStatus: 'done' },
@@ -441,12 +445,12 @@ describe('customer list into a segment', () => {
   });
 
   it('never joins a refused customer by itself, also after a merge', async () => {
-    const p = phone();
+    const [p, c] = [phone(), code()];
     const uid = `u${randomUUID()}`;
-    const refused = await customer({ typed: `${word()} Lan ${p}` });
+    const refused = await customer({ typed: relativeOf(c) });
     const kept = await customer({ name: `${word()} Hoa`, uid });
     zalo.set(e164(p), { uid, name: word() });
-    const { id } = await listed([['', `${word()} Mai`, p]]);
+    const { id } = await listed([[c, `${word()} Mai`, p]]);
     const reply = await call('owner', 'POST', `${BASE}/${id}/rows/2/decision`, {
       action: 'lookup',
     });
@@ -463,9 +467,9 @@ describe('customer list into a segment', () => {
   });
 
   it('decides no row before the file match is over', async () => {
-    const p = phone();
-    const old = await customer({ typed: `${word()} Lan ${p}` });
-    const id = await preview([['', `${word()} Mai`, p]]);
+    const c = code();
+    const old = await customer({ typed: relativeOf(c) });
+    const id = await preview([[c, `${word()} Mai`, phone()]]);
     expect((await upload('owner', id)).status).toBe(201);
     for (const body of [{ action: 'merge', customerId: old }, { action: 'lookup' }])
       expect((await call('owner', 'POST', `${BASE}/${id}/rows/2/decision`, body)).status).toBe(409);
@@ -473,36 +477,44 @@ describe('customer list into a segment', () => {
     expect((await status(id)).reasons).toEqual({ name_mismatch: 1 });
   });
 
-  it('looks up a name several customers share: an id decides, else a person', async () => {
-    const [known, unsure, nobody] = [phone(), phone(), phone()];
-    const [mai, lan] = [`${word()} Mai`, `${word()} Lan`];
+  it('looks up every row found only by its name: an id joins, else a new customer', async () => {
+    const [mai, lan, hoa, vy] = ['Mai', 'Lan', 'Hoa', 'Vy'].map((n) => `Lê ${word()} ${n}`);
     const uid = `u${randomUUID()}`;
-    const [, second] = [await customer({ name: mai }), await customer({ name: mai, uid })];
-    const lans = [await customer({ name: lan }), await customer({ name: lan })].sort();
-    zalo.set(e164(known), { uid, name: word() });
-    zalo.set(e164(unsure), { uid: `u${randomUUID()}`, name: word() });
+    const [known, many, conflict, unique, twin1, twin2, nobody] = [0, 1, 2, 3, 4, 5, 6].map(phone);
+    const olds = [
+      await customer({ name: mai }),
+      await customer({ name: mai, uid }),
+      await customer({ name: lan }),
+      await customer({ name: lan }),
+      await customer({ name: hoa, code: `ZC${String(Date.now()).slice(-6)}` }),
+      await customer({ name: vy }),
+    ];
+    zalo.set(e164(known!), { uid, name: word() });
+    // The Zalo name, too, is that of an old customer: a name decides nothing.
+    for (const p of [many, conflict, unique, twin1, twin2])
+      zalo.set(e164(p!), { uid: `u${randomUUID()}`, globalId: `g${randomUUID()}`, name: vy! });
+    const twin = `Lê ${word()} Cúc`;
     const { id } = await listed([
-      ['', mai, known],
-      ['', lan, unsure],
-      ['', lan, nobody],
-      [`ZQ${Date.now()}`, lan, ''],
+      ['', mai!, known!],
+      ['', lan!, many!],
+      ['', hoa!, conflict!],
+      ['', vy!, unique!],
+      ['', twin, twin1!],
+      ['', twin, twin2!],
+      ['', lan!, nobody!],
+      [`ZQ${String(Date.now()).slice(-6)}`, lan!, ''],
     ]);
     // Without a phone there is nothing to look up.
-    expect((await status(id)).reasons).toEqual({ lookup_waiting: 3, name_many: 1 });
+    expect((await status(id)).reasons).toEqual({ lookup_waiting: 7, name_many: 1 });
+    expect(await members(id)).toEqual([]);
     await lookAllUp(id);
     expect(await status(id)).toMatchObject({
-      matchedBy: { zalo_id: 1 },
-      reasons: { needs_review: 1, zalo_not_found: 1, name_many: 1 },
+      matchedBy: { zalo_id: 1, created: 5 },
+      reasons: { zalo_not_found: 1, name_many: 1 },
     });
-    expect(await members(id)).toEqual([second]);
-    const [open] = await rowsOf(id, 'outcome=unmatched&reason=needs_review');
-    expect(open!.candidates.map((c) => c.id)).toEqual(lans);
-    const reply = await call('owner', 'POST', `${BASE}/${id}/rows/${open!.row}/decision`, {
-      action: 'merge',
-      customerId: lans[1],
-    });
-    expect(reply.status).toBe(200);
-    expect(await members(id)).toContain(lans[1]);
+    const ids = await members(id);
+    expect(ids).toHaveLength(6);
+    expect(ids.filter((c) => olds.includes(c))).toEqual([olds[1]]);
   });
 
   it('creates the customer when nobody is left to join', async () => {
@@ -520,16 +532,6 @@ describe('customer list into a segment', () => {
     const [made] = await members(id);
     expect(made).toBeDefined();
     expect(olds).not.toContain(made);
-  });
-
-  it('leaves the row to a person when some namesakes were left out of the list', async () => {
-    const p = phone();
-    const lan = `${word()} Lan`;
-    for (let i = 0; i < 10; i += 1) await customer({ name: lan, globalId: `g${randomUUID()}` });
-    zalo.set(e164(p), { uid: `u${randomUUID()}`, globalId: `g${randomUUID()}`, name: word() });
-    const { id } = await listed([['', lan, p]]);
-    await lookAllUp(id);
-    expect((await status(id)).reasons).toEqual({ needs_review: 1 });
   });
 
   it('shows both customers of a conflict and keeps the choice of the person', async () => {
@@ -551,54 +553,6 @@ describe('customer list into a segment', () => {
     const owners = await q<{ id: string }>(sql`SELECT customer_id::text AS id
       FROM customer_global_ids WHERE global_id = ${g}`);
     expect(owners).toEqual([{ id: byGlobal }]);
-  });
-
-  it('compares the name last synced from a friend list, not only the profile', async () => {
-    const p = phone();
-    const [now, contactUid] = [word(), `u${randomUUID()}`];
-    const old = await customer({ name: word() });
-    const other = uuidv7();
-    await asOwnerTenant(w.ta, async (c) => {
-      await c.query(
-        `INSERT INTO channel_accounts (id, tenant_id, branch_id, kind)
-         SELECT $1, tenant_id, branch_id, 'zalo_personal' FROM channel_accounts WHERE id = $2`,
-        [other, account],
-      );
-      await c.query(
-        `INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id,
-           display_name, last_synced_at, customer_id, is_friend) VALUES ($1, $2, $3, 'user', $4, $5, now(), $6, true)`,
-        [uuidv7(), w.ta, other, contactUid, now, old],
-      );
-    });
-    zalo.set(e164(p), { uid: `u${randomUUID()}`, name: now });
-    const { id } = await listed([['', `${word()} Mai`, p]]);
-    await lookAllUp(id);
-    expect((await status(id)).matchedBy).toEqual({ zalo_name: 1 });
-    expect(await members(id)).toEqual([old]);
-  });
-
-  it('leaves a namesake with a globalId to a person, unless the lookup proves them different', async () => {
-    const [unknown, different] = [phone(), phone()];
-    const [one, two] = [word(), word()];
-    const old = await customer({ name: one, globalId: `g${randomUUID()}` });
-    await customer({ name: two, globalId: `g${randomUUID()}` });
-    zalo.set(e164(unknown), { uid: `u${randomUUID()}`, name: one });
-    zalo.set(e164(different), {
-      uid: `u${randomUUID()}`,
-      globalId: `g${randomUUID()}`,
-      name: two,
-    });
-    const { id } = await listed([
-      ['', `${word()} Mai`, unknown],
-      ['', `${word()} Lan`, different],
-    ]);
-    await lookAllUp(id);
-    expect(await status(id)).toMatchObject({
-      matchedBy: { created: 1 },
-      reasons: { needs_review: 1 },
-    });
-    const [open] = await rowsOf(id, 'outcome=unmatched&reason=needs_review');
-    expect(open!.candidates.map((c) => c.id)).toEqual([old]);
   });
 
   it('refuses a foreign list or account, a second confirmation and a hand-made filter', async () => {
@@ -691,10 +645,10 @@ describe('customer list into a segment', () => {
 
   it('forgets what Zalo answered when the file is purged', async () => {
     const p = phone();
-    const mai = `${word()} Mai`;
-    for (let i = 0; i < 2; i += 1) await customer({ name: mai });
-    zalo.set(e164(p), { uid: `u${randomUUID()}`, name: null });
-    const { id } = await listed([['', mai, p]]);
+    const uid = `u${randomUUID()}`;
+    await customer({ name: word(), uid, globalId: `g${randomUUID()}` });
+    zalo.set(e164(p), { uid, globalId: `g${randomUUID()}`, name: null });
+    const { id } = await listed([['', `${word()} Mai`, p]]);
     await lookAllUp(id);
     expect((await status(id)).reasons).toEqual({ needs_review: 1 });
     // Kept seven days after the last lookup, then deleted with the open row's Zalo id.
@@ -732,9 +686,9 @@ describe('customer list into a segment', () => {
   });
 
   it('keeps the row when the Zalo account that looks phones up is gone', async () => {
-    const p = phone();
-    await customer({ typed: `${word()} Lan ${p}` });
-    const { id } = await listed([['', `${word()} Mai`, p]]);
+    const c = code();
+    await customer({ typed: relativeOf(c) });
+    const { id } = await listed([[c, `${word()} Mai`, phone()]]);
     // The last test here: a removed account never comes back.
     await asOwnerTenant(w.ta, (c) =>
       c.query(

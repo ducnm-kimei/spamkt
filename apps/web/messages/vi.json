@@ -1029,7 +1029,7 @@
       "upload": {
         "open": "Tải lên danh sách",
         "title": "Tạo segment từ danh sách khách",
-        "intro": "Tải lên file khách của spa. Khách đã có trên hệ thống vào segment ngay. SĐT chưa có sẽ được tra trên Zalo rồi gộp vào khách cũ hoặc tạo khách mới.",
+        "intro": "Tải lên file khách của spa. Khách đã có trên hệ thống vào segment ngay. Trùng SĐT hoặc mã khách là gộp. Còn lại tra SĐT trên Zalo: đúng khách đã có thì gộp, không thì tạo khách mới.",
         "account": "Zalo dùng để tra SĐT",
         "disconnected": "Zalo này đang mất kết nối. SĐT chỉ được tra tiếp khi Zalo kết nối lại.",
         "matchFailed": "Ghép file không thành công nên chưa tra SĐT. Tải lên lại danh sách để thử lại.",
@@ -5953,7 +5953,7 @@
       "filled": "Đã điền: {fields}",
       "kept": "Giữ nguyên: {fields}",
       "by": {
-        "phone_name": "SĐT và tên",
+        "phone_name": "SĐT",
         "code_name": "Mã khách",
         "unique_name": "Tên duy nhất",
         "zalo_id": "Đúng tài khoản Zalo",

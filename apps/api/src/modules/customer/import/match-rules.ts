@@ -682,16 +682,18 @@ export function matchRows(
     const given = rowGiven(row);
     const rowWords = new Set(fold(nameOf(row)));
     const { readings, sureCodes } = byId.get(id)!;
-    // The spa gives every customer one code, so a code only they have is enough (owner 26/12/2026).
-    const sameCodeHere = code !== null && sureCodes.has(code) && !others(codeHolders, id);
-    // A phone may be shared in a family: the name must agree too. The same whole name always does.
-    const whole = rowSoleName(row).join(' ');
-    const sameName =
-      (whole.includes(' ') && readings.some((r) => r.wholeFor(code).join(' ') === whole)) ||
-      (given !== undefined && readings.some((r) => confirms(r.wordsFor(code), given, rowWords)));
-    if (!sameName && !sameCodeHere) return no(row, 'name_mismatch', id);
-    const matchedBy = phoneIds.length === 1 && sameName ? 'phone_name' : 'code_name';
-    return { row: row.row, outcome: 'matched', matchedBy, customerId: id };
+    // One customer with this phone or this code is enough, whatever the name (owner 26/12/2026).
+    if (phoneIds.length === 1)
+      return { row: row.row, outcome: 'matched', matchedBy: 'phone_name', customerId: id };
+    if (code === null || !sureCodes.has(code)) {
+      // The code may be somebody else's: the name must agree. The same whole name always does.
+      const whole = rowSoleName(row).join(' ');
+      const sameName =
+        (whole.includes(' ') && readings.some((r) => r.wholeFor(code).join(' ') === whole)) ||
+        (given !== undefined && readings.some((r) => confirms(r.wordsFor(code), given, rowWords)));
+      if (!sameName) return no(row, 'name_mismatch', id);
+    }
+    return { row: row.row, outcome: 'matched', matchedBy: 'code_name', customerId: id };
   };
 
   const customerOf = (r: MatchResult | undefined) =>
