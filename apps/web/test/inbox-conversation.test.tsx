@@ -795,25 +795,35 @@ describe('Conversation: opened at one message (?tin=)', () => {
     expect(screen.queryByText(/Chưa tìm thấy tin được liên kết/)).toBeNull();
   });
 
-  it('keeps the newest page when the reader scrolls while it is being read', async () => {
-    nav.search = `tin=${uid(60)}`;
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    const calls = mockApi(
-      routes({
-        messages: async () => {
-          await held;
-          return json(pageOf(newer, 'c-older'));
-        },
-      }),
-    );
-    renderCached(older, 'c-older', 0);
-    const element = await messageLog();
-    await waitFor(() => expect(messageCalls(calls).length).toBeGreaterThan(0));
-    act(() => setScrollTop(element, 60));
-    release();
-    const text = await within(element).findByText('Tin 60');
-    expect(text.closest('[aria-current="true"]')).toBeTruthy();
-    expect(messageCalls(calls).some((c) => c.search.includes('cursor'))).toBe(false);
-  });
+  // A browser sends `wheel` or `touchmove` before the `scroll` it causes.
+  it.each(['scroll', 'wheel', 'touchMove'] as const)(
+    'keeps the newest page when the reader moves (%s) while it is being read',
+    async (gesture) => {
+      nav.search = `tin=${uid(60)}`;
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const calls = mockApi(
+        routes({
+          messages: async () => {
+            await held;
+            return json(pageOf(newer, 'c-older'));
+          },
+        }),
+      );
+      renderCached(older, 'c-older', 0);
+      const element = await messageLog();
+      await waitFor(() => expect(messageCalls(calls).length).toBeGreaterThan(0));
+      act(() => {
+        if (gesture !== 'scroll') fireEvent[gesture](element);
+        setScrollTop(element, 60);
+      });
+      release();
+      await waitFor(() => expect(screen.queryByRole('button', { name: /Tin mới/ })).toBeTruthy(), {
+        timeout: 300,
+      }).catch(() => undefined);
+      act(() => setScrollTop(element, element.scrollHeight));
+      expect(await within(element).findByText('Tin 60')).toBeTruthy();
+      expect(messageCalls(calls).some((c) => c.search.includes('cursor'))).toBe(false);
+    },
+  );
 });

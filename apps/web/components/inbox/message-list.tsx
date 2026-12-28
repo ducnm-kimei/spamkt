@@ -186,10 +186,16 @@ export function MessageList({
     if (!el) return;
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM;
     if (atBottom.current) setShowNew(false);
-    // While a linked message is being looked up, only that search reads pages: a page read here
-    // would cancel the newest-page read and keep the old cache.
+    // While a linked message is being looked up, only that search reads pages. And until its
+    // newest-page read is in, no older page at all, even once the reader has taken over: that read
+    // would cancel it and keep the old cache.
     const seeking = !!focusMessageId && reached.current !== focusMessageId;
-    const older = !seeking && opened.current && hasNextPage && !fetchingNext && !nextPageFailed;
+    const reading =
+      !!focusMessageId &&
+      asked.current === focusMessageId &&
+      (newest?.id !== focusMessageId || refreshing);
+    const older =
+      !seeking && !reading && opened.current && hasNextPage && !fetchingNext && !nextPageFailed;
     // `asking` covers the gap before `fetchingNext` turns true: a second scroll event there would
     // cancel the read in flight and start it again.
     if (older && !asking.current && el.scrollTop <= NEAR_TOP) {
