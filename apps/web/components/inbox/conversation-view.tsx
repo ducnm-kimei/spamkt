@@ -360,7 +360,11 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
             focusNoteId={focusNoteId}
             focusMessageId={focusMessageId}
             refreshing={messages.isFetching && !messages.isFetchingNextPage}
-            onRefreshNewest={() => refreshNewestMessages(client, session.api(), id)}
+            onRefreshNewest={async (messageId) => {
+              await refreshNewestMessages(client, session.api(), id);
+              const cached = client.getQueryData<{ pages: MessagePage[] }>(INBOX_KEYS.messages(id));
+              return !!cached?.pages.some((page) => page.items.some((m) => m.id === messageId));
+            }}
             onDeleteNote={deleteNote.mutate}
             deletingNote={deleteNote.isPending}
           />

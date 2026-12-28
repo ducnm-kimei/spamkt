@@ -61,8 +61,9 @@ export function MessageList({
   focusMessageId?: string | undefined;
   /** A read other than an older page is in flight (paging now would cancel it). */
   refreshing: boolean;
-  /** Reads the newest page: a cached thread may not have the linked message yet. */
-  onRefreshNewest: () => Promise<unknown>;
+  /** Reads the newest page (a cached thread may not have the linked message yet); resolves
+   * whether the cache now holds it. */
+  onRefreshNewest: (messageId: string) => Promise<boolean>;
   onDeleteNote: (noteId: string) => void;
   deletingNote: boolean;
 }>) {
@@ -139,7 +140,8 @@ export function MessageList({
   const reached = useRef<string | null>(null);
   const asked = useRef<string | null>(null);
   const olderReads = useRef(0);
-  const [refreshedFor, setRefreshedFor] = useState<string | null>(null);
+  // The answer of that read: the rows it brought may render only after it resolves.
+  const [newest, setNewest] = useState<{ id: string; found: boolean } | null>(null);
   const [missing, setMissing] = useState<string | null>(null);
   useEffect(() => {
     if (!focusMessageId || reached.current === focusMessageId) return;
@@ -157,10 +159,12 @@ export function MessageList({
     } else if (asked.current !== focusMessageId) {
       asked.current = focusMessageId;
       olderReads.current = 0;
-      void onRefreshNewest()
-        .catch(() => undefined)
-        .finally(() => setRefreshedFor(focusMessageId));
-    } else if (refreshedFor !== focusMessageId || refreshing || fetchingNext || nextPageFailed) {
+      void onRefreshNewest(focusMessageId)
+        .catch(() => false)
+        .then((found) => setNewest({ id: focusMessageId, found }));
+    } else if (newest?.id !== focusMessageId || newest.found) {
+      return;
+    } else if (refreshing || fetchingNext || nextPageFailed) {
       return;
     } else if (hasNextPage && olderReads.current < MAX_FOCUS_PAGES) {
       olderReads.current += 1;
@@ -170,14 +174,22 @@ export function MessageList({
       setMissing(focusMessageId);
       toBottom();
     }
-  }, [rows, focusMessageId, hasNextPage, fetchingNext, nextPageFailed, refreshing, refreshedFor]);
+  }, [rows, focusMessageId, hasNextPage, fetchingNext, nextPageFailed, refreshing, newest]);
+
+  // The reader scrolling by hand ends the search: nothing pulls them back afterwards.
+  const stopSeeking = () => {
+    if (focusMessageId && asked.current === focusMessageId) reached.current = focusMessageId;
+  };
 
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM;
     if (atBottom.current) setShowNew(false);
-    const older = opened.current && hasNextPage && !fetchingNext && !nextPageFailed;
+    // While a linked message is being looked up, only that search reads pages: a page read here
+    // would cancel the newest-page read and keep the old cache.
+    const seeking = !!focusMessageId && reached.current !== focusMessageId;
+    const older = !seeking && opened.current && hasNextPage && !fetchingNext && !nextPageFailed;
     // `asking` covers the gap before `fetchingNext` turns true: a second scroll event there would
     // cancel the read in flight and start it again.
     if (older && !asking.current && el.scrollTop <= NEAR_TOP) {
@@ -211,7 +223,9 @@ export function MessageList({
           </Button>
         </div>
       ) : null}
-      {focusMessageId && missing === focusMessageId ? (
+      {focusMessageId &&
+      missing === focusMessageId &&
+      !rows.some((row) => row.kind === 'message' && row.message.id === focusMessageId) ? (
         <p role="status" className="border-b border-line py-1 text-center text-xs text-ink-muted">
           {t('focusMissing')}
         </p>
@@ -224,6 +238,8 @@ export function MessageList({
         // Focusable so the history scrolls from the keyboard too.
         tabIndex={0}
         onScroll={onScroll}
+        onWheel={stopSeeking}
+        onTouchMove={stopSeeking}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
       >
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>

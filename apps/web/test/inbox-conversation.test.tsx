@@ -5,7 +5,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { MouseEvent, ReactNode } from 'react';
+import { useState, type MouseEvent, type ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConversationView } from '../components/inbox/conversation-view';
 import {
@@ -716,6 +716,22 @@ describe('Conversation: history and the virtual window', () => {
   });
 });
 
+/** A thread already in the cache. Seeded inside the tree: signing in drops the cache first. */
+function renderCached(items: unknown[], cursor: string | null, updatedAt: number) {
+  const client = new QueryClient();
+  function Seeded() {
+    useState(() =>
+      client.setQueryData(
+        ['inbox', 'messages', ID],
+        { pages: [pageOf(items, cursor)], pageParams: [undefined] },
+        { updatedAt },
+      ),
+    );
+    return <ConversationView id={ID} />;
+  }
+  renderScreen(<Seeded />, client);
+}
+
 describe('Conversation: opened at one message (?tin=)', () => {
   const older = Array.from({ length: 30 }, (_, i) => msg(i + 1));
   const newer = Array.from({ length: 30 }, (_, i) => msg(i + 31));
@@ -746,13 +762,8 @@ describe('Conversation: opened at one message (?tin=)', () => {
 
   it('reads the newest page first when the cached thread predates the message', async () => {
     nav.search = `tin=${uid(60)}`;
-    const client = new QueryClient();
-    client.setQueryData(['inbox', 'messages', ID], {
-      pages: [pageOf(older, 'c-older')],
-      pageParams: [undefined],
-    });
     const calls = mockApi(routes({ messages: () => json(pageOf(newer, 'c-older')) }));
-    renderScreen(<ConversationView id={ID} />, client);
+    renderCached(older, 'c-older', 0);
     const log = within(await messageLog());
     const text = await log.findByText('Tin 60');
     expect(text.closest('[aria-current="true"]')).toBeTruthy();
@@ -773,5 +784,36 @@ describe('Conversation: opened at one message (?tin=)', () => {
     renderScreen(<ConversationView id={ID} />);
     await screen.findByText(/Chưa tìm thấy tin được liên kết/, {}, { timeout: 5000 });
     expect(messageCalls(calls).filter((c) => c.search.includes('cursor'))).toHaveLength(20);
+  });
+
+  it('does not report a message missing that the newest read of a fresh cache brings', async () => {
+    nav.search = `tin=${uid(3)}`;
+    mockApi(routes({ messages: () => json(pageOf([msg(1), msg(2), msg(3)])) }));
+    renderCached([msg(1), msg(2)], null, Date.now());
+    const log = within(await messageLog());
+    expect((await log.findByText('Tin 3')).closest('[aria-current="true"]')).toBeTruthy();
+    expect(screen.queryByText(/Chưa tìm thấy tin được liên kết/)).toBeNull();
+  });
+
+  it('keeps the newest page when the reader scrolls while it is being read', async () => {
+    nav.search = `tin=${uid(60)}`;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const calls = mockApi(
+      routes({
+        messages: async () => {
+          await held;
+          return json(pageOf(newer, 'c-older'));
+        },
+      }),
+    );
+    renderCached(older, 'c-older', 0);
+    const element = await messageLog();
+    await waitFor(() => expect(messageCalls(calls).length).toBeGreaterThan(0));
+    act(() => setScrollTop(element, 60));
+    release();
+    const text = await within(element).findByText('Tin 60');
+    expect(text.closest('[aria-current="true"]')).toBeTruthy();
+    expect(messageCalls(calls).some((c) => c.search.includes('cursor'))).toBe(false);
   });
 });

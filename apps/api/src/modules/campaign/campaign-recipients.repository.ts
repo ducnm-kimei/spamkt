@@ -106,6 +106,8 @@ export async function listRecipients(
 }
 
 const REPLY_PREVIEW_CHARS = 300;
+const previewOf = (text: string | null) =>
+  text === null ? null : Array.from(text).slice(0, REPLY_PREVIEW_CHARS).join('');
 
 type ReplyRow = Omit<CampaignReplyDto, 'shortId' | 'name'> & {
   customerId: string;
@@ -178,7 +180,8 @@ export async function listReplies(
       contentKind: r.contentKind,
       // Always masked here, whatever the caller's phone scope: the thread itself unmasks (audited).
       // Masked first, then cut: a cut number would no longer be recognised.
-      text: nameOf(r.text, false)?.slice(0, REPLY_PREVIEW_CHARS) ?? null,
+      // Cut by code points, so an emoji is never split.
+      text: previewOf(nameOf(r.text, false)),
       recalled: r.recalled === true,
     })),
     nextCursor:
