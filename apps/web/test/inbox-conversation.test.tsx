@@ -715,3 +715,31 @@ describe('Conversation: history and the virtual window', () => {
     expect(screen.queryByText('Tin số 1')).toBeNull();
   });
 });
+
+describe('Conversation: opened at one message (?tin=)', () => {
+  const older = Array.from({ length: 30 }, (_, i) => msg(i + 1));
+  const newer = Array.from({ length: 30 }, (_, i) => msg(i + 31));
+  const paged = (c: Call) =>
+    new URLSearchParams(c.search).has('cursor')
+      ? json(pageOf(older))
+      : json(pageOf(newer, 'c-older'));
+
+  it('reads older pages until the message is there, then marks it', async () => {
+    nav.search = `tin=${uid(5)}`;
+    const calls = mockApi(routes({ messages: paged }));
+    renderScreen(<ConversationView id={ID} />);
+    const log = within(await messageLog());
+    const text = await log.findByText('Tin 5');
+    expect(text.closest('[aria-current="true"]')).toBeTruthy();
+    expect(messageCalls(calls)).toHaveLength(2);
+  });
+
+  it('stops after the last page when the message is nowhere', async () => {
+    nav.search = `tin=${uid(999)}`;
+    const calls = mockApi(routes({ messages: paged }));
+    renderScreen(<ConversationView id={ID} />);
+    await messageLog();
+    await waitFor(() => expect(messageCalls(calls)).toHaveLength(2));
+    expect(document.querySelector('[aria-current="true"]')).toBeNull();
+  });
+});

@@ -16,6 +16,7 @@ export const CAMPAIGN_PATH = '/campaigns/{id}';
 export const CAMPAIGN_HISTORY_PATH = '/campaigns/{id}/history';
 export const CAMPAIGN_REPORT_PATH = '/campaigns/{id}/report';
 export const CAMPAIGN_RECIPIENTS_PATH = '/campaigns/{id}/recipients';
+export const CAMPAIGN_REPLIES_PATH = '/campaigns/{id}/replies';
 export const CAMPAIGN_CANCEL_PATH = '/campaigns/{id}/cancel';
 export const CAMPAIGN_PAUSE_PATH = '/campaigns/{id}/pause';
 export const CAMPAIGN_RESUME_PATH = '/campaigns/{id}/resume';
@@ -89,6 +90,26 @@ export function useCampaignReport(
           signal,
         }),
       ),
+  });
+}
+
+export function useCampaignReplies(id: string) {
+  const session = useAuthSession();
+  return useInfiniteQuery({
+    queryKey: [...CAMPAIGNS_KEY, 'replies', id],
+    retry: false,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      unwrap(
+        session.api().GET(CAMPAIGN_REPLIES_PATH, {
+          params: {
+            path: { id },
+            query: { limit: 30, ...(pageParam ? { cursor: pageParam } : {}) },
+          },
+          signal,
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
 }
 

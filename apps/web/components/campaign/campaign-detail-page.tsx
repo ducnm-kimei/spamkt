@@ -18,7 +18,14 @@ import { flowSteps } from '@/lib/campaign/report';
 import { CampaignActions } from './campaign-actions';
 import { CampaignOverview } from './campaign-overview';
 import { CampaignRecipients } from './campaign-recipients';
+import { CampaignReplies } from './campaign-replies';
 import { CampaignReview } from './campaign-review';
+
+const TAB_LABEL = {
+  'tong-quan': 'tabs.overview',
+  'nguoi-nhan': 'tabs.recipients',
+  'phan-hoi': 'tabs.replies',
+} as const;
 
 export function CampaignDetailPage({ id }: Readonly<{ id: string }>) {
   const t = useTranslations('campaign');
@@ -69,7 +76,7 @@ export function CampaignDetailPage({ id }: Readonly<{ id: string }>) {
         <CampaignReview campaign={data} me={me.data} />
       </div>
       <div role="tablist" aria-label={t('tabs.label')} className="flex gap-1 border-b border-line">
-        {(['tong-quan', 'nguoi-nhan'] as const).map((value) => (
+        {(['tong-quan', 'nguoi-nhan', 'phan-hoi'] as const).map((value) => (
           <button
             key={value}
             type="button"
@@ -84,12 +91,14 @@ export function CampaignDetailPage({ id }: Readonly<{ id: string }>) {
               })
             }
           >
-            {t(value === 'tong-quan' ? 'tabs.overview' : 'tabs.recipients')}
+            {t(TAB_LABEL[value])}
           </button>
         ))}
       </div>
       <div role="tabpanel" id="campaign-tabpanel" aria-labelledby={`campaign-tab-${tab}`}>
-        {tab === 'nguoi-nhan' ? (
+        {tab === 'phan-hoi' ? (
+          <CampaignReplies campaignId={id} stepCount={flowSteps(data.steps)?.length ?? 1} />
+        ) : tab === 'nguoi-nhan' ? (
           <CampaignRecipients campaignId={id} stepCount={flowSteps(data.steps)?.length ?? 1} />
         ) : (
           <CampaignOverview campaign={data} me={me.data} />

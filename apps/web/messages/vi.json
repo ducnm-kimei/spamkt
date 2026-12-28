@@ -638,7 +638,8 @@
     "tabs": {
       "label": "Chi tiết campaign",
       "overview": "Tổng quan",
-      "recipients": "Người nhận"
+      "recipients": "Người nhận",
+      "replies": "Phản hồi"
     },
     "recipients": {
       "table": "Người nhận campaign",
@@ -1255,6 +1256,26 @@
       "forbidden": "Bạn không có quyền thực hiện thao tác này.",
       "notFound": "Không tìm thấy hoặc bạn không có quyền xem.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    },
+    "replies": {
+      "table": "Khách đã phản hồi",
+      "content": "Nội dung phản hồi",
+      "time": "Phản hồi lúc",
+      "hint": "Tin đầu tiên khách trả lời trong 72 giờ sau tin campaign. Mở hội thoại để xem toàn bộ.",
+      "empty": "Chưa có khách phản hồi.",
+      "emptyHint": "Khách trả lời trong 72 giờ sau tin campaign sẽ hiện ở đây.",
+      "loadError": "Không tải được danh sách phản hồi.",
+      "hidden": "Bạn không có quyền xem nội dung.",
+      "recalled": "Tin đã thu hồi",
+      "kind": {
+        "photo": "[Hình ảnh]",
+        "sticker": "[Sticker]",
+        "file": "[Tệp]",
+        "voice": "[Tin thoại]",
+        "video": "[Video]",
+        "link": "[Liên kết]",
+        "other": "[Nội dung khác]"
+      }
     }
   },
   "reports": {

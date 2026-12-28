@@ -440,7 +440,7 @@ describe('S6 route coverage checker', () => {
   it('has a handwritten row for every mounted S6 route and no stale rows', () => {
     expect(missingRows(mounted)).toEqual([]);
     expect(staleRows(mounted.filter(isCampaignRoute))).toEqual([]);
-    expect(mounted.filter(isCampaignRoute)).toHaveLength(25);
+    expect(mounted.filter(isCampaignRoute)).toHaveLength(26);
   });
 });
 

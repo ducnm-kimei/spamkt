@@ -39,6 +39,7 @@ export function MessageList({
   onNextPage,
   onReload,
   focusNoteId,
+  focusMessageId,
   onDeleteNote,
   deletingNote,
 }: Readonly<{
@@ -52,6 +53,8 @@ export function MessageList({
   /** Reloads the page that holds this message. */
   onReload: (message: InboxMessage) => void;
   focusNoteId?: string;
+  /** Scrolls once to this message, reading older pages until it is there. */
+  focusMessageId?: string | undefined;
   onDeleteNote: (noteId: string) => void;
   deletingNote: boolean;
 }>) {
@@ -106,7 +109,9 @@ export function MessageList({
     if (newestKey === null || newestKey === seenNewest.current) return;
     const first = seenNewest.current === null;
     seenNewest.current = newestKey;
-    if (first || atBottom.current) toBottom();
+    // A link to one message opens there, not at the bottom.
+    if (first && focusMessageId) atBottom.current = false;
+    else if (first || atBottom.current) toBottom();
     else setShowNew(true);
     opened.current = true;
   }, [newestKey]); // only when the newest message changes
@@ -120,6 +125,26 @@ export function MessageList({
     focused.current = focusNoteId;
     virtualizer.scrollToIndex(index, { align: 'center' });
   }, [rows, focusNoteId]); // scrolls once per note id (guarded by focused ref)
+
+  // The linked message: centred (what it answers stays above it) and marked. Until its page is
+  // loaded, read older ones; a message that is nowhere leaves the thread at the bottom.
+  const reached = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusMessageId || reached.current === focusMessageId) return;
+    const index = rows.findIndex(
+      (row) => row.kind === 'message' && row.message.id === focusMessageId,
+    );
+    if (index >= 0) {
+      reached.current = focusMessageId;
+      atBottom.current = false;
+      virtualizer.scrollToIndex(index, { align: 'center' });
+    } else if (hasNextPage && !nextPageFailed) {
+      if (!fetchingNext) void onNextPage();
+    } else if (!hasNextPage) {
+      reached.current = focusMessageId;
+      toBottom();
+    }
+  }, [rows, focusMessageId, hasNextPage, fetchingNext, nextPageFailed]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -179,7 +204,12 @@ export function MessageList({
                 key={v.key}
                 data-index={v.index}
                 ref={virtualizer.measureElement}
-                className="absolute inset-x-0 top-0"
+                className={`absolute inset-x-0 top-0${
+                  row.kind === 'message' && row.message.id === focusMessageId ? ' bg-brand/10' : ''
+                }`}
+                aria-current={
+                  row.kind === 'message' && row.message.id === focusMessageId ? 'true' : undefined
+                }
                 style={{ transform: `translateY(${v.start}px)` }}
               >
                 {row.kind === 'history' ? (

@@ -110,7 +110,10 @@ function setup(
 function noExport() {
   for (const el of [...screen.queryAllByRole('button'), ...screen.queryAllByRole('link')])
     expect(el.textContent ?? '').not.toMatch(/xuất|export|csv/i);
-  expect(document.body.textContent).not.toMatch(/Đã xem|Phản hồi|Đặt lịch/);
+  // The replies tab is a label: only the recipients panel is checked.
+  expect(document.querySelector('[role="tabpanel"]')?.textContent).not.toMatch(
+    /Đã xem|Phản hồi|Đặt lịch/,
+  );
 }
 
 describe('campaign recipients tab', () => {

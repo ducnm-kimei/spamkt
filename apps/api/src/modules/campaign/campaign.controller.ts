@@ -334,6 +334,23 @@ export class CampaignRecipientListDto {
   @ApiProperty({ type: [CampaignRecipientDto] }) items!: CampaignRecipientDto[];
   @ApiProperty({ type: String, nullable: true }) nextCursor!: string | null;
 }
+export class CampaignReplyDto implements shared.CampaignReplyDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ type: String, minLength: 4, maxLength: 4 }) shortId!: string;
+  @ApiProperty({ type: String, nullable: true }) name!: string | null;
+  @ApiProperty({ type: String, nullable: true }) phone!: string | null;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: 5 }) stepNo!: number;
+  @ApiProperty({ format: 'date-time' }) repliedAt!: string;
+  @ApiProperty({ type: String, format: 'uuid', nullable: true }) conversationId!: string | null;
+  @ApiProperty({ type: String, format: 'uuid', nullable: true }) messageId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) contentKind!: string | null;
+  @ApiProperty({ type: String, nullable: true }) text!: string | null;
+  @ApiProperty() recalled!: boolean;
+}
+export class CampaignReplyListDto {
+  @ApiProperty({ type: [CampaignReplyDto] }) items!: CampaignReplyDto[];
+  @ApiProperty({ type: String, nullable: true }) nextCursor!: string | null;
+}
 /** Enrollment reads expose only scoped, sanitized PII and public lifecycle fields. */
 export class CampaignEnrollmentReadDto implements shared.CampaignEnrollmentReadDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
@@ -584,6 +601,30 @@ export class CampaignController {
   @problems()
   async get(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
     return guarded(this.svc.get(actorOf(req), id));
+  }
+
+  @Get(':id/replies')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'listCampaignReplies',
+    summary: 'Recipients of one campaign who replied, newest reply first; phones masked.',
+  })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 50 },
+  })
+  @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string', maxLength: 200 } })
+  @ApiOkResponse({ type: CampaignReplyListDto })
+  @problems()
+  async replyList(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Query() query: unknown,
+  ): Promise<CampaignReplyListDto> {
+    return guarded(this.recipients.replies(actorOf(req), id, query));
   }
 
   @Get(':id/recipients')

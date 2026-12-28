@@ -150,6 +150,9 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   }, [needOlderNotes, fetchingOlderNotes, olderNotesFailed, fetchOlderNotes]);
   const focusRaw = params.get('note');
   const focusNoteId = focusRaw && UUID.test(focusRaw) ? focusRaw.toLowerCase() : undefined;
+  // A campaign reply link opens the thread at that message (`?tin=`).
+  const messageRaw = params.get('tin');
+  const focusMessageId = messageRaw && UUID.test(messageRaw) ? messageRaw.toLowerCase() : undefined;
   const refuseSend = useCallback(() => {
     toast({ title: tSend('disconnected'), kind: 'error' });
     reloadDetail();
@@ -355,6 +358,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
               } else void messages.refetch();
             }}
             focusNoteId={focusNoteId}
+            focusMessageId={focusMessageId}
             onDeleteNote={deleteNote.mutate}
             deletingNote={deleteNote.isPending}
           />

@@ -1,7 +1,12 @@
 // S6-08d; CLAUDE.md invariants 1, 2, 7. Read-only recipients and history of one campaign inside
 // the caller's withTenant. Name and phone only inside customer.view (phone always masked),
 // conversation id only inside chat.view/chat.queue; otherwise null.
-import { type CampaignHistoryDto, type CampaignRecipientDto, maskPhone } from '@spamkt/shared';
+import {
+  type CampaignHistoryDto,
+  type CampaignRecipientDto,
+  type CampaignReplyDto,
+  maskPhone,
+} from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { nameOf } from '../chat/content-mask.js';
@@ -94,6 +99,84 @@ export async function listRecipients(
       stepNo: r.stepNo,
       dueAt: r.dueAt,
       repliedAt: r.repliedAt,
+    })),
+    nextCursor:
+      rows.length > limit && last !== undefined ? encodeInboxCursor(last.cursorAt, last.id) : null,
+  };
+}
+
+type ReplyRow = Omit<CampaignReplyDto, 'shortId' | 'name'> & {
+  customerId: string;
+  fullName: string | null;
+  displayName: string | null;
+  cursorAt: string;
+};
+
+/** Recipients who replied, newest reply first. The message is the one attribution stamped
+ * (`replied_at` is its `sent_at`); it is read only for a conversation in the caller's chat scope. */
+export async function listReplies(
+  tx: Tx,
+  campaignId: string,
+  customerAccess: CustomerAccess | undefined,
+  conversationAccess: ConversationAccess | undefined,
+  limit: number,
+  after: { at: string; id: string } | undefined,
+) {
+  const seen: SQL = customerAccess === undefined ? sql`false` : customerScopeWhere(customerAccess);
+  const chat: SQL =
+    conversationAccess === undefined ? sql`false` : conversationScopeWhere(conversationAccess);
+  const cursor =
+    after === undefined
+      ? sql``
+      : sql`AND (campaign_recipients.replied_at, campaign_recipients.id)
+          < (${after.at}::timestamptz, ${after.id}::uuid)`;
+  const { rows } = await tx.execute<ReplyRow & Record<string, unknown>>(sql`
+    SELECT campaign_recipients.id::text AS id, campaign_recipients.customer_id::text AS "customerId",
+      CASE WHEN ${seen} THEN customers.full_name END AS "fullName",
+      CASE WHEN ${seen} THEN customers.display_name END AS "displayName",
+      CASE WHEN ${seen} THEN (SELECT i.value FROM customer_identities i
+        WHERE i.tenant_id = customers.tenant_id AND i.customer_id = customers.id
+          AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) END AS phone,
+      campaign_recipients.step_no AS "stepNo",
+      ${iso('campaign_recipients.replied_at')} AS "repliedAt",
+      chat.id::text AS "conversationId", reply.id::text AS "messageId",
+      reply.content_kind AS "contentKind",
+      CASE WHEN reply.recalled_at IS NULL THEN reply.text END AS text,
+      (reply.recalled_at IS NOT NULL) AS recalled,
+      to_char(campaign_recipients.replied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+        AS "cursorAt"
+    FROM campaign_recipients
+    JOIN customers ON customers.tenant_id = campaign_recipients.tenant_id
+      AND customers.id = campaign_recipients.customer_id
+    LEFT JOIN LATERAL (SELECT conversations.id FROM conversations
+      WHERE conversations.tenant_id = campaign_recipients.tenant_id
+        AND conversations.id = campaign_recipients.conversation_id AND ${chat}) chat ON true
+    LEFT JOIN LATERAL (SELECT m.id, m.content_kind, m.text, m.recalled_at FROM messages m
+      WHERE m.tenant_id = campaign_recipients.tenant_id AND m.conversation_id = chat.id
+        AND m.sent_at = campaign_recipients.replied_at AND m.direction = 'inbound'
+        AND m.origin = 'customer' AND m.merged_into_id IS NULL
+      ORDER BY m.id LIMIT 1) reply ON true
+    WHERE campaign_recipients.campaign_id = ${campaignId}::uuid
+      AND campaign_recipients.status = 'sent' AND campaign_recipients.replied_at IS NOT NULL
+      ${cursor}
+    ORDER BY campaign_recipients.replied_at DESC, campaign_recipients.id DESC
+    LIMIT ${limit + 1}`);
+  const head = rows.slice(0, limit);
+  const last = head.at(-1);
+  return {
+    items: head.map((r): CampaignReplyDto => ({
+      id: r.id,
+      shortId: r.customerId.slice(0, 4),
+      name: nameOf(r.fullName ?? r.displayName, false),
+      phone: r.phone === null ? null : maskPhone(r.phone),
+      stepNo: r.stepNo,
+      repliedAt: r.repliedAt,
+      conversationId: r.conversationId,
+      messageId: r.messageId,
+      contentKind: r.contentKind,
+      // Always masked here, whatever the caller's phone scope: the thread itself unmasks (audited).
+      text: nameOf(r.text, false),
+      recalled: r.recalled === true,
     })),
     nextCursor:
       rows.length > limit && last !== undefined ? encodeInboxCursor(last.cursorAt, last.id) : null,
