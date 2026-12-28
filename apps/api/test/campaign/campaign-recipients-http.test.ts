@@ -136,6 +136,96 @@ describe('GET /campaigns/:id/recipients (S6-08d)', () => {
   });
 });
 
+describe('GET /campaigns/:id/replies', () => {
+  let campaign: string;
+  const messageIds: string[] = [];
+  const conversations: string[] = [];
+  const AT = ['2026-11-02T03:00:00.000001Z', '2026-11-02T04:00:00.000002Z'];
+
+  beforeAll(async () => {
+    campaign = (await w.create('ma')).id;
+    for (const [i, repliedAt] of AT.entries()) {
+      const [customer, conversation, message] = [uuidv7(), uuidv7(), uuidv7()];
+      conversations.push(conversation);
+      messageIds.push(message);
+      await w.exec(
+        `INSERT INTO customers (id, tenant_id, source, full_name) VALUES ($1, $2, 'manual', $3)`,
+        [customer, w.tenant, `Khach tra loi ${i}`],
+      );
+      await w.exec(
+        `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
+           thread_type, thread_id, status, status_at, last_message_at)
+         VALUES ($1, $2, $3, $4, $5, 'user', $6, 'open', now(), now())`,
+        [conversation, w.tenant, w.A, acc, customer, `thr-${uuidv7()}`],
+      );
+      await w.exec(
+        `INSERT INTO messages (id, tenant_id, sent_at, conversation_id, channel_account_id,
+           direction, origin, msg_type, content_kind, text, zalo_msg_id, received_at)
+         VALUES ($1, $2, $3::timestamptz, $4, $5, 'inbound', 'customer', 'webchat', 'text',
+           $6, $7, $3::timestamptz)`,
+        [message, w.tenant, repliedAt, conversation, acc, `Goi em 0912345123 ${i}`, uuidv7()],
+      );
+      await w.exec(
+        `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id,
+           customer_id, conversation_id, status, queued_at, decided_at, message_id,
+           message_sent_at, replied_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'sent', now(), now(), gen_random_uuid(),
+           $7::timestamptz - interval '1 hour', $7::timestamptz)`,
+        [uuidv7(), w.tenant, campaign, acc, customer, conversation, repliedAt],
+      );
+    }
+  }, 60_000);
+
+  const url = (query = '') => `/campaigns/${campaign}/replies${query}`;
+
+  it('lists newest reply first with the replying message and masked phones', async () => {
+    const p = await page('owner', url());
+    expect(p.items.map((i) => i.messageId)).toEqual([messageIds[1], messageIds[0]]);
+    expect(p.items.map((i) => i.conversationId)).toEqual([conversations[1], conversations[0]]);
+    expect(p.items[0]!.name).toBe('Khach tra loi 1');
+    expect(p.items[0]!.contentKind).toBe('text');
+    expect(p.items[0]!.text).toContain('Goi em');
+    expect(JSON.stringify(p)).not.toContain('0912345123');
+  });
+
+  it('pages by cursor without skipping or repeating', async () => {
+    const first = await page('owner', url('?limit=1'));
+    const second = await page('owner', url(`?limit=1&cursor=${first.nextCursor}`));
+    expect([...first.items, ...second.items].map((i) => i.messageId)).toEqual([
+      messageIds[1],
+      messageIds[0],
+    ]);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('keeps no content of a recalled reply', async () => {
+    await w.exec(`UPDATE messages SET recalled_at = now() WHERE id = $1`, [messageIds[0]]);
+    const item = (await page('owner', url())).items[1]!;
+    expect([item.messageId, item.recalled, item.text]).toEqual([messageIds[0], true, null]);
+  });
+
+  it('gives no content or link outside chat.view', async () => {
+    const p = await page('mc', url());
+    expect(p.items).toHaveLength(2);
+    for (const item of p.items)
+      expect([item.name, item.conversationId, item.messageId, item.text]).toEqual([
+        null,
+        null,
+        null,
+        null,
+      ]);
+  });
+
+  it('refuses a bad query, a missing grant, another scope and another tenant', async () => {
+    expect(codeOf(await get('owner', url('?x=1')))).toBe('400 BAD_REQUEST');
+    expect(codeOf(await get('owner', url('?cursor=zz')))).toBe('400 BAD_REQUEST');
+    expect(codeOf(await get('sa', url()))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await get('mb', url()))).toBe('404 NOT_FOUND');
+    const foreign = await w.create('foreign');
+    expect(codeOf(await get('owner', `/campaigns/${foreign.id}/replies`))).toBe('404 NOT_FOUND');
+  });
+});
+
 describe('recipient enrollment and step reads (S7-06f)', () => {
   let parent: string;
   let otherParent: string;

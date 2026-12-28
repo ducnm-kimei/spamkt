@@ -1494,6 +1494,27 @@ export interface components {
       items: components['schemas']['CampaignRecipientDto'][];
       nextCursor: string | null;
     };
+    CampaignReplyDto: {
+      contentKind: string | null;
+      /** Format: uuid */
+      conversationId: string | null;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      messageId: string | null;
+      name: string | null;
+      phone: string | null;
+      recalled: boolean;
+      /** Format: date-time */
+      repliedAt: string;
+      shortId: string;
+      stepNo: number;
+      text: string | null;
+    };
+    CampaignReplyListDto: {
+      items: components['schemas']['CampaignReplyDto'][];
+      nextCursor: string | null;
+    };
     CampaignReportCodeCountDto: {
       code: string;
       count: number;

@@ -21,6 +21,8 @@ const ESTIMATE = 72;
 const OVERSCAN = 6;
 /** Read older messages once the top is this close (px). */
 const NEAR_TOP = 200;
+/** Older pages read, at most, to find a linked message (each may be audited server side). */
+const MAX_FOCUS_PAGES = 20;
 /** Closer than this to the bottom counts as "at the bottom" (px). */
 const NEAR_BOTTOM = 120;
 
@@ -39,6 +41,9 @@ export function MessageList({
   onNextPage,
   onReload,
   focusNoteId,
+  focusMessageId,
+  refreshing,
+  onRefreshNewest,
   onDeleteNote,
   deletingNote,
 }: Readonly<{
@@ -52,6 +57,13 @@ export function MessageList({
   /** Reloads the page that holds this message. */
   onReload: (message: InboxMessage) => void;
   focusNoteId?: string;
+  /** Scrolls once to this message, reading older pages until it is there. */
+  focusMessageId?: string | undefined;
+  /** A read other than an older page is in flight (paging now would cancel it). */
+  refreshing: boolean;
+  /** Reads the newest page (a cached thread may not have the linked message yet); resolves
+   * whether the cache now holds it. */
+  onRefreshNewest: (messageId: string) => Promise<boolean>;
   onDeleteNote: (noteId: string) => void;
   deletingNote: boolean;
 }>) {
@@ -106,7 +118,9 @@ export function MessageList({
     if (newestKey === null || newestKey === seenNewest.current) return;
     const first = seenNewest.current === null;
     seenNewest.current = newestKey;
-    if (first || atBottom.current) toBottom();
+    // A link to one message opens there, not at the bottom.
+    if (first && focusMessageId) atBottom.current = false;
+    else if (first || atBottom.current) toBottom();
     else setShowNew(true);
     opened.current = true;
   }, [newestKey]); // only when the newest message changes
@@ -121,12 +135,67 @@ export function MessageList({
     virtualizer.scrollToIndex(index, { align: 'center' });
   }, [rows, focusNoteId]); // scrolls once per note id (guarded by focused ref)
 
+  // The linked message: centred (what it answers stays above it) and marked. If it is not loaded,
+  // read the newest page first (the cache may predate it), then a bounded number of older ones.
+  const reached = useRef<string | null>(null);
+  const asked = useRef<string | null>(null);
+  const olderReads = useRef(0);
+  // The answer of that read: the rows it brought may render only after it resolves.
+  const [newest, setNewest] = useState<{ id: string; found: boolean } | null>(null);
+  const [missing, setMissing] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusMessageId || reached.current === focusMessageId) return;
+    const index = rows.findIndex(
+      (row) => row.kind === 'message' && row.message.id === focusMessageId,
+    );
+    if (index >= 0) {
+      reached.current = focusMessageId;
+      const el = scrollRef.current;
+      // A thread too short to scroll sends no scroll event: the reader stays "at the bottom".
+      atBottom.current = !!el && el.scrollHeight - el.clientHeight <= NEAR_BOTTOM;
+      if (atBottom.current) setShowNew(false);
+      setMissing(null);
+      virtualizer.scrollToIndex(index, { align: 'center' });
+    } else if (asked.current !== focusMessageId) {
+      asked.current = focusMessageId;
+      olderReads.current = 0;
+      void onRefreshNewest(focusMessageId)
+        .catch(() => false)
+        .then((found) => setNewest({ id: focusMessageId, found }));
+    } else if (newest?.id !== focusMessageId || newest.found) {
+      return;
+    } else if (refreshing || fetchingNext || nextPageFailed) {
+      return;
+    } else if (hasNextPage && olderReads.current < MAX_FOCUS_PAGES) {
+      olderReads.current += 1;
+      void onNextPage();
+    } else {
+      reached.current = focusMessageId;
+      setMissing(focusMessageId);
+      toBottom();
+    }
+  }, [rows, focusMessageId, hasNextPage, fetchingNext, nextPageFailed, refreshing, newest]);
+
+  // The reader scrolling by hand ends the search: nothing pulls them back afterwards.
+  const stopSeeking = () => {
+    if (focusMessageId && asked.current === focusMessageId) reached.current = focusMessageId;
+  };
+
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM;
     if (atBottom.current) setShowNew(false);
-    const older = opened.current && hasNextPage && !fetchingNext && !nextPageFailed;
+    // While a linked message is being looked up, only that search reads pages. And until its
+    // newest-page read is in, no older page at all, even once the reader has taken over: that read
+    // would cancel it and keep the old cache.
+    const seeking = !!focusMessageId && reached.current !== focusMessageId;
+    const reading =
+      !!focusMessageId &&
+      asked.current === focusMessageId &&
+      (newest?.id !== focusMessageId || refreshing);
+    const older =
+      !seeking && !reading && opened.current && hasNextPage && !fetchingNext && !nextPageFailed;
     // `asking` covers the gap before `fetchingNext` turns true: a second scroll event there would
     // cancel the read in flight and start it again.
     if (older && !asking.current && el.scrollTop <= NEAR_TOP) {
@@ -160,6 +229,13 @@ export function MessageList({
           </Button>
         </div>
       ) : null}
+      {focusMessageId &&
+      missing === focusMessageId &&
+      !rows.some((row) => row.kind === 'message' && row.message.id === focusMessageId) ? (
+        <p role="status" className="border-b border-line py-1 text-center text-xs text-ink-muted">
+          {t('focusMissing')}
+        </p>
+      ) : null}
       <div
         ref={scrollRef}
         role="log"
@@ -168,6 +244,8 @@ export function MessageList({
         // Focusable so the history scrolls from the keyboard too.
         tabIndex={0}
         onScroll={onScroll}
+        onWheel={stopSeeking}
+        onTouchMove={stopSeeking}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
       >
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
@@ -179,7 +257,12 @@ export function MessageList({
                 key={v.key}
                 data-index={v.index}
                 ref={virtualizer.measureElement}
-                className="absolute inset-x-0 top-0"
+                className={`absolute inset-x-0 top-0${
+                  row.kind === 'message' && row.message.id === focusMessageId ? ' bg-brand/10' : ''
+                }`}
+                aria-current={
+                  row.kind === 'message' && row.message.id === focusMessageId ? 'true' : undefined
+                }
                 style={{ transform: `translateY(${v.start}px)` }}
               >
                 {row.kind === 'history' ? (

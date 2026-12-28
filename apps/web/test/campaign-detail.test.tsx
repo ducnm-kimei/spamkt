@@ -150,7 +150,10 @@ describe('campaign detail', () => {
     expect(screen.getByText(/tạm dừng tay/)).toBeTruthy();
     expect(screen.getByText('01/12 09:30')).toBeTruthy();
     expect(screen.getByText('Cơ sở Q1')).toBeTruthy();
-    expect(screen.queryByText(/Đã xem|Phản hồi|Đặt lịch/)).toBeNull();
+    // The replies tab is a label; the overview itself shows no reply or read stats.
+    expect(
+      screen.queryByText(/Đã xem|Phản hồi|Đặt lịch/, { ignore: 'script, style, [role="tab"]' }),
+    ).toBeNull();
     for (const name of [/Sửa/, /Duyệt/, /Từ chối/, /Xuất/])
       expect(screen.queryByRole('button', { name })).toBeNull();
   });

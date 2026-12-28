@@ -306,6 +306,7 @@ describe('OpenAPI generation', () => {
       '/campaigns/{id}/pause',
       '/campaigns/{id}/recipients',
       '/campaigns/{id}/reject',
+      '/campaigns/{id}/replies',
       '/campaigns/{id}/report', // S7-11a
       '/campaigns/{id}/resume',
       '/campaigns/{id}/schedule',
@@ -1136,6 +1137,8 @@ describe('pagination schemas', () => {
         'CampaignRecipientCountsDto',
         'CampaignRecipientDto',
         'CampaignRecipientListDto',
+        'CampaignReplyDto',
+        'CampaignReplyListDto',
         'CampaignReportCodeCountDto',
         'CampaignReportDto',
         'CampaignReportFailuresDto',

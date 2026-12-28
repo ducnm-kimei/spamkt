@@ -39,6 +39,7 @@ export const CAMPAIGN_ROUTE_TABLE: Record<string, CampaignRouteRow> = {
   'GET /campaigns/:id': campaignRead,
   'GET /campaigns/:id/report': campaignRead,
   'GET /campaigns/:id/recipients': campaignRead,
+  'GET /campaigns/:id/replies': campaignRead,
   'GET /campaigns/:id/enrollments': campaignRead,
   'GET /campaigns/:id/history': campaignRead,
   'GET /campaigns/:id/image': campaignRead,

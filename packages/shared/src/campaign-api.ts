@@ -210,6 +210,26 @@ export interface CampaignRecipientDto {
   dueAt?: string | null;
   repliedAt?: string | null;
 }
+export const campaignReplyQuerySchema = z.strictObject({
+  limit: z.coerce.number().int().min(1).max(50).default(30),
+  cursor: z.string().max(200).optional(),
+});
+/** One recipient who replied, with that first attributed reply. Conversation, message and content
+ * are null outside the caller's chat scope; name and phone outside the customer scope. */
+export interface CampaignReplyDto {
+  id: string;
+  shortId: string;
+  name: string | null;
+  phone: string | null;
+  stepNo: number;
+  repliedAt: string;
+  conversationId: string | null;
+  messageId: string | null;
+  contentKind: string | null;
+  /** Phones are always masked; null for a recalled or non-text message without a caption. */
+  text: string | null;
+  recalled: boolean;
+}
 /** S7-06f: enrollment status reads expose the anchor; chat links belong only to recipients. */
 export type CampaignEnrollmentReadDto = Pick<
   CampaignEnrollmentDto,

@@ -268,9 +268,9 @@ export function actionErrorKey(error: unknown): ActionErrorKey {
   return 'generic';
 }
 
-export type DetailTab = 'tong-quan' | 'nguoi-nhan';
+export type DetailTab = 'tong-quan' | 'nguoi-nhan' | 'phan-hoi';
 export function parseDetailTab(raw: string | null): DetailTab {
-  return raw === 'nguoi-nhan' ? 'nguoi-nhan' : 'tong-quan';
+  return raw === 'nguoi-nhan' || raw === 'phan-hoi' ? raw : 'tong-quan';
 }
 
 export type CampaignRecipient = components['schemas']['CampaignRecipientDto'];

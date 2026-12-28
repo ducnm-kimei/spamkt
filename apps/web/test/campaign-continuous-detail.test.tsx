@@ -212,7 +212,10 @@ describe('continuous campaign detail', () => {
     expect(document.body.textContent).not.toMatch(
       /weird_code|other_code|private_skip_code|Khách bí mật|0912345678|Tin riêng/,
     );
-    expect(screen.queryByText(/Đã xem|Phản hồi|Đặt lịch/)).toBeNull();
+    // The replies tab is a label, not a stat.
+    expect(
+      screen.queryByText(/Đã xem|Phản hồi|Đặt lịch/, { ignore: 'script, style, [role="tab"]' }),
+    ).toBeNull();
     expect(screen.queryByRole('button', { name: /xuất/i })).toBeNull();
     expect(screen.queryByRole('link', { name: /xuất/i })).toBeNull();
   });

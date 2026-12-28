@@ -313,6 +313,7 @@ Quy ước S7 (thêm vào quy ước chung ở đầu file, không thay):
 - [ ] Số liệu lấy từ nguồn gốc (`campaign_recipients`, `messages.send_status`, tin vào, `booking_links`/`appointments`), không nhân bản lệch; khoảng ngày nhập/hiển thị `Asia/Ho_Chi_Minh`.
 - [ ] Quyền xem theo Q-65 (đề xuất: chỉ `campaign.create`/`campaign.approve` phủ cơ sở, `report.view` không đủ); thiếu → 403, campaign ngoài phạm vi → 404; tổng của nhiều campaign chỉ tính campaign trong phạm vi.
 - [ ] Báo cáo chỉ là số tổng hợp: không tên khách, SĐT hay nội dung tin trả lời; danh sách người nhận vẫn theo US-CMP-13 (tên theo `customer.view`, SĐT luôn che). Không xuất file người nhận ở S7 (Q-65).
+- [ ] Tab "Phản hồi" của chi tiết campaign (chủ dự án yêu cầu 28/12/2026; là danh sách, không phải báo cáo): khách đã trả lời theo cách tính Q-64 kèm tin đầu tiên, tên theo `customer.view`, SĐT luôn che; nội dung và link `?tin=` chỉ cho người xem được hội thoại; hộp chat cuộn tới và đánh dấu đúng tin đó.
 - [ ] Trang Báo cáo/Tổng quan: chỉ số "Lịch từ campaign" như demo (`Dashboard.tsx`) cho người có quyền theo Q-65; người không có quyền không thấy ô này (không hiện 0).
 - [ ] Cập nhật realtime theo US-CMP-16 (gộp ≤ 1 sự kiện / 2 giây / campaign).
 

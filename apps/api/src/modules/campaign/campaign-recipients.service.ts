@@ -71,6 +71,25 @@ export class CampaignRecipientsService {
     });
   }
 
+  replies(actor: Actor, id: string, raw: unknown) {
+    return this.run(actor, id, async ({ tx, p, campaignId }) => {
+      const q = shared.campaignReplyQuerySchema.safeParse(raw);
+      if (!q.success) throw badRequest();
+      const after = q.data.cursor === undefined ? undefined : decodeInboxCursor(q.data.cursor);
+      if (q.data.cursor !== undefined && after === undefined) throw badRequest();
+      const customer =
+        shared.scopeOf(p, 'customer.view') === undefined
+          ? undefined
+          : customerAccessOf(p, actor.userId);
+      const conversation =
+        shared.scopeOf(p, 'chat.view') === undefined &&
+        shared.scopeOf(p, 'chat.queue') === undefined
+          ? undefined
+          : conversationAccessOf(p, actor.userId);
+      return recipients.listReplies(tx, campaignId, customer, conversation, q.data.limit, after);
+    });
+  }
+
   enrollments(actor: Actor, id: string, raw: unknown) {
     return this.run(actor, id, async ({ tx, p, campaignId }) => {
       const q = shared.campaignEnrollmentQuerySchema.safeParse(raw);
