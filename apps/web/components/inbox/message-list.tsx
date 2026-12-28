@@ -21,6 +21,8 @@ const ESTIMATE = 72;
 const OVERSCAN = 6;
 /** Read older messages once the top is this close (px). */
 const NEAR_TOP = 200;
+/** Older pages read, at most, to find a linked message (each may be audited server side). */
+const MAX_FOCUS_PAGES = 20;
 /** Closer than this to the bottom counts as "at the bottom" (px). */
 const NEAR_BOTTOM = 120;
 
@@ -40,6 +42,8 @@ export function MessageList({
   onReload,
   focusNoteId,
   focusMessageId,
+  refreshing,
+  onRefreshNewest,
   onDeleteNote,
   deletingNote,
 }: Readonly<{
@@ -55,6 +59,10 @@ export function MessageList({
   focusNoteId?: string;
   /** Scrolls once to this message, reading older pages until it is there. */
   focusMessageId?: string | undefined;
+  /** A read other than an older page is in flight (paging now would cancel it). */
+  refreshing: boolean;
+  /** Reads the newest page: a cached thread may not have the linked message yet. */
+  onRefreshNewest: () => Promise<unknown>;
   onDeleteNote: (noteId: string) => void;
   deletingNote: boolean;
 }>) {
@@ -126,9 +134,13 @@ export function MessageList({
     virtualizer.scrollToIndex(index, { align: 'center' });
   }, [rows, focusNoteId]); // scrolls once per note id (guarded by focused ref)
 
-  // The linked message: centred (what it answers stays above it) and marked. Until its page is
-  // loaded, read older ones; a message that is nowhere leaves the thread at the bottom.
+  // The linked message: centred (what it answers stays above it) and marked. If it is not loaded,
+  // read the newest page first (the cache may predate it), then a bounded number of older ones.
   const reached = useRef<string | null>(null);
+  const asked = useRef<string | null>(null);
+  const olderReads = useRef(0);
+  const [refreshedFor, setRefreshedFor] = useState<string | null>(null);
+  const [missing, setMissing] = useState<string | null>(null);
   useEffect(() => {
     if (!focusMessageId || reached.current === focusMessageId) return;
     const index = rows.findIndex(
@@ -136,15 +148,29 @@ export function MessageList({
     );
     if (index >= 0) {
       reached.current = focusMessageId;
-      atBottom.current = false;
+      const el = scrollRef.current;
+      // A thread too short to scroll sends no scroll event: the reader stays "at the bottom".
+      atBottom.current = !!el && el.scrollHeight - el.clientHeight <= NEAR_BOTTOM;
+      if (atBottom.current) setShowNew(false);
+      setMissing(null);
       virtualizer.scrollToIndex(index, { align: 'center' });
-    } else if (hasNextPage && !nextPageFailed) {
-      if (!fetchingNext) void onNextPage();
-    } else if (!hasNextPage) {
+    } else if (asked.current !== focusMessageId) {
+      asked.current = focusMessageId;
+      olderReads.current = 0;
+      void onRefreshNewest()
+        .catch(() => undefined)
+        .finally(() => setRefreshedFor(focusMessageId));
+    } else if (refreshedFor !== focusMessageId || refreshing || fetchingNext || nextPageFailed) {
+      return;
+    } else if (hasNextPage && olderReads.current < MAX_FOCUS_PAGES) {
+      olderReads.current += 1;
+      void onNextPage();
+    } else {
       reached.current = focusMessageId;
+      setMissing(focusMessageId);
       toBottom();
     }
-  }, [rows, focusMessageId, hasNextPage, fetchingNext, nextPageFailed]);
+  }, [rows, focusMessageId, hasNextPage, fetchingNext, nextPageFailed, refreshing, refreshedFor]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -184,6 +210,11 @@ export function MessageList({
             {t('retry')}
           </Button>
         </div>
+      ) : null}
+      {focusMessageId && missing === focusMessageId ? (
+        <p role="status" className="border-b border-line py-1 text-center text-xs text-ink-muted">
+          {t('focusMissing')}
+        </p>
       ) : null}
       <div
         ref={scrollRef}

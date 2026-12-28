@@ -731,7 +731,7 @@ describe('Conversation: opened at one message (?tin=)', () => {
     const log = within(await messageLog());
     const text = await log.findByText('Tin 5');
     expect(text.closest('[aria-current="true"]')).toBeTruthy();
-    expect(messageCalls(calls)).toHaveLength(2);
+    expect(messageCalls(calls)).toHaveLength(3);
   });
 
   it('stops after the last page when the message is nowhere', async () => {
@@ -739,7 +739,39 @@ describe('Conversation: opened at one message (?tin=)', () => {
     const calls = mockApi(routes({ messages: paged }));
     renderScreen(<ConversationView id={ID} />);
     await messageLog();
-    await waitFor(() => expect(messageCalls(calls)).toHaveLength(2));
+    await screen.findByText(/Chưa tìm thấy tin được liên kết/);
+    expect(messageCalls(calls)).toHaveLength(3);
     expect(document.querySelector('[aria-current="true"]')).toBeNull();
+  });
+
+  it('reads the newest page first when the cached thread predates the message', async () => {
+    nav.search = `tin=${uid(60)}`;
+    const client = new QueryClient();
+    client.setQueryData(['inbox', 'messages', ID], {
+      pages: [pageOf(older, 'c-older')],
+      pageParams: [undefined],
+    });
+    const calls = mockApi(routes({ messages: () => json(pageOf(newer, 'c-older')) }));
+    renderScreen(<ConversationView id={ID} />, client);
+    const log = within(await messageLog());
+    const text = await log.findByText('Tin 60');
+    expect(text.closest('[aria-current="true"]')).toBeTruthy();
+    expect(messageCalls(calls).some((c) => c.search.includes('cursor'))).toBe(false);
+  });
+
+  it('gives up after a bounded number of older pages', async () => {
+    nav.search = `tin=${uid(999)}`;
+    let cursor = 0;
+    const calls = mockApi(
+      routes({
+        messages: (c) =>
+          json(
+            pageOf(new URLSearchParams(c.search).has('cursor') ? [] : newer, `c-${(cursor += 1)}`),
+          ),
+      }),
+    );
+    renderScreen(<ConversationView id={ID} />);
+    await screen.findByText(/Chưa tìm thấy tin được liên kết/, {}, { timeout: 5000 });
+    expect(messageCalls(calls).filter((c) => c.search.includes('cursor'))).toHaveLength(20);
   });
 });

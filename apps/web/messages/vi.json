@@ -1275,7 +1275,8 @@
         "video": "[Video]",
         "link": "[Liên kết]",
         "other": "[Nội dung khác]"
-      }
+      },
+      "unavailable": "Mở hội thoại để xem nội dung."
     }
   },
   "reports": {
@@ -3593,7 +3594,8 @@
       "retry": "Thử lại",
       "newMessages": "Tin mới ↓",
       "day": "{weekday} {date}",
-      "done": "Xong"
+      "done": "Xong",
+      "focusMissing": "Chưa tìm thấy tin được liên kết. Cuộn lên để xem tin cũ hơn."
     },
     "customer": {
       "zaloName": "Tên Zalo",

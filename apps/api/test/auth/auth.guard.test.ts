@@ -621,6 +621,7 @@ describe('route access metadata', () => {
           'GET /campaigns/:id/history': 'authenticated',
           'GET /campaigns/:id/image': 'authenticated', // US-CMP-26: scope checked in the service
           'GET /campaigns/:id/recipients': 'authenticated',
+          'GET /campaigns/:id/replies': 'authenticated', // scope checked in the service
           'GET /campaigns/:id/enrollments': 'authenticated',
           'GET /campaigns/:id/report': 'authenticated', // S7-11a
           'GET /reports/campaigns': 'authenticated',

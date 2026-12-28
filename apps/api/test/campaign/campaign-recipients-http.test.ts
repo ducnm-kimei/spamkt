@@ -198,6 +198,12 @@ describe('GET /campaigns/:id/replies', () => {
     expect(second.nextCursor).toBeNull();
   });
 
+  it('keeps no content of a recalled reply', async () => {
+    await w.exec(`UPDATE messages SET recalled_at = now() WHERE id = $1`, [messageIds[0]]);
+    const item = (await page('owner', url())).items[1]!;
+    expect([item.messageId, item.recalled, item.text]).toEqual([messageIds[0], true, null]);
+  });
+
   it('gives no content or link outside chat.view', async () => {
     const p = await page('mc', url());
     expect(p.items).toHaveLength(2);

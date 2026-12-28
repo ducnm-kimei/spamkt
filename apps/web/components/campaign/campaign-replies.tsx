@@ -56,7 +56,8 @@ export function CampaignReplies({
     );
 
   const contentOf = (r: (typeof items)[number]) => {
-    if (r.messageId === null) return t('replies.hidden');
+    if (r.conversationId === null) return t('replies.hidden');
+    if (r.messageId === null) return t('replies.unavailable');
     if (r.recalled) return t('replies.recalled');
     if (r.text) return r.text;
     const kind = KINDS.find((value) => value === r.contentKind);
@@ -115,6 +116,11 @@ export function CampaignReplies({
           })}
         </TableBody>
       </Table>
+      {list.isError ? (
+        <Notice tone="danger" live>
+          {t('replies.loadError')}
+        </Notice>
+      ) : null}
       {list.hasNextPage ? (
         <div className="flex justify-center">
           <Button

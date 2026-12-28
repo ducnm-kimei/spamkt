@@ -359,6 +359,8 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
             }}
             focusNoteId={focusNoteId}
             focusMessageId={focusMessageId}
+            refreshing={messages.isFetching && !messages.isFetchingNextPage}
+            onRefreshNewest={() => refreshNewestMessages(client, session.api(), id)}
             onDeleteNote={deleteNote.mutate}
             deletingNote={deleteNote.isPending}
           />

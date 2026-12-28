@@ -105,6 +105,8 @@ export async function listRecipients(
   };
 }
 
+const REPLY_PREVIEW_CHARS = 300;
+
 type ReplyRow = Omit<CampaignReplyDto, 'shortId' | 'name'> & {
   customerId: string;
   fullName: string | null;
@@ -155,7 +157,7 @@ export async function listReplies(
       WHERE m.tenant_id = campaign_recipients.tenant_id AND m.conversation_id = chat.id
         AND m.sent_at = campaign_recipients.replied_at AND m.direction = 'inbound'
         AND m.origin = 'customer' AND m.merged_into_id IS NULL
-      ORDER BY m.id LIMIT 1) reply ON true
+      ORDER BY (m.recalled_at IS NOT NULL), m.id LIMIT 1) reply ON true
     WHERE campaign_recipients.campaign_id = ${campaignId}::uuid
       AND campaign_recipients.status = 'sent' AND campaign_recipients.replied_at IS NOT NULL
       ${cursor}
@@ -175,7 +177,8 @@ export async function listReplies(
       messageId: r.messageId,
       contentKind: r.contentKind,
       // Always masked here, whatever the caller's phone scope: the thread itself unmasks (audited).
-      text: nameOf(r.text, false),
+      // Masked first, then cut: a cut number would no longer be recognised.
+      text: nameOf(r.text, false)?.slice(0, REPLY_PREVIEW_CHARS) ?? null,
       recalled: r.recalled === true,
     })),
     nextCursor:
