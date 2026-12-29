@@ -251,43 +251,22 @@ describe('inbox list scope (4 cases)', () => {
     expect(rows.find((r) => r.id === c.c1.id)?.branchName).toBe(`Branch ${A.q1}`);
     expect(rows.find((r) => r.id === c.c5.id)?.branchName).toBe(`Branch ${A.q2}`);
   });
-  it('names a customer by nickname > Zalo display name > spa full name in list, detail and search', async () => {
-    const w = await seedWorld('Inbox name priority');
+  it('keeps every name searchable, the spa-entered full name only with customer.view', async () => {
+    const w = await seedWorld('Inbox name search');
     const made = await addConversations(w, [{ branch: 'q1', at: iso(1000), name: 'Tên Zalo' }]);
     const { id, customerId } = made[0]!;
     const noProfile = access(w.user.owner, scope({ all: true }), scope({ all: true }));
     const a = { ...noProfile, customerView: scope({ all: true }) };
-    const nameOf = async () => (await list(w, a)).rows.find((r) => r.id === id)!.name;
-    const detailName = async () => {
-      const found = await detailOrMiss(w.tenantId, a, id);
-      return typeof found === 'string' ? found : found.name;
-    };
     await withTenant(w.tenantId, (tx) =>
       tx.execute(sql`UPDATE customers SET full_name = 'Tên spa đặt' WHERE id = ${customerId}`),
     );
-    expect(await nameOf()).toBe('Tên Zalo');
-    await withTenant(w.tenantId, (tx) =>
-      tx.execute(sql`UPDATE customers SET display_name = NULL WHERE id = ${customerId}`),
-    );
-    expect(await nameOf()).toBe('Tên spa đặt');
-    expect(await detailName()).toBe('Tên spa đặt');
-    // Without customer.view the spa-entered name is neither shown nor searchable.
-    expect((await list(w, noProfile)).rows.find((r) => r.id === id)!.name).toBeNull();
     expect(await idsOf(w, noProfile, { filters: { q: 'spa đặt' } })).toEqual([]);
     expect(await idsOf(w, a, { filters: { q: 'spa đặt' } })).toEqual([id]);
     await withTenant(w.tenantId, (tx) =>
-      tx.execute(
-        sql`UPDATE customers SET nickname = 'Tên gợi nhớ', display_name = 'Tên Zalo' WHERE id = ${customerId}`,
-      ),
+      tx.execute(sql`UPDATE customers SET nickname = 'Tên gợi nhớ' WHERE id = ${customerId}`),
     );
-    expect(await nameOf()).toBe('Tên gợi nhớ');
-    expect(await detailName()).toBe('Tên gợi nhớ');
     expect(await idsOf(w, a, { filters: { q: 'Tên gợi nhớ' } })).toEqual([id]);
     expect(await idsOf(w, a, { filters: { q: 'Tên Zalo' } })).toEqual([id]);
-    await withTenant(w.tenantId, (tx) =>
-      tx.execute(sql`UPDATE customers SET nickname = NULL WHERE id = ${customerId}`),
-    );
-    expect(await nameOf()).toBe('Tên Zalo');
   });
 
   it('manager with branch q1 sees only q1', async () => {
@@ -315,6 +294,100 @@ describe('inbox list scope (4 cases)', () => {
     }
     const found = await detailOrMiss(A.tenantId, sale, c.c1.id);
     expect(found).not.toBe('NOT_FOUND');
+  });
+});
+
+// S35-01c: the list name rule (customerListName) on the chat list and detail: alias, else
+// `<code> - <name>`, else name; full name and code only inside the caller's customer.view scope.
+describe('inbox customer name', () => {
+  type Names = { nickname?: string; code?: string; full?: string; display?: string };
+  type Viewer = 'inScope' | 'noCustomerView' | 'outOfCustomerScope';
+  let w!: World;
+  let conv!: { id: string; customerId: string | null };
+
+  beforeAll(async () => {
+    w = await seedWorld('Inbox name rule');
+    conv = (await addConversations(w, [{ branch: 'q1', at: iso(1000) }]))[0]!;
+  }, 60_000);
+
+  const setNames = (n: Names) =>
+    withTenant(w.tenantId, (tx) =>
+      tx.execute(sql`UPDATE customers SET nickname = ${n.nickname ?? null},
+        customer_code = ${n.code ?? null}, full_name = ${n.full ?? null},
+        display_name = ${n.display ?? null} WHERE id = ${conv.customerId}`),
+    );
+  const viewer = (kind: Viewer): ConversationAccess => {
+    const base = access(w.user.owner, scope({ all: true }), scope({ all: true }));
+    if (kind === 'noCustomerView') return base;
+    const customerView = kind === 'inScope' ? scope({ all: true }) : scope({ branches: [w.q2] });
+    return { ...base, customerView };
+  };
+  /** The list row and the detail of the conversation, as one caller sees them. */
+  async function shown(kind: Viewer, phone?: Scope) {
+    const a = viewer(kind);
+    const row = (await list(w, a, {}, phone)).rows.find((r) => r.id === conv.id)!;
+    const detail = await withTenant(w.tenantId, (tx) =>
+      findConversationDetail(tx, a, phone, conv.id, undefined),
+    );
+    return { row, detail };
+  }
+  async function expectNames(
+    kind: Viewer,
+    name: string | null,
+    avatarName: string | null,
+    phone?: Scope,
+  ) {
+    const { row, detail } = await shown(kind, phone);
+    expect(row).toMatchObject({ name, avatarName });
+    expect(detail).toMatchObject({ name, avatarName });
+    return JSON.stringify([row, detail]);
+  }
+
+  const profile = { code: 'KH1', full: 'Nguyễn Thị Lan', display: 'Lan Zalo' };
+  it.each<[string, Names, string | null, string | null]>([
+    ['an alias', { nickname: 'Chị Lan VIP', ...profile }, 'Chị Lan VIP', 'Chị Lan VIP'],
+    ['code and full name', profile, 'KH1 - Nguyễn Thị Lan', 'Nguyễn Thị Lan'],
+    ['no full name', { code: 'KH1', display: 'Lan Zalo' }, 'KH1 - Lan Zalo', 'Lan Zalo'],
+    ['a code only', { code: 'KH1' }, 'KH1', null],
+    ['a blank full name and no code', { full: '   ', display: 'Lan Zalo' }, 'Lan Zalo', 'Lan Zalo'],
+  ])('names a customer with %s', async (_case, names, name, avatarName) => {
+    await setNames(names);
+    await expectNames('inScope', name, avatarName);
+  });
+
+  it.each<Viewer>(['noCustomerView', 'outOfCustomerScope'])(
+    'shows neither the code nor the full name to a caller with %s',
+    async (kind) => {
+      await setNames(profile);
+      const body = await expectNames(kind, 'Lan Zalo', 'Lan Zalo');
+      expect(body).not.toContain('KH1');
+      expect(body).not.toContain('Nguyễn Thị Lan');
+    },
+  );
+
+  it('drops the code and full name with the next query once customer.view is withdrawn', async () => {
+    await setNames(profile);
+    await expectNames('inScope', 'KH1 - Nguyễn Thị Lan', 'Nguyễn Thị Lan');
+    await expectNames('noCustomerView', 'Lan Zalo', 'Lan Zalo');
+  });
+
+  it('masks a phone in the full name, never the code, without customer.phone.full', async () => {
+    await setNames({ code: 'KH1', full: 'Lan 0912345678' });
+    const body = await expectNames('inScope', 'KH1 - Lan 09xx xxx 678', 'Lan 09xx xxx 678');
+    expect(body).not.toContain('0912345678');
+    await expectNames('inScope', 'KH1 - Lan 0912345678', 'Lan 0912345678', scope({ all: true }));
+  });
+
+  it('cuts the label to 2000 code points', async () => {
+    await setNames({ code: 'KH1', display: '😀'.repeat(2000) });
+    await expectNames('inScope', `KH1 - ${'😀'.repeat(1994)}`, '😀'.repeat(2000));
+  });
+
+  it('a group keeps its group name, with no code', async () => {
+    const all = scope({ all: true });
+    const owner = { ...access(A.user.owner, all, all), customerView: all };
+    const row = (await list(A, owner)).rows.find((r) => r.id === c.g1.id)!;
+    expect(row).toMatchObject({ name: 'Nhóm Q1', avatarName: 'Nhóm Q1' });
   });
 });
 

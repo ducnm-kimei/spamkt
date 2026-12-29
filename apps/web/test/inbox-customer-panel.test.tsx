@@ -46,6 +46,7 @@ const detail = {
   threadType: 'user',
   customerId: CUSTOMER_ID,
   name: 'Chị Thu Hà',
+  avatarName: 'Chị Thu Hà',
   status: 'open',
   awaitingReplySince: null,
   avatarUrl: null,
@@ -164,11 +165,27 @@ describe('CustomerPanel without customer.view', () => {
   );
 });
 
+describe('CustomerPanel label from the conversation alone', () => {
+  it('takes initials from avatarName, not from a label with a code', async () => {
+    api({ me: WITHOUT_VIEW });
+    const base = detail as unknown as { customer: object };
+    const coded = {
+      ...base,
+      name: 'KH1 - Lan Anh',
+      avatarName: 'Lan Anh',
+      customer: { ...base.customer, displayName: 'KH1 - Lan Anh' },
+    };
+    renderScreen(<CustomerPanel conversation={coded as never} conversationId={ID} />);
+    expect(await screen.findByRole('heading', { name: 'KH1 - Lan Anh' })).toBeTruthy();
+    expect(screen.getByText('LA')).toBeTruthy();
+  });
+});
+
 describe('CustomerPanel with customer.view', () => {
   it('canEdit false: tags, tier, stage and customer notes, no "Đổi nhãn"', async () => {
     api();
     render();
-    expect(await screen.findByText('Thu Hà')).toBeTruthy();
+    expect(await screen.findByText('Nguyễn Thu Hà')).toBeTruthy();
     expect(await screen.findByText('VIP')).toBeTruthy();
     expect(screen.getByText('Nhãn khách hàng')).toBeTruthy();
     expect(screen.getByText('Hạng')).toBeTruthy();
@@ -178,6 +195,26 @@ describe('CustomerPanel with customer.view', () => {
     expect(await screen.findByText('Ghi chú khách hàng')).toBeTruthy();
     expect(await screen.findByText(NOTE.body)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Đổi nhãn' })).toBeNull();
+  });
+
+  // S35-01c: `<code> - <name>` composed from the profile; initials come from the name alone.
+  it('composes the code label from the profile and keeps the name initials', async () => {
+    api({
+      summary: () => json({ ...summaryOf(true), customerCode: 'KH1', fullName: 'Lan Anh' }),
+    });
+    render();
+    expect(await screen.findByRole('heading', { name: 'KH1 - Lan Anh' })).toBeTruthy();
+    expect(screen.getByText('LA')).toBeTruthy();
+  });
+
+  it('a profile with a code only shows the code and no initials', async () => {
+    api({
+      summary: () =>
+        json({ ...summaryOf(true), customerCode: 'KH1', fullName: null, displayName: null }),
+    });
+    render();
+    const heading = await screen.findByRole('heading', { name: 'KH1' });
+    expect(heading.parentElement?.querySelector('[aria-hidden="true"] svg')).toBeTruthy();
   });
 
   it('shows the Zalo nickname before the display and full names', async () => {

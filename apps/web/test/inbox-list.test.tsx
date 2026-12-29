@@ -158,6 +158,7 @@ const conv = (id: string, name: string | null, over: Record<string, unknown> = {
   threadType: 'user',
   customerId: null,
   name,
+  avatarName: name,
   status: 'new',
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
   awaitingReplySince: null,
@@ -432,6 +433,15 @@ describe('Hộp chat list avatars', () => {
     const list = await conversationList();
     expect(await imgsOf()).toHaveLength(0);
     expect(list.querySelectorAll('svg').length).toBeGreaterThanOrEqual(2);
+  });
+
+  // S35-01c: the label carries the customer code (a digit); initials come from avatarName.
+  it('keeps the name initials on a row labelled with the customer code', async () => {
+    mockApi(routes(owner, { items: [conv(uid(60), 'KH1 - Lan Anh', { avatarName: 'Lan Anh' })] }));
+    renderScreen(<InboxLayout>{page}</InboxLayout>);
+    const list = within(await conversationList());
+    expect(list.getByText('KH1 - Lan Anh')).toBeTruthy();
+    expect(list.getByText('LA')).toBeTruthy();
   });
 
   it('falls back to the icon when the image fails to load', async () => {

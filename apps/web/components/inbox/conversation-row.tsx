@@ -32,7 +32,7 @@ export function ConversationRow({
   now: Date;
 }>) {
   const t = useTranslations('inbox');
-  const avatar = conversationAvatarOf(row);
+  const avatar = conversationAvatarOf({ threadType: row.threadType, name: row.avatarName });
   const unread = unreadLabel(row.unreadCount);
   // S3-17c; US-INB-14/15; brainstorm §3.7: the API's `slaOverdue`, minutes from `awaitingReplySince`.
   const overdue =

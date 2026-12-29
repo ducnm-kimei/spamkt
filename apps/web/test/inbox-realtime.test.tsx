@@ -252,6 +252,7 @@ const conv = (id: string, name: string, over: Record<string, unknown> = {}) => (
   threadType: 'user',
   customerId: null,
   name,
+  avatarName: name,
   status: 'open',
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
   awaitingReplySince: null,

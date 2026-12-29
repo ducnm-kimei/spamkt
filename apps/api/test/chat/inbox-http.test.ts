@@ -495,6 +495,43 @@ describe('GET /conversations/:id', () => {
   });
 });
 
+// S35-01c: `<code> - <full name>` over HTTP, by the caller's real role (the custom role holds no
+// chat.view / chat.queue: 403, asserted above and here).
+describe('customer name with code', () => {
+  it('shows code and full name in list and detail inside customer.view, never on a 403 or 404', async () => {
+    const id = c.c1.id;
+    const set = (code: string | null, full: string | null) =>
+      withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE customers SET customer_code = ${code}, full_name = ${full}
+          WHERE id = ${c.c1.customerId}`),
+      );
+    await set('KHHTTP01', 'Lan Anh');
+    try {
+      const detail = await call(`/conversations/${id}`, actors.manager!);
+      expect(conversationDetailSchema.parse(json(detail.text))).toMatchObject({
+        name: 'KHHTTP01 - Lan Anh',
+        avatarName: 'Lan Anh',
+        customer: { displayName: 'KHHTTP01 - Lan Anh' },
+      });
+      const list = await call('/conversations', actors.manager!);
+      expect(
+        conversationListSchema.parse(json(list.text)).items.find((i) => i.id === id),
+      ).toMatchObject({ name: 'KHHTTP01 - Lan Anh', avatarName: 'Lan Anh' });
+      for (const reply of [
+        await call(`/conversations/${id}`, actors.custom!),
+        await call('/conversations', actors.custom!),
+        await call(`/conversations/${c.foreign.id}`, actors.owner!),
+      ]) {
+        expect([403, 404]).toContain(reply.status);
+        expect(reply.text).not.toContain('KHHTTP01');
+        expect(reply.text).not.toContain('Lan Anh');
+      }
+    } finally {
+      await set(null, null);
+    }
+  });
+});
+
 describe('headers and leaks', () => {
   it('sends no-store on 200, 403 and 404', async () => {
     const replies = [

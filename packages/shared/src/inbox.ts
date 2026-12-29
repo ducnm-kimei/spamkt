@@ -96,6 +96,8 @@ export const conversationListItemSchema = z.strictObject({
   threadType: threadTypeSchema,
   customerId: z.uuid().nullable(),
   name: name.nullable(),
+  // S35-01c: the name part of `name` (no customer code): initials are derived from it.
+  avatarName: name.nullable(),
   avatarUrl: avatarViewUrlSchema,
   status: conversationStatusSchema,
   awaitingReplySince: instant.nullable(),

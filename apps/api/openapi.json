@@ -4566,6 +4566,12 @@
       },
       "ConversationDetailDto": {
         "properties": {
+          "avatarName": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
           "avatarUrl": {
             "description": "5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.",
             "format": "uri",
@@ -4667,6 +4673,7 @@
           "threadType",
           "customerId",
           "name",
+          "avatarName",
           "avatarUrl",
           "status",
           "awaitingReplySince",
@@ -4725,6 +4732,12 @@
       },
       "ConversationListItemDto": {
         "properties": {
+          "avatarName": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
           "avatarUrl": {
             "description": "5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.",
             "format": "uri",
@@ -4802,6 +4815,7 @@
           "threadType",
           "customerId",
           "name",
+          "avatarName",
           "avatarUrl",
           "status",
           "awaitingReplySince",

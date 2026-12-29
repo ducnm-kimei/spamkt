@@ -1,5 +1,5 @@
 'use client';
-import { customerDisplayName } from '@spamkt/shared';
+import { customerListName } from '@spamkt/shared';
 import { UserRound } from 'lucide-react';
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
@@ -37,12 +37,17 @@ export function CustomerPanel({
   const notes = useCustomerNotes(customer?.id ?? null, canView);
   if (!customer) return null;
   const profile = summary.data;
+  // S35-01c: the list name rule over the profile; initials never come from the code label.
+  const own = profile ? customerListName(profile) : null;
   const name =
-    (profile ? customerDisplayName(profile) : null) ??
+    own?.label ??
     customer.displayName ??
     conversation.name ??
     t(conversation.threadType === 'group' ? 'unnamedGroup' : 'unknownName');
-  const avatar = conversationAvatarOf({ ...conversation, name });
+  const avatar = conversationAvatarOf({
+    threadType: conversation.threadType,
+    name: own?.label ? own.baseName : conversation.avatarName,
+  });
   const fields: [string, string | null][] = [
     [t('customer.account'), conversation.channelAccount.displayName],
   ];

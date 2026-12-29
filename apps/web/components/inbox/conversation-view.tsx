@@ -246,7 +246,10 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const name =
     conversation.name ?? t(conversation.threadType === 'group' ? 'unnamedGroup' : 'unknownName');
   const account = conversation.channelAccount.displayName;
-  const avatar = conversationAvatarOf(conversation);
+  const avatar = conversationAvatarOf({
+    threadType: conversation.threadType,
+    name: conversation.avatarName,
+  });
   const health = channelStatus.data?.find(
     (row) => row.channelAccountId === conversation.channelAccountId,
   )?.status;

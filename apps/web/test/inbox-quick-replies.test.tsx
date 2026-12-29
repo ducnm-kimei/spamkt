@@ -59,6 +59,7 @@ const detailOf = (canSend: boolean) => ({
   threadType: 'user',
   customerId: uid(70),
   name: 'Chị Thu Hà',
+  avatarName: 'Chị Thu Hà',
   status: 'open',
   awaitingReplySince: null,
   avatarUrl: null,

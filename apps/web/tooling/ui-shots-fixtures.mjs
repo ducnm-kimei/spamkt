@@ -26,6 +26,7 @@ const items = names.map((name, index) => ({
   threadType: index === 2 ? 'group' : 'user',
   customerId: index === 2 ? null : customerId,
   name,
+  avatarName: name,
   status: ['open', 'new', 'waiting', 'done', 'new', 'open'][index],
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
   // S3-17c: the first row shows the overdue badge in the shots (the minutes follow the clock).
