@@ -367,6 +367,9 @@ cleanup() { cpuset_stop; reset_stack; drop_runtime_images; remove_clone; [ -n "$
 trap cleanup EXIT
 reset_stack; remove_clone || exit 2
 # A local clone hardlinks the whole object store, so a fetched PR head and the merge base are there without a ref.
+# Containers read bind-mounted files of the clone as other users (postgres init dir): a caller with umask 077 made them
+# unreadable and postgres stayed unhealthy (S35 sprint gate, 29/12/2026).
+umask 022
 git clone -q --no-checkout "$ROOT" "$WT" && git -C "$WT" checkout -q --detach "$SHA" || { echo "FAIL: clone"; exit 2; }
 cd "$WT" || exit 2
 free_ports() { python3 -c 'import socket
