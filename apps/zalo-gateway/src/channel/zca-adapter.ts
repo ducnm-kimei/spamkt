@@ -2,7 +2,8 @@
 // inside createQueuedChannel: no send bypasses the per-account queue (invariant 6).
 // • Send: await `sendStarted` (≤ START_BUDGET of sendTimeoutMs, session still up) or send nothing;
 //   such a begin is undone with `sendFailed` unless a newer attempt of the command began. Then ONE
-//   sendText: msgId → `sendCompleted`, throw → `sendFailed` + `unknown` (never retried). No msgId
+//   sendText: msgId → `sendCompleted`, throw → `sendFailed` + `unknown` (never retried; a code in
+//   send-failure.ts's verified table is `blocked`/`invalid_recipient`). No msgId
 //   stays `sent` (1(a)). The queue's timeout race stalls the lane for good; a late msgId still
 //   reaches the correlator. Notice failures never rewrite a result. Quotes: `quote_unsupported`
 //   (zca-js needs the whole quoted message, the command has only its id).
@@ -48,6 +49,7 @@ import type { SyncDiag } from './sync-diag.js';
 import { collectContacts, GROUP_HISTORY_COUNT, type ContactSnapshot } from './contacts.js';
 import { IngressError, type Ingress } from './ingest.js';
 import { downloadMedia, type MediaFetch } from './media.js';
+import { classifySendFailure } from './send-failure.js';
 import { DEFAULT_HOLD_MS, identity, type PendingSend, type SentIds } from './origin.js';
 import {
   parseZaloProfile,
@@ -112,6 +114,7 @@ export interface ZcaChannelOptions {
   readMedia?: (key: string) => Promise<Uint8Array | null>;
   /** Drops the staged image once its bytes have been verified; retries stage it again. */
   deleteMedia?: (key: string) => Promise<void>;
+  verifiedRefusals?: ReadonlyMap<number, 'blocked' | 'invalid_recipient'>; // tests only; default VERIFIED_REFUSALS
 }
 
 /** One request's worth of a phone sync, already durable. */
@@ -475,12 +478,15 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
           );
     } catch (err) {
       this.#notice(this.#o.ingress.sendFailed(send));
+      const sdkCode = err instanceof ZcaPortError ? err.sdkCode : undefined;
       // Nothing was posted: the core stages the image again and retries.
       if (err instanceof ZcaPortError && err.code === 'upload_failed')
-        return failed(command, 'temporary', true);
+        return failed(command, 'temporary', true, sdkCode);
       // Only `send_failed` comes from the SDK call itself; the others refuse before it.
       const ambiguous = !(err instanceof ZcaPortError) || err.code === 'send_failed';
-      return ambiguous ? failed(command, 'unknown', false) : failed(command, 'not_connected', true);
+      if (!ambiguous) return failed(command, 'not_connected', true);
+      const error = classifySendFailure(sdkCode, this.#o.verifiedRefusals);
+      return failed(command, error, false, sdkCode);
     }
     // Not awaited: a failing ingress must neither delay nor rewrite a send that happened.
     this.#notice(this.#o.ingress.sendCompleted(send, ids));
@@ -504,8 +510,11 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
     try {
       ids = await this.#port.sendText(v.text, v.uid, 'user');
     } catch (err) {
+      const sdkCode = err instanceof ZcaPortError ? err.sdkCode : undefined;
       const ambiguous = !(err instanceof ZcaPortError) || err.code === 'send_failed';
-      return ambiguous ? failed(scope, 'unknown', false) : failed(scope, 'not_connected', true);
+      if (!ambiguous) return failed(scope, 'not_connected', true);
+      const error = classifySendFailure(sdkCode, this.#o.verifiedRefusals);
+      return failed(scope, error, false, sdkCode);
     }
     const { externalEventId = null, cliMsgId = null } = ids;
     return { status: 'sent', ...scope, externalEventId, cliMsgId, sentAt: toUtcInstant(at) };

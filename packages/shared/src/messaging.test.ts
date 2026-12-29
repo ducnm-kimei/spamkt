@@ -628,6 +628,30 @@ describe('send commands and results', () => {
       retryable: false,
     });
   });
+
+  const refused = {
+    status: 'failed',
+    tenantId: TENANT,
+    channelAccountId: ACCOUNT_A,
+    externalMessageId: MSG_ID,
+    error: 'unknown',
+    retryable: false,
+  };
+
+  it.each([216, -3])('keeps the numeric provider code %s of a failed send', (sdkCode) => {
+    expect(sendResultSchema.parse({ ...refused, sdkCode })).toMatchObject({ sdkCode });
+  });
+
+  it('adds no code to a failed send without one', () => {
+    expect(sendResultSchema.parse(refused)).not.toHaveProperty('sdkCode');
+  });
+
+  it.each(['x', 1.5, 1e9])('drops the unusable code %s without rejecting the result', (sdkCode) => {
+    const parsed = sendResultSchema.safeParse({ ...refused, sdkCode });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).toMatchObject({ status: 'failed', error: 'unknown' });
+    expect((parsed.data as { sdkCode?: number }).sdkCode).toBeUndefined();
+  });
 });
 
 // Invariant 4: every non-identity field takes any value without dropping the event or throwing.

@@ -1153,3 +1153,56 @@ describe('ZcaPort sendImage with a caption (US-CMP-26)', () => {
     });
   });
 });
+
+describe('ZcaPort send failures keep the numeric SDK code (never its text)', () => {
+  const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
+  const zaloError = (code: number | null) =>
+    Object.assign(new Error(SECRET), { name: 'ZcaApiError', code });
+  const failureOf = (p: Promise<unknown>) =>
+    p.then(
+      () => null,
+      (err: unknown) => err as ZcaPortError,
+    );
+  type Upload = (...args: unknown[]) => Promise<unknown>;
+  const sends = {
+    text: (port: ZcaPort) => port.sendText('hi', 'uid-1', 'user'),
+    image: (port: ZcaPort) => port.sendImage(bytes, 'image/png', 'uid-1', 'user'),
+  };
+  async function failing(kind: keyof typeof sends, error: unknown) {
+    const { port, api } = await started();
+    vi.mocked(api.sendMessage).mockRejectedValueOnce(error);
+    return failureOf(sends[kind](port));
+  }
+
+  it.each(['text', 'image'] as const)('keeps the code of a refused %s post', async (kind) => {
+    const err = await failing(kind, zaloError(216));
+    expect(err).toMatchObject({ code: 'send_failed', sdkCode: 216, message: 'send_failed' });
+  });
+
+  it('keeps the code of a refused upload', async () => {
+    const { port, api } = await started();
+    const sdk = api as unknown as { uploadAttachment: Upload };
+    sdk.uploadAttachment = async () => Promise.reject(zaloError(216));
+    // Like zca-js 2.2.0: the post uploads through api.uploadAttachment first.
+    vi.mocked(api.sendMessage).mockImplementationOnce(async () => {
+      await sdk.uploadAttachment();
+      return { message: null };
+    });
+    const err = await failureOf(sends.image(port));
+    expect(err).toMatchObject({ code: 'upload_failed', sdkCode: 216, message: 'upload_failed' });
+  });
+
+  // A DOMException has its own numeric `code` (AbortError 20, TimeoutError 23): not Zalo's answer.
+  it.each([
+    ['AbortError', new DOMException(SECRET, 'AbortError')],
+    ['TimeoutError', new DOMException(SECRET, 'TimeoutError')],
+    ['a plain Error with a code', Object.assign(new Error(SECRET), { code: 5 })],
+    ['a ZcaApiError without a code', zaloError(null)],
+  ])('gives no code for %s', async (_name, error) => {
+    for (const kind of ['text', 'image'] as const) {
+      const err = await failing(kind, error);
+      expect(err?.code).toBe('send_failed');
+      expect(err?.sdkCode).toBeUndefined();
+    }
+  });
+});

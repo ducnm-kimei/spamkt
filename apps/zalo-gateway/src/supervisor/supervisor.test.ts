@@ -1275,6 +1275,29 @@ describe('Supervisor view() and send()', () => {
     expect(s.lines.join('')).not.toContain('Xin chao');
   });
 
+  it('logs the numeric code of a late failed send under its own account only', async () => {
+    const { a } = await started(s);
+    const c = command();
+    const pending = s.supervisor.send(c);
+    await s.advance(SEND_RESULT_MS);
+    await expect(pending).resolves.toMatchObject({ error: 'unknown' });
+    a.emit('message', {
+      ...sentResult(c, c.externalMessageId),
+      result: {
+        status: 'failed',
+        ...A,
+        externalMessageId: c.externalMessageId,
+        error: 'unknown',
+        retryable: false,
+        sdkCode: 216,
+      },
+    });
+    const late = s.logs().filter((l) => l.code === 'LATE_SEND_RESULT');
+    expect(late).toEqual([expect.objectContaining({ ...A, sdkCode: 216 })]);
+    expect(s.logs().filter((l) => l.sdkCode !== undefined)).toEqual(late);
+    expect(s.lines.join('')).not.toContain('Xin chao');
+  });
+
   it('keeps one pending table per account: a full account never blocks another', async () => {
     const { a, b } = await started(s);
     const id = (i: number) => `0199c000-0000-7000-8000-${i.toString(16).padStart(12, '0')}`;

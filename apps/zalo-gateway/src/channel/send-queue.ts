@@ -200,9 +200,16 @@ const sameScope = (a: Scoped, b: Scoped) =>
 /** What a result is keyed by: a send command, or a verification's code id. */
 export type ResultKey = Pick<SendCommand, 'tenantId' | 'channelAccountId' | 'externalMessageId'>;
 
-export const failed = (c: ResultKey, error: SendErrorCode, retryable: boolean): SendResult => {
+export const failed = (
+  c: ResultKey,
+  error: SendErrorCode,
+  retryable: boolean,
+  sdkCode?: number,
+): SendResult => {
   const { tenantId, channelAccountId, externalMessageId } = c;
-  return { status: 'failed', tenantId, channelAccountId, externalMessageId, error, retryable };
+  const scope = { tenantId, channelAccountId, externalMessageId };
+  const code = sdkCode === undefined ? {} : { sdkCode };
+  return { status: 'failed', ...scope, error, retryable, ...code };
 };
 
 /** The channel's result, only when it is valid and about this very command. */
