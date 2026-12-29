@@ -1405,7 +1405,7 @@ const editCampaign = (status: Campaign['status'] = 'draft'): Campaign => ({
   filterSnapshot: null,
   filterVersion: null,
   rulesSnapshot: null,
-  recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
+  recipientCounts: { pending: 0, queued: 0, sent: 0, unknown: 0, failed: 0, skipped: 0 },
 });
 
 function setupEdit(

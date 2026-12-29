@@ -71,7 +71,7 @@ const detail = (over: Record<string, unknown> = {}) => ({
   rejectionReason: null,
   editedSinceApproval: false,
   rulesSnapshot: RULES,
-  recipientCounts: { pending: 10, queued: 0, sent: 20, failed: 1, skipped: 3 },
+  recipientCounts: { pending: 10, queued: 0, sent: 20, unknown: 0, failed: 1, skipped: 3 },
   ...over,
 });
 const HISTORY = {
@@ -134,6 +134,7 @@ describe('campaign detail', () => {
         ]),
     ).toEqual([
       ['Đã gửi', '20'],
+      ['Không rõ', '0'],
       ['Lỗi', '1'],
       ['Bỏ qua', '3'],
       ['Chờ', '10'],

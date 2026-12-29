@@ -38,6 +38,7 @@ export class CampaignReportMetricsDto {
   @ApiProperty({ type: 'integer', minimum: 0 }) replied!: number;
   @ApiProperty({ type: Number, minimum: 0, maximum: 1, nullable: true }) repliedRate!:
     number | null;
+  @ApiProperty({ type: CampaignReportFailuresDto }) unknown!: CampaignReportFailuresDto;
   @ApiProperty({ type: CampaignReportFailuresDto }) failed!: CampaignReportFailuresDto;
   @ApiProperty({ type: CampaignReportSkippedDto }) skipped!: CampaignReportSkippedDto;
   @ApiProperty({ type: 'integer', minimum: 0 }) bookings!: number;
@@ -68,6 +69,7 @@ export class CampaignTotalsReportDto implements shared.CampaignTotalsReport {
   timeZone!: typeof shared.CAMPAIGN_REPORT_TIME_ZONE;
   @ApiProperty({ type: 'integer', minimum: 0 }) campaigns!: number;
   @ApiProperty({ type: 'integer', minimum: 0 }) sent!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) unknown!: number;
   @ApiProperty({ type: 'integer', minimum: 0 }) replied!: number;
   @ApiProperty({ type: Number, minimum: 0, maximum: 1, nullable: true }) repliedRate!:
     number | null;

@@ -26,6 +26,7 @@ function emptyMetrics() {
     waiting: 0,
     replied: 0,
     repliedRate: null as number | null,
+    unknown: { total: 0, byCode: [] as { code: string; count: number }[] },
     failed: { total: 0, byCode: [] as { code: string; count: number }[] },
     skipped: { total: 0, byReason: [] as { code: string; count: number }[] },
     bookings: 0,
@@ -123,13 +124,22 @@ export class CampaignReportService {
         .sort((a, b) => a - b)
         .map((stepNo) => {
           const metrics = emptyMetrics();
+          const unknown: { code: string; count: number }[] = [];
           const failed: { code: string; count: number }[] = [];
           const skipped: { code: string; count: number }[] = [];
           for (const row of data.recipients) {
             if (row.stepNo !== stepNo) continue;
             metrics.expected += row.n;
-            metrics.replied += row.replied;
-            if (row.status === 'sent') metrics.sent += row.n;
+            if (row.status === 'sent') {
+              // Replies count for confirmed sends only, so the rate stays within 0..1.
+              if (row.unknownCode === null) {
+                metrics.sent += row.n;
+                metrics.replied += row.replied;
+              } else {
+                metrics.unknown.total += row.n;
+                unknown.push({ code: row.unknownCode, count: row.n });
+              }
+            }
             if (row.status === 'pending' || row.status === 'queued') metrics.waiting += row.n;
             if (row.status === 'failed') {
               metrics.failed.total += row.n;
@@ -141,6 +151,7 @@ export class CampaignReportService {
             }
           }
           metrics.repliedRate = shared.repliedRate(metrics.sent, metrics.replied);
+          metrics.unknown.byCode = aggregateCodes(unknown);
           metrics.failed.byCode = aggregateCodes(failed);
           metrics.skipped.byReason = aggregateCodes(skipped);
           const booking = data.bookings.find((row) => row.stepNo === stepNo);
@@ -154,6 +165,7 @@ export class CampaignReportService {
         });
 
       const totals = emptyMetrics();
+      const unknown: { code: string; count: number }[] = [];
       const failed: { code: string; count: number }[] = [];
       const skipped: { code: string; count: number }[] = [];
       for (const step of steps) {
@@ -161,13 +173,16 @@ export class CampaignReportService {
         totals.sent += step.sent;
         totals.waiting += step.waiting;
         totals.replied += step.replied;
+        totals.unknown.total += step.unknown.total;
         totals.failed.total += step.failed.total;
         totals.skipped.total += step.skipped.total;
         totals.bookings += step.bookings;
         totals.bookingsCompleted += step.bookingsCompleted;
+        unknown.push(...step.unknown.byCode);
         failed.push(...step.failed.byCode);
         skipped.push(...step.skipped.byReason);
       }
+      totals.unknown.byCode = aggregateCodes(unknown);
       totals.failed.byCode = aggregateCodes(failed);
       totals.skipped.byReason = aggregateCodes(skipped);
       totals.repliedRate = shared.repliedRate(totals.sent, totals.replied);

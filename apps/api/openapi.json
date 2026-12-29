@@ -2597,9 +2597,13 @@
           "skipped": {
             "minimum": 0,
             "type": "integer"
+          },
+          "unknown": {
+            "minimum": 0,
+            "type": "integer"
           }
         },
-        "required": ["pending", "queued", "sent", "failed", "skipped"],
+        "required": ["pending", "queued", "sent", "unknown", "failed", "skipped"],
         "type": "object"
       },
       "CampaignRecipientDto": {
@@ -2663,7 +2667,7 @@
             "type": "string"
           },
           "status": {
-            "enum": ["pending", "queued", "sent", "failed", "skipped"],
+            "enum": ["pending", "queued", "sent", "failed", "skipped", "unknown"],
             "type": "string"
           },
           "stepNo": {
@@ -2884,6 +2888,9 @@
           "skipped": {
             "$ref": "#/components/schemas/CampaignReportSkippedDto"
           },
+          "unknown": {
+            "$ref": "#/components/schemas/CampaignReportFailuresDto"
+          },
           "waiting": {
             "minimum": 0,
             "type": "integer"
@@ -2895,6 +2902,7 @@
           "waiting",
           "replied",
           "repliedRate",
+          "unknown",
           "failed",
           "skipped",
           "bookings",
@@ -2962,6 +2970,9 @@
             "minimum": 1,
             "type": "integer"
           },
+          "unknown": {
+            "$ref": "#/components/schemas/CampaignReportFailuresDto"
+          },
           "waiting": {
             "minimum": 0,
             "type": "integer"
@@ -2973,6 +2984,7 @@
           "waiting",
           "replied",
           "repliedRate",
+          "unknown",
           "failed",
           "skipped",
           "bookings",
@@ -3135,6 +3147,10 @@
           "to": {
             "format": "date",
             "type": "string"
+          },
+          "unknown": {
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -3143,6 +3159,7 @@
           "timeZone",
           "campaigns",
           "sent",
+          "unknown",
           "replied",
           "repliedRate",
           "bookings",
@@ -24742,7 +24759,7 @@
             "name": "status",
             "required": false,
             "schema": {
-              "enum": ["pending", "queued", "sent", "failed", "skipped"],
+              "enum": ["pending", "queued", "sent", "failed", "skipped", "unknown"],
               "type": "string"
             }
           }

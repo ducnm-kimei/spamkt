@@ -53,7 +53,7 @@ const detail = (over: Record<string, unknown> = {}) => ({
   rejectionReason: null,
   editedSinceApproval: false,
   rulesSnapshot: null,
-  recipientCounts: { pending: 10, queued: 0, sent: 0, failed: 0, skipped: 0 },
+  recipientCounts: { pending: 10, queued: 0, sent: 0, unknown: 0, failed: 0, skipped: 0 },
   ...over,
 });
 

@@ -1459,6 +1459,7 @@ export interface components {
       queued: number;
       sent: number;
       skipped: number;
+      unknown: number;
     };
     CampaignRecipientDto: {
       /**
@@ -1487,7 +1488,7 @@ export interface components {
       repliedAt?: string | null;
       shortId: string;
       /** @enum {string} */
-      status: 'pending' | 'queued' | 'sent' | 'failed' | 'skipped';
+      status: 'pending' | 'queued' | 'sent' | 'failed' | 'skipped' | 'unknown';
       stepNo?: number;
     };
     CampaignRecipientListDto: {
@@ -1546,6 +1547,7 @@ export interface components {
       repliedRate: number | null;
       sent: number;
       skipped: components['schemas']['CampaignReportSkippedDto'];
+      unknown: components['schemas']['CampaignReportFailuresDto'];
       waiting: number;
     };
     CampaignReportSkippedDto: {
@@ -1563,6 +1565,7 @@ export interface components {
       sent: number;
       skipped: components['schemas']['CampaignReportSkippedDto'];
       stepNo: number;
+      unknown: components['schemas']['CampaignReportFailuresDto'];
       waiting: number;
     };
     CampaignSettingsDto: {
@@ -1614,6 +1617,7 @@ export interface components {
       timeZone: 'Asia/Ho_Chi_Minh';
       /** Format: date */
       to: string;
+      unknown: number;
     };
     CampaignTriggerInputDto: {
       /**

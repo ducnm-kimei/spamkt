@@ -13,6 +13,7 @@ import { isUuid } from '../booking/booking-access.js';
 import { encodeInboxCursor } from '../chat/inbox-cursor.js';
 import { countCandidatesOn } from './campaign-eligibility.repository.js';
 import type { StoredCampaignImage } from './campaign-image.js';
+import { recipientUnknownSql } from './campaign-unknown.js';
 
 export type CampaignRow = CampaignDto;
 type Row = CampaignRow & { cursorAt: string } & Record<string, unknown>;
@@ -21,11 +22,13 @@ const c = (name: string) => sql.raw(`campaigns.${name}`);
 /** Per-status recipient counts of the campaign row in scope (`campaigns` alias). */
 const RECIPIENT_COUNTS = sql`(SELECT jsonb_build_object('pending', count(*) FILTER (WHERE r.status = 'pending'),
       'queued', count(*) FILTER (WHERE r.status = 'queued'),
-      'sent', count(*) FILTER (WHERE r.status = 'sent'),
+      'sent', count(*) FILTER (WHERE r.status = 'sent' AND NOT r.unk),
+      'unknown', count(*) FILTER (WHERE r.unk),
       'failed', count(*) FILTER (WHERE r.status = 'failed'),
       'skipped', count(*) FILTER (WHERE r.status = 'skipped'))
-    FROM campaign_recipients r WHERE r.tenant_id = campaigns.tenant_id
-      AND r.campaign_id = campaigns.id)`;
+    FROM (SELECT cr.status, ${recipientUnknownSql('cr')} AS unk
+      FROM campaign_recipients cr WHERE cr.tenant_id = campaigns.tenant_id
+        AND cr.campaign_id = campaigns.id) r)`;
 /** S15-08b: the campaign's account set, primary first (the primary alone when no row is visible). */
 const ACCOUNT_SET = sql`COALESCE((SELECT array_agg(s.channel_account_id::text
         ORDER BY s.channel_account_id = campaigns.channel_account_id DESC, s.created_at,

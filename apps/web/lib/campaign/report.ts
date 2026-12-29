@@ -76,6 +76,16 @@ export function labelCounts(group: 'error' | 'skip', items: { code: string; coun
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 }
 
+/** Label of an unknown-result code: `sdk_216` is Zalo code 216, `sdk_m3` is -3. */
+export function unknownCodeLabel(
+  code: string,
+): { key: 'unknownCode.sdk'; sdk: string } | { key: 'unknownCode.none' } {
+  const match = /^sdk_(m?)(\d+)$/.exec(code);
+  return match
+    ? { key: 'unknownCode.sdk', sdk: `${match[1] ? '-' : ''}${match[2]}` }
+    : { key: 'unknownCode.none' };
+}
+
 export function rangeState(from: string, to: string): 'ok' | 'incomplete' | 'order' | 'tooLong' {
   if (from === '' && to === '') return 'ok';
   if (from === '' || to === '') return 'incomplete';

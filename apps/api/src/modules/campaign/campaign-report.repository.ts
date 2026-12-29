@@ -3,6 +3,7 @@ import { type EffectivePermissions, scopeOf } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { campaignViewWhere } from './campaign-scope.js';
+import { recipientUnknownCodeSql, recipientUnknownSql } from './campaign-unknown.js';
 
 export type CampaignReportRange = { start: string; end: string };
 
@@ -58,16 +59,20 @@ export async function campaignTotals(
   const { rows } = await tx.execute<{
     campaigns: number;
     sent: number;
+    unknown: number;
     replied: number;
     bookings: number;
     bookingsCompleted: number;
   }>(sql`WITH c AS (${visibleCampaignIds(p, userId, branchFilter)})
-    SELECT (SELECT count(*)::int FROM c) AS campaigns, recipients.sent, recipients.replied,
-      bookings.bookings, bookings.completed AS "bookingsCompleted"
-    FROM (SELECT count(*)::int AS sent, count(replied_at)::int AS replied
-      FROM campaign_recipients WHERE campaign_id IN (SELECT id FROM c) AND status = 'sent'
-        AND message_sent_at >= ${range.start}::timestamptz
-        AND message_sent_at < ${range.end}::timestamptz) recipients
+    SELECT (SELECT count(*)::int FROM c) AS campaigns, recipients.sent, recipients.unknown,
+      recipients.replied, bookings.bookings, bookings.completed AS "bookingsCompleted"
+    FROM (SELECT (count(*) FILTER (WHERE NOT s.unk))::int AS sent,
+        (count(*) FILTER (WHERE s.unk))::int AS unknown,
+        (count(s.replied_at) FILTER (WHERE NOT s.unk))::int AS replied
+      FROM (SELECT r.replied_at, ${recipientUnknownSql('r')} AS unk
+        FROM campaign_recipients r WHERE r.campaign_id IN (SELECT id FROM c) AND r.status = 'sent'
+          AND r.message_sent_at >= ${range.start}::timestamptz
+          AND r.message_sent_at < ${range.end}::timestamptz) s) recipients
     CROSS JOIN (${bookingCountsSql(sql`SELECT id FROM c`, range)}) bookings`);
   return rows[0]!;
 }
@@ -98,14 +103,16 @@ export async function campaignReportRows(
     stepNo: number;
     status: string;
     reasonCode: string | null;
+    unknownCode: string | null;
     n: number;
     replied: number;
   }>(sql`SELECT campaign_recipients.step_no::int AS "stepNo", campaign_recipients.status,
-      campaign_recipients.reason_code AS "reasonCode", count(*)::int AS n,
+      campaign_recipients.reason_code AS "reasonCode",
+      ${recipientUnknownCodeSql('campaign_recipients')} AS "unknownCode", count(*)::int AS n,
       count(campaign_recipients.replied_at)::int AS replied
     FROM campaign_recipients
     WHERE campaign_recipients.campaign_id = ${campaignId}::uuid ${recipientRange}
-    GROUP BY 1, 2, 3`);
+    GROUP BY 1, 2, 3, 4`);
 
   const bookingRange = range
     ? sql`AND a.created_at >= ${range.start}::timestamptz AND a.created_at < ${range.end}::timestamptz`

@@ -46,7 +46,7 @@ const campaign = (n: number, over: Record<string, unknown> = {}) => ({
   pausedBy: null,
   editedSinceApproval: false,
   rulesSnapshot: null,
-  recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
+  recipientCounts: { pending: 0, queued: 0, sent: 0, unknown: 0, failed: 0, skipped: 0 },
   ...over,
 });
 

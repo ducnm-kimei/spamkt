@@ -180,8 +180,14 @@ export const CAMPAIGN_RECIPIENT_STATUSES = [
   'skipped',
 ] as const;
 export type CampaignRecipientStatus = (typeof CAMPAIGN_RECIPIENT_STATUSES)[number];
+/** What reads show: `unknown` is a stored `sent` whose message has no confirmed result (S35-02c). */
+export const CAMPAIGN_RECIPIENT_VIEW_STATUSES = [
+  ...CAMPAIGN_RECIPIENT_STATUSES,
+  'unknown',
+] as const;
+export type CampaignRecipientViewStatus = (typeof CAMPAIGN_RECIPIENT_VIEW_STATUSES)[number];
 export const campaignRecipientQuerySchema = z.strictObject({
-  status: z.enum(CAMPAIGN_RECIPIENT_STATUSES).optional(),
+  status: z.enum(CAMPAIGN_RECIPIENT_VIEW_STATUSES).optional(),
   reason: z
     .string()
     .regex(/^[a-z][a-z0-9_]{0,39}$/)
@@ -201,7 +207,7 @@ export interface CampaignRecipientDto {
   name: string | null;
   phone: string | null;
   conversationId: string | null;
-  status: CampaignRecipientStatus;
+  status: CampaignRecipientViewStatus;
   reasonCode: string | null;
   queuedAt: string | null;
   decidedAt: string | null;
@@ -254,7 +260,7 @@ export interface CampaignHistoryDto {
   reasonCode: string | null;
   createdAt: string;
 }
-export type CampaignRecipientCounts = Record<CampaignRecipientStatus, number>;
+export type CampaignRecipientCounts = Record<CampaignRecipientViewStatus, number>;
 
 /** A start must be in the future and inside the tenant's local send window. */
 export function startsAtAllowed(

@@ -307,7 +307,7 @@ describe('campaign wizard kinds and triggers', () => {
       pauseReason: null,
       pausedAt: null,
       pausedBy: null,
-      recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
+      recipientCounts: { pending: 0, queued: 0, sent: 0, unknown: 0, failed: 0, skipped: 0 },
       rejectionReason: null,
       rulesSnapshot: null,
       updatedAt: '2026-11-20T03:00:00Z',

@@ -665,7 +665,8 @@
       "queued": "Trong hàng đợi",
       "sent": "Đã gửi",
       "failed": "Lỗi",
-      "skipped": "Bỏ qua"
+      "skipped": "Bỏ qua",
+      "unknown": "Không rõ kết quả"
     },
     "skip": {
       "opted_out": "Không nhận campaign",
@@ -781,13 +782,15 @@
       },
       "empty": "Không có dữ liệu trong khoảng ngày này.",
       "loadError": "Không tải được dữ liệu.",
-      "repliedNote": "Tính trên số tin đã gửi, trong 72 giờ",
+      "repliedNote": "Tính trên số tin đã gửi (không gồm tin không rõ kết quả), trong 72 giờ",
       "bookingsNote": "Qua link đặt lịch của campaign, trong 7 ngày sau tin",
+      "unknowns": "Không rõ kết quả theo mã Zalo",
       "failures": "Lỗi theo mã",
       "skips": "Bỏ qua theo lý do",
       "byStep": "Theo bước",
       "expected": "Dự kiến",
       "sent": "Đã gửi",
+      "unknown": "Không rõ kết quả",
       "failed": "Lỗi",
       "skipped": "Bỏ qua",
       "waiting": "Đang chờ",
@@ -800,8 +803,13 @@
       "repliedRow": "Đã trả lời",
       "bookingsRow": "Lịch / Hoàn thành"
     },
+    "unknownCode": {
+      "sdk": "Mã Zalo {code}",
+      "none": "Zalo không trả mã"
+    },
     "stats": {
       "sent": "Đã gửi",
+      "unknown": "Không rõ",
       "failed": "Lỗi",
       "skipped": "Bỏ qua",
       "waiting": "Chờ"

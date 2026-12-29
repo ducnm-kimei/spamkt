@@ -11,7 +11,14 @@ let w: Awaited<ReturnType<typeof transitionWorld>>;
 const SENT = '2026-11-29T17:00:00Z';
 const CREATED = '2026-11-29T17:30:00Z'; // November 30 in Vietnam.
 const RANGE = 'from=2026-11-24&to=2026-11-30';
-const EMPTY = { sent: 0, replied: 0, repliedRate: null, bookings: 0, bookingsCompleted: 0 };
+const EMPTY = {
+  sent: 0,
+  unknown: 0,
+  replied: 0,
+  repliedRate: null,
+  bookings: 0,
+  bookingsCompleted: 0,
+};
 
 async function seed(
   key: 'ma' | 'mb' | 'foreign',
@@ -152,6 +159,7 @@ describe('GET /api/reports/campaigns (S7-11b)', () => {
         timeZone: 'Asia/Ho_Chi_Minh',
         campaigns,
         sent,
+        unknown: 0,
         replied,
         repliedRate: replied / sent,
         bookings,
@@ -189,6 +197,34 @@ describe('GET /api/reports/campaigns (S7-11b)', () => {
       ((clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 6)::text AS start`)
     )[0]!;
     expect(await report('owner', '')).toMatchObject({ from: start, to: today });
+  });
+  it('counts unknown results apart from sent and keeps their replies out of the rate', async () => {
+    // Branch A's only recipient has a reply; its message result becomes unknown, then sent again.
+    const setResult = (status: 'unknown' | 'sent') =>
+      w.exec(
+        `UPDATE messages SET send_status = $1 WHERE (id, sent_at) IN (SELECT r.message_id,
+           r.message_sent_at FROM campaign_recipients r JOIN campaigns c
+             ON c.tenant_id = r.tenant_id AND c.id = r.campaign_id WHERE c.branch_id = $2)`,
+        [status, w.A],
+      );
+    await setResult('unknown');
+    expect(await report('ma')).toMatchObject({
+      sent: 0,
+      unknown: 1,
+      replied: 0,
+      repliedRate: null,
+      bookings: 1,
+    });
+    expect(await report('mb')).toMatchObject({ sent: 3, unknown: 0 });
+    expect(await report('owner')).toMatchObject({
+      sent: 3,
+      unknown: 1,
+      replied: 1,
+      repliedRate: 1 / 3,
+    });
+    expect(await report('owner', 'from=2026-11-29&to=2026-11-29')).toMatchObject(EMPTY);
+    await setResult('sent');
+    expect(await report('owner')).toMatchObject({ sent: 4, unknown: 0, replied: 2 });
   });
   it.each([
     ['branchIds=broken', 'INVALID_BRANCH_FILTER'],

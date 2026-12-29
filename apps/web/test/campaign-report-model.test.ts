@@ -8,6 +8,7 @@ import {
   reportable,
   reportCodeKey,
   triggerView,
+  unknownCodeLabel,
 } from '../lib/campaign/report';
 
 describe('campaign report views', () => {
@@ -91,6 +92,16 @@ describe('campaign report views', () => {
     { group: 'skip' as const, items: [], expected: [] },
   ])('aggregates and sorts safe $group labels', ({ group, items, expected }) => {
     expect(labelCounts(group, items)).toEqual(expected);
+  });
+  it.each([
+    ['sdk_216', { key: 'unknownCode.sdk', sdk: '216' }],
+    ['sdk_m3', { key: 'unknownCode.sdk', sdk: '-3' }],
+    ['sdk_0', { key: 'unknownCode.sdk', sdk: '0' }],
+    ['no_code', { key: 'unknownCode.none' }],
+    ['sdk_', { key: 'unknownCode.none' }],
+    ['sdk_21x', { key: 'unknownCode.none' }],
+  ])('labels the unknown result code %s', (code, expected) => {
+    expect(unknownCodeLabel(code)).toEqual(expected);
   });
   it.each([
     ['', '', 'ok'],

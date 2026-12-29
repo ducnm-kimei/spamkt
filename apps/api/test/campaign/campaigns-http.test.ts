@@ -252,7 +252,7 @@ describe('campaign drafts: create', () => {
       branchId: A,
       segmentId: segA,
       template: draft().template,
-      recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
+      recipientCounts: { pending: 0, queued: 0, sent: 0, unknown: 0, failed: 0, skipped: 0 },
     });
     expect(c).not.toHaveProperty('tenantId');
     const { history, audits } = await withTenant(tenant, async (tx) => ({
@@ -374,7 +374,7 @@ describe('campaign drafts: read', () => {
       segmentId: segA,
       template: draft().template,
       status: 'draft',
-      recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
+      recipientCounts: { pending: 0, queued: 0, sent: 0, unknown: 0, failed: 0, skipped: 0 },
     };
     expect(
       (await listAll('ma')).items.find((campaign) => campaign.id === created.id),

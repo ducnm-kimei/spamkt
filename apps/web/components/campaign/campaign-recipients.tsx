@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useId, useState } from 'react';
 import { Users } from 'lucide-react';
 import { useTranslations } from 'use-intl';
-import { CAMPAIGN_SKIP_REASONS, type CampaignRecipientStatus } from '@spamkt/shared';
+import { CAMPAIGN_SKIP_REASONS, type CampaignRecipientViewStatus } from '@spamkt/shared';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -19,7 +19,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import {
-  CAMPAIGN_RECIPIENT_STATUSES,
+  CAMPAIGN_RECIPIENT_VIEW_STATUSES,
   formatCampaignTime,
   RECIPIENT_REASON_CODES,
   RECIPIENT_STATUS_TONE,
@@ -41,7 +41,7 @@ export function CampaignRecipients({
   const statusId = useId();
   const reasonId = useId();
   const stepId = useId();
-  const [status, setStatus] = useState<CampaignRecipientStatus | null>(null);
+  const [status, setStatus] = useState<CampaignRecipientViewStatus | null>(null);
   const [reason, setReason] = useState<string | null>(null);
   const [step, setStep] = useState<number | null>(null);
   const list = useCampaignRecipients(campaignId, { status, reason, step });
@@ -59,13 +59,14 @@ export function CampaignRecipients({
             value={status ?? ''}
             onChange={(event) =>
               setStatus(
-                CAMPAIGN_RECIPIENT_STATUSES.find((value) => value === event.target.value) ?? null,
+                CAMPAIGN_RECIPIENT_VIEW_STATUSES.find((value) => value === event.target.value) ??
+                  null,
               )
             }
             className={SELECT_CLASS}
           >
             <option value="">{t('recipients.all')}</option>
-            {CAMPAIGN_RECIPIENT_STATUSES.map((value) => (
+            {CAMPAIGN_RECIPIENT_VIEW_STATUSES.map((value) => (
               <option key={value} value={value}>
                 {t(`recipientStatus.${value}`)}
               </option>
