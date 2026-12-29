@@ -36,6 +36,7 @@ const STAFF = uid(51);
 const item = (n: number, over: Record<string, unknown> = {}) => ({
   id: uid(60 + n),
   name: `Khách ${n}`,
+  avatarName: `Khách ${n}`,
   phone: '09xx xxx 123',
   tags: [{ id: TAG, name: 'VIP', color: 'rose' }],
   source: 'zalo',
@@ -86,7 +87,10 @@ describe('customer list page', () => {
   it('shows the signed avatar image, and the person icon (no digit initials) without one', async () => {
     const url = 'https://files.example/c1.jpg?sig=1';
     setup(viewer, () => ({
-      items: [item(1, { avatarUrl: url }), item(2, { name: '090 123 456' })],
+      items: [
+        item(1, { avatarUrl: url }),
+        item(2, { name: '090 123 456', avatarName: '090 123 456' }),
+      ],
       nextCursor: null,
     }));
     renderScreen(<Page />);
@@ -96,6 +100,27 @@ describe('customer list page', () => {
     expect(imgs[0]?.getAttribute('src')).toBe(url);
     expect(screen.getByText('090 123 456')).toBeTruthy();
     expect(screen.queryByText('09')).toBeNull();
+  });
+
+  it('shows the list label and takes the initials from avatarName (S35-01)', async () => {
+    setup(viewer, () => ({
+      items: [item(1, { name: 'KH4688 - Lan Anh', avatarName: 'Lan Anh' })],
+      nextCursor: null,
+    }));
+    renderScreen(<Page />);
+    expect(await screen.findByText('KH4688 - Lan Anh')).toBeTruthy();
+    expect(screen.getByText('LA')).toBeTruthy();
+    expect(document.querySelector('.lucide-user-round')).toBeNull();
+  });
+
+  it('shows the person icon for a code without a name (S35-01)', async () => {
+    setup(viewer, () => ({
+      items: [item(1, { name: 'KH9', avatarName: null })],
+      nextCursor: null,
+    }));
+    renderScreen(<Page />);
+    const label = await screen.findByText('KH9');
+    expect(label.parentElement?.querySelector('.lucide-user-round')).toBeTruthy();
   });
 
   it('falls back when the image fails to load', async () => {
@@ -129,7 +154,7 @@ describe('customer list page', () => {
 
   it('shows a dash for no phone, a fallback name, and "Chưa có" for no sale', async () => {
     setup(viewer, () => ({
-      items: [item(2, { name: null, phone: null, saleAssignees: [], tags: [] })],
+      items: [item(2, { name: null, avatarName: null, phone: null, saleAssignees: [], tags: [] })],
       nextCursor: null,
     }));
     renderScreen(<Page />);

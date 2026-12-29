@@ -314,18 +314,24 @@ export class CustomerService {
       page.rows.map((r) => page.avatarKeys.get(r.id) ?? null),
     );
     return shared.customerListSchema.parse({
-      items: page.rows.map((r, i) => ({
-        id: r.id,
-        name: nameOf(r.nickname ?? r.fullName ?? r.displayName, r.phoneFull),
-        phone: r.phone === null ? null : shared.maskPhone(r.phone),
-        avatarUrl: urls[i] ?? null,
-        tags: r.tags,
-        source: r.source,
-        tier: r.tier,
-        stage: r.stage,
-        createdAt: new Date(r.createdAt).toISOString(),
-        saleAssignees: r.saleAssignees,
-      })),
+      items: page.rows.map((r, i) => {
+        const who = shared.customerListName(r, (s) =>
+          r.phoneFull ? s : shared.maskPhonesInText(s),
+        );
+        return {
+          id: r.id,
+          name: who.label,
+          avatarName: who.baseName,
+          phone: r.phone === null ? null : shared.maskPhone(r.phone),
+          avatarUrl: urls[i] ?? null,
+          tags: r.tags,
+          source: r.source,
+          tier: r.tier,
+          stage: r.stage,
+          createdAt: new Date(r.createdAt).toISOString(),
+          saleAssignees: r.saleAssignees,
+        };
+      }),
       nextCursor: page.nextCursor,
     });
   }
@@ -362,7 +368,7 @@ export class CustomerService {
           : [
               {
                 id,
-                name: nameOf(r.nickname ?? r.fullName ?? r.displayName, false),
+                name: shared.customerListName(r, shared.maskPhonesInText).label,
                 phone: r.phone === null ? null : shared.maskPhone(r.phone),
               },
             ];

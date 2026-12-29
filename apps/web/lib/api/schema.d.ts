@@ -8230,6 +8230,7 @@ export interface components {
       nextCursor: string | null;
     };
     CustomerListItemDto: {
+      avatarName: string | null;
       /**
        * Format: uri
        * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.

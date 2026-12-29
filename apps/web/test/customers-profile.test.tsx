@@ -192,6 +192,15 @@ describe('customer profile shell', () => {
   );
 });
 
+describe('profile header name', () => {
+  it('has no customer code in the heading (S35-01: the code is for lists)', async () => {
+    setup({ summary: () => json(profile({ customerCode: 'KH4688' })) });
+    render();
+    expect(await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: /KH4688/ })).toBeNull();
+  });
+});
+
 describe('profile header avatar', () => {
   const url = 'https://files.example/p1.jpg?sig=1';
 

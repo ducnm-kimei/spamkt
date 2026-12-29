@@ -355,6 +355,56 @@ describe('GET /customers', () => {
     expect((await list('saleB', `branchIds=${C}`)).items[0]!.name).toBe('09xx xxx 321');
     expect((await list('owner', `branchIds=${C}&source=zalo`)).items[0]!.name).toBe('0987654321');
   });
+  it('labels rows with the customer code, inside customer.view only (S35-01)', async () => {
+    const codes = ['KH-HONG', 'KH-TRONG', 'KH-SO', 'KH-LAN'];
+    const absent = (text: string) => {
+      for (const code of codes) expect(text).not.toContain(code);
+    };
+    const run = (query: ReturnType<typeof sql>) => withTenant(ta, (tx) => tx.execute(query));
+    const row = async (key: Key, id: string) => (await list(key)).items.find((r) => r.id === id);
+    await run(sql`UPDATE customers SET customer_code = CASE id WHEN ${kB}::uuid THEN 'KH-HONG'
+      WHEN ${kC}::uuid THEN 'KH-TRONG' WHEN ${kSale}::uuid THEN 'KH-SO' ELSE 'KH-LAN' END
+      WHERE id IN (${kB}, ${kC}, ${kSale}, ${kDisplay})`);
+    await run(sql`UPDATE customers SET full_name = NULL WHERE id = ${kC}`);
+    try {
+      expect(await row('owner', kB)).toMatchObject({
+        name: 'KH-HONG - Nguyễn Thị Hồng',
+        avatarName: 'Nguyễn Thị Hồng',
+      });
+      expect(await row('owner', kC)).toMatchObject({ name: 'KH-TRONG', avatarName: null });
+      expect(await row('saleB', kSale)).toMatchObject({
+        name: 'KH-SO - 09xx xxx 321',
+        avatarName: '09xx xxx 321',
+      });
+      expect((await row('owner', kSale))!.name).toBe('KH-SO - 0987654321');
+
+      const denied = await call('custom');
+      expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
+      absent(denied.text);
+      const scoped = await call('saleB');
+      expect(scoped.text).not.toContain(kDisplay);
+      expect(scoped.text).not.toContain('KH-LAN');
+      const foreign = await call('ownerT2');
+      expect(foreign.status).toBe(200);
+      absent(foreign.text);
+
+      await run(sql`DELETE FROM customer_assignees
+        WHERE customer_id = ${kSale} AND user_id = ${actors.saleB.userId}`);
+      try {
+        const revoked = await call('saleB');
+        expect(revoked.status).toBe(200);
+        expect(revoked.text).not.toContain(kSale);
+        expect(revoked.text).not.toContain('KH-SO');
+      } finally {
+        await run(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+          VALUES (${ta}, ${kSale}, ${actors.saleB.userId}, 'sale')`);
+      }
+    } finally {
+      await run(sql`UPDATE customers SET full_name = 'Khach Co So C' WHERE id = ${kC}`);
+      await run(sql`UPDATE customers SET customer_code = NULL
+        WHERE id IN (${kB}, ${kC}, ${kSale}, ${kDisplay})`);
+    }
+  });
   it('does not log phone query digits or customer names', async () => {
     const before = logs.length;
     await list('owner', search('0912345678'));

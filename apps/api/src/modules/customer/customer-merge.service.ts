@@ -13,7 +13,6 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { CUSTOMER_MERGED_EVENT, writeChatEvent } from '../chat/chat-events.js';
-import { nameOf } from '../chat/content-mask.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import { customerAccessOf } from './customer-scope.js';
 import { detailIn, maskedDetail, permissionsOf } from './customer.service.js';
@@ -31,7 +30,7 @@ const RACED = new Set(['40P01', '40001']);
 export const isMergeRace = (error: unknown) => RACED.has(sqlStateOf(error) ?? '');
 const sideOf = (row: DuplicateSideRow): shared.CustomerDuplicateSide => ({
   id: row.id,
-  name: nameOf(row.fullName ?? row.displayName, row.phoneFull),
+  name: shared.customerListName(row, (s) => (row.phoneFull ? s : shared.maskPhonesInText(s))).label,
   phone: row.phone === null ? null : shared.maskPhone(row.phone),
   version: row.version,
 });

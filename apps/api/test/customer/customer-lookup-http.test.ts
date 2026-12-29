@@ -3,9 +3,10 @@
 // per call. Unknown, merged, out-of-scope and other-tenant ids are silently omitted; phones are
 // always masked and phone-like names are masked too. No Zalo or other external service is called.
 import { customerLookupSchema } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { closeDatabase } from '../../src/platform/db/index.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { send } from '../support/http.js';
 import { codeOf, json } from '../support/session-http.js';
 import {
@@ -120,6 +121,50 @@ describe('POST /customers/lookup', () => {
       { lines: [['authorization', `Bearer ${w.actors.owner.token}`]] },
     );
     expect(codeOf(noBody)).toBe('400 BAD_REQUEST');
+  });
+
+  it('labels rows with the customer code, inside customer.view only (S35-01)', async () => {
+    const { kB, kC, kSale } = w.k;
+    const run = (query: ReturnType<typeof sql>) => withTenant(w.ta, (tx) => tx.execute(query));
+    const names = async (key: Key, ids: string[]) =>
+      customerLookupSchema
+        .parse(json((await lookup(key, ids)).text))
+        .items.map((i) => [i.id, i.name]);
+    await run(sql`UPDATE customers SET customer_code = CASE id WHEN ${kB}::uuid THEN 'KH-HONG'
+      WHEN ${kC}::uuid THEN 'KH-TRONG' ELSE 'KH-SO' END WHERE id IN (${kB}, ${kC}, ${kSale})`);
+    await run(sql`UPDATE customers SET full_name = NULL WHERE id = ${kC}`);
+    try {
+      expect(await names('owner', [kB, kC])).toEqual([
+        [kB, 'KH-HONG - Nguyễn Thị Hồng'],
+        [kC, 'KH-TRONG'],
+      ]);
+      expect(await names('owner', [kSale])).toEqual([[kSale, 'KH-SO - 09xx xxx 321']]);
+
+      const denied = await request(w, 'chatOnly', 'POST', '/customers/lookup', { ids: [kB] });
+      expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
+      expect(denied.text).not.toContain('KH-HONG');
+      const scoped = await lookup('saleB', [kSale, kB]);
+      expect(scoped.text).not.toContain(kB);
+      expect(scoped.text).not.toContain('KH-HONG');
+      const foreign = await lookup('ownerT2', [kB, kC, kSale]);
+      expect(foreign.text).not.toContain('KH-');
+
+      await run(sql`DELETE FROM customer_assignees
+        WHERE customer_id = ${kSale} AND user_id = ${w.actors.saleB.userId}`);
+      try {
+        const revoked = await lookup('saleB', [kSale]);
+        expect(revoked.text).not.toContain('KH-SO');
+        expect(customerLookupSchema.parse(json(revoked.text)).items).toEqual([]);
+      } finally {
+        await run(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+          VALUES (${w.ta}, ${kSale}, ${w.actors.saleB.userId}, 'sale')`);
+      }
+    } finally {
+      await run(sql`UPDATE customers SET full_name = 'Khach C' WHERE id = ${kC}`);
+      await run(
+        sql`UPDATE customers SET customer_code = NULL WHERE id IN (${kB}, ${kC}, ${kSale})`,
+      );
+    }
   });
 
   it('is its own route: never read as POST /customers/:id', async () => {

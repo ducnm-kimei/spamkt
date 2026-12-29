@@ -318,7 +318,7 @@ function FilterSelect({
 function CustomerRow({ customer }: Readonly<{ customer: CustomerListItem }>) {
   const t = useTranslations('customers');
   const name = customer.name?.trim() || t('unnamed');
-  const avatar = conversationAvatarOf({ name: customer.name, threadType: 'user' });
+  const avatar = conversationAvatarOf({ name: customer.avatarName, threadType: 'user' });
   return (
     <TableRow>
       <TableCell label={t('list.columns.customer')}>
@@ -327,7 +327,7 @@ function CustomerRow({ customer }: Readonly<{ customer: CustomerListItem }>) {
             decorative
             size="sm"
             src={customer.avatarUrl}
-            name={name}
+            name={avatar.kind === 'initials' ? avatar.name : name}
             icon={avatar.kind === 'initials' ? undefined : UserRound}
           />
           <span className="font-medium break-words text-ink">{name}</span>

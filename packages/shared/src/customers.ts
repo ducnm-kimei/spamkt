@@ -62,6 +62,8 @@ export const customerTagRefSchema = z.strictObject({
 export const customerListItemSchema = z.strictObject({
   id: z.uuid(),
   name: z.string().nullable(),
+  /** The name part of `name` without the customer code (initials of the list avatar). */
+  avatarName: z.string().nullable(),
   phone: z
     .string()
     .regex(/^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$/)
@@ -273,6 +275,24 @@ export function customerDisplayName(customer: {
     if (typeof value === 'string' && value.trim() !== '') return value;
   }
   return null;
+}
+/** S35-01: the one name rule of the staff lists. `mask` covers the name part, never the code. */
+export function customerListName(
+  customer: {
+    nickname?: string | null;
+    fullName?: string | null;
+    displayName?: string | null;
+    customerCode?: string | null;
+  },
+  mask: (text: string) => string = (text) => text,
+): { label: string | null; baseName: string | null } {
+  const clean = (v?: string | null) => v?.trim() || null;
+  const nickname = clean(customer.nickname);
+  const raw = nickname ?? clean(customer.fullName) ?? clean(customer.displayName);
+  const baseName = raw === null ? null : mask(raw);
+  const code = nickname === null ? clean(customer.customerCode) : null;
+  const label = code === null ? baseName : baseName === null ? code : `${code} - ${baseName}`;
+  return { label, baseName };
 }
 /** Trimmed, at most 500 code points; blank is null. */
 const address = z

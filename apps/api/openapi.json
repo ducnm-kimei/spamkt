@@ -6769,6 +6769,10 @@
       },
       "CustomerListItemDto": {
         "properties": {
+          "avatarName": {
+            "nullable": true,
+            "type": "string"
+          },
           "avatarUrl": {
             "description": "5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.",
             "format": "uri",
@@ -6823,6 +6827,7 @@
         "required": [
           "id",
           "name",
+          "avatarName",
           "phone",
           "avatarUrl",
           "tags",

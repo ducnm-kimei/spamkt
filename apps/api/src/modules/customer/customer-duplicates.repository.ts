@@ -12,6 +12,8 @@ export type DuplicateSideRow = {
   id: string;
   fullName: string | null;
   displayName: string | null;
+  nickname: string | null;
+  customerCode: string | null;
   /** Earliest phone identity, E.164: the service masks it. */
   phone: string | null;
   phoneFull: boolean;
@@ -46,6 +48,7 @@ export async function listDuplicatePairs(
   const ids = sql.param([...new Set(found.flatMap((r) => [r.a, r.b]))]);
   const { rows: sides } = await tx.execute<DuplicateSideRow>(sql`SELECT customers.id,
       customers.full_name AS "fullName", customers.display_name AS "displayName",
+      customers.nickname, customers.customer_code AS "customerCode",
       (SELECT i.value FROM customer_identities i WHERE i.tenant_id = customers.tenant_id
         AND i.customer_id = customers.id AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) AS phone,
       ${scope.phoneFullOf(access)} AS "phoneFull", customers.version

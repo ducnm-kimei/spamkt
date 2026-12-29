@@ -65,6 +65,7 @@ class CustomerSaleAssigneeDto {
 export class CustomerListItemDto implements shared.CustomerListItem {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ type: String, nullable: true }) name!: string | null;
+  @ApiProperty({ type: String, nullable: true }) avatarName!: string | null;
   @ApiProperty({
     type: String,
     nullable: true,
