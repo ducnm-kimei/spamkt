@@ -209,14 +209,17 @@ describe('decideRecipient', () => {
 });
 
 describe('decideAutoPause', () => {
+  type Result = 'sent' | 'failed' | 'unknown';
   const mk = (failed: number, total: number) =>
-    Array.from({ length: total }, (_, i) => (i < failed ? 'failed' : 'sent') as 'sent' | 'failed');
-  const p = (
-    results: ('sent' | 'failed')[],
-    thresholdPct = 10,
-    channelDown = false,
-    tenantSuspended = false,
-  ) => decideAutoPause({ results, thresholdPct, channelDown, tenantSuspended });
+    Array.from({ length: total }, (_, i): Result => (i < failed ? 'failed' : 'sent'));
+  /** Newest first: `failed` failed, then `unknown` unknown, the rest of `total` sent. */
+  const mix = (failed: number, unknown: number, total: number) =>
+    Array.from({ length: total }, (_, i): Result => {
+      if (i < failed) return 'failed';
+      return i < failed + unknown ? 'unknown' : 'sent';
+    });
+  const p = (results: Result[], thresholdPct = 10, channelDown = false, tenantSuspended = false) =>
+    decideAutoPause({ results, thresholdPct, channelDown, tenantSuspended });
   it('needs 10 results', () => {
     expect(p(mk(9, 9))).toEqual({ pause: false });
     expect(p(mk(1, 10))).toEqual({ pause: false });
@@ -229,6 +232,19 @@ describe('decideAutoPause', () => {
   it('threshold 5', () => {
     expect(p(mk(1, 20), 5)).toEqual({ pause: false });
     expect(p(mk(2, 20), 5)).toEqual({ pause: true, reason: 'error_rate' });
+  });
+  const paused = { pause: true, reason: 'error_rate' };
+  const kept = { pause: false };
+  it.each([
+    ['1 unknown of 10', mix(0, 1, 10), kept],
+    ['2 unknown of 10', mix(0, 2, 10), paused],
+    ['2 unknown of 20', mix(0, 2, 20), kept],
+    ['3 unknown of 20', mix(0, 3, 20), paused],
+    ['1 failed + 2 unknown of 20', mix(1, 2, 20), paused],
+    ['9 unknown of 9', mix(0, 9, 9), kept],
+    ['unknown older than the newest 20', [...mix(0, 0, 20), ...mix(0, 5, 5)], kept],
+  ])('counts unknown with failed: %s', (_name, results, expected) => {
+    expect(p(results)).toEqual(expected);
   });
   it('priority', () => {
     expect(p(mk(10, 10), 10, true, true)).toEqual({ pause: true, reason: 'tenant_suspended' });

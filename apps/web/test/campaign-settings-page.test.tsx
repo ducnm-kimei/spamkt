@@ -62,7 +62,7 @@ describe('campaign settings page', () => {
       await field('Từ'),
       await field('Đến'),
       await field('Tối đa mỗi khách'),
-      await field('Tự tạm dừng khi lỗi vượt'),
+      await field('Tự tạm dừng khi lỗi hoặc không rõ kết quả vượt'),
     ];
     expect([start.value, end.value, per.value, pct.value]).toEqual(['08:00', '20:00', '2', '10']);
     expect([count(start), count(end), count(per), count(pct)]).toEqual([24, 26, 2, 6]);
@@ -71,7 +71,10 @@ describe('campaign settings page', () => {
   it('saves only the changed key and toasts', async () => {
     const calls = setup();
     renderScreen(<CampaignSettingsPage />);
-    await userEvent.selectOptions(await field('Tự tạm dừng khi lỗi vượt'), '7');
+    await userEvent.selectOptions(
+      await field('Tự tạm dừng khi lỗi hoặc không rõ kết quả vượt'),
+      '7',
+    );
     await userEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
     expect(await screen.findByText('Đã lưu')).toBeTruthy();
     expect(patches(calls)).toHaveLength(1);
@@ -104,11 +107,14 @@ describe('campaign settings page', () => {
   it('shows a 422 and keeps the draft', async () => {
     setup({ patch: () => problem(422, 'CAMPAIGN_SETTINGS_INVALID') });
     renderScreen(<CampaignSettingsPage />);
-    await userEvent.selectOptions(await field('Tự tạm dừng khi lỗi vượt'), '6');
+    await userEvent.selectOptions(
+      await field('Tự tạm dừng khi lỗi hoặc không rõ kết quả vượt'),
+      '6',
+    );
     await userEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Giá trị nằm ngoài phạm vi cho phép');
-    expect((await field('Tự tạm dừng khi lỗi vượt')).value).toBe('6');
+    expect((await field('Tự tạm dừng khi lỗi hoặc không rõ kết quả vượt')).value).toBe('6');
   });
 
   it('shows a 403 on save', async () => {

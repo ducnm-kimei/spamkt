@@ -183,7 +183,7 @@ describe('campaign list', () => {
     ]);
     expect(screen.getByText('Đang gửi', { selector: 'span' })).toBeTruthy();
     expect(screen.getAllByText('Tự tạm dừng').length).toBeGreaterThan(0);
-    expect(screen.getByText(/Tỉ lệ lỗi vượt ngưỡng 10%/)).toBeTruthy();
+    expect(screen.getByText(/Tỉ lệ lỗi hoặc không rõ kết quả vượt ngưỡng 10%/)).toBeTruthy();
     noForbidden();
   });
 
