@@ -33,6 +33,7 @@ const SERVICE_ADVICE_ID = id('f302');
 const customers = ['A', 'B', 'C'].map((letter, index) => ({
   id: id(`f20${index + 1}`),
   name: `Khách mẫu ${letter}`,
+  avatarName: `Khách mẫu ${letter}`,
   phone: '09xx xxx 123',
   tags: [],
   source: 'zalo',

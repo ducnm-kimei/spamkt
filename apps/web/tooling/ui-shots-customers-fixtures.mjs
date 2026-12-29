@@ -24,6 +24,7 @@ const tiers = ['new', 'loyal', 'vip'];
 const customers = ['A', 'B', 'C', 'D', 'E'].map((letter, index) => ({
   id: id(`e10${index + 1}`),
   name: `Khách mẫu ${letter}`,
+  avatarName: `Khách mẫu ${letter}`,
   phone: '09xx xxx 123',
   avatarUrl: null,
   saleAssignees: index % 2 === 0 ? [sale] : [],

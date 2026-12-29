@@ -10,6 +10,7 @@ import {
   customerDuplicateSchema,
   customerDuplicateSideSchema,
   customerDuplicatesQuerySchema,
+  customerListName,
   customerLookupBodySchema,
   customerLookupItemSchema,
   customerLookupSchema,
@@ -25,11 +26,13 @@ import {
   mergeCustomerBodySchema,
   updateCustomerBodySchema,
 } from './customers.ts';
+import { maskPhonesInText } from './inbox.ts';
 
 const id = '019a0000-0000-7000-8000-000000000001';
 const item = {
   id,
   name: 'Lan',
+  avatarName: 'Lan',
   phone: '09xx xxx 678',
   avatarUrl: null,
   tags: [],
@@ -534,5 +537,37 @@ describe('customer code (S29-01)', () => {
     }
     expect(parse('KH-0912345678')).toBe(false);
     expect(parse('+84 912 345 678')).toBe(false);
+  });
+});
+
+describe('customerListName (S35-01)', () => {
+  it.each([
+    ['Chị Lan', 'Nguyễn Lan', 'Lan Z', 'KH1', 'Chị Lan', 'Chị Lan'],
+    [null, 'Nguyễn Lan', 'Lan Z', 'KH1', 'KH1 - Nguyễn Lan', 'Nguyễn Lan'],
+    [null, null, 'Lan Z', 'KH1', 'KH1 - Lan Z', 'Lan Z'],
+    [null, null, null, 'KH1', 'KH1', null],
+    [null, 'Nguyễn Lan', 'Lan Z', null, 'Nguyễn Lan', 'Nguyễn Lan'],
+    ['  ', '  ', 'Lan Z', '  ', 'Lan Z', 'Lan Z'],
+    ['  ', null, '', '   ', null, null],
+    [undefined, undefined, undefined, undefined, null, null],
+  ])(
+    'nickname %j, full %j, Zalo %j, code %j -> %j',
+    (nickname, fullName, displayName, customerCode, label, baseName) => {
+      expect(customerListName({ nickname, fullName, displayName, customerCode })).toEqual({
+        label,
+        baseName,
+      });
+    },
+  );
+  it('masks the name part and never the code', () => {
+    const fullName = 'Lan 0901234567';
+    const masked = maskPhonesInText(fullName);
+    expect(masked).not.toContain('0901234567');
+    expect(
+      customerListName(
+        { nickname: null, fullName, displayName: null, customerCode: 'KH4688' },
+        maskPhonesInText,
+      ),
+    ).toEqual({ label: `KH4688 - ${masked}`, baseName: masked });
   });
 });

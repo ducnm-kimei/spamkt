@@ -4,7 +4,11 @@
 // is listed only when the caller sees both sides; never paired by Zalo uid; phones always masked,
 // names per customer.phone.full, no blind index. No Zalo or other external service is called.
 import { randomBytes, randomInt } from 'node:crypto';
-import { customerDetailSchema, customerDuplicateListSchema } from '@spamkt/shared';
+import {
+  customerDetailSchema,
+  customerDuplicateListSchema,
+  maskPhonesInText,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -248,6 +252,49 @@ it('phones always masked, names masked without customer.phone.full, no blind ind
   expect(viewAll.side.phone).toBe(`09xx xxx ${phone.value.slice(-3)}`);
   expect(viewAll.side.name).not.toContain(inName);
   for (const form of [inName, `913${rest}`]) expect(viewAll.text).not.toContain(form);
+});
+
+it('labels both sides with the customer code, inside customer.view only (S35-01)', async () => {
+  const inName = `0914${randomInt(100_000, 999_999)}`;
+  secrets.push(`Khach ${inName}`, inName);
+  const [s1, s2] = [await customer('saleB', w.B, `Khach ${inName}`), await customer('saleB')];
+  await claimOn(s2, (await phoneOn(s1, 'saleB')).value, 'saleB');
+  const run = (query: ReturnType<typeof sql>) => withTenant(w.ta, (tx) => tx.execute(query));
+  await run(sql`UPDATE customers SET customer_code = 'KH-SO' WHERE id = ${s1}`);
+  await run(sql`UPDATE customers SET customer_code = 'KH-TRONG', full_name = NULL
+    WHERE id = ${s2}`);
+  const read = async (key: Key) => {
+    const reply = await request(w, key, 'GET', `/customers/duplicates?customerId=${s1}`);
+    expect(reply.status, reply.text).toBe(200);
+    const items = customerDuplicateListSchema.parse(json(reply.text)).items;
+    const names = Object.fromEntries(
+      items.flatMap((item) => item.customers.map((c) => [c.id, c.name])),
+    );
+    return { text: reply.text, names };
+  };
+  expect((await read('owner')).names).toEqual({
+    [s1]: `KH-SO - Khach ${inName}`,
+    [s2]: 'KH-TRONG',
+  });
+  const masked = await read('viewAll'); // no customer.phone.full: the code stays, the name is masked
+  expect(masked.names[s1]).toBe(`KH-SO - ${maskPhonesInText(`Khach ${inName}`)}`);
+  expect(masked.text).not.toContain(inName);
+
+  const denied = await request(w, 'chatOnly', 'GET', `/customers/duplicates?customerId=${s1}`);
+  expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
+  expect(denied.text).not.toContain('KH-');
+  expect((await read('ownerT2')).text).not.toContain('KH-');
+
+  await run(sql`DELETE FROM customer_assignees
+    WHERE customer_id = ${s1} AND user_id = ${w.actors.saleB.userId}`);
+  try {
+    const revoked = await read('saleB'); // one side out of scope: no pair, no code
+    expect(revoked.names).toEqual({});
+    expect(revoked.text).not.toContain('KH-');
+  } finally {
+    await run(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+      VALUES (${w.ta}, ${s1}, ${w.actors.saleB.userId}, 'sale')`);
+  }
 });
 
 it('lists both customer profiles (S15-07a, ADR 0003 M19)', async () => {
