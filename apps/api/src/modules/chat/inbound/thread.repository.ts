@@ -166,11 +166,15 @@ async function findCustomer(
       id = effective.rows[0]!.id;
     }
     const { identityId, identityName } = found.rows[0]!;
-    if (name !== null && name !== identityName) {
-      await tx.execute(sql`UPDATE customer_identities SET display_name = ${name}, updated_at = now()
-        WHERE id = ${identityId}`);
+    if (name !== null) {
+      if (name !== identityName)
+        await tx.execute(sql`UPDATE customer_identities SET display_name = ${name}, updated_at = now()
+          WHERE id = ${identityId}`);
+      // Apart from the identity: a phone lookup or the 0147 backfill may already have named the
+      // identity while the profile is still blank. IS DISTINCT FROM keeps an unchanged name a no-op.
       await tx.execute(sql`UPDATE customers SET display_name = ${name}, updated_at = now()
-        WHERE id = ${id} AND (display_name IS NULL OR display_name = ${identityName})`);
+        WHERE id = ${id} AND (display_name IS NULL OR display_name = ${identityName})
+          AND display_name IS DISTINCT FROM ${name}`);
     }
   }
   return id;

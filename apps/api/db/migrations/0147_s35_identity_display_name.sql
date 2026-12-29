@@ -8,8 +8,9 @@
 -- synced one). Never spa-entered names or aliases.
 -- FORCE RLS applies to spa_migrator, so (as in 0097) the tenants are enumerated from
 -- customer_identities under a temporary owner-only SELECT policy, dropped in the same block, and each
--- tenant is then updated with app.tenant_id set. The temporary policy takes a brief ACCESS EXCLUSIVE
--- lock on customer_identities.
+-- tenant is then updated with app.tenant_id set. DROP POLICY takes an ACCESS EXCLUSIVE lock on
+-- customer_identities that is held until the migration transaction commits, so it covers the updates
+-- below too.
 DO $backfill$
 DECLARE
 	prev text := pg_catalog.current_setting('app.tenant_id', true);
