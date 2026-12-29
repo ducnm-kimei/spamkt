@@ -1,6 +1,8 @@
 // CLAUDE.md invariants 1, 5, 7; ADR 0003 M13, M17. Stores the Zalo uid a phone lookup returned as an
-// identity of the phone's customer, on the looked-up account only. Shared by the appointment notice
-// and campaign lookups. Nothing here logs or throws an identity.
+// identity of the phone's customer, on the looked-up account only, with the Zalo name it answered
+// (never an alias, never over a name already kept). Shared by the appointment notice, campaign and
+// import lookups. Nothing here logs or throws an identity.
+import { normalizeZaloDisplayName } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
@@ -16,6 +18,8 @@ export async function linkFoundUid(
     accountId: string;
     uid: string;
     globalId: string | null;
+    /** The display name the lookup returned; unusable or blank counts as none. */
+    name: string | null;
     /** Refuse when the globalId says this Zalo is another customer (the conflict stays recorded):
      * a campaign must not reach an opted-out person through a second profile. */
     strict?: boolean;
@@ -67,10 +71,25 @@ export async function linkFoundUid(
     if (row.merged === null) break;
     eff = row.merged;
   }
+  // The lookup may answer the friend alias (tên gợi nhớ): that is not the person's Zalo name.
+  const looked = normalizeZaloDisplayName(input.name);
+  const isAlias =
+    looked !== null &&
+    (
+      await tx.execute(sql`SELECT 1 FROM channel_contacts
+        WHERE channel_account_id = ${accountId}::uuid AND kind = 'user' AND external_id = ${uid}
+          AND btrim(alias_name) = ${looked}`)
+    ).rows.length > 0;
+  const name = isAlias ? null : looked;
   await tx.execute(sql`INSERT INTO customer_identities
-    (id, tenant_id, customer_id, kind, value, channel_account_id)
+    (id, tenant_id, customer_id, kind, value, channel_account_id, display_name)
     VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${eff}::uuid,
-      'zalo_uid', ${uid}, ${accountId}::uuid)
+      'zalo_uid', ${uid}, ${accountId}::uuid, ${name})
     ON CONFLICT (tenant_id, channel_account_id, value) WHERE kind = 'zalo_uid' DO NOTHING`);
-  return (await uidOwner()) === eff ? eff : null;
+  if ((await uidOwner()) !== eff) return null;
+  if (name !== null)
+    await tx.execute(sql`UPDATE customer_identities SET display_name = ${name}, updated_at = now()
+      WHERE channel_account_id = ${accountId}::uuid AND kind = 'zalo_uid' AND value = ${uid}
+        AND NULLIF(btrim(display_name), '') IS NULL`);
+  return eff;
 }

@@ -53,6 +53,7 @@ export async function settleLookup(
     accountId: asked.account,
     uid: result.uid,
     globalId: result.globalId,
+    name: result.name ?? null,
     strict: true,
   });
   if (linked === null) await skipPendingRecipient(tx, recipientId, 'zalo_conflict');

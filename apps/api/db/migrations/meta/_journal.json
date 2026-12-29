@@ -1030,6 +1030,13 @@
       "when": 1798790400004,
       "tag": "0146_campaign_image",
       "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1798790400005,
+      "tag": "0147_s35_identity_display_name",
+      "breakpoints": true
     }
   ]
 }
