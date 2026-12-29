@@ -93,6 +93,7 @@ export async function createListed(
       accountId,
       uid: found.uid,
       globalId: found.globalId,
+      name: found.name,
       strict: true,
     });
   await repo.markResolved(tx, importId, row.row, matchedBy, customerId);
@@ -132,6 +133,7 @@ export async function mergeListed(
           accountId,
           uid: found.uid,
           globalId: found.globalId,
+          name: found.name,
           strict: true,
         });
   if (linked === null && target.by !== 'staff') return false;

@@ -145,6 +145,30 @@ describe('inbound customer identities (S3-11c)', () => {
     ).toEqual([{ display_name: 'Lan' }]);
   });
 
+  it.each([
+    ['already named by a phone lookup', 'Lan'],
+    ['still blank', null],
+  ])('S35-01: fills a blank profile name when the identity is %s', async (_, identityName) => {
+    const f = await fixture();
+    const customerId = uuidv7();
+    await withTenant(f.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, full_name, source)
+        VALUES (${customerId}, ${f.tenantId}, 'Nguyễn Thị Lan', 'zalo')`);
+      await tx.execute(sql`INSERT INTO customer_identities
+        (id, tenant_id, customer_id, kind, channel_account_id, value, display_name)
+        VALUES (${uuidv7()}, ${f.tenantId}, ${customerId}, 'zalo_uid', ${f.accounts[0]}, 'uid-1', ${identityName})`);
+    });
+    const before = await f.identity();
+    await receive(f.event());
+    const after = await f.identity();
+    expect(after).toMatchObject({ customerId, name: 'Lan' });
+    // An identity that already carries the name is not rewritten.
+    if (identityName !== null) expect(after).toEqual(before);
+    expect(
+      await f.read(sql`SELECT display_name, full_name FROM customers WHERE id = ${customerId}`),
+    ).toEqual([{ display_name: 'Lan', full_name: 'Nguyễn Thị Lan' }]);
+  });
+
   it('Q-07: the same uid on two accounts creates two customers and never merges them', async () => {
     const f = await fixture();
     for (const channelAccountId of f.accounts) await receive(f.event({ channelAccountId }));

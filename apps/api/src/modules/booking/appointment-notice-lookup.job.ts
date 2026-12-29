@@ -234,6 +234,7 @@ export async function processNoticeLookup(
       accountId: first.accountId,
       uid: result.uid,
       globalId: result.globalId,
+      name: result.name ?? null,
     });
     if (linked === null) {
       await fail(tx, data);
