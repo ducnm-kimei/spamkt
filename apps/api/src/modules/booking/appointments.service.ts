@@ -63,6 +63,7 @@ export class AppointmentsService {
       internalNote: string | null;
       phoneFull: boolean;
       customerName: string | null;
+      customerNickname: string | null;
     }[],
     context?: AuditContext,
   ) {
@@ -71,9 +72,13 @@ export class AppointmentsService {
       if (
         row.phoneFull &&
         (row.contactPhoneE164 !== null ||
-          [row.customerName, row.contactName, row.customerNote, row.internalNote].some(
-            (value) => value !== null && shared.maskPhonesInText(value) !== value,
-          )) &&
+          [
+            // Only the name on screen: an alias replaces the full name (customerListName).
+            row.customerNickname?.trim() ? row.customerNickname : row.customerName,
+            row.contactName,
+            row.customerNote,
+            row.internalNote,
+          ].some((value) => value !== null && shared.maskPhonesInText(value) !== value)) &&
         !audited.has(row.customerId)
       ) {
         audited.add(row.customerId);

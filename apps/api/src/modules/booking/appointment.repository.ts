@@ -30,6 +30,9 @@ const customerVisible = (access: CustomerAccess, scope: Scope): SQL<boolean> => 
     );
   return parts.length ? sql<boolean>`(${sql.join(parts, sql` OR `)})` : sql<boolean>`false`;
 };
+/** A column of the effective (kept) customer, never of a merged-away source. */
+const keptColumn = (column: 'nickname' | 'customer_code') =>
+  sql`(SELECT k.${sql.identifier(column)} FROM customers k WHERE k.tenant_id = a.tenant_id AND k.id = ${effectiveCustomerId()})`;
 const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefined) => ({
   id: a.id,
   branchId: a.branchId,
@@ -54,6 +57,14 @@ const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefin
   customerName: sql<
     string | null
   >`COALESCE((SELECT COALESCE(kept.full_name, kept.display_name) FROM customers kept WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id)), customers.full_name, customers.display_name)`,
+  // S35-01: alias and code for the staff list name. The code is read only inside customer.view.
+  customerNickname: sql<string | null>`${keptColumn('nickname')}`,
+  customerCode:
+    access === undefined
+      ? sql<string | null>`NULL::text`
+      : sql<
+          string | null
+        >`CASE WHEN ${customerVisible(access, access.view)} THEN ${keptColumn('customer_code')} END`,
   serviceName: services.name,
   performerName: users.fullName,
   canViewCustomer:

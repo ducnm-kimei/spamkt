@@ -2,7 +2,12 @@
 // and customer scope reloaded per call (CLAUDE.md invariants 1, 2, 7). Owner 200 with no phone key,
 // missing customer.view 403, scope-limited sale, another tenant's branch empty, bad query 400. The
 // last test removes customer.view from the sale role. No external service.
-import { API_ERROR_CODES, branchOrderListSchema, customerOrderSchema } from '@spamkt/shared';
+import {
+  API_ERROR_CODES,
+  branchOrderListSchema,
+  customerOrderSchema,
+  maskPhonesInText,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -93,6 +98,50 @@ describe('GET /orders', () => {
     expect(result.items.map((item) => item.id)).toEqual([orderIds.kSale]);
     expect(result.items[0]!.customerId).toBe(w.k.kSale);
     expect(JSON.stringify(result)).not.toContain('0987654321');
+  });
+
+  it('names by alias, else code and name, with the code unmasked (S35-01e)', async () => {
+    const setNames = (customerId: string, nickname: string | null, code: string | null) =>
+      withTenant(w.ta, (tx) =>
+        tx.execute(sql`UPDATE customers SET nickname = ${nickname}, customer_code = ${code}
+          WHERE id = ${customerId}`),
+      );
+    const names = async (key: Key) =>
+      Object.fromEntries(
+        (await page(key, `?branchId=${w.B}`)).items.map((i) => [i.customerId, i.customerName]),
+      );
+    const masked = maskPhonesInText('0987654321');
+    const assign = () =>
+      withTenant(w.ta, (tx) =>
+        tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+          VALUES (${w.ta}, ${w.k.kSale}, ${w.actors.saleB.userId}, 'sale')`),
+      );
+    try {
+      await setNames(w.k.kC, null, 'KH-C01');
+      await setNames(w.k.kSale, null, 'KH-S01');
+      expect(await names('owner')).toEqual({
+        [w.k.kC]: 'KH-C01 - Khach C',
+        [w.k.kSale]: `KH-S01 - ${masked}`,
+      });
+      // kC is outside the sale scope: neither its row nor its code is sent.
+      const scoped = await listOrders('saleB', `?branchId=${w.B}`);
+      expect(scoped.text).not.toContain('KH-C01');
+      expect(await names('saleB')).toEqual({ [w.k.kSale]: `KH-S01 - ${masked}` });
+      await setNames(w.k.kC, 'Chi C', 'KH-C01');
+      expect((await names('owner'))[w.k.kC]).toBe('Chi C');
+      await withTenant(w.ta, (tx) =>
+        tx.execute(sql`DELETE FROM customer_assignees
+          WHERE customer_id = ${w.k.kSale} AND user_id = ${w.actors.saleB.userId}`),
+      );
+      try {
+        expect(await names('saleB')).toEqual({});
+      } finally {
+        await assign();
+      }
+    } finally {
+      await setNames(w.k.kC, null, null);
+      await setNames(w.k.kSale, null, null);
+    }
   });
 
   it("answers an empty page for another tenant's branch", async () => {

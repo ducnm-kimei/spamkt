@@ -617,6 +617,45 @@ describe('GET /reports/customer-debt', () => {
     expect(report.count).toBe(3);
     expect(report.totalDebtVnd).toBe(65_000);
   });
+
+  it('names debtors by alias, else code and name, with the code unmasked (S35-01e)', async () => {
+    const f = await fixture();
+    for (const id of [f.cA, f.cAB, f.lan, f.displayOnly, f.noName]) await f.order(id, f.a, 30_000);
+    await f.order(f.cB, f.b, 30_000);
+    await f.order(f.merged, f.a, 30_000);
+    await asOwnerTenant(f.tenantId, async (client) => {
+      for (const [id, nickname, code] of [
+        [f.cA, null, 'KH-A'],
+        [f.cAB, 'Chi AB', 'KH-AB'],
+        [f.lan, null, 'KH-LAN'],
+        [f.displayOnly, null, 'KH-D'],
+        [f.noName, null, 'KH-N'],
+        [f.cB, null, 'KH-ONLY-B'],
+        [f.kept, null, 'KH-K'],
+        [f.merged, 'Source alias', 'KH-SRC'],
+      ] as const)
+        await client.query(`UPDATE customers SET nickname = $2, customer_code = $3 WHERE id = $1`, [
+          id,
+          nickname,
+          code,
+        ]);
+    });
+    const byId = async (token: string) =>
+      Object.fromEntries((await f.parsed(token)).items.map((i) => [i.customerId, i.name]));
+    const inA = {
+      [f.cA]: 'KH-A - Customer A',
+      [f.cAB]: 'Chi AB',
+      [f.lan]: `KH-LAN - ${maskPhonesInText('Lan 0901234567')}`,
+      [f.displayOnly]: 'KH-D - Display Only',
+      [f.noName]: 'KH-N',
+      [f.kept]: 'KH-K - Kept',
+    };
+    expect(await byId(f.owner.token)).toEqual({ ...inA, [f.cB]: 'KH-ONLY-B - Customer B' });
+    // The manager of branch A never gets the branch B debtor, its code included.
+    expect(await byId(f.manager.token)).toEqual(inA);
+    expect((await f.get(f.manager.token)).text).not.toContain('KH-ONLY-B');
+    expect((await f.get(f.owner.token)).text).not.toContain('KH-SRC');
+  });
 });
 
 describe('GET /reports/customer-debt: grant balance spent on orders', () => {

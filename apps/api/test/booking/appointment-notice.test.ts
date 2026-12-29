@@ -25,8 +25,17 @@ const customerName = 'Lan 0987654321';
 const internalNote = 'PRIVATE-INTERNAL-NOTE';
 const customerNote = 'PRIVATE-CUSTOMER-NOTE';
 const contactPhone = '0912 345 678';
+// S35-01e: the customer code is for staff lists only; no notice may carry it.
+const customerCode = 'KHLEAK01';
 const custom = 'Xin chào {ten_khach}: {dich_vu} lúc {gio_hen} tại {co_so} ĐÃ XÁC NHẬN.';
-const secrets = ['0987654321', '0912345678', '+84912345678', internalNote, customerNote];
+const secrets = [
+  '0987654321',
+  '0912345678',
+  '+84912345678',
+  internalNote,
+  customerNote,
+  customerCode,
+];
 const digest = (t: string) => createHash('sha256').update(Buffer.from(t, 'base64url')).digest();
 const keyOf = (id: string, kind: BookingTemplateKey) =>
   uuidv5(`${id.toLowerCase()}/${kind}/notice`, uuidv5.URL);
@@ -102,7 +111,8 @@ beforeAll(async () => {
     channelAccount = account;
     await tx.execute(sql`UPDATE tenants SET settings=jsonb_set(settings,'{booking}',
       ${JSON.stringify({ publicEnabled: true, consentTextVersion: 'v1', messageTemplates: { confirmed: custom } })}::jsonb)`);
-    await tx.execute(sql`UPDATE customers SET full_name=${customerName} WHERE id=${f.customer}`);
+    await tx.execute(sql`UPDATE customers SET full_name=${customerName},customer_code=${customerCode}
+      WHERE id=${f.customer}`);
     await tx.execute(
       sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by) VALUES (${account},${f.tenant},${f.branch},'zalo_personal',${f.actors.owner.userId})`,
     );

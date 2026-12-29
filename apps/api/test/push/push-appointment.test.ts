@@ -296,6 +296,10 @@ describe('privacy off (invariant 2)', () => {
   });
 
   it('shows the named customer to a recipient whose customer.view covers them', async () => {
+    // S35-01e: the customer code is for staff lists only; a push title never carries it.
+    await withTenant(t.tenantId, (tx) =>
+      tx.execute(sql`UPDATE customers SET customer_code='KHLEAK01' WHERE id=${customerId}`),
+    );
     const id = await appointment('pending');
     await run(await notification(id, actors.owner, 'appointment_pending'));
     expect(calls.map((call) => call.endpoint)).toEqual([actors.owner.device.endpoint]);
@@ -304,5 +308,6 @@ describe('privacy off (invariant 2)', () => {
     expect(payload.title).not.toContain('0912345678');
     expect(payload.title).toContain('09xx xxx 678');
     expect(payload.body).toBe('Có lịch hẹn chờ duyệt');
+    expect(calls[0]!.payload).not.toContain('KHLEAK01');
   });
 });

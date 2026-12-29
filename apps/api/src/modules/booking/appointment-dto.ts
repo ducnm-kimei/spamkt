@@ -4,6 +4,7 @@ import {
   APPOINTMENT_SOURCES,
   APPOINTMENT_STATUSES,
   type AppointmentSource,
+  customerListName,
   maskPhone,
   NO_SLOT_REASONS,
   type NoSlotReason,
@@ -154,6 +155,8 @@ export type AppointmentProjection = {
   performerName: string | null;
   customerId: string;
   customerName: string | null;
+  customerNickname: string | null;
+  customerCode: string | null;
   contactName: string | null;
   contactPhoneE164: string | null;
   customerNote: string | null;
@@ -189,7 +192,18 @@ export const maskAppointment = (row: AppointmentProjection) => {
     internalNote: cutOf(1000)(row.internalNote, full),
     customerNotNotified: row.customerNotNotified,
     customer: row.canViewCustomer
-      ? { id: row.customerId, name: nameOf(row.customerName, full) ?? '' }
+      ? {
+          id: row.customerId,
+          name:
+            customerListName(
+              {
+                nickname: row.customerNickname,
+                fullName: row.customerName,
+                customerCode: row.customerCode,
+              },
+              (text) => nameOf(text, full) ?? text,
+            ).label ?? '',
+        }
       : { id: null, name: 'Khách' },
   };
 };

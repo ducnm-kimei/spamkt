@@ -6,11 +6,13 @@ import {
   API_ERROR_CODES,
   type CustomerBalanceReport,
   customerBalanceReportSchema,
+  customerListName,
   type CustomerDebtReport,
   type CustomerDebtReportQuery,
   customerDebtReportSchema,
   debtReportBranchFilter,
   localDayUtcRange,
+  maskPhonesInText,
   REVENUE_REPORT_DEFAULT_DAYS,
   REVENUE_REPORT_MAX_DAYS,
   REVENUE_REPORT_MAX_ROWS,
@@ -25,7 +27,6 @@ import {
 import { sql } from 'drizzle-orm';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
-import { nameOf } from '../chat/content-mask.js';
 import {
   bestSellingProducts,
   decodeDebtCursor,
@@ -205,10 +206,13 @@ export class BillingReportService {
       );
       return customerDebtReportSchema.parse({
         ...page,
-        items: page.items.map((item) => ({
-          ...item,
-          name: nameOf(names.get(item.customerId) ?? null, false),
-        })),
+        items: page.items.map((item) => {
+          const who = names.get(item.customerId);
+          return {
+            ...item,
+            name: who ? customerListName(who, maskPhonesInText).label : null,
+          };
+        }),
       });
     });
   }

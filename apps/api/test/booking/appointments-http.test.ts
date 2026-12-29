@@ -1,6 +1,12 @@
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { type Permission, maskPhone, pastDueCutoffMs, WALK_IN_REFUSALS } from '@spamkt/shared';
+import {
+  maskPhone,
+  maskPhonesInText,
+  pastDueCutoffMs,
+  type Permission,
+  WALK_IN_REFUSALS,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -833,5 +839,150 @@ describe('appointments HTTP', () => {
     });
     const detail = json((await call('owner', `/appointments/${appointmentId}`)).text);
     expect(detail.customer).toEqual({ id: survivor, name: 'Survivor Zalo' });
+  });
+
+  // S35-01e: the list name rule (alias, else `<code> - <name>`, else name) on the appointment reads.
+  type Names = { nickname?: string; code?: string; fullName?: string; displayName?: string };
+  let nameDay = 40;
+  async function namedCustomer(names: Names, mergedInto?: string) {
+    const id = uuid();
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`INSERT INTO customers
+        (id, tenant_id, source, full_name, display_name, nickname, customer_code, merged_into_id, merged_at)
+        VALUES (${id}, ${ta}, 'manual', ${names.fullName ?? null}, ${names.displayName ?? null},
+          ${names.nickname ?? null}, ${names.code ?? null}, ${mergedInto ?? null}::uuid,
+          ${mergedInto === undefined ? null : new Date().toISOString()}::timestamptz)`),
+    );
+    return id;
+  }
+  async function appointmentFor(customerId: string) {
+    const id = uuid();
+    const day = ++nameDay;
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+          performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
+        VALUES (${id}, ${ta}, ${customerId}, ${branchA}, ${serviceA}, ${actors.staff.userId},
+          now() + make_interval(days => ${day}),
+          now() + make_interval(days => ${day}, mins => 30),
+          now() + make_interval(days => ${day}, mins => 30),
+          'pending', 'staff', ${actors.owner.userId})`),
+    );
+    return id;
+  }
+  const detailOf = async (key: Key, id: string, headers: Record<string, string> = {}) => {
+    const reply = await call(key, `/appointments/${id}`, headers);
+    expect(reply.status, reply.text).toBe(200);
+    return json(reply.text) as { customer: { id: string | null; name: string } };
+  };
+  const phoneViews = (requestId: string) =>
+    withTenant(
+      ta,
+      async (tx) =>
+        (
+          await tx.execute<{ objectId: string }>(
+            sql`SELECT object_id::text AS "objectId" FROM audit_logs
+              WHERE action='customer.phone_viewed' AND request_id=${requestId}`,
+          )
+        ).rows,
+    );
+
+  it.each<[string, Names, string]>([
+    [
+      'the alias over code and name',
+      { nickname: 'Chi Alias', code: 'KH-01', fullName: 'Lan' },
+      'Chi Alias',
+    ],
+    [
+      'code and full name',
+      { code: 'KH-02', fullName: 'Lan', displayName: 'Lan Zalo' },
+      'KH-02 - Lan',
+    ],
+    ['code and Zalo name', { code: 'KH-03', displayName: 'Lan Zalo' }, 'KH-03 - Lan Zalo'],
+    ['the code alone', { code: 'KH-04' }, 'KH-04'],
+    // A tab passes the database blank check (btrim strips spaces only) but is blank to the rule.
+    ['the name alone for a blank code', { code: '\t', fullName: 'Lan' }, 'Lan'],
+  ])('names the appointment customer by %s', async (_name, names, expected) => {
+    const customerId = await namedCustomer(names);
+    const id = await appointmentFor(customerId);
+    expect((await detailOf('owner', id)).customer).toEqual({ id: customerId, name: expected });
+    expect(codeOf(await call('tenantB', `/appointments/${id}`))).toBe('404 NOT_FOUND');
+  });
+
+  it('takes the alias, code and name of the surviving profile, never the merged source code', async () => {
+    const survivor = await namedCustomer({ fullName: 'Survivor Name' });
+    const source = await namedCustomer(
+      { nickname: 'Source alias', code: 'SRC-01', fullName: 'Old Name' },
+      survivor,
+    );
+    const id = await appointmentFor(source);
+    const update = (nickname: string | null, code: string | null) =>
+      withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE customers SET nickname=${nickname}, customer_code=${code}
+          WHERE id=${survivor}`),
+      );
+    expect((await detailOf('owner', id)).customer).toEqual({ id: survivor, name: 'Survivor Name' });
+    await update(null, 'KH-S1');
+    expect((await detailOf('owner', id)).customer.name).toBe('KH-S1 - Survivor Name');
+    await update('Survivor alias', 'KH-S1');
+    expect((await detailOf('owner', id)).customer.name).toBe('Survivor alias');
+  });
+
+  it('masks a phone in the name without customer.phone.full and keeps the code', async () => {
+    const customerId = await namedCustomer({ code: 'KH-0042', fullName: 'Lan 0912345678' });
+    const id = await appointmentFor(customerId);
+    const reply = await call('manager', `/appointments/${id}`);
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text).customer).toEqual({
+      id: customerId,
+      name: `KH-0042 - ${maskPhonesInText('Lan 0912345678')}`,
+    });
+    expect(reply.text).not.toContain('0912345678');
+  });
+
+  it('audits a full-number view through an alias once', async () => {
+    const customerId = await namedCustomer({ nickname: 'Lan 0912345678', fullName: 'Lan' });
+    const id = await appointmentFor(customerId);
+    const requestId = uuid();
+    const detail = await detailOf('owner', id, { 'x-request-id': requestId });
+    expect(detail.customer).toEqual({ id: customerId, name: 'Lan 0912345678' });
+    expect(await phoneViews(requestId)).toEqual([{ objectId: customerId }]);
+  });
+
+  it('writes no phone view when the alias hides a number in the full name', async () => {
+    const customerId = await namedCustomer({ nickname: 'Chi Lan', fullName: 'Lan 0912345678' });
+    const id = await appointmentFor(customerId);
+    const requestId = uuid();
+    const detail = await detailOf('owner', id, { 'x-request-id': requestId });
+    expect(detail.customer).toEqual({ id: customerId, name: 'Chi Lan' });
+    expect(await phoneViews(requestId)).toEqual([]);
+  });
+
+  it('gives a viewer without customer.view neither the name, the alias nor the code', async () => {
+    const id = await appointmentFor(
+      await namedCustomer({ nickname: 'Hidden alias', code: 'KH-HIDDEN', fullName: 'Hidden' }),
+    );
+    const reply = await call('staff', `/appointments/${id}`);
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text).customer).toEqual({ id: null, name: 'Khách' });
+    expect(reply.text).not.toContain('KH-HIDDEN');
+    expect(reply.text).not.toContain('Hidden');
+  });
+
+  it('drops the name and the code on the call after the customer assignment is removed', async () => {
+    const customerId = await namedCustomer({ code: 'KH-SCOPE', fullName: 'Scoped' });
+    const id = await appointmentFor(customerId);
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+        VALUES (${ta}, ${customerId}, ${actors.phoneBranch.userId}, 'sale')`),
+    );
+    expect((await detailOf('phoneBranch', id)).customer.name).toBe('KH-SCOPE - Scoped');
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`DELETE FROM customer_assignees
+        WHERE customer_id=${customerId} AND user_id=${actors.phoneBranch.userId}`),
+    );
+    const reply = await call('phoneBranch', `/appointments/${id}`);
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text).customer).toEqual({ id: null, name: 'Khách' });
+    expect(reply.text).not.toContain('KH-SCOPE');
   });
 });
