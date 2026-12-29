@@ -143,8 +143,8 @@ function guardUpload(api: ZcaApi): void {
     let files: unknown;
     try {
       files = await upload.apply(api, args);
-    } catch {
-      throw new ZcaPortError('upload_failed');
+    } catch (error) {
+      throw new ZcaPortError('upload_failed', sendSdkCode(error));
     }
     if (!Array.isArray(files) || files.length === 0) throw new ZcaPortError('upload_failed');
     return files;
@@ -240,6 +240,10 @@ const sdkNumericCode = (err: unknown): number | undefined => {
     ? code
     : undefined;
 };
+/** The code of Zalo's own refusal of a send. Only `ZcaApiError`: a DOMException (abort, timeout)
+ * also has a numeric `code`, and it means no answer came. */
+const sendSdkCode = (err: unknown): number | undefined =>
+  (err as { name?: unknown } | null)?.name === 'ZcaApiError' ? sdkNumericCode(err) : undefined;
 // zca-js 2.4.0 syncMessages throws this text when Zalo answers the request with an error ack.
 // Matched only to choose a stable constant; the text itself is never kept or logged.
 // zca-js throws this text when Zalo's wasm module no longer matches its glue (a new web build).
@@ -385,8 +389,8 @@ export class ZcaPort {
     let id: unknown;
     try {
       id = (await api.sendMessage(text, threadId, THREAD[threadType])).message?.msgId;
-    } catch {
-      throw new ZcaPortError('send_failed');
+    } catch (error) {
+      throw new ZcaPortError('send_failed', sendSdkCode(error));
     }
     const valid = (typeof id === 'number' && Number.isSafeInteger(id)) || typeof id === 'string';
     // cliMsgId: zca-js 2.2.0 keeps its clientId to itself (see the header).
@@ -435,7 +439,7 @@ export class ZcaPort {
       id = result.attachment?.[0]?.msgId ?? result.message?.msgId;
     } catch (error) {
       if (error instanceof ZcaPortError && error.code === 'upload_failed') throw error;
-      throw new ZcaPortError('send_failed');
+      throw new ZcaPortError('send_failed', sendSdkCode(error));
     }
     const valid = (typeof id === 'number' && Number.isSafeInteger(id)) || typeof id === 'string';
     return { externalEventId: valid && String(id) !== '' ? String(id) : null, cliMsgId: null };

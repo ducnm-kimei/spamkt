@@ -897,7 +897,11 @@ export class Supervisor {
 
   /** A late result (its caller got `unknown`) goes to the hook; logged by code only. */
   #late(slot: Slot, requestId: string, result: SendResult): void {
-    slot.log.info(GATEWAY_LOG.sessionError, { code: 'LATE_SEND_RESULT' });
+    const sdkCode = result.status === 'failed' ? result.sdkCode : undefined;
+    slot.log.info(GATEWAY_LOG.sessionError, {
+      code: 'LATE_SEND_RESULT',
+      ...(sdkCode === undefined ? {} : { sdkCode }),
+    });
     try {
       this.#d.onLateResult?.(slot.account, requestId, result);
     } catch {

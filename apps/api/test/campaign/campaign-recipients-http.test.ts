@@ -612,7 +612,8 @@ describe('recipient enrollment and step reads (S7-06f)', () => {
 
 describe('recipientCounts (S6-08d)', () => {
   it('counts each status on detail and list', async () => {
-    const counts = { pending: 1, queued: 1, sent: 1, failed: 1, skipped: 1 };
+    // The seeded sent row has no stored message (old row): it stays `sent`.
+    const counts = { pending: 1, queued: 1, sent: 1, unknown: 0, failed: 1, skipped: 1 };
     const r = await get('owner', `/campaigns/${cA}`);
     expect(r.status, r.text).toBe(200);
     expect(json(r.text).recipientCounts).toEqual(counts);
@@ -623,9 +624,129 @@ describe('recipientCounts (S6-08d)', () => {
       pending: 0,
       queued: 0,
       sent: 0,
+      unknown: 0,
       failed: 0,
       skipped: 0,
     });
+  });
+});
+
+describe('unknown send results (S35-02c)', () => {
+  let campaign: string;
+  const ids: Record<'sent' | 'unknown', string[]> = { sent: [], unknown: [] };
+  const messages: string[] = [];
+  const url = (query = '') => `/campaigns/${campaign}/recipients${query}`;
+  const countsOf = async () => json((await get('owner', `/campaigns/${campaign}`)).text);
+
+  beforeAll(async () => {
+    campaign = (await w.create('ma')).id;
+    for (const [i, result] of (
+      ['unknown', 'sent', 'unknown', 'sent', 'unknown'] as const
+    ).entries()) {
+      const [customer, conversation, message, id] = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
+      const at = `2026-11-03T0${i}:00:00.000Z`;
+      ids[result].push(id);
+      if (result === 'unknown') messages.push(message);
+      await w.exec(
+        `INSERT INTO customers (id, tenant_id, source, full_name) VALUES ($1, $2, 'manual', $3)`,
+        [customer, w.tenant, `Khach ket qua ${i}`],
+      );
+      await w.exec(
+        `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
+           thread_type, thread_id, status, status_at, last_message_at)
+         VALUES ($1, $2, $3, $4, $5, 'user', $6, 'open', now(), now())`,
+        [conversation, w.tenant, w.A, acc, customer, `thr-${uuidv7()}`],
+      );
+      await w.exec(
+        `INSERT INTO messages (id, tenant_id, sent_at, conversation_id, channel_account_id,
+           direction, origin, msg_type, content_kind, text, external_message_id, send_status,
+           send_sdk_code, received_at)
+         VALUES ($1, $2, $3::timestamptz, $4, $5, 'outbound', 'campaign', 'webchat', 'text',
+           'Xin chao', $6, $7, $8, $3::timestamptz)`,
+        [
+          message,
+          w.tenant,
+          at,
+          conversation,
+          acc,
+          uuidv7(),
+          result,
+          result === 'unknown' ? 216 : null,
+        ],
+      );
+      await w.exec(
+        `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id,
+           customer_id, conversation_id, status, queued_at, decided_at, message_id,
+           message_sent_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'sent', now(), now(), $7, $8::timestamptz)`,
+        [id, w.tenant, campaign, acc, customer, conversation, message, at],
+      );
+    }
+  }, 60_000);
+
+  it('counts them apart from sent on detail and list', async () => {
+    const counts = { pending: 0, queued: 0, sent: 2, unknown: 3, failed: 0, skipped: 0 };
+    expect((await countsOf()).recipientCounts).toEqual(counts);
+    const list = json((await get('owner', '/campaigns?limit=50')).text) as unknown as Page;
+    expect(list.items.find((i) => i.id === campaign)?.recipientCounts).toEqual(counts);
+  });
+
+  it('shows and filters them as unknown, never as sent, without the Zalo code', async () => {
+    const all = await page('owner', url());
+    expect(all.items).toHaveLength(5);
+    for (const status of ['sent', 'unknown'] as const) {
+      const expected = [...ids[status]].sort();
+      const shown = all.items.filter((i) => i.status === status).map((i) => i.id);
+      expect(shown.sort()).toEqual(expected);
+      const filtered = await page('owner', url(`?status=${status}`));
+      expect(filtered.items.map((i) => i.id).sort()).toEqual(expected);
+      expect(new Set(filtered.items.map((i) => i.status))).toEqual(new Set([status]));
+    }
+    expect((await page('owner', url('?status=failed'))).items).toEqual([]);
+    expect(JSON.stringify(all)).not.toMatch(/sdk/i);
+  });
+
+  it('pages the unknown filter without skipping or repeating, twice the same', async () => {
+    const walk = async () => {
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const p: Page = await page(
+          'owner',
+          url(`?status=unknown&limit=1${cursor === null ? '' : `&cursor=${cursor}`}`),
+        );
+        seen.push(...p.items.map((i) => i.id));
+        cursor = p.nextCursor;
+      } while (cursor !== null && seen.length < 10);
+      return seen;
+    };
+    const first = await walk();
+    expect([...first].sort()).toEqual([...ids.unknown].sort());
+    expect(await walk()).toEqual(first);
+  });
+
+  it('refuses a missing grant, another scope and another tenant without any status', async () => {
+    const query = '?status=unknown';
+    const foreign = await w.create('foreign');
+    for (const [response, code] of [
+      [await get('sa', url(query)), '403 PERMISSION_DENIED'],
+      [await get('mb', url(query)), '404 NOT_FOUND'],
+      [await get('owner', `/campaigns/${foreign.id}/recipients${query}`), '404 NOT_FOUND'],
+    ] as const) {
+      expect(codeOf(response)).toBe(code);
+      expect(response.text).not.toContain('"unknown"');
+    }
+  });
+
+  it('moves a recipient back to sent when its message is confirmed later', async () => {
+    await w.exec(`UPDATE messages SET send_status = 'sent', send_sdk_code = NULL WHERE id = $1`, [
+      messages[0],
+    ]);
+    expect((await countsOf()).recipientCounts).toMatchObject({ sent: 3, unknown: 2 });
+    const unknown = await page('owner', url('?status=unknown'));
+    expect(unknown.items.map((i) => i.id)).not.toContain(ids.unknown[0]);
+    const sent = await page('owner', url('?status=sent'));
+    expect(sent.items.map((i) => i.id)).toContain(ids.unknown[0]);
   });
 });
 

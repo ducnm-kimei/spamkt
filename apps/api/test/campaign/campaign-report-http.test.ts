@@ -20,6 +20,7 @@ type Report = {
     waiting: number;
     replied: number;
     repliedRate: number | null;
+    unknown: { total: number; byCode: { code: string; count: number }[] };
     failed: { total: number; byCode: { code: string; count: number }[] };
     skipped: { total: number; byReason: { code: string; count: number }[] };
     bookings: number;
@@ -28,6 +29,10 @@ type Report = {
   steps: {
     stepNo: number;
     customersAtStep: number | null;
+    expected: number;
+    sent: number;
+    replied: number;
+    unknown: { total: number; byCode: { code: string; count: number }[] };
     bookings: number;
     bookingsCompleted: number;
   }[];
@@ -376,10 +381,11 @@ describe('GET /api/campaigns/:id/report (S7-11a)', () => {
     const result = await report('ma');
     expect(result.totals).toMatchObject({
       expected: 8,
-      sent: 3,
+      sent: 2,
       waiting: 2,
       replied: 1,
-      repliedRate: 1 / 3,
+      repliedRate: 1 / 2,
+      unknown: { total: 1, byCode: [{ code: 'no_code', count: 1 }] },
       failed: {
         total: 2,
         byCode: [
@@ -392,19 +398,101 @@ describe('GET /api/campaigns/:id/report (S7-11a)', () => {
       bookingsCompleted: 1,
     });
     expect(result.steps).toHaveLength(1);
-    const sent = (
-      await w.rows<{ n: number }>(sql`SELECT count(*)::int AS n FROM messages m
-      WHERE (m.id, m.sent_at) IN (SELECT message_id, message_sent_at
-        FROM campaign_recipients WHERE campaign_id = ${campaignA}::uuid)
-        AND m.send_status IN ('sent','unknown')`)
-    )[0]!.n;
-    expect(result.totals.sent).toBe(sent);
+    expect(result.steps[0]).toMatchObject({
+      expected: 8,
+      sent: 2,
+      replied: 1,
+      unknown: { total: 1, byCode: [{ code: 'no_code', count: 1 }] },
+    });
+    const messages = (
+      await w.rows<{ sent: number; unknown: number }>(sql`SELECT
+        (count(*) FILTER (WHERE m.send_status = 'sent'))::int AS sent,
+        (count(*) FILTER (WHERE m.send_status = 'unknown'))::int AS unknown
+      FROM messages m WHERE (m.id, m.sent_at) IN (SELECT message_id, message_sent_at
+        FROM campaign_recipients WHERE campaign_id = ${campaignA}::uuid)`)
+    )[0]!;
+    expect(result.totals.sent).toBe(messages.sent);
+    expect(result.totals.unknown.total).toBe(messages.unknown);
     expect(JSON.stringify(result)).not.toMatch(/PRIVATE-NAME-S711|\+84912345999|PRIVATE-TEXT-S711/);
     expect(Object.keys(result).sort()).toEqual(
       ['campaignId', 'from', 'kind', 'steps', 'timeZone', 'to', 'totals'].sort(),
     );
     for (const key of ['customerId', 'name', 'phone', 'text'])
       expect(JSON.stringify(result)).not.toContain(`"${key}"`);
+  });
+
+  it('splits unknown results by Zalo code, and moves one to sent once it is confirmed', async () => {
+    const id = (await w.create('owner')).id;
+    const zero = { total: 0, byCode: [] };
+    expect((await report('owner', id)).totals).toMatchObject({
+      expected: 0,
+      sent: 0,
+      replied: 0,
+      repliedRate: null,
+      unknown: zero,
+    });
+
+    await recipient(id, await person(), 'sent', { replied: true });
+    await recipient(id, await person(), 'sent', { sendStatus: 'unknown', replied: true });
+    const coded: Awaited<ReturnType<typeof recipient>>[] = [];
+    for (const code of [216, 216, -3]) {
+      const row = await recipient(id, await person(), 'sent', { sendStatus: 'unknown' });
+      await w.exec('UPDATE messages SET send_sdk_code = $1 WHERE id = $2', [code, row.messageId]);
+      coded.push(row);
+    }
+    const before = await report('owner', id);
+    for (const metrics of [before.totals, before.steps[0]])
+      expect(metrics).toMatchObject({
+        expected: 5,
+        sent: 1,
+        replied: 1,
+        repliedRate: 1,
+        failed: zero,
+        unknown: {
+          total: 4,
+          byCode: [
+            { code: 'no_code', count: 1 },
+            { code: 'sdk_216', count: 2 },
+            { code: 'sdk_m3', count: 1 },
+          ],
+        },
+      });
+    // The reply itself is not hidden: both customers stay in the replies list.
+    const replies = await w.call('owner', 'GET', `/campaigns/${id}/replies`);
+    expect(replies.status, replies.text).toBe(200);
+    expect((json(replies.text) as { items: unknown[] }).items).toHaveLength(2);
+
+    // An echo confirms one of the 216 messages (send_sdk_code is cleared with it).
+    await w.exec(`UPDATE messages SET send_status = 'sent', send_sdk_code = NULL WHERE id = $1`, [
+      coded[0]!.messageId,
+    ]);
+    expect((await report('owner', id)).totals).toMatchObject({
+      expected: 5,
+      sent: 2,
+      replied: 1,
+      repliedRate: 1 / 2,
+      unknown: {
+        total: 3,
+        byCode: [
+          { code: 'no_code', count: 1 },
+          { code: 'sdk_216', count: 1 },
+          { code: 'sdk_m3', count: 1 },
+        ],
+      },
+    });
+  });
+
+  it('counts a sent recipient without a stored message as sent', async () => {
+    const id = (await w.create('owner')).id;
+    const row = await recipient(id, await person(), 'sent');
+    await w.exec('UPDATE campaign_recipients SET message_id = gen_random_uuid() WHERE id = $1', [
+      row.recipientId,
+    ]);
+    expect((await report('owner', id)).totals).toMatchObject({
+      expected: 1,
+      sent: 1,
+      unknown: { total: 0, byCode: [] },
+    });
   });
 
   it('counts only active non-baseline enrollments at their current step', async () => {
@@ -462,6 +550,8 @@ describe('GET /api/campaigns/:id/report (S7-11a)', () => {
     expect(codeOf(await get('sa'))).toBe('403 PERMISSION_DENIED');
     expect(codeOf(await get('rv'))).toBe('403 PERMISSION_DENIED');
     expect(codeOf(await get('mb'))).toBe('404 NOT_FOUND');
+    for (const key of ['sa', 'mb'] as const)
+      expect((await get(key)).text).not.toMatch(/totals|no_code|sdk_/);
     expect(codeOf(await get('owner', 'not-a-uuid'))).toBe('404 NOT_FOUND');
     expect(codeOf(await get('owner', uuidv7()))).toBe('404 NOT_FOUND');
     expect(codeOf(await get('owner', foreignCampaign))).toBe('404 NOT_FOUND');

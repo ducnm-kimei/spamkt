@@ -255,7 +255,7 @@
         "appointments_affected": "Có lịch hẹn bị ảnh hưởng bởi ca làm",
         "campaign_pending_approval": "Có chiến dịch chờ duyệt",
         "campaign_decided": "Chiến dịch của bạn đã có kết quả duyệt",
-        "campaign_auto_paused": "Chiến dịch tự tạm dừng do tỉ lệ lỗi cao",
+        "campaign_auto_paused": "Chiến dịch tự tạm dừng do tỉ lệ lỗi hoặc không rõ kết quả cao",
         "campaign_ending": "Chiến dịch sắp kết thúc",
         "campaign_ended": "Chiến dịch đã kết thúc",
         "inventory_alert": "Cảnh báo tồn kho"
@@ -665,7 +665,8 @@
       "queued": "Trong hàng đợi",
       "sent": "Đã gửi",
       "failed": "Lỗi",
-      "skipped": "Bỏ qua"
+      "skipped": "Bỏ qua",
+      "unknown": "Không rõ kết quả"
     },
     "skip": {
       "opted_out": "Không nhận campaign",
@@ -781,13 +782,15 @@
       },
       "empty": "Không có dữ liệu trong khoảng ngày này.",
       "loadError": "Không tải được dữ liệu.",
-      "repliedNote": "Tính trên số tin đã gửi, trong 72 giờ",
+      "repliedNote": "Tính trên số tin đã gửi (không gồm tin không rõ kết quả), trong 72 giờ",
       "bookingsNote": "Qua link đặt lịch của campaign, trong 7 ngày sau tin",
+      "unknowns": "Không rõ kết quả theo mã Zalo",
       "failures": "Lỗi theo mã",
       "skips": "Bỏ qua theo lý do",
       "byStep": "Theo bước",
       "expected": "Dự kiến",
       "sent": "Đã gửi",
+      "unknown": "Không rõ kết quả",
       "failed": "Lỗi",
       "skipped": "Bỏ qua",
       "waiting": "Đang chờ",
@@ -800,15 +803,20 @@
       "repliedRow": "Đã trả lời",
       "bookingsRow": "Lịch / Hoàn thành"
     },
+    "unknownCode": {
+      "sdk": "Mã Zalo {code}",
+      "none": "Không có mã được ghi nhận"
+    },
     "stats": {
       "sent": "Đã gửi",
+      "unknown": "Không rõ",
       "failed": "Lỗi",
       "skipped": "Bỏ qua",
       "waiting": "Chờ"
     },
     "pauseReason": {
-      "error_rate": "Tỉ lệ lỗi vượt ngưỡng {pct}%. Kiểm tra phiên Zalo trước khi tiếp tục.",
-      "error_rate_plain": "Tỉ lệ lỗi vượt ngưỡng. Kiểm tra phiên Zalo trước khi tiếp tục.",
+      "error_rate": "Tỉ lệ lỗi hoặc không rõ kết quả vượt ngưỡng {pct}%. Kiểm tra phiên Zalo trước khi tiếp tục.",
+      "error_rate_plain": "Tỉ lệ lỗi hoặc không rõ kết quả vượt ngưỡng. Kiểm tra phiên Zalo trước khi tiếp tục.",
       "channel_down": "Zalo của cơ sở mất kết nối. Kết nối lại rồi tiếp tục.",
       "tenant_suspended": "Tài khoản spa đang tạm ngưng."
     },
@@ -898,7 +906,7 @@
       "recentOnly": "Bỏ qua khách liên hệ trong 24 giờ",
       "optOut": "Loại khách trong danh sách không nhận",
       "unfriended": "Hạn mức thấp hơn cho khách chưa kết bạn",
-      "autoPause": "Tự tạm dừng khi lỗi vượt {pct}%",
+      "autoPause": "Tự tạm dừng khi lỗi hoặc không rõ kết quả vượt {pct}%",
       "none": "Chưa chụp quy tắc (campaign chưa gửi duyệt)",
       "continuous": {
         "oncePerCampaign": "Mỗi khách tối đa một lượt mỗi campaign (sinh nhật: mỗi năm)",
@@ -914,7 +922,7 @@
     },
     "historyReason": {
       "manual": "tạm dừng tay",
-      "error_rate": "tỉ lệ lỗi vượt ngưỡng",
+      "error_rate": "tỉ lệ lỗi hoặc không rõ kết quả vượt ngưỡng",
       "channel_down": "Zalo mất kết nối",
       "tenant_suspended": "tài khoản tạm ngưng",
       "completed": "hết người nhận"
@@ -2129,7 +2137,7 @@
         "unit": "tin / 7 ngày"
       },
       "autoPause": {
-        "label": "Tự tạm dừng khi lỗi vượt",
+        "label": "Tự tạm dừng khi lỗi hoặc không rõ kết quả vượt",
         "unit": "%"
       },
       "approval": {

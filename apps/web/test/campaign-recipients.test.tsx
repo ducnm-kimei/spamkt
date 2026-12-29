@@ -68,7 +68,7 @@ const detail = {
   rejectionReason: null,
   editedSinceApproval: false,
   rulesSnapshot: null,
-  recipientCounts: { pending: 1, queued: 0, sent: 1, failed: 1, skipped: 1 },
+  recipientCounts: { pending: 1, queued: 0, sent: 1, unknown: 0, failed: 1, skipped: 1 },
 };
 const rec = (n: number, over: Record<string, unknown> = {}) => ({
   id: uid(200 + n),
@@ -144,6 +144,20 @@ describe('campaign recipients tab', () => {
     expect(await screen.findByText('Khách #zz9')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Mở hội thoại' })).toBeNull();
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('shows and filters recipients whose send result is unknown', async () => {
+    const calls = setup(() =>
+      json({ items: [rec(1, { status: 'unknown', name: 'Ngọc Anh' })], nextCursor: null }),
+    );
+    renderScreen(<CampaignDetailPage id={ID} />);
+    const table = await screen.findByRole('table', { name: 'Người nhận campaign' });
+    expect(within(table).getByText('Không rõ kết quả')).toBeTruthy();
+    expect(within(table).queryByText('Đã gửi')).toBeNull();
+    await userEvent.setup().selectOptions(screen.getByLabelText('Trạng thái'), 'unknown');
+    await waitFor(() =>
+      expect(calls.some((c) => isList(c.path) && c.search.includes('status=unknown'))).toBe(true),
+    );
   });
 
   it('links to the conversation', async () => {

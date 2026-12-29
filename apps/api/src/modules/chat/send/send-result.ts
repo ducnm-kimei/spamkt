@@ -4,6 +4,8 @@
 // -> unknown (never resent, the echo reconciles it, #63); any other code -> failed. A real change of
 // send_status writes one message.status_changed (ids and codes only). A campaign message's
 // recipient follows in the same transaction (S6-10a), locked before the message row.
+// The SDK's numeric code of a failed attempt goes to messages.send_sdk_code only (S35-02), never to
+// the event; it changes no decision.
 import { MAX_SEND_ATTEMPTS, RETRYABLE_SEND_ERRORS, type SendResult } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
@@ -27,9 +29,9 @@ export type SendOutcome =
   { kind: 'result'; result: SendResult } | { kind: 'not_accepted' } | { kind: 'no_result' };
 export type SendDecision =
   | { action: 'sent'; result: SentResult }
-  | { action: 'retry'; code: RetryableCode; delayMs: number }
-  | { action: 'failed'; code: string }
-  | { action: 'unknown' };
+  | { action: 'retry'; code: RetryableCode; delayMs: number; sdkCode?: number }
+  | { action: 'failed'; code: string; sdkCode?: number }
+  | { action: 'unknown'; sdkCode?: number };
 /** A message row: `sentAt` is its partition key as read from the database. */
 export type SendTarget = { id: string; sentAt: string; conversationId: string };
 
@@ -46,23 +48,35 @@ export function decideSendOutcome(
 ): SendDecision {
   const result = outcome.kind === 'result' ? outcome.result : undefined;
   if (result?.status === 'sent') return { action: 'sent', result };
-  if (outcome.kind === 'no_result' || result?.error === 'unknown') return { action: 'unknown' };
+  const sdk: { sdkCode?: number } =
+    result?.sdkCode === undefined ? {} : { sdkCode: result.sdkCode };
+  if (outcome.kind === 'no_result' || result?.error === 'unknown')
+    return { action: 'unknown', ...sdk };
   const code = result?.error ?? 'not_connected';
-  if (!isRetryable(code) || result?.retryable === false) return { action: 'failed', code };
+  if (!isRetryable(code) || result?.retryable === false) return { action: 'failed', code, ...sdk };
   const delayMs = retryDelayMs(ctx.attemptsMade);
   const again =
     ctx.attemptsMade < SEND_AUTO_ATTEMPTS &&
     ctx.attemptsMade < MAX_SEND_ATTEMPTS &&
     ctx.now + delayMs < ctx.addedAt + SEND_RETRY_WINDOW_MS;
-  return again ? { action: 'retry', code, delayMs } : { action: 'failed', code };
+  return again ? { action: 'retry', code, delayMs, ...sdk } : { action: 'failed', code, ...sdk };
 }
 
 const ISO_SENT_AT = sql`to_char(sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
-async function finish(tx: Tx, msg: SendTarget, status: 'failed' | 'unknown', code: string) {
+/** Without `sdkCode` the stored one stays: an expired job keeps its last attempt's code (each claim
+ * clears it, so it is never an older attempt's). */
+async function finish(
+  tx: Tx,
+  msg: SendTarget,
+  status: 'failed' | 'unknown',
+  code: string,
+  sdkCode?: number,
+) {
   // The campaign recipient before the message row (lock order, campaign-outcome.repository.ts).
   await lockRecipientOfMessage(tx, msg.id);
   const { rows } = await tx.execute<{ sentAt: string }>(sql`UPDATE messages
-    SET send_status = ${status}, send_error = ${code}, updated_at = now()
+    SET send_status = ${status}, send_error = ${code},
+      send_sdk_code = coalesce(${sdkCode ?? null}::int, send_sdk_code), updated_at = now()
     WHERE id = ${msg.id}::uuid AND sent_at = ${msg.sentAt}::timestamptz AND send_status = 'queued'
     RETURNING ${ISO_SENT_AT} AS "sentAt"`);
   const changed = rows[0];
@@ -80,10 +94,11 @@ async function finish(tx: Tx, msg: SendTarget, status: 'failed' | 'unknown', cod
 }
 
 /** `queued` -> `failed` with `code` (also `channel_removed`, and an expired job's last error). */
-export const markSendFailed = (tx: Tx, msg: SendTarget, code: string) =>
-  finish(tx, msg, 'failed', code);
+export const markSendFailed = (tx: Tx, msg: SendTarget, code: string, sdkCode?: number) =>
+  finish(tx, msg, 'failed', code, sdkCode);
 /** `queued` -> `unknown` (never resent: the echo reconciles it, #63). */
-export const markSendUnknown = (tx: Tx, msg: SendTarget) => finish(tx, msg, 'unknown', 'unknown');
+export const markSendUnknown = (tx: Tx, msg: SendTarget, sdkCode?: number) =>
+  finish(tx, msg, 'unknown', 'unknown', sdkCode);
 
 /** Applies a decision to the row; only a `queued` row changes (a re-delivery changes nothing). */
 export async function applySendDecision(
@@ -102,13 +117,14 @@ export async function applySendDecision(
       await applySentResult(tx, account, decision.result);
       return;
     case 'retry': // its code replaces the processor's in-flight marker: a new attempt may follow
-      await tx.execute(sql`UPDATE messages SET send_error = ${decision.code}, updated_at = now()
+      await tx.execute(sql`UPDATE messages SET send_error = ${decision.code},
+          send_sdk_code = ${decision.sdkCode ?? null}::int, updated_at = now()
         WHERE id = ${msg.id}::uuid AND sent_at = ${msg.sentAt}::timestamptz
           AND send_status = 'queued'`);
       return;
     case 'failed':
-      return markSendFailed(tx, msg, decision.code);
+      return markSendFailed(tx, msg, decision.code, decision.sdkCode);
     case 'unknown':
-      return markSendUnknown(tx, msg);
+      return markSendUnknown(tx, msg, decision.sdkCode);
   }
 }

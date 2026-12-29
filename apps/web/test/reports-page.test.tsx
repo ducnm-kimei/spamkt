@@ -241,6 +241,7 @@ const campaignTotals = () => ({
   timeZone: 'Asia/Ho_Chi_Minh',
   campaigns: 4,
   sent: 300,
+  unknown: 0,
   replied: 30,
   repliedRate: 0.1,
   bookings: 3,

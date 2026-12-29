@@ -130,6 +130,8 @@ describe('overview fixtures', () => {
     expect(campaignTotalsReportSchema.parse(res.body)).toMatchObject({
       from: REPORT_FIXTURE_FROM,
       to: REPORT_FIXTURE_TO,
+      sent: 300,
+      unknown: 7,
       bookings: 3,
       bookingsCompleted: 2,
     });

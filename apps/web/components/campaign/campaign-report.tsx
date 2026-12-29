@@ -19,7 +19,7 @@ import { ApiError } from '@/lib/api/client';
 import type { Me } from '@/lib/auth/use-me';
 import { reportAllowed, type Campaign } from '@/lib/campaign/model';
 import { useCampaignReport } from '@/lib/campaign/queries';
-import { labelCounts, rangeState, reportable } from '@/lib/campaign/report';
+import { labelCounts, rangeState, reportable, unknownCodeLabel } from '@/lib/campaign/report';
 import { formatRate } from '@/lib/reports/model';
 
 const fieldClass =
@@ -27,6 +27,7 @@ const fieldClass =
 const METRICS = [
   'expected',
   'sent',
+  'unknown',
   'failed',
   'skipped',
   'waiting',
@@ -40,6 +41,7 @@ const COLUMNS = [
   'atStep',
   'expected',
   'sent',
+  'unknown',
   'failed',
   'skipped',
   'waiting',
@@ -65,6 +67,7 @@ export function CampaignReport({ campaign, me }: Readonly<{ campaign: Campaign; 
     (['expected', 'sent', 'waiting', 'replied', 'bookings'] as const).every(
       (k) => totals[k] === 0,
     ) &&
+    totals.unknown.total === 0 &&
     totals.failed.total === 0 &&
     totals.skipped.total === 0;
   return (
@@ -129,13 +132,43 @@ function ReportContent({ report }: Readonly<{ report: Report }>) {
   const { totals } = report;
   const values = {
     ...totals,
+    unknown: totals.unknown.total,
     failed: totals.failed.total,
     skipped: totals.skipped.total,
     repliedRate: formatRate(totals.repliedRate),
   };
+  const labelled = (group: 'error' | 'skip', items: { code: string; count: number }[]) =>
+    labelCounts(group, items).map(({ key, count }) => ({
+      key,
+      label: t(key as MessageKey),
+      count,
+    }));
   const groups = [
-    { group: 'error', title: 'failures', total: totals.failed.total, items: totals.failed.byCode },
-    { group: 'skip', title: 'skips', total: totals.skipped.total, items: totals.skipped.byReason },
+    {
+      group: 'unknown',
+      title: 'unknowns',
+      total: totals.unknown.total,
+      items: totals.unknown.byCode.map(({ code, count }) => {
+        const label = unknownCodeLabel(code);
+        return {
+          key: code,
+          label: label.key === 'unknownCode.sdk' ? t(label.key, { code: label.sdk }) : t(label.key),
+          count,
+        };
+      }),
+    },
+    {
+      group: 'error',
+      title: 'failures',
+      total: totals.failed.total,
+      items: labelled('error', totals.failed.byCode),
+    },
+    {
+      group: 'skip',
+      title: 'skips',
+      total: totals.skipped.total,
+      items: labelled('skip', totals.skipped.byReason),
+    },
   ] as const;
   return (
     <>
@@ -156,9 +189,9 @@ function ReportContent({ report }: Readonly<{ report: Report }>) {
               {t(`report.${title}`)}
             </h3>
             <ul aria-labelledby={`${id}-${group}`} className="flex flex-col gap-1 text-sm">
-              {labelCounts(group, items).map(({ key, count }) => (
+              {items.map(({ key, label, count }) => (
                 <li key={key}>
-                  {t(key as MessageKey)} · {count}
+                  {label} · {count}
                 </li>
               ))}
             </ul>
@@ -180,6 +213,7 @@ function ReportContent({ report }: Readonly<{ report: Report }>) {
                 row.customersAtStep ?? '—',
                 row.expected,
                 row.sent,
+                row.unknown.total,
                 row.failed.total,
                 row.skipped.total,
                 row.waiting,

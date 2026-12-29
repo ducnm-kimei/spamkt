@@ -614,7 +614,7 @@ export async function retryFailedMessage(
   assertCanSend(found);
 
   const updated = await tx.execute(sql`UPDATE messages
-    SET send_status = 'queued', send_error = NULL, updated_at = now()
+    SET send_status = 'queued', send_error = NULL, send_sdk_code = NULL, updated_at = now()
     WHERE id = ${messageId}::uuid AND sent_at = ${found.sentAt}::timestamptz
       AND send_status = 'failed'`);
   if (updated.rowCount !== 1) throw conflict('MESSAGE_NOT_RETRYABLE'); // defensive

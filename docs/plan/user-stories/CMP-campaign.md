@@ -150,7 +150,7 @@ Quy ước chung:
 **Là** Chủ sở hữu, **tôi muốn** campaign tự dừng khi tỉ lệ lỗi cao hoặc Zalo mất kết nối, **để** không tiếp tục bắn tin khi tài khoản có dấu hiệu bị hạn chế.
 
 **Tiêu chí nghiệm thu**
-- [ ] Tự tạm dừng (`auto_paused`, lý do `error_rate`) khi trong 20 tin đã có kết quả gần nhất của campaign (tối thiểu 10) tỉ lệ `failed` > 10 % (Q-53); tenant chỉ hạ được ngưỡng (tối thiểu 5 %).
+- [ ] Tự tạm dừng (`auto_paused`, lý do `error_rate`) khi trong 20 tin đã có kết quả gần nhất của campaign (tối thiểu 10) tỉ lệ `failed` + `unknown` (không rõ kết quả) > 10 % (mặc định; Q-53 vẫn mở); tenant chỉ hạ được ngưỡng (tối thiểu 5 %).
 - [ ] Tài khoản gửi không ở trạng thái kết nối được (`disconnected`, `taken_over`, …, hoặc gỡ) → mọi campaign `running` của tài khoản tự tạm dừng lý do `channel_down`; tenant bị tạm ngưng → mọi campaign của tenant tự tạm dừng lý do `tenant_suspended` (Q-19 (a)). Không tự chạy lại khi kênh/tenant trở lại.
 - [ ] Khi tự tạm dừng: không đưa thêm người nhận vào hàng đợi; tin campaign đang chờ trong hàng đợi không gửi (kiểm trước khi gọi kênh) và người nhận trở về `pending`.
 - [ ] Người có `campaign.approve` phủ cơ sở bấm "Tiếp tục" sau khi xem lý do; người nhận còn `pending` được đánh giá lại toàn bộ quy tắc.

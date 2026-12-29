@@ -1,12 +1,12 @@
 // Campaign list: pure helpers. Display only; the API scopes the list and enforces the plan.
 import {
   CAMPAIGN_ERROR_CODES,
-  CAMPAIGN_RECIPIENT_STATUSES,
+  CAMPAIGN_RECIPIENT_VIEW_STATUSES,
   CAMPAIGN_SKIP_REASONS,
   CAMPAIGN_STATUSES,
   isEditableCampaignStatus,
   sendErrorCodeSchema,
-  type CampaignRecipientStatus,
+  type CampaignRecipientViewStatus,
   type CampaignStatus,
 } from '@spamkt/shared';
 import { ApiError } from '@/lib/api/client';
@@ -55,10 +55,11 @@ export const STATUS_TONE: Record<
 };
 
 export function countsOf(c: Pick<Campaign, 'recipientCounts'>) {
-  const { pending, queued, sent, failed, skipped } = c.recipientCounts;
+  const { pending, queued, sent, unknown, failed, skipped } = c.recipientCounts;
   return {
-    expected: pending + queued + sent + failed + skipped,
+    expected: pending + queued + sent + unknown + failed + skipped,
     sent,
+    unknown,
     failed,
     skipped,
     waiting: pending + queued,
@@ -276,7 +277,7 @@ export function parseDetailTab(raw: string | null): DetailTab {
 export type CampaignRecipient = components['schemas']['CampaignRecipientDto'];
 
 export const RECIPIENT_STATUS_TONE: Record<
-  CampaignRecipientStatus,
+  CampaignRecipientViewStatus,
   'brand' | 'success' | 'warning' | 'danger' | 'neutral'
 > = {
   pending: 'neutral',
@@ -284,8 +285,9 @@ export const RECIPIENT_STATUS_TONE: Record<
   sent: 'success',
   failed: 'danger',
   skipped: 'warning',
+  unknown: 'warning',
 };
-export { CAMPAIGN_RECIPIENT_STATUSES };
+export { CAMPAIGN_RECIPIENT_VIEW_STATUSES };
 
 export const RECIPIENT_REASON_CODES: readonly string[] = [
   ...new Set<string>([...CAMPAIGN_SKIP_REASONS, ...sendErrorCodeSchema.options]),

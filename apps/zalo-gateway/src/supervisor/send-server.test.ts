@@ -149,6 +149,33 @@ describe('SendCommandServer', () => {
     expect(s.lines.join('')).not.toContain(THREAD);
   });
 
+  it('replies and logs the numeric code of a failed send, nothing else of the result', async () => {
+    const a = account();
+    const s = await setup([a]);
+    const command = a.command();
+    s.supervisor.send.mockResolvedValueOnce({
+      status: 'failed',
+      tenantId: a.tenantId,
+      channelAccountId: a.channelAccountId,
+      externalMessageId: command.externalMessageId,
+      error: 'unknown',
+      retryable: false,
+      sdkCode: 216,
+    });
+    await push(a.channelAccountId, envelope(command));
+    await eventually(() => expect(s.logged()).toHaveLength(1));
+    const stored = await redis.get(
+      zaloSendReplyKey(a.channelAccountId, command.externalMessageId, 0),
+    );
+    expect(sendResultSchema.parse(JSON.parse(stored!))).toMatchObject({
+      error: 'unknown',
+      sdkCode: 216,
+    });
+    expect(s.logged()[0]).toMatchObject({ code: 'SEND_COMMAND_ACCEPTED', sdkCode: 216 });
+    expect(s.lines.join('')).not.toContain(TEXT);
+    expect(s.lines.join('')).not.toContain(THREAD);
+  });
+
   it.each<[string, string]>([
     ['another tenant', 'SEND_COMMAND_FOREIGN'],
     ['not listed', 'SEND_COMMAND_FOREIGN'],
@@ -481,6 +508,28 @@ describe('SendCommandServer: portal verification codes (S11-04b)', () => {
     expect(text).not.toContain(CODE);
     expect(text).not.toContain(UID);
     expect(text).not.toContain(request.sealed);
+  });
+
+  it('replies and logs the numeric code of a failed code send', async () => {
+    const a = verifyAccount();
+    const s = await setupVerify([a]);
+    const request = a.request();
+    s.verify.send.mockResolvedValueOnce({
+      status: 'failed',
+      tenantId: a.tenantId,
+      channelAccountId: a.channelAccountId,
+      externalMessageId: request.requestId,
+      error: 'unknown',
+      retryable: false,
+      sdkCode: 216,
+    });
+    await pushVerify(a.channelAccountId, request);
+    await eventually(() => expect(s.logged()).toHaveLength(1));
+    const stored = await redis.get(zaloVerifyReplyKey(a.channelAccountId, request.requestId));
+    expect(sendResultSchema.parse(JSON.parse(stored!))).toMatchObject({ sdkCode: 216 });
+    expect(s.logged()[0]).toMatchObject({ code: 'VERIFY_COMMAND_ACCEPTED', sdkCode: 216 });
+    expect(s.lines.join('')).not.toContain(CODE);
+    expect(s.lines.join('')).not.toContain(UID);
   });
 
   it('answers invalid_command without sending when the seal does not open', async () => {

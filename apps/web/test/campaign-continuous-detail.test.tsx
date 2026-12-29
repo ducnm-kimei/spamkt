@@ -63,12 +63,20 @@ const detail = (over: Record<string, unknown> = {}) => ({
   rejectionReason: null,
   editedSinceApproval: false,
   rulesSnapshot: null,
-  recipientCounts: { pending: 10, queued: 2, sent: 20, failed: 1, skipped: 3 },
+  recipientCounts: { pending: 10, queued: 2, sent: 20, unknown: 0, failed: 1, skipped: 3 },
   ...over,
 });
 const metrics: CampaignReport['totals'] = {
   expected: 170,
   sent: 102,
+  unknown: {
+    total: 6,
+    byCode: [
+      { code: 'no_code', count: 1 },
+      { code: 'sdk_216', count: 3 },
+      { code: 'sdk_m3', count: 2 },
+    ],
+  },
   failed: {
     total: 4,
     byCode: [
@@ -165,7 +173,7 @@ describe('continuous campaign detail', () => {
     expect(await reportBlock()).toBeTruthy();
   });
 
-  it.each([0.118, null])('shows the nine metrics in order with rate %s', async (repliedRate) => {
+  it.each([0.118, null])('shows the ten metrics in order with rate %s', async (repliedRate) => {
     setup({}, () => json(report({ totals: { ...metrics, repliedRate } })));
     renderScreen(<CampaignDetailPage id={ID} />);
     const block = await reportBlock();
@@ -180,6 +188,7 @@ describe('continuous campaign detail', () => {
     ).toEqual([
       ['Dự kiến', '170'],
       ['Đã gửi', '102'],
+      ['Không rõ kết quả', '6'],
       ['Lỗi', '4'],
       ['Bỏ qua', '8'],
       ['Đang chờ', '56'],
@@ -188,7 +197,11 @@ describe('continuous campaign detail', () => {
       ['Lịch phát sinh', '7'],
       ['Đã hoàn thành', '5'],
     ]);
-    expect(within(block).getByText('Tính trên số tin đã gửi, trong 72 giờ')).toBeTruthy();
+    expect(
+      within(block).getByText(
+        'Tính trên số tin đã gửi (không gồm tin không rõ kết quả), trong 72 giờ',
+      ),
+    ).toBeTruthy();
     expect(
       within(block).getByText('Qua link đặt lịch của campaign, trong 7 ngày sau tin'),
     ).toBeTruthy();
@@ -209,8 +222,14 @@ describe('continuous campaign detail', () => {
     ).toEqual(['Gửi thất bại · 3', 'Zalo chưa kết nối · 1']);
     const skips = within(block).getByRole('list', { name: 'Bỏ qua theo lý do' });
     expect(within(skips).getByText('Bỏ qua · 8')).toBeTruthy();
+    const unknowns = within(block).getByRole('list', { name: 'Không rõ kết quả theo mã Zalo' });
+    expect(
+      within(unknowns)
+        .getAllByRole('listitem')
+        .map((row) => row.textContent),
+    ).toEqual(['Không có mã được ghi nhận · 1', 'Mã Zalo 216 · 3', 'Mã Zalo -3 · 2']);
     expect(document.body.textContent).not.toMatch(
-      /weird_code|other_code|private_skip_code|Khách bí mật|0912345678|Tin riêng/,
+      /sdk_|no_code|weird_code|other_code|private_skip_code|Khách bí mật|0912345678|Tin riêng/,
     );
     // The replies tab is a label, not a stat.
     expect(
@@ -235,6 +254,7 @@ describe('continuous campaign detail', () => {
       'Khách đang ở bước',
       'Dự kiến',
       'Đã gửi',
+      'Không rõ kết quả',
       'Lỗi',
       'Bỏ qua',
       'Đang chờ',
@@ -248,7 +268,7 @@ describe('continuous campaign detail', () => {
       within(rows[0]!)
         .getAllByRole('cell')
         .map((cell) => cell.textContent),
-    ).toEqual(['12', '170', '102', '4', '8', '56', '12 / 11,8%', '7 / 5']);
+    ).toEqual(['12', '170', '102', '6', '4', '8', '56', '12 / 11,8%', '7 / 5']);
     expect(within(rows[1]!).getByText('—')).toBeTruthy();
     expect(within(rows[1]!).getByText('12 / —')).toBeTruthy();
   });
@@ -269,6 +289,7 @@ describe('continuous campaign detail', () => {
       repliedRate: null,
       bookings: 0,
       bookingsCompleted: 0,
+      unknown: { total: 0, byCode: [] },
       failed: { total: 0, byCode: [] },
       skipped: { total: 0, byReason: [] },
     };
@@ -276,6 +297,27 @@ describe('continuous campaign detail', () => {
     renderScreen(<CampaignDetailPage id={ID} />);
     expect(await screen.findByText('Không có dữ liệu trong khoảng ngày này.')).toBeTruthy();
     expect(within(await reportBlock()).queryAllByRole('term')).toHaveLength(0);
+  });
+
+  it('shows the report when every result is unknown', async () => {
+    const zero = { total: 0, byCode: [] };
+    const totals = {
+      expected: 1,
+      sent: 0,
+      waiting: 0,
+      replied: 0,
+      repliedRate: null,
+      bookings: 0,
+      bookingsCompleted: 0,
+      unknown: { total: 1, byCode: [{ code: 'no_code', count: 1 }] },
+      failed: zero,
+      skipped: { total: 0, byReason: [] },
+    };
+    setup({}, () => json(report({ totals })));
+    renderScreen(<CampaignDetailPage id={ID} />);
+    const block = await reportBlock();
+    expect(await within(block).findByText('Không có mã được ghi nhận · 1')).toBeTruthy();
+    expect(within(block).queryByRole('list', { name: 'Lỗi theo mã' })).toBeNull();
   });
 
   it('does not request invalid ranges and sends both valid dates', async () => {
@@ -314,7 +356,23 @@ describe('continuous campaign detail', () => {
       expect(screen.queryByRole('region', { name: 'Báo cáo' })).toBeNull();
       expect(screen.queryByRole('heading', { name: 'Báo cáo' })).toBeNull();
       expect(screen.queryAllByRole('alert')).toHaveLength(0);
-      expect(screen.queryByText('0')).toBeNull();
+      // The card summary comes from the campaign row, not from the refused report.
+      const summary = screen.getAllByRole('term').map((term) => ({
+        label: term.textContent,
+        value: within(term.parentElement!).getByRole('definition'),
+      }));
+      expect(summary.map(({ label, value }) => [label, value.textContent])).toEqual([
+        ['Đã gửi', '20'],
+        ['Không rõ', '0'],
+        ['Lỗi', '1'],
+        ['Bỏ qua', '3'],
+        ['Chờ', '12'],
+      ]);
+      // Nothing of the report itself is rendered, and its zeros are not faked.
+      expect(screen.queryByRole('table', { name: 'Theo bước' })).toBeNull();
+      expect(screen.queryByRole('list', { name: 'Lỗi theo mã' })).toBeNull();
+      expect(screen.queryByText('11,8%')).toBeNull();
+      expect(screen.queryAllByText('0')).toEqual([summary[1]!.value]);
       expect(screen.queryByText('0 khách')).toBeNull();
     },
   );

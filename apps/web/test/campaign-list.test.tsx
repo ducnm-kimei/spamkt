@@ -54,6 +54,7 @@ const counts = (over: Record<string, number> = {}) => ({
   pending: 0,
   queued: 0,
   sent: 0,
+  unknown: 0,
   failed: 0,
   skipped: 0,
   ...over,
@@ -70,7 +71,7 @@ const campaign = (n: number, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const FIRST = campaign(1, {
-  recipientCounts: counts({ pending: 149, sent: 120, failed: 2, skipped: 41 }),
+  recipientCounts: counts({ pending: 149, sent: 120, unknown: 7, failed: 2, skipped: 41 }),
 });
 const SECOND = campaign(2, {
   status: 'auto_paused',
@@ -95,6 +96,7 @@ const report = (id = DRIP.id) => ({
     waiting: 15,
     replied: 8,
     repliedRate: 0.1,
+    unknown: { total: 0, byCode: [] },
     failed: { total: 1, byCode: [{ code: 'not_connected', count: 1 }] },
     skipped: {
       total: 4,
@@ -164,7 +166,7 @@ describe('campaign list', () => {
         .getByRole('heading', { level: 2, name: 'Campaign 1' })
         .closest<HTMLElement>('[data-slot="card"]')!,
     );
-    expect(card.getByText('312 dự kiến')).toBeTruthy();
+    expect(card.getByText('319 dự kiến')).toBeTruthy();
     expect(
       card
         .getAllByRole('term')
@@ -174,21 +176,23 @@ describe('campaign list', () => {
         ]),
     ).toEqual([
       ['Đã gửi', '120'],
+      ['Không rõ', '7'],
       ['Lỗi', '2'],
       ['Bỏ qua', '41'],
       ['Chờ', '149'],
     ]);
     expect(screen.getByText('Đang gửi', { selector: 'span' })).toBeTruthy();
     expect(screen.getAllByText('Tự tạm dừng').length).toBeGreaterThan(0);
-    expect(screen.getByText(/Tỉ lệ lỗi vượt ngưỡng 10%/)).toBeTruthy();
+    expect(screen.getByText(/Tỉ lệ lỗi hoặc không rõ kết quả vượt ngưỡng 10%/)).toBeTruthy();
     noForbidden();
   });
 
-  it('shows all four zero counts and zero expected recipients', async () => {
+  it('shows all five zero counts and zero expected recipients', async () => {
     setup(() => json({ items: [campaign(1)], nextCursor: null }));
     renderScreen(<CampaignListPage me={owner} />);
     await screen.findByRole('heading', { level: 2, name: 'Campaign 1' });
     expect(screen.getAllByRole('definition').map((definition) => definition.textContent)).toEqual([
+      '0',
       '0',
       '0',
       '0',
@@ -241,7 +245,13 @@ describe('campaign list', () => {
     expect(within(diagram).getByText('→').getAttribute('aria-hidden')).toBe('true');
     expect(reports(calls)).toHaveLength(1);
     expect(reports(calls)[0]?.search).toBe('');
-    expect(card.getAllByRole('term')).toHaveLength(4);
+    expect(card.getAllByRole('term').map((term) => term.textContent)).toEqual([
+      'Đã gửi',
+      'Không rõ',
+      'Lỗi',
+      'Bỏ qua',
+      'Chờ',
+    ]);
     noForbidden();
   });
 

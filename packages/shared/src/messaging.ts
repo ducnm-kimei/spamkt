@@ -427,6 +427,8 @@ export const sendResultSchema = z.discriminatedUnion('status', [
       error: sendErrorCodeSchema.catch('unknown'),
       /** Bounded retries for temporary errors; forced to false for NON_RETRYABLE ones. */
       retryable: z.boolean().catch(false),
+      /** The provider's numeric code, never its text; absent = Zalo gave no answer. */
+      sdkCode: z.int().min(-1_000_000).max(1_000_000).optional().catch(undefined),
     })
     .transform((r) =>
       NON_RETRYABLE_SEND_ERRORS.includes(r.error) ? { ...r, retryable: false } : r,

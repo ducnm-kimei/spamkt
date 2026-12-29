@@ -184,6 +184,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'recalled_at',
           'send_attempts',
           'send_error',
+          'send_sdk_code',
           'send_status',
           'updated_at',
           'zalo_msg_id',

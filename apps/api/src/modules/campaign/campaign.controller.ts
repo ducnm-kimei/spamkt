@@ -246,6 +246,7 @@ export class CampaignRecipientCountsDto {
   @ApiProperty(COUNT) pending!: number;
   @ApiProperty(COUNT) queued!: number;
   @ApiProperty(COUNT) sent!: number;
+  @ApiProperty(COUNT) unknown!: number;
   @ApiProperty(COUNT) failed!: number;
   @ApiProperty(COUNT) skipped!: number;
 }
@@ -306,7 +307,7 @@ export class CampaignDto {
   @ApiPropertyOptional(timeOrNull) lastTickAt?: string | null;
   @ApiProperty({ type: CampaignRecipientCountsDto }) recipientCounts!: CampaignRecipientCountsDto;
 }
-const RECIPIENT_STATUS = { type: String, enum: [...shared.CAMPAIGN_RECIPIENT_STATUSES] };
+const RECIPIENT_STATUS = { type: String, enum: [...shared.CAMPAIGN_RECIPIENT_VIEW_STATUSES] };
 export class CampaignRecipientDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ format: 'uuid' }) customerId!: string;

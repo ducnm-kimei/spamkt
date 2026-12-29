@@ -861,7 +861,7 @@ describe('campaign wizard: guardrails and confirmation', () => {
     await toGuardrails();
     expect(screen.getByText('Gửi trong khung 09:00–17:00')).toBeTruthy();
     expect(screen.getByText('Tối đa 1 tin mỗi khách trong 7 ngày')).toBeTruthy();
-    expect(screen.getByText('Tự tạm dừng khi lỗi vượt 8%')).toBeTruthy();
+    expect(screen.getByText('Tự tạm dừng khi lỗi hoặc không rõ kết quả vượt 8%')).toBeTruthy();
     expect(screen.getByText(/các tin cách nhau ít nhất 2 giây/)).toBeTruthy();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     expect(screen.queryByText(/Đây là mức tối đa của nền tảng/)).toBeNull();
@@ -1405,7 +1405,7 @@ const editCampaign = (status: Campaign['status'] = 'draft'): Campaign => ({
   filterSnapshot: null,
   filterVersion: null,
   rulesSnapshot: null,
-  recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
+  recipientCounts: { pending: 0, queued: 0, sent: 0, unknown: 0, failed: 0, skipped: 0 },
 });
 
 function setupEdit(

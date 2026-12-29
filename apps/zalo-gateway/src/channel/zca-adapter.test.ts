@@ -146,6 +146,7 @@ function setup(
     fetchMedia?: MediaFetch;
     readMedia?: (key: string) => Promise<Uint8Array | null>;
     deleteMedia?: (key: string) => Promise<void>;
+    verifiedRefusals?: ReadonlyMap<number, 'blocked' | 'invalid_recipient'>;
   } = {},
 ) {
   const time = fakeTime();
@@ -212,6 +213,7 @@ function setup(
       fetchMedia: o.fetchMedia,
       readMedia: o.readMedia,
       deleteMedia: o.deleteMedia,
+      verifiedRefusals: o.verifiedRefusals,
     },
     time.deps,
   );
@@ -1154,5 +1156,87 @@ describe('zca adapter portal verification codes (S11-04b)', () => {
       externalMessageId: SEND_1,
     });
     expect(s.api.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('zca adapter failed sends carry the numeric SDK code only', () => {
+  const PHONE = '+84912345678';
+  const zaloError = () =>
+    Object.assign(new Error(`refused ${PHONE} ${CUSTOMER} ${SECRET_TEXT}`), {
+      name: 'ZcaApiError',
+      code: 216,
+    });
+  const bytes = Uint8Array.of(1, 2, 3);
+  const image: SendCommand = {
+    ...command(),
+    content: {
+      type: 'image',
+      mimeType: 'image/png',
+      sizeBytes: bytes.byteLength,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    },
+  };
+  const verification = {
+    tenantId: TENANT,
+    channelAccountId: ACCOUNT,
+    requestId: SEND_1,
+    uid: CUSTOMER,
+    code: '123456',
+  };
+
+  it('stays unknown, never retried, and leaks none of the SDK text', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.sendMessage.mockRejectedValueOnce(zaloError());
+    const result = await s.channel.send(command());
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: 'unknown',
+      retryable: false,
+      sdkCode: 216,
+    });
+    for (const secret of [PHONE, CUSTOMER, SECRET_TEXT])
+      expect(JSON.stringify([result, s.errors])).not.toContain(secret);
+  });
+
+  it('classifies a code in the verified table as blocked, not retryable', async () => {
+    const s = setup({ verifiedRefusals: new Map([[216, 'blocked']]) });
+    await s.connect();
+    s.api.sendMessage.mockRejectedValueOnce(zaloError());
+    await expect(s.channel.send(command())).resolves.toMatchObject({
+      error: 'blocked',
+      retryable: false,
+      sdkCode: 216,
+    });
+  });
+
+  it('keeps the code of a failed upload, still temporary', async () => {
+    const s = setup({ readMedia: async () => bytes });
+    await s.connect();
+    s.api.sendMessage.mockRejectedValueOnce(new ZcaPortError('upload_failed', 216));
+    await expect(s.channel.send(image)).resolves.toMatchObject({
+      error: 'temporary',
+      retryable: true,
+      sdkCode: 216,
+    });
+  });
+
+  it('keeps the code of a refused verification code', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.sendMessage.mockRejectedValueOnce(zaloError());
+    const result = await s.channel.sendVerification(verification);
+    expect(result).toMatchObject({ error: 'unknown', retryable: false, sdkCode: 216 });
+    for (const secret of [PHONE, CUSTOMER, SECRET_TEXT])
+      expect(JSON.stringify([result, s.errors])).not.toContain(secret);
+  });
+
+  it('adds no code when the request got no answer from Zalo', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.sendMessage.mockRejectedValueOnce(new DOMException('aborted', 'AbortError'));
+    const result = await s.channel.send(command());
+    expect(result).toMatchObject({ error: 'unknown' });
+    expect(result).not.toHaveProperty('sdkCode');
   });
 });

@@ -15,7 +15,8 @@
 // channel_accounts (zalo-channel gotcha #456).
 // S6-10b (Q-53 (a), decision 45): after every final result, and on every feed tick, a running
 // campaign is evaluated under its row lock (campaigns FOR UPDATE first, then recipients, the order
-// of prepareCampaignSend and the feed): more than the threshold % failed among its newest
+// of prepareCampaignSend and the feed): more than the threshold % failed or unknown (S35-02: a
+// `sent` recipient whose message is unknown, derived at read time) among its newest
 // AUTO_PAUSE_WINDOW results (at least AUTO_PAUSE_MIN_RESULTS; not_connected / channel_removed not
 // counted) moves it running -> auto_paused(error_rate) once (CAS on version), and its queued
 // recipients without a message go back to pending; else it may complete.
@@ -33,6 +34,7 @@ import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign
 import { feedRules } from './campaign-feed.repository.js';
 import { listMayGrow } from './campaign-list-follow.repository.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
+import { recipientUnknownSql } from './campaign-unknown.js';
 
 const audit = new AuditWriter();
 
@@ -127,19 +129,25 @@ export const NOT_COUNTED = ['not_connected', 'channel_removed'] as const;
 /** The campaign's newest AUTO_PAUSE_WINDOW results, newest first (NOT_COUNTED left out), decided
  * after the campaign last entered running (any from_status: a resume, or scheduled -> running after
  * an edit sent a paused campaign back to approval), so the results that paused it do not pause it
- * again on the first tick after it runs again. Never entered running: no lower bound. */
-export async function recentResults(tx: Tx, campaignId: string): Promise<('sent' | 'failed')[]> {
+ * again on the first tick after it runs again. Never entered running: no lower bound. A `sent`
+ * recipient whose message is still unknown reads `unknown`. */
+export async function recentResults(
+  tx: Tx,
+  campaignId: string,
+): Promise<('sent' | 'failed' | 'unknown')[]> {
   const excluded = sql.join(
     NOT_COUNTED.map((c) => sql`${c}`),
     sql`, `,
   );
-  const { rows } = await tx.execute<{ status: 'sent' | 'failed' }>(sql`SELECT status
-    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid
-      AND (status = 'sent' OR (status = 'failed' AND reason_code NOT IN (${excluded})))
-      AND decided_at > COALESCE((SELECT max(h.created_at) FROM campaign_status_history h
+  const { rows } = await tx.execute<{ status: 'sent' | 'failed' | 'unknown' }>(sql`SELECT
+      CASE WHEN r.status = 'failed' THEN 'failed'
+        WHEN ${recipientUnknownSql('r')} THEN 'unknown' ELSE 'sent' END AS status
+    FROM campaign_recipients r WHERE r.campaign_id = ${campaignId}::uuid
+      AND (r.status = 'sent' OR (r.status = 'failed' AND r.reason_code NOT IN (${excluded})))
+      AND r.decided_at > COALESCE((SELECT max(h.created_at) FROM campaign_status_history h
         WHERE h.campaign_id = ${campaignId}::uuid AND h.to_status = 'running'),
         '-infinity'::timestamptz)
-    ORDER BY decided_at DESC, id DESC LIMIT ${AUTO_PAUSE_WINDOW}`);
+    ORDER BY r.decided_at DESC, r.id DESC LIMIT ${AUTO_PAUSE_WINDOW}`);
   return rows.map((r) => r.status);
 }
 
@@ -188,9 +196,9 @@ export async function pauseRunningCampaigns(
   return paused;
 }
 
-/** Evaluates a running campaign under its row lock: auto-pause on the error rate (the tighter of
- * the snapshot and the tenant's rules), else completion. Not running (or another tenant's id,
- * invisible under RLS): 'none'. */
+/** Evaluates a running campaign under its row lock: auto-pause on the rate of failed plus unknown
+ * results (the tighter of the snapshot and the tenant's rules), else completion. Not running (or
+ * another tenant's id, invisible under RLS): 'none'. */
 export async function evaluateCampaign(
   tx: Tx,
   campaignId: string,

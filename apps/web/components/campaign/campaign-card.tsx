@@ -149,8 +149,8 @@ export function FlowDiagram({
 export function CampaignStats({ counts }: Readonly<{ counts: ReturnType<typeof countsOf> }>) {
   const t = useTranslations('campaign.stats');
   return (
-    <dl className="grid grid-cols-4 gap-2 border-y border-line py-3">
-      {(['sent', 'failed', 'skipped', 'waiting'] as const).map((key) => (
+    <dl className="grid grid-cols-5 gap-2 border-y border-line py-3">
+      {(['sent', 'unknown', 'failed', 'skipped', 'waiting'] as const).map((key) => (
         <div key={key} className="flex flex-col-reverse">
           <dt className="text-xs text-ink-muted">{t(key)}</dt>
           <dd className="text-xl font-semibold text-ink">{counts[key]}</dd>

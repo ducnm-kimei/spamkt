@@ -20,13 +20,16 @@ import {
 } from '../../src/modules/campaign/campaign-dispatch.repository.js';
 import {
   completeIfFinished,
+  evaluateCampaign,
   evaluateCampaignOfMessage,
+  lockCampaign,
   settleCampaignRecipient,
 } from '../../src/modules/campaign/campaign-outcome.repository.js';
 import {
   prepareCampaignSend,
   recheckCampaignRetry,
 } from '../../src/modules/campaign/campaign-send.repository.js';
+import { applyCampaignTransition } from '../../src/modules/campaign/campaign-transition.repository.js';
 import { handleOwnEcho } from '../../src/modules/chat/inbound/echo-merge.js';
 import { queueCampaignMessage } from '../../src/modules/chat/send/outbound.repository.js';
 import {
@@ -35,6 +38,7 @@ import {
   markSendUnknown,
   type SendTarget,
 } from '../../src/modules/chat/send/send-result.js';
+import { createSendHandlers } from '../../src/modules/chat/send/send.processor.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
 import { type Campaign, transitionWorld } from './campaign-transitions.fixture.js';
@@ -158,13 +162,15 @@ const messageStatus = async (id: string) =>
     )
   )[0]?.status;
 
-/** Every recipient of a new running campaign of `n` customers queued, each with its message. */
-async function queuedWithMessages(n: number) {
-  const c = await snapshotted(n);
+/** Every recipient of a new running campaign of `n` customers queued, each with its message;
+ * `waiting` more customers are queued without one. */
+async function queuedWithMessages(n: number, waiting = 0) {
+  const c = await snapshotted(n + waiting);
   expect(await run(c.id)).toBe(FEED_TICK_MS);
   const targets: (SendTarget & { recipientId: string })[] = [];
-  for (const r of await recipients(c.id)) {
+  for (const [i, r] of (await recipients(c.id)).entries()) {
     expect(r.status).toBe('queued');
+    if (i >= n) continue;
     const made = await withTenant(w.tenant, (tx) =>
       prepareCampaignSend(tx, { recipientId: r.id, accountId: w.accA, now: NOW }),
     );
@@ -558,4 +564,129 @@ it('a staff message (no recipient row) writes no campaign.progress row', async (
   const after = await w.rows<{ n: number }>(sql`SELECT count(*)::int AS n FROM outbox_events
     WHERE event_type = 'campaign.progress'`);
   expect(after[0]!.n).toBe(before[0]!.n);
+});
+
+// S35-02: an unknown result counts against the auto-pause threshold like a failed one. The
+// recipient stays `sent` (never resent); the outcome is read from its message.
+type Target = Awaited<ReturnType<typeof queuedWithMessages>>['targets'][number];
+/** The first `sent` targets get a sent result, the next `unknown` ones an unknown result. */
+async function settleResults(targets: Target[], sent: number, unknown: number) {
+  for (const t of targets.slice(0, sent)) await applySent(t);
+  for (const t of targets.slice(sent, sent + unknown))
+    await withTenant(w.tenant, (tx) => markSendUnknown(tx, t));
+}
+const evaluate = (campaignId: string, tenant = w.tenant) =>
+  withTenant(tenant, (tx) => evaluateCampaign(tx, campaignId));
+const messageCount = async (campaignId: string) =>
+  (
+    await w.rows<{ n: number }>(sql`SELECT count(*)::int AS n FROM messages m
+      JOIN campaign_recipients r ON r.conversation_id = m.conversation_id
+      WHERE r.campaign_id = ${campaignId}::uuid AND m.direction = 'outbound'`)
+  )[0]!.n;
+/** Runs one send job. Any delay or rate limit throws, and so does any gateway or limiter access
+ * (no Redis connection is ever opened): the job must end without sending. */
+async function sendJob(job: 'campaign.send' | 'message.send', data: Record<string, string>) {
+  const handlers = createSendHandlers({
+    connect: () => {
+      throw new Error('UNEXPECTED_SEND');
+    },
+    campaignNow: () => NOW,
+  });
+  try {
+    await (handlers.handlers[job]?.[1] as JobRunner).run(data, {
+      tenantId: w.tenant,
+      jobId: uuidv7(),
+      channelAccountId: w.accA,
+      addedAt: Date.now(),
+      inTenant: (fn) => withTenant(w.tenant, fn),
+      delay: async (ms) => {
+        throw new Delayed(ms);
+      },
+      rateLimit: async () => {
+        throw new Error('UNEXPECTED_RATE_LIMIT');
+      },
+    });
+  } finally {
+    await handlers.close();
+  }
+}
+
+it('2 unknown of 10 results auto-pause once; nothing more is sent and unknown is never resent', async () => {
+  const { c, targets } = await queuedWithMessages(12, 2);
+  await settleResults(targets, 8, 2);
+  const unknown = targets.slice(8, 10);
+  const before = await recipients(c.id);
+  const waiting = before.filter((r) => r.message === null).map((r) => r.id);
+  expect(waiting).toHaveLength(2);
+  expect(await messageCount(c.id)).toBe(12);
+
+  expect(await evaluate(c.id)).toBe('paused');
+  expect(await campaignOf(c.id)).toMatchObject({ status: 'auto_paused', completed: false });
+  expect(await stopAudits(c.id)).toEqual([{ actor: 'system', after: { reason: 'error_rate' } }]);
+  for (const id of waiting)
+    expect(await recipientOf(id)).toMatchObject({ status: 'pending', message: null });
+
+  expect(await run(c.id)).toBeNull();
+  for (const id of waiting) await sendJob('campaign.send', { recipientId: id });
+  for (const t of unknown) {
+    await sendJob('campaign.send', { recipientId: t.recipientId });
+    await sendJob('message.send', { messageId: t.id, priority: 'campaign' });
+  }
+  expect(await messageCount(c.id)).toBe(12);
+  for (const t of unknown) {
+    expect(await messageStatus(t.id)).toBe('unknown');
+    expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent', message: t.id });
+  }
+  expect(await evaluate(c.id)).toBe('none');
+  expect(await stopAudits(c.id)).toHaveLength(1);
+});
+
+it('1 unknown of 10 results keeps the campaign running', async () => {
+  const { c, targets } = await queuedWithMessages(10, 1);
+  await settleResults(targets, 9, 1);
+  expect(await evaluate(c.id)).toBe('none');
+  expect(await campaignOf(c.id)).toMatchObject({ status: 'running' });
+});
+
+it('an unknown message turned sent before the evaluation counts as sent', async () => {
+  const { c, targets } = await queuedWithMessages(10, 1);
+  await settleResults(targets, 8, 2);
+  // The late echo of one of them: 1 unknown of 10 is left.
+  expect(await applyEcho(targets[9]!)).toBe(true);
+  expect(await messageStatus(targets[9]!.id)).toBe('sent');
+  expect(await evaluate(c.id)).toBe('none');
+  expect(await campaignOf(c.id)).toMatchObject({ status: 'running' });
+});
+
+it('unknown results decided before the last resume do not pause again', async () => {
+  const { c, targets } = await queuedWithMessages(10, 1);
+  await settleResults(targets, 8, 2);
+  expect(await evaluate(c.id)).toBe('paused');
+  // The owner's resume (CampaignTransitionService.resume): auto_paused -> running.
+  await withTenant(w.tenant, async (tx) => {
+    const row = await lockCampaign(tx, c.id);
+    if (row === undefined) throw new Error('campaign missing');
+    await applyCampaignTransition(tx, null, {
+      row,
+      to: 'running',
+      version: row.version,
+      actorUserId: null,
+      reasonCode: null,
+      set: [sql`pause_reason = NULL, paused_at = NULL, paused_by = NULL`],
+      audit: null,
+    });
+  });
+  expect(await evaluate(c.id)).toBe('none');
+  expect(await campaignOf(c.id)).toMatchObject({ status: 'running' });
+  expect(await stopAudits(c.id)).toHaveLength(1);
+});
+
+it("another tenant's evaluation of unknown results changes nothing", async () => {
+  const { c, targets } = await queuedWithMessages(10, 1);
+  await settleResults(targets, 8, 2);
+  expect(await evaluate(c.id, w.otherTenant)).toBe('none');
+  expect(await campaignOf(c.id)).toMatchObject({ status: 'running' });
+  expect(await stopAudits(c.id)).toEqual([]);
+  // Its own tenant pauses it.
+  expect(await evaluate(c.id)).toBe('paused');
 });

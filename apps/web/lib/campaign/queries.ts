@@ -1,7 +1,7 @@
 'use client';
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { CampaignRecipientStatus, CampaignStatus } from '@spamkt/shared';
+import type { CampaignRecipientViewStatus, CampaignStatus } from '@spamkt/shared';
 import { useEffect, useRef } from 'react';
 import { unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
@@ -115,7 +115,11 @@ export function useCampaignReplies(id: string) {
 
 export function useCampaignRecipients(
   id: string,
-  filter: { status: CampaignRecipientStatus | null; reason: string | null; step: number | null },
+  filter: {
+    status: CampaignRecipientViewStatus | null;
+    reason: string | null;
+    step: number | null;
+  },
   enabled = true,
 ) {
   const session = useAuthSession();

@@ -15,6 +15,7 @@ import { nameOf } from '../chat/content-mask.js';
 import { type ConversationAccess, conversationScopeWhere } from '../chat/conversation-scope.js';
 import { encodeInboxCursor } from '../chat/inbox-cursor.js';
 import { type CustomerAccess, customerScopeWhere } from '../customer/customer-scope.js';
+import { recipientUnknownSql } from './campaign-unknown.js';
 
 const iso = (col: string) =>
   sql.raw(`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`);
@@ -26,6 +27,15 @@ type RecipientRow = Required<Omit<CampaignRecipientDto, 'name' | 'phone' | 'shor
   customerCode: string | null;
   phone: string | null;
   cursorAt: string;
+};
+
+const UNKNOWN = recipientUnknownSql('campaign_recipients');
+/** `unknown` is a view status: stored `sent` rows split by the result of their message. */
+const statusFilter = (status: string | undefined): SQL => {
+  if (status === undefined) return sql``;
+  if (status === 'unknown') return sql`AND campaign_recipients.status = 'sent' AND ${UNKNOWN}`;
+  if (status === 'sent') return sql`AND campaign_recipients.status = 'sent' AND NOT ${UNKNOWN}`;
+  return sql`AND campaign_recipients.status = ${status}`;
 };
 
 export async function listRecipients(
@@ -45,7 +55,7 @@ export async function listRecipients(
   const seen: SQL = customerAccess === undefined ? sql`false` : customerScopeWhere(customerAccess);
   const chat: SQL =
     conversationAccess === undefined ? sql`false` : conversationScopeWhere(conversationAccess);
-  const status = f.status === undefined ? sql`` : sql`AND campaign_recipients.status = ${f.status}`;
+  const status = statusFilter(f.status);
   const reason =
     f.reason === undefined ? sql`` : sql`AND campaign_recipients.reason_code = ${f.reason}`;
   const step = f.step === undefined ? sql`` : sql`AND campaign_recipients.step_no = ${f.step}`;
@@ -71,7 +81,8 @@ export async function listRecipients(
         WHERE conversations.tenant_id = campaign_recipients.tenant_id
           AND conversations.id = campaign_recipients.conversation_id AND ${chat})
         THEN campaign_recipients.conversation_id::text END AS "conversationId",
-      campaign_recipients.status, campaign_recipients.reason_code AS "reasonCode",
+      CASE WHEN ${UNKNOWN} THEN 'unknown' ELSE campaign_recipients.status END AS status,
+      campaign_recipients.reason_code AS "reasonCode",
       ${iso('campaign_recipients.queued_at')} AS "queuedAt",
       ${iso('campaign_recipients.decided_at')} AS "decidedAt",
       campaign_recipients.enrollment_id::text AS "enrollmentId",

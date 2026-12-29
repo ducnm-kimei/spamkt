@@ -382,7 +382,8 @@ export function createSendHandlers(deps: {
                 if (again !== 'ready') return again;
               }
               const claimed = await tx.execute(sql`UPDATE messages
-                SET send_attempts = send_attempts + 1, send_error = ${IN_FLIGHT}, updated_at = now()
+                SET send_attempts = send_attempts + 1, send_error = ${IN_FLIGHT},
+                  send_sdk_code = NULL, updated_at = now()
                 WHERE id = ${row.id}::uuid AND sent_at = ${row.sentAt}::timestamptz
                   AND send_status = 'queued' AND send_attempts = ${attempt} RETURNING id`);
               return claimed.rows.length === 0 ? 'lost' : 'claimed';

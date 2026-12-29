@@ -130,7 +130,7 @@ describe('ui-shots campaign fixture', () => {
         ].sort(),
       );
       expect(Object.keys(item.recipientCounts).sort()).toEqual(
-        ['pending', 'queued', 'sent', 'failed', 'skipped'].sort(),
+        ['pending', 'queued', 'sent', 'unknown', 'failed', 'skipped'].sort(),
       );
       expect([id('d101'), id('d102')]).toContain(item.branchId);
       expect(item.createdBy).toBe(id('c601'));
@@ -166,6 +166,7 @@ describe('ui-shots campaign fixture', () => {
       pending: 0,
       queued: 0,
       sent: 0,
+      unknown: 0,
       failed: 0,
       skipped: 0,
     });
@@ -193,9 +194,9 @@ describe('ui-shots campaign fixture', () => {
   );
 
   it.each([
-    ['c101', { pending: 40, queued: 0, sent: 42, failed: 6, skipped: 8 }],
-    ['c102', { pending: 60, queued: 5, sent: 30, failed: 1, skipped: 4 }],
-    ['c105', { pending: 0, queued: 0, sent: 90, failed: 2, skipped: 8 }],
+    ['c101', { pending: 40, queued: 0, sent: 42, unknown: 3, failed: 6, skipped: 8 }],
+    ['c102', { pending: 60, queued: 5, sent: 30, unknown: 0, failed: 1, skipped: 4 }],
+    ['c105', { pending: 0, queued: 0, sent: 90, unknown: 0, failed: 2, skipped: 8 }],
   ] as const)('preserves recipient counts after sending starts: %s', (suffix, counts) => {
     expect(read<CampaignDto>(`${campaignsPath}/${id(suffix)}`).recipientCounts).toEqual(counts);
   });
@@ -243,6 +244,7 @@ describe('ui-shots campaign fixture', () => {
       expect(campaignReportSchema.safeParse(report).success).toBe(true);
       expect(report).toMatchObject({ campaignId: item.id, kind: item.kind });
       expect(report.totals.sent).toBe(item.recipientCounts.sent);
+      expect(report.totals.unknown.total).toBe(item.recipientCounts.unknown);
       expect(report.totals.failed.total).toBe(item.recipientCounts.failed);
       expect(report.totals.skipped.total).toBe(item.recipientCounts.skipped);
       expect(report.steps).toHaveLength(item.kind === 'drip' ? 2 : 1);
@@ -300,7 +302,7 @@ describe('ui-shots campaign fixture', () => {
       pauseReason: 'error_rate',
       pausedBy: null,
       pausedAt: expect.any(String),
-      recipientCounts: { sent: 42, failed: 6, skipped: 8, pending: 40, queued: 0 },
+      recipientCounts: { sent: 42, unknown: 3, failed: 6, skipped: 8, pending: 40, queued: 0 },
     });
     const { sent, failed } = detail.recipientCounts;
     expect((failed / (sent + failed)) * 100).toBeGreaterThan(rules.autoPauseErrorPct);

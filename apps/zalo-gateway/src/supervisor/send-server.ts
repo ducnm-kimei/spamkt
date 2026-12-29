@@ -48,7 +48,10 @@ type SendCommandCode =
   | 'VERIFY_COMMAND_EXPIRED'
   | 'VERIFY_COMMAND_FENCED'
   | 'VERIFY_SEAL_INVALID';
-type Scope = { tenantId?: string; channelAccountId?: string; attempt?: number };
+type Scope = { tenantId?: string; channelAccountId?: string; attempt?: number; sdkCode?: number };
+/** Of a result, only the provider's numeric code is logged. */
+const codeOf = (result: SendResult) =>
+  result.status === 'failed' && result.sdkCode !== undefined ? { sdkCode: result.sdkCode } : {};
 const uuid = z.uuid();
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 
@@ -254,7 +257,7 @@ export class SendCommandServer {
         };
     if (!(await this.#reply(zaloVerifyReplyKey(account, id), result)))
       return this.#note('SEND_REPLY_FAILED', scope);
-    this.#note('VERIFY_COMMAND_ACCEPTED', scope);
+    this.#note('VERIFY_COMMAND_ACCEPTED', { ...scope, ...codeOf(result) });
   }
 
   async #handle(key: string, raw: string): Promise<void> {
@@ -298,7 +301,7 @@ export class SendCommandServer {
     if (claim !== 'OK') return this.#note('SEND_COMMAND_FENCED', scope);
     const result = await this.#supervisor.send(command, attempt); // never rejects
     if (!(await this.#reply(replyKey, result))) return this.#note('SEND_REPLY_FAILED', scope);
-    this.#note('SEND_COMMAND_ACCEPTED', scope);
+    this.#note('SEND_COMMAND_ACCEPTED', { ...scope, ...codeOf(result) });
   }
 
   /** Stops the loop and waits (at most drainMs) for in-flight sends; never stops the supervisor. */

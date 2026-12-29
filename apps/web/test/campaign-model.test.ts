@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { CAMPAIGN_RECIPIENT_STATUSES, CAMPAIGN_STATUSES } from '@spamkt/shared';
+import { CAMPAIGN_RECIPIENT_VIEW_STATUSES, CAMPAIGN_STATUSES } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../lib/api/client';
 import type { Me } from '../lib/auth/use-me';
@@ -39,7 +39,7 @@ const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.ur
     error: Record<string, string>;
   };
 };
-const zero = { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 };
+const zero = { pending: 0, queued: 0, sent: 0, unknown: 0, failed: 0, skipped: 0 };
 
 describe('campaign model', () => {
   it('has a tone and a label for every status', () => {
@@ -61,8 +61,17 @@ describe('campaign model', () => {
   it('counts recipients', () => {
     expect(countsOf({ recipientCounts: zero })).toMatchObject({ expected: 0, waiting: 0 });
     expect(
-      countsOf({ recipientCounts: { pending: 149, queued: 0, sent: 120, failed: 2, skipped: 41 } }),
-    ).toMatchObject({ expected: 312, waiting: 149 });
+      countsOf({
+        recipientCounts: {
+          pending: 149,
+          queued: 1,
+          sent: 120,
+          unknown: 7,
+          failed: 2,
+          skipped: 41,
+        },
+      }),
+    ).toEqual({ expected: 320, sent: 120, unknown: 7, failed: 2, skipped: 41, waiting: 150 });
   });
   it('explains an automatic pause only', () => {
     const base = { status: 'auto_paused', pauseReason: 'error_rate', rulesSnapshot: null } as const;
@@ -316,10 +325,12 @@ describe('recipient helpers', () => {
     ]);
   });
   it('has a tone and label for every recipient status', () => {
-    for (const s of CAMPAIGN_RECIPIENT_STATUSES) {
+    for (const s of CAMPAIGN_RECIPIENT_VIEW_STATUSES) {
       expect(RECIPIENT_STATUS_TONE[s]).toBeTruthy();
       expect(vi.campaign.recipientStatus[s]).toBeTruthy();
     }
+    expect(RECIPIENT_STATUS_TONE.unknown).toBe('warning');
+    expect(vi.campaign.recipientStatus.unknown).toBe('Không rõ kết quả');
   });
   it('has an API-valid code and a label for every reason code', () => {
     for (const code of RECIPIENT_REASON_CODES) {

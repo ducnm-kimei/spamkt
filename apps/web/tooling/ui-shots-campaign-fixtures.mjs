@@ -54,7 +54,7 @@ function campaign(suffix, status, name, otherBranch = false) {
     version: 1,
     createdAt: CREATED_AT,
     updatedAt: AS_OF,
-    recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
+    recipientCounts: { pending: 0, queued: 0, sent: 0, unknown: 0, failed: 0, skipped: 0 },
   };
 }
 
@@ -140,18 +140,18 @@ const campaigns = [
     ...campaign('c101', 'auto_paused', 'Tái kết nối khách mẫu'),
     pauseReason: 'error_rate',
     pausedAt: AS_OF,
-    recipientCounts: { pending: 40, queued: 0, sent: 42, failed: 6, skipped: 8 },
+    recipientCounts: { pending: 40, queued: 0, sent: 42, unknown: 3, failed: 6, skipped: 8 },
   },
   {
     ...campaign('c102', 'running', 'Chăm sóc khách mẫu', true),
-    recipientCounts: { pending: 60, queued: 5, sent: 30, failed: 1, skipped: 4 },
+    recipientCounts: { pending: 60, queued: 5, sent: 30, unknown: 0, failed: 1, skipped: 4 },
   },
   campaign('c103', 'pending_approval', 'Sinh nhật khách mẫu'),
   campaign('c104', 'draft', 'Ưu đãi khách mẫu', true),
   {
     ...campaign('c105', 'completed', 'Tri ân khách mẫu'),
     completedAt: AS_OF,
-    recipientCounts: { pending: 0, queued: 0, sent: 90, failed: 2, skipped: 8 },
+    recipientCounts: { pending: 0, queued: 0, sent: 90, unknown: 0, failed: 2, skipped: 8 },
   },
   {
     ...campaign('c106', 'running', 'Chăm sóc sau dịch vụ mẫu'),
@@ -175,7 +175,7 @@ const campaigns = [
     endsAt: '2027-02-25T16:59:00.000Z',
     segmentBaselineAt: null,
     lastTickAt: AS_OF,
-    recipientCounts: { pending: 12, queued: 3, sent: 80, failed: 1, skipped: 4 },
+    recipientCounts: { pending: 12, queued: 3, sent: 80, unknown: 0, failed: 1, skipped: 4 },
   },
   {
     ...campaign('c108', 'running', 'Mời khách mẫu quay lại'),
@@ -189,16 +189,17 @@ const campaigns = [
   },
 ];
 
-/** @param {{ pending: number; queued: number; sent: number; failed: number; skipped: number }} counts
+/** @param {{ pending: number; queued: number; sent: number; unknown: number; failed: number; skipped: number }} counts
  * @param {number} [replied] @param {number} [bookings] @param {number} [bookingsCompleted] */
 function reportMetrics(counts, replied = 0, bookings = 0, bookingsCompleted = 0) {
-  const { pending, queued, sent, failed, skipped } = counts;
+  const { pending, queued, sent, unknown, failed, skipped } = counts;
   return {
-    expected: pending + queued + sent + failed + skipped,
+    expected: pending + queued + sent + unknown + failed + skipped,
     sent,
     waiting: pending + queued,
     replied,
     repliedRate: sent === 0 ? null : replied / sent,
+    unknown: { total: unknown, byCode: unknown ? [{ code: 'sdk_216', count: unknown }] : [] },
     failed: { total: failed, byCode: failed ? [{ code: 'not_connected', count: failed }] : [] },
     skipped: {
       total: skipped,
@@ -221,12 +222,22 @@ function campaignReport(item) {
     ];
     steps = [
       {
-        ...reportMetrics({ pending: 12, queued: 0, sent: 60, failed: 0, skipped: 3 }, 6, 2, 1),
+        ...reportMetrics(
+          { pending: 12, queued: 0, sent: 60, unknown: 0, failed: 0, skipped: 3 },
+          6,
+          2,
+          1,
+        ),
         stepNo: 1,
         customersAtStep: 12,
       },
       {
-        ...reportMetrics({ pending: 0, queued: 3, sent: 20, failed: 1, skipped: 1 }, 2, 1, 1),
+        ...reportMetrics(
+          { pending: 0, queued: 3, sent: 20, unknown: 0, failed: 1, skipped: 1 },
+          2,
+          1,
+          1,
+        ),
         stepNo: 2,
         customersAtStep: 3,
         skipped: { total: 1, byReason: [{ code: 'no_thread', count: 1 }] },
