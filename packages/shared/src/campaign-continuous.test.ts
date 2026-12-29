@@ -658,7 +658,8 @@ describe('eligibility preview contract', () => {
       total: number;
       afterExclusions: number;
       exclusions: { reason: Reason; count: number }[];
-      sample: { id: string; name: string | null; phone: string | null }[] | null;
+      sample:
+        { id: string; name: string | null; greetingName: string; phone: string | null }[] | null;
     }>();
   });
 
@@ -693,7 +694,7 @@ describe('eligibility preview contract', () => {
       { reason: 'recent_contact', count: 1 },
       { reason: 'frequency_cap', count: 1 },
     ],
-    sample: [{ id: ID, name: null, phone: null }],
+    sample: [{ id: ID, name: null, greetingName: 'Quý khách', phone: null }],
   };
 
   it('bounds nullable samples and requires disjoint non-negative exclusion counts', () => {

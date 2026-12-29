@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { codeOf, json } from '../support/session-http.js';
 import { type Key, transitionWorld } from './campaign-transitions.fixture.js';
+import { HIDDEN_NAME_PARTS, LIST_NAME_CASES, SET_LIST_NAME } from './list-name.fixture.js';
 
 type Item = Record<string, unknown> & { id: string; status: string; shortId: string };
 type Page = { items: Item[]; nextCursor: string | null };
@@ -654,5 +655,104 @@ describe('GET /campaigns/:id/history (S6-08d)', () => {
       );
     expect(rows[0]!.actorUserId).toBe(w.actors.ma.userId);
     expect(codeOf(await get('sa', `/campaigns/${c.id}/history`))).toBe('403 PERMISSION_DENIED');
+  });
+});
+
+describe('recipient and reply list names (S35-01d)', () => {
+  let campaign: string;
+  const rows: { recipient: string; customer: string; name: string }[] = [];
+
+  beforeAll(async () => {
+    campaign = (await w.create('ma')).id;
+    for (const c of LIST_NAME_CASES) {
+      const [customer, conversation, recipient] = [uuidv7(), uuidv7(), uuidv7()];
+      rows.push({ recipient, customer, name: c.name });
+      await w.exec(`INSERT INTO customers (id, tenant_id, source) VALUES ($1, $2, 'manual')`, [
+        customer,
+        w.tenant,
+      ]);
+      await w.exec(SET_LIST_NAME, [customer, ...c.values]);
+      await w.exec(
+        `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
+           thread_type, thread_id, status, status_at, last_message_at)
+         VALUES ($1, $2, $3, $4, $5, 'user', $6, 'open', now(), now())`,
+        [conversation, w.tenant, w.A, acc, customer, `thr-${uuidv7()}`],
+      );
+      await w.exec(
+        `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id,
+           customer_id, conversation_id, status, queued_at, decided_at, message_id,
+           message_sent_at, replied_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'sent', now(), now(), gen_random_uuid(), now(), now())`,
+        [recipient, w.tenant, campaign, acc, customer, conversation],
+      );
+    }
+  }, 60_000);
+
+  const names = async (key: Key, path: 'recipients' | 'replies') => {
+    const p = await page(key, `/campaigns/${campaign}/${path}`);
+    return { body: JSON.stringify(p), byId: new Map(p.items.map((i) => [i.id, i.name])) };
+  };
+
+  it.each(['recipients', 'replies'] as const)(
+    'shows alias, else code and name, else name on %s',
+    async (path) => {
+      const { byId } = await names('owner', path);
+      expect(rows.map((r) => byId.get(r.recipient))).toEqual(rows.map((r) => r.name));
+    },
+  );
+
+  it.each(['recipients', 'replies'] as const)(
+    'gives no name, alias or code outside customer.view on %s',
+    async (path) => {
+      const { body, byId } = await names('mc', path);
+      expect([...byId.values()]).toEqual(rows.map(() => null));
+      expect(body).not.toMatch(HIDDEN_NAME_PARTS);
+    },
+  );
+
+  it('scopes the name per row and drops it once customer.view is withdrawn', async () => {
+    const role = uuidv7();
+    await w.exec('DELETE FROM user_branch_roles WHERE user_id = $1', [w.actors.ma2.userId]);
+    await w.exec('INSERT INTO roles (id, tenant_id, name) VALUES ($1, $2, $3)', [
+      role,
+      w.tenant,
+      `Recipient names ${role}`,
+    ]);
+    for (const [permission, scope] of [
+      ['campaign.create', 'all'],
+      ['customer.view', 'assigned'],
+    ])
+      await w.exec(
+        `INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+         VALUES ($1, $2, $3, $4)`,
+        [w.tenant, role, permission, scope],
+      );
+    await w.exec(
+      `INSERT INTO user_branch_roles (id, tenant_id, user_id, role_id, branch_id)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [uuidv7(), w.tenant, w.actors.ma2.userId, role, w.A],
+    );
+    const mine = rows[1]!;
+    await w.exec(
+      `INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+       VALUES ($1, $2, $3, 'sale')`,
+      [w.tenant, mine.customer, w.actors.ma2.userId],
+    );
+    for (const path of ['recipients', 'replies'] as const) {
+      const { body, byId } = await names('ma2', path);
+      expect(rows.map((r) => byId.get(r.recipient))).toEqual(
+        rows.map((r) => (r === mine ? r.name : null)),
+      );
+      expect(body).not.toMatch(/Alias Bay|KH-ALIAS|KH-DISPLAY|KH-ONLY|Le Dung|KH-PHONE/);
+    }
+    await w.exec('DELETE FROM role_permissions WHERE role_id = $1 AND permission_key = $2', [
+      role,
+      'customer.view',
+    ]);
+    for (const path of ['recipients', 'replies'] as const) {
+      const { body, byId } = await names('ma2', path);
+      expect([...byId.values()]).toEqual(rows.map(() => null));
+      expect(body).not.toMatch(HIDDEN_NAME_PARTS);
+    }
   });
 });

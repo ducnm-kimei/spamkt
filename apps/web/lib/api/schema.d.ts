@@ -10433,6 +10433,7 @@ export interface components {
       total: number;
     };
     SegmentPreviewSampleDto: {
+      greetingName: string;
       /** Format: uuid */
       id: string;
       name: string | null;

@@ -266,5 +266,5 @@ export interface SegmentPreviewDto {
   afterExclusions: number;
   exclusions: { reason: (typeof SEGMENT_PREVIEW_REASONS)[number]; count: number }[];
   notEvaluated: 'frequency_cap'[];
-  sample: { id: string; name: string | null; phone: string | null }[] | null;
+  sample: { id: string; name: string | null; greetingName: string; phone: string | null }[] | null;
 }

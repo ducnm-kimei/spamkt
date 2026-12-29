@@ -194,7 +194,7 @@ describe('segment preview', () => {
         afterExclusions: 100,
         exclusions: [],
         notEvaluated: [],
-        sample: [{ id: uid(70), name: 'Lan', phone: '0901234567' }],
+        sample: [{ id: uid(70), name: 'Lan', greetingName: 'Lan', phone: '0901234567' }],
       }),
     );
     const view = renderScreen(
@@ -209,8 +209,8 @@ describe('segment preview', () => {
     setup(() =>
       json(
         result([
-          { id: uid(70), name: 'Lan', phone: '09xx xxx 123' },
-          { id: uid(71), name: 'Mai', phone: null },
+          { id: uid(70), name: 'Lan', greetingName: 'Lan', phone: '09xx xxx 123' },
+          { id: uid(71), name: 'Mai', greetingName: 'Mai', phone: null },
         ]),
       ),
     );

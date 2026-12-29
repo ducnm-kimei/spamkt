@@ -95,6 +95,7 @@ export class SegmentPreviewExclusionDto {
 export class SegmentPreviewSampleDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ type: String, nullable: true }) name!: string | null;
+  @ApiProperty() greetingName!: string;
   @ApiProperty({ type: String, nullable: true }) phone!: string | null;
 }
 export class SegmentPreviewResponseDto {

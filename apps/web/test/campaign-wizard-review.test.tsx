@@ -192,8 +192,8 @@ describe('continuous campaign audience', () => {
         ? json({
             ...eligibility,
             sample: [
-              { id: uid(80), name: 'Mai', phone: '0912345678' },
-              { id: uid(81), name: null, phone: '09xx xxx 111' },
+              { id: uid(80), name: 'Mai', greetingName: 'Mai', phone: '0912345678' },
+              { id: uid(81), name: null, greetingName: 'Quý khách', phone: '09xx xxx 111' },
             ],
           })
         : undefined,

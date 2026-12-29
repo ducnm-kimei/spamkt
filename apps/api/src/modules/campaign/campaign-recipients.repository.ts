@@ -5,7 +5,9 @@ import {
   type CampaignHistoryDto,
   type CampaignRecipientDto,
   type CampaignReplyDto,
+  customerListName,
   maskPhone,
+  maskPhonesInText,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
@@ -18,8 +20,10 @@ const iso = (col: string) =>
   sql.raw(`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`);
 
 type RecipientRow = Required<Omit<CampaignRecipientDto, 'name' | 'phone' | 'shortId'>> & {
+  nickname: string | null;
   fullName: string | null;
   displayName: string | null;
+  customerCode: string | null;
   phone: string | null;
   cursorAt: string;
 };
@@ -56,8 +60,10 @@ export async function listRecipients(
           < (${after.at}::timestamptz, ${after.id}::uuid)`;
   const { rows } = await tx.execute<RecipientRow>(sql`
     SELECT campaign_recipients.id::text AS id, campaign_recipients.customer_id::text AS "customerId",
+      CASE WHEN ${seen} THEN customers.nickname END AS nickname,
       CASE WHEN ${seen} THEN customers.full_name END AS "fullName",
       CASE WHEN ${seen} THEN customers.display_name END AS "displayName",
+      CASE WHEN ${seen} THEN customers.customer_code END AS "customerCode",
       CASE WHEN ${seen} THEN (SELECT i.value FROM customer_identities i
         WHERE i.tenant_id = customers.tenant_id AND i.customer_id = customers.id
           AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) END AS phone,
@@ -88,7 +94,7 @@ export async function listRecipients(
       id: r.id,
       customerId: r.customerId,
       shortId: r.customerId.slice(0, 4),
-      name: nameOf(r.fullName ?? r.displayName, false),
+      name: customerListName(r, maskPhonesInText).label,
       phone: r.phone === null ? null : maskPhone(r.phone),
       conversationId: r.conversationId,
       status: r.status,
@@ -111,8 +117,10 @@ const previewOf = (text: string | null) =>
 
 type ReplyRow = Omit<CampaignReplyDto, 'shortId' | 'name'> & {
   customerId: string;
+  nickname: string | null;
   fullName: string | null;
   displayName: string | null;
+  customerCode: string | null;
   cursorAt: string;
 };
 
@@ -136,8 +144,10 @@ export async function listReplies(
           < (${after.at}::timestamptz, ${after.id}::uuid)`;
   const { rows } = await tx.execute<ReplyRow & Record<string, unknown>>(sql`
     SELECT campaign_recipients.id::text AS id, campaign_recipients.customer_id::text AS "customerId",
+      CASE WHEN ${seen} THEN customers.nickname END AS nickname,
       CASE WHEN ${seen} THEN customers.full_name END AS "fullName",
       CASE WHEN ${seen} THEN customers.display_name END AS "displayName",
+      CASE WHEN ${seen} THEN customers.customer_code END AS "customerCode",
       CASE WHEN ${seen} THEN (SELECT i.value FROM customer_identities i
         WHERE i.tenant_id = customers.tenant_id AND i.customer_id = customers.id
           AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) END AS phone,
@@ -171,7 +181,7 @@ export async function listReplies(
     items: head.map((r): CampaignReplyDto => ({
       id: r.id,
       shortId: r.customerId.slice(0, 4),
-      name: nameOf(r.fullName ?? r.displayName, false),
+      name: customerListName(r, maskPhonesInText).label,
       phone: r.phone === null ? null : maskPhone(r.phone),
       stepNo: r.stepNo,
       repliedAt: r.repliedAt,

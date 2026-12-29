@@ -291,6 +291,7 @@ export const campaignEligibilityPreviewDtoSchema = z
         z.strictObject({
           id: z.uuid(),
           name: z.string().nullable(),
+          greetingName: z.string(),
           phone: z.string().nullable(),
         }),
       )

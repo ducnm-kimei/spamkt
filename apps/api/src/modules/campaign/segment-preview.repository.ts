@@ -3,13 +3,15 @@
 import {
   buildSegmentParts,
   buildSegmentWhere,
+  campaignCustomerName,
+  customerListName,
   maskPhone,
+  maskPhonesInText,
   type SegmentFilter,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { customerBlockedSql } from '../channel/blocked-contacts.js';
-import { nameOf } from '../chat/content-mask.js';
 import { type CustomerAccess, customerScopeWhere } from '../customer/customer-scope.js';
 
 /** `buildSegmentWhere` output as a drizzle fragment: fixed text raw, every `$n` a bound parameter. */
@@ -116,14 +118,17 @@ export async function tenantCampaignSettings(tx: Tx): Promise<unknown> {
 
 type SampleRow = {
   id: string;
+  nickname: string | null;
   fullName: string | null;
   displayName: string | null;
+  customerCode: string | null;
   phone: string | null;
 };
 
 /** Q4: up to `limit` of `ids` inside the customer.view scope, newest first; the phone is always masked.
  * The ids are joined from unnest, never `= ANY(array)`: over fresh (unanalyzed) rows the planner
- * seq-scans customers and ANY compares each row with the whole array (20000 ids: statement_timeout). */
+ * seq-scans customers and ANY compares each row with the whole array (20000 ids: statement_timeout).
+ * `name` follows the staff list rule (with the code); `greetingName` is what a message would say. */
 export async function sampleCustomers(
   tx: Tx,
   access: CustomerAccess,
@@ -132,8 +137,8 @@ export async function sampleCustomers(
 ) {
   if (ids.length === 0) return [];
   const { rows } = await tx.execute<SampleRow>(sql`
-    SELECT customers.id::text AS id, customers.full_name AS "fullName",
-      customers.display_name AS "displayName",
+    SELECT customers.id::text AS id, customers.nickname, customers.full_name AS "fullName",
+      customers.display_name AS "displayName", customers.customer_code AS "customerCode",
       (SELECT i.value FROM customer_identities i WHERE i.tenant_id = customers.tenant_id
         AND i.customer_id = customers.id AND i.kind = 'phone'
         ORDER BY i.created_at, i.id LIMIT 1) AS phone
@@ -143,7 +148,8 @@ export async function sampleCustomers(
     ORDER BY customers.created_at DESC, customers.id DESC LIMIT ${limit}`);
   return rows.map((r) => ({
     id: r.id,
-    name: nameOf(r.fullName ?? r.displayName, false),
+    name: customerListName(r, maskPhonesInText).label,
+    greetingName: campaignCustomerName(r.fullName, r.displayName),
     phone: r.phone === null ? null : maskPhone(r.phone),
   }));
 }
