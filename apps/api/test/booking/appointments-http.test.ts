@@ -948,6 +948,15 @@ describe('appointments HTTP', () => {
     expect(await phoneViews(requestId)).toEqual([{ objectId: customerId }]);
   });
 
+  it('writes no phone view when the alias hides a number in the full name', async () => {
+    const customerId = await namedCustomer({ nickname: 'Chi Lan', fullName: 'Lan 0912345678' });
+    const id = await appointmentFor(customerId);
+    const requestId = uuid();
+    const detail = await detailOf('owner', id, { 'x-request-id': requestId });
+    expect(detail.customer).toEqual({ id: customerId, name: 'Chi Lan' });
+    expect(await phoneViews(requestId)).toEqual([]);
+  });
+
   it('gives a viewer without customer.view neither the name, the alias nor the code', async () => {
     const id = await appointmentFor(
       await namedCustomer({ nickname: 'Hidden alias', code: 'KH-HIDDEN', fullName: 'Hidden' }),

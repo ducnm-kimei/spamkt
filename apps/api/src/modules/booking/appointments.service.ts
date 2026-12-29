@@ -73,8 +73,8 @@ export class AppointmentsService {
         row.phoneFull &&
         (row.contactPhoneE164 !== null ||
           [
-            row.customerName,
-            row.customerNickname,
+            // Only the name on screen: an alias replaces the full name (customerListName).
+            row.customerNickname?.trim() ? row.customerNickname : row.customerName,
             row.contactName,
             row.customerNote,
             row.internalNote,
