@@ -169,7 +169,7 @@ Helper duy nhất: `scripts/wfcoc/jev/task-pr.sh` (không sửa `phase.sh`, `fin
 3. **Hết phase cuối thì mở một PR:** `scripts/wfcoc/jev/task-pr.sh open <task> "<tiêu đề PR>"`,
    `scripts/cook2-progress.sh pr <target> <PR> opened`, rồi `task-pr.sh size origin/dev`. `open` tự gắn `cook2-trial`,
    `risk:R<n>` và `needs-owner` (R3 hoặc không chấm được). Diff chạm **vùng nhạy cảm** của `ref/6.3-execute.md` (migration/RLS, đăng
-   nhập, RBAC, mã hóa, Zalo/hàng đợi gửi, audit, da/sức khỏe/SĐT) mà chưa có nhãn thì bạn gắn: `gh pr edit <PR> --add-label needs-owner`.
+   nhập, RBAC, mã hóa, Zalo/hàng đợi gửi, audit, da/sức khỏe/SĐT) mà chưa có nhãn thì bạn gắn: `gh api "repos/{owner}/{repo}/issues/<PR>/labels" -f "labels[]=needs-owner"` (không dùng `gh pr edit`: luôn lỗi với gh trên máy).
    Chạy một task (không phải lane): commit phase đầu gồm dòng task của
    `docs/plan/tasks/<sprint>.md` sang `in_progress`; **luồng phụ không sửa** bảng task (SKILL §3). Sau mỗi commit phase
    lưu `state.json` `step=planned` cho phase kế và xoay phiên như sau `merged`.

@@ -75,6 +75,7 @@ case "$CMD" in
     # the branch's copy. No grade: needs-owner, so the merge gate never treats the PR as lower risk than it may be.
     tmp=$(mktemp) || die "mktemp failed"
     level=""
+    git fetch -q origin dev 2>/dev/null || true
     if git show "$BASE_DEFAULT:.github/scripts/pr_risk.py" > "$tmp" 2>/dev/null; then
       level=$(python3 -I "$tmp" "$BASE_DEFAULT" 2>/dev/null | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["level"])' 2>/dev/null)
     fi
@@ -85,7 +86,12 @@ case "$CMD" in
       R3) labels="$labels,risk:R3,needs-owner" ;;
       *) labels="$labels,needs-owner"; echo "task-pr: could not grade the diff, adding needs-owner" >&2 ;;
     esac
-    gh pr edit "$n" --add-label "$labels" >/dev/null || die "labelling PR #$n failed"
+    # REST, not `gh pr edit`: gh 2.46 asks for the removed projectCards field there and always fails.
+    for old in R0 R1 R2 R3; do
+      [ "$old" = "$level" ] || gh api -X DELETE "repos/{owner}/{repo}/issues/$n/labels/risk:$old" >/dev/null 2>&1 || true
+    done
+    args=(); IFS=, read -ra names <<<"$labels"; for l in "${names[@]}"; do args+=(-f "labels[]=$l"); done
+    gh api "repos/{owner}/{repo}/issues/$n/labels" "${args[@]}" >/dev/null || die "labelling PR #$n failed"
     echo "$n" ;;
   size)
     base=${1:-$BASE_DEFAULT}
