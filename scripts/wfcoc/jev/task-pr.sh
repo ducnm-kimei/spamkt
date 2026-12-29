@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # wfcoc-jev "one task = one PR, one phase = one commit" helper (owner decision 17/12/2026, wfcoc-jev targets only).
-# Used by a target whose .cook2/<target>/jev/config.json is mode=active (orchestrator-addendum.md §J) and by `make wf` targets
-# (marker .cook2/<target>/task-pr, .claude/skills/workflow-stable/ref/task-pr.md); the script itself is flow-independent. Others keep
+# Used by `make wf` and `make wfcoc` targets (marker .cook2/<target>/task-pr; rules: ref/task-pr.md for wf, orchestrator-addendum.md
+# §J for wfcoc) and by targets whose .cook2/<target>/jev/config.json is mode=active (§J); the script is flow-independent. Others keep
 # one PR per phase through phase.sh/finish.sh, which this script never touches. No file/line size limit applies here.
 #
 #   task-pr.sh branch <task>                      -> cook2/<task>  (the single branch every phase of the task commits to)
 #   task-pr.sh commit <task> <code> "<subject>"   -> commit the verified phase work; refuse process/gate paths
-#   task-pr.sh open   <task> "<PR title>"         -> push the branch and open (or reuse) the ONE PR; prints its number
+#   task-pr.sh open   <task> "<PR title>"         -> push the branch, open (or reuse) the ONE PR, label it
+#                                                    (cook2-trial, risk:R<n> by origin/dev pr_risk.py, needs-owner on R3); prints its number
 #   task-pr.sh size   [base-ref]                  -> files/lines of the whole task diff and review chunks (soft threshold)
 #   task-pr.sh delta  <reviewed-sha>              -> diff of the fix commits made after a review (review only this)
 #   task-pr.sh sensitive [base-ref]               -> files of the diff in sensitive areas (pinned reviewers read only these)
@@ -70,6 +71,27 @@ case "$CMD" in
       url=$(gh pr create --base dev --head "$cur" --title "$title" --body "$body") || die "gh pr create failed"
       n=${url##*/}
     fi
+    # Same labels as ship.sh, graded on every push (fix commits can raise the level). The classifier is origin/dev's, never
+    # the branch's copy. No grade: needs-owner, so the merge gate never treats the PR as lower risk than it may be.
+    tmp=$(mktemp) || die "mktemp failed"
+    level=""
+    git fetch -q origin dev 2>/dev/null || true
+    if git show "$BASE_DEFAULT:.github/scripts/pr_risk.py" > "$tmp" 2>/dev/null; then
+      level=$(python3 -I "$tmp" "$BASE_DEFAULT" 2>/dev/null | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["level"])' 2>/dev/null)
+    fi
+    rm -f "$tmp"
+    labels="cook2-trial"
+    case "$level" in
+      R0|R1|R2) labels="$labels,risk:$level" ;;
+      R3) labels="$labels,risk:R3,needs-owner" ;;
+      *) labels="$labels,needs-owner"; echo "task-pr: could not grade the diff, adding needs-owner" >&2 ;;
+    esac
+    # REST, not `gh pr edit`: gh 2.46 asks for the removed projectCards field there and always fails.
+    for old in R0 R1 R2 R3; do
+      [ "$old" = "$level" ] || gh api -X DELETE "repos/{owner}/{repo}/issues/$n/labels/risk:$old" >/dev/null 2>&1 || true
+    done
+    args=(); IFS=, read -ra names <<<"$labels"; for l in "${names[@]}"; do args+=(-f "labels[]=$l"); done
+    gh api "repos/{owner}/{repo}/issues/$n/labels" "${args[@]}" >/dev/null || die "labelling PR #$n failed"
     echo "$n" ;;
   size)
     base=${1:-$BASE_DEFAULT}

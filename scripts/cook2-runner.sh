@@ -328,6 +328,17 @@ oc_budget_rotates() { # $1 cook_result, $2 state step, $3 claim status -> 0: a s
   return 0
 }
 
+# One task = one PR (make wf / wfcoc): the marker tells the session which rules replace "one PR per phase". wfcoc has its own
+# (addendum §J: phase-wfcoc.sh, routed reviewers); ref/task-pr.md is the workflow-stable version.
+task_pr_note() {
+  [ -f ".cook2/$TARGET/task-pr" ] || return 0
+  if [ "${WFC_FLOW:-}" = 1 ]; then
+    printf '%s' " Target này chạy chế độ MỘT TASK = MỘT PR (.cook2/$TARGET/task-pr): làm theo §J của $WFC_PROMPT thay cho 'mỗi phase một PR' (nhánh cook2/<task>, phase-wfcoc.sh, mỗi phase một commit, một PR, review một lần)."
+  else
+    printf '%s' " Target này chạy chế độ MỘT TASK = MỘT PR (.cook2/$TARGET/task-pr): đọc .claude/skills/workflow-stable/ref/task-pr.md và làm theo đó thay cho 'mỗi phase một PR' (nhánh cook2/<task>, mỗi phase một commit, một PR, review một lần)."
+  fi
+}
+
 # A new session starts from files: state lives in .cook2/<target>/state.json. Lanes always start fresh (one session per phase,
 # SKILL.md §5); a woken leader continues its own session when that is cheaper (wake_leader below).
 start_session() { # no args
@@ -347,10 +358,7 @@ start_session() { # no args
   else
     prompt="$FLOW $TARGET $MERGE_MODE$LANE_ARG"
   fi
-  # One task = one PR (make wf, 24/12/2026): the marker tells the session to follow ref/task-pr.md instead of one PR per phase.
-  if [ -f ".cook2/$TARGET/task-pr" ] && [ "${WFC_FLOW:-}" != 1 ]; then
-    prompt="$prompt Target này chạy chế độ MỘT TASK = MỘT PR (.cook2/$TARGET/task-pr): đọc .claude/skills/workflow-stable/ref/task-pr.md và làm theo đó thay cho 'mỗi phase một PR' (nhánh cook2/<task>, mỗi phase một commit, một PR, review một lần)."
-  fi
+  prompt="$prompt$(task_pr_note)"
   # The previous session handed off with a summary (OpenCode call budget, or any handoff that wrote one): read it first.
   if [ -n "$NOTES_HINT" ] && [ -s ".cook2/$TARGET/handoff-notes.md" ]; then
     prompt="$prompt Phiên trước bàn giao ($NOTES_HINT): đọc .cook2/$TARGET/handoff-notes.md TRƯỚC TIÊN và làm tiếp đúng bước kế ghi ở đó; chỉ đọc thêm phần skill/ref và file cần cho bước đó, không đọc lại những gì bản tóm tắt đã nêu."
@@ -790,14 +798,43 @@ fi
 [ -z "$other" ] || { rm -rf "$LOCK"; echo "cook2-runner: another runner for $TARGET is running (pid $other); stop it first" >&2; exit 1; }
 mkdir -p .cook
 
+# A task with per-phase work (branch or merged/open PR cook2/<task><phase>-slug; the one-PR branch is exactly cook2/<task>)
+# finishes per phase. 0: has it, 1: none, 2: GitHub did not answer.
+per_phase_work() {
+  local re="cook2/${TARGET}[-a-z]" prs
+  git for-each-ref --format='%(refname)' refs/heads/cook2 refs/remotes/origin/cook2 2>/dev/null \
+    | grep -E "^refs/(heads|remotes/origin)/$re" >/dev/null && return 0
+  prs=$(gh pr list --state all --search "head:cook2/$TARGET" --limit 100 --json headRefName,state \
+    --jq '.[] | select(.state != "CLOSED") | .headRefName' 2>/dev/null) || return 2
+  printf '%s\n' "$prs" | grep -E "^$re" >/dev/null && return 0
+  return 1
+}
+# make wf / wfcoc set COOK2_TASK_PR=1 (=0 clears it); sticky per target, lanes follow their leader. A target not yet in the mode
+# enters it only when no per-phase work exists; a candidate-branch trial never does (its PRs go to the feature branch).
+set_task_pr() {
+  local marker=".cook2/$TARGET/task-pr" rc
+  case "${COOK2_TASK_PR:-}" in
+    0) rm -f "$marker" ;;
+    1)
+      [ -z "${TRIAL_GRANT:-}" ] && [ ! -f "$marker" ] || return 0
+      if cook2_is_task "$TARGET"; then
+        per_phase_work; rc=$?
+        case $rc in
+          0) log "$TARGET đã có nhánh/PR theo phase: giữ mỗi phase một PR"; return 0 ;;
+          2) log "không đọc được PR của $TARGET (gh lỗi): giữ mỗi phase một PR"; return 0 ;;
+        esac
+      fi
+      mkdir -p ".cook2/$TARGET" && : > "$marker" ;;
+  esac
+}
+
 if [ -n "$IMPL_WRITE" ]; then
   # oc-model only records an owner override (COOK2_OC_MODEL); without one the models come from models.json by role
   if [ "$IMPL" = opencode ]; then printf '%s\n' opencode > "$IMPL_FILE"
     if [ -n "${COOK2_OC_MODEL:-}" ]; then printf '%s\n%s\n' "$COOK2_OC_MODEL" "${COOK2_OC_PROVIDER:-}" > "$OC_MODEL_FILE"; else rm -f "$OC_MODEL_FILE"; fi
   else rm -f "$IMPL_FILE" "$OC_MODEL_FILE"; fi
 fi
-# One task = one PR for the workflow-stable flow (make wf sets COOK2_TASK_PR=1; =0 clears it); sticky per target, lanes inherit it.
-case "${COOK2_TASK_PR:-}" in 1) : > ".cook2/$TARGET/task-pr" ;; 0) rm -f ".cook2/$TARGET/task-pr" ;; esac
+set_task_pr
 if [ -n "$ORCH_WRITE" ]; then
   if [ "$ORCH" = opencode ]; then
     if [ -n "${COOK2_OC_ORCH_MODEL:-}${COOK2_OC_ORCH_PROVIDER:-}" ]; then

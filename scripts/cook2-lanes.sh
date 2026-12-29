@@ -172,7 +172,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     # a wfcoc leader's lanes are wfcoc too (the marker lives in the leader's worktree, not the lane's): pass it, else a lane
     # would start as plain full OpenCode and skip scripts/wfcoc/.
     wflow=$(cat "$lw/.cook2/$sp/flow" 2>/dev/null); case "$wflow" in wfcoc) wenv="WFC_FLOW=1" ;; *) wenv="" ;; esac
-    tpr=""; [ -f "$lw/.cook2/$sp/task-pr" ] && tpr=1   # one task = one PR (make wf): a lane follows its leader
+    tpr=""; [ -f "$lw/.cook2/$sp/task-pr" ] && tpr=1   # one task = one PR (make wf, wfcoc): a lane follows its leader
     jparent=""; jrun=""
     if [ -f "$lw/.cook2/$sp/jev/state.json" ]; then
       IFS=$'\t' read -r jparent jrun < <(python3 "$HERE/wfcoc/jev-runner.py" --root "$lw" --target "$sp" --spawn-context "$t")

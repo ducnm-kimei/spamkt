@@ -17,6 +17,7 @@ không đổi `models.json`.
    - **Prompt brainstorm gọn:** brief task + skill vùng chạm + câu hỏi mở; yêu cầu ghi `brainstorm.md` **≤ 15 KB**, dẫn chứng
      `file:dòng` cho mọi fact code, 2–3 hướng và chọn một. Không bảo đọc toàn bộ `CLAUDE.md`/`definition-of-done.md`/
      `agent-workflow.md`/`engineering-rules.md`; chỉ đọc skill vùng chạm khi task chạm vùng đó.
+   - **Target §J:** prompt plan ghi rõ "target §J: một task một PR, mỗi phase một commit trên `cook2/<task>`, không trần file/dòng, không stack".
    - **Prompt plan gọn:** brief + `brainstorm.md` + `docs/plan/workflow/planner-digest.md` + skill vùng chạm; **không** bảo planner
      đọc toàn bộ `CLAUDE.md` (Claude Code tự nạp), `definition-of-done.md`, `agent-workflow.md`, `engineering-rules.md`,
      `ref/6.1-6.2-plan.md`. Yêu cầu chỉ xác minh fact chưa có `file:dòng` trong brainstorm bằng `grep -n`/`sed -n` đúng dòng
@@ -60,13 +61,14 @@ không đổi `models.json`.
    (Sonnet → SOL/Luna → GLM → ...), **không chờ, không hỏi chủ dự án, không ghi `needs_owner` chỉ vì một route hết quota**.
    Chỉ dừng khi `dispatch.sh` thoát 3 (vai ghim `never_downgrade`) hoặc 1 (mọi ứng viên đều hết quota).
 
-4. **Reviewer ghim (tenant / zalo / security) — luôn Opus, không bao giờ hạ.** Mỗi vòng review tối đa **2 lượt**:
+4. **Reviewer ghim (tenant / zalo / security) — luôn Opus, không bao giờ hạ.** Mỗi vòng review tối đa **2 lượt** (target §J: thêm
+   lượt review generic bắt buộc của §J.4):
    một reviewer chính theo vùng (mục 3: `tenant-reviewer`, `zalo-reviewer` hoặc generic) và `security-reviewer` khi PR
    sẽ merge `--auto R3`/có `needs-owner` (cổng merge cần comment `[security-review <sha7>]` + `Kết luận: sạch` đúng SHA
    đã review). Chạy từng reviewer ghim trong một ngữ cảnh riêng:
    `scripts/wfcoc/dispatch.sh review_pinned --prompt-file <file brief .claude/agents/<tenant|zalo|security>-reviewer.md> --log …`
    Người review không bao giờ là người viết code hay chính bạn.
-   - **Ngữ cảnh reviewer ghim gọn (chỉ target Jev §J, tối ưu token):** với reviewer chính ghim vùng (`tenant-reviewer`/`zalo-reviewer`),
+   - **Ngữ cảnh reviewer ghim gọn (chỉ target §J, tối ưu token):** với reviewer chính ghim vùng (`tenant-reviewer`/`zalo-reviewer`),
      prompt gồm định dạng báo cáo, danh sách file từ `scripts/wfcoc/jev/task-pr.sh sensitive origin/dev`, **diff đúng các file đó**
      trên SHA được giao (`task-pr.sh sensitive-diff` — có `--text --no-ext-diff --no-textconv`, không dùng `git diff` trần — hoặc
      `git diff --text --no-ext-diff --no-textconv origin/dev...<SHA> -- <file>`) và **5–10 dòng tóm tắt** các file
@@ -150,10 +152,12 @@ Lệnh dựng server và model giả cục bộ, dùng thư mục dữ liệu ri
 đụng runner S11. Xem payload form để chẩn đoán bằng `jev-cli.py recommend-models --question`;
 in payload riêng không làm form xuất hiện.
 
-## §J. Một task = một PR, mỗi phase = một commit (chỉ target Jev `active`)
+## §J. Một task = một PR, mỗi phase = một commit (mặc định của `make wfcoc`, và target Jev `active`)
 
-Áp dụng **chỉ khi** `.cook2/<target>/jev/config.json` có `mode` = `active` (target chạy bằng `make wfcoc-jev`; chủ dự án chốt 17/12/2026).
-Mọi target khác giữ nguyên "mỗi phase một PR" của workflow-stable. Với target Jev, §J **thay** các điểm sau của luật chung:
+Áp dụng **chỉ khi** `.cook2/<target>/task-pr` tồn tại (**target §J**; runner tạo khi chạy `make wfcoc`/`wfcoc-bg`, chủ dự án chốt
+29/12/2026; `TASK_PR=0` xóa; lane thừa hưởng từ leader; **không cần Jev**), hoặc `.cook2/<target>/jev/config.json` có
+`mode` = `active` (`make wfcoc-jev`, 17/12/2026; `TASK_PR=0` không tắt). Task đã có nhánh/PR theo phase thì runner không tạo marker:
+task đó làm nốt theo phase. Mọi target khác giữ "mỗi phase một PR" của workflow-stable. Với target §J, §J **thay** các điểm sau của luật chung:
 bỏ trần 8 file/400 dòng mỗi phase và 15 file/600 dòng mỗi PR; không tách PR nối tiếp (stacked); không mở PR cho từng phase.
 Helper duy nhất: `scripts/wfcoc/jev/task-pr.sh` (không sửa `phase.sh`, `finish.sh`, `merge-pr.sh`).
 
@@ -162,9 +166,16 @@ Helper duy nhất: `scripts/wfcoc/jev/task-pr.sh` (không sửa `phase.sh`, `fin
 2. **Phase xanh thì commit, không PR:** khi `phase-wfcoc.sh` thoát 0 (verify nhẹ xanh), chạy
    `scripts/wfcoc/jev/task-pr.sh commit <task> <code> "<tiêu đề tiếng Anh>"`. Script từ chối nếu đổi file quy trình/cổng/hook.
    Vòng sửa của phase (verify đỏ) làm trước khi commit; không gọi Jev hay review giữa các phase.
-3. **Hết phase cuối thì mở một PR:** `scripts/wfcoc/jev/task-pr.sh open <task> "<tiêu đề PR>"` rồi `... size origin/dev`.
+3. **Hết phase cuối thì mở một PR:** `scripts/wfcoc/jev/task-pr.sh open <task> "<tiêu đề PR>"`,
+   `scripts/cook2-progress.sh pr <target> <PR> opened`, rồi `task-pr.sh size origin/dev`. `open` tự gắn `cook2-trial`,
+   `risk:R<n>` và `needs-owner` (R3 hoặc không chấm được). Diff chạm **vùng nhạy cảm** của `ref/6.3-execute.md` (migration/RLS, đăng
+   nhập, RBAC, mã hóa, Zalo/hàng đợi gửi, audit, da/sức khỏe/SĐT) mà chưa có nhãn thì bạn gắn: `gh api "repos/{owner}/{repo}/issues/<PR>/labels" -f "labels[]=needs-owner"` (không dùng `gh pr edit`: luôn lỗi với gh trên máy).
+   Chạy một task (không phải lane): commit phase đầu gồm dòng task của
+   `docs/plan/tasks/<sprint>.md` sang `in_progress`; **luồng phụ không sửa** bảng task (SKILL §3). Sau mỗi commit phase
+   lưu `state.json` `step=planned` cho phase kế và xoay phiên như sau `merged`.
 4. **Review một lần cho cả task, theo mức:**
-   - Review chính: `dispatch.sh review` (Sonnet) trên diff gộp `git diff --text --no-ext-diff --no-textconv origin/dev...HEAD` + `plan.md` + tiêu chí nghiệm thu. `size` báo `passes`
+   - **Luôn chạy, thay luật "không gọi generic song song reviewer ghim" ở mục 3–4** (reviewer ghim chỉ thấy file nhạy cảm, nên
+     review này là nơi duy nhất đọc phần còn lại): `dispatch.sh review` (Sonnet) trên diff gộp `git diff --text --no-ext-diff --no-textconv origin/dev...HEAD` + `plan.md` + tiêu chí nghiệm thu. `size` báo `passes`
      > 1 (ngưỡng mềm `WFC_JEV_REVIEW_CHUNK_LINES`, mặc định 1500 dòng) thì chạy nhiều lượt, mỗi lượt một nhóm commit phase; vẫn một PR.
    - Reviewer ghim vùng (tenant/zalo, Opus): chỉ nhận `task-pr.sh sensitive-diff origin/dev` (đúng danh sách `task-pr.sh sensitive`)
      trên SHA cuối kèm 5–10 dòng tóm tắt phần còn lại; không đọc cả task, `plan.md`, log hay `.cook2/`; dùng
