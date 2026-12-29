@@ -150,6 +150,7 @@ const detail = {
   threadType: 'user',
   customerId: null,
   name: 'Chị Thu Hà',
+  avatarName: 'Chị Thu Hà',
   status: 'open',
   awaitingReplySince: null,
   avatarUrl: null,

@@ -1,10 +1,13 @@
 // S2-13: inbox conversation reads (list, detail, unassigned counter). Every function runs inside
 // the caller's withTenant; RLS decides the tenant. Scope only through conversationScopeWhere /
-// scopePredicate (fail closed), in SQL before pagination. Raw values: the service masks names and
-// phones (phoneFull) and audits full phones. Explicit projections only.
+// scopePredicate (fail closed), in SQL before pagination. Names leave here masked (rowOf); the
+// preview and the phone are raw: the service masks them (phoneFull) and audits full phones.
+// Explicit projections only.
 import {
   type ConversationStatus,
+  customerListName,
   INBOX_PAGE_MAX_LIMIT,
+  maskPhonesInText,
   type Scope,
   UNREAD_COUNT_CAP,
   needsReconnect,
@@ -130,20 +133,23 @@ export const groupNameSql = sql<string | null>`COALESCE(NULLIF(btrim((SELECT c.d
   FROM channel_contacts c WHERE c.tenant_id = ${conversations.tenantId}
     AND c.channel_account_id = ${conversations.channelAccountId} AND c.kind = 'group'
     AND c.external_id = ${conversations.threadId})), ''), NULLIF(btrim(${conversations.title}), ''))`;
-// S29-01: the customer name shown in the chat list follows alias/nickname > Zalo display name >
-// spa-entered full name (all blank: null). Inbox lookup/masking shares this expression.
-// The spa-entered full name is profile data: shown and searched only for a customer inside the
-// caller's customer.view scope (no scope given: never).
+// The spa-entered full name and the customer code are profile data: read (and the name searched)
+// only for a customer inside the caller's customer.view scope (no scope given: never).
+const inCustomerView = (access: ConversationAccess, scope: Scope) =>
+  scopePredicate(CUSTOMER_RESOURCE, { userId: access.userId, scope });
 const fullNameSql = (access: ConversationAccess) =>
   access.customerView === undefined
     ? sql<string | null>`NULL::text`
-    : sql<string | null>`CASE WHEN ${scopePredicate(CUSTOMER_RESOURCE, {
-        userId: access.userId,
-        scope: access.customerView,
-      })} THEN ${customers.fullName} END`;
-export const customerNameSql = (access: ConversationAccess) =>
-  sql<string | null>`COALESCE(NULLIF(btrim(${customers.nickname}), ''),
-    NULLIF(btrim(${customers.displayName}), ''), NULLIF(btrim(${fullNameSql(access)}), ''))`;
+    : sql<string | null>`CASE WHEN ${inCustomerView(access, access.customerView)}
+        THEN ${customers.fullName} END`;
+// S35-01c: one object, so the scope predicate is evaluated once per row.
+type CustomerProfile = { fullName: string | null; code: string | null } | null;
+const customerProfileSql = (access: ConversationAccess) =>
+  access.customerView === undefined
+    ? sql<CustomerProfile>`NULL::jsonb`
+    : sql<CustomerProfile>`CASE WHEN ${inCustomerView(access, access.customerView)}
+        THEN jsonb_build_object('fullName', ${customers.fullName},
+          'code', ${customers.customerCode}) END`;
 // The name shown in the list (group title or customer name) or the preview. Both are masked
 // for phones only when returned, so a query with a digit matches only rows whose phone the caller may
 // see in full (invariant 7): otherwise `0912`, `09123`, ... would reveal a masked number by guessing.
@@ -167,7 +173,10 @@ const rowFields = (
   threadType: conversations.threadType,
   customerId: conversations.customerId,
   groupName: groupNameSql,
-  customerName: customerNameSql(access),
+  // SQL, not bare columns: the list joins customers in raw SQL, so Drizzle cannot type them.
+  customerNickname: sql<string | null>`${customers.nickname}`,
+  customerZaloName: sql<string | null>`${customers.displayName}`,
+  customerProfile: customerProfileSql(access),
   // S26-02c: the stored copy's key only (a refreshing row keeps it); the service signs it. Never
   // source_url. A sub-select: the UNIQUE key gives at most one row, so the list gains no join.
   avatarKey: sql<string | null>`(SELECT a.storage_key FROM channel_avatars a
@@ -199,25 +208,49 @@ const readJoin = (userId: string) => sql`${conversationReads.tenantId} = ${conve
   AND ${conversationReads.userId} = ${userId}`;
 
 type Selected = Omit<Awaited<ReturnType<typeof buildConversationListQuery>>[number], 'cursorAt'>;
-// name: the group title or the customer's Zalo display name, unmasked.
-const rowOf = (r: Selected) => ({
-  id: r.id,
-  branchId: r.branchId,
-  branchName: r.branchName,
-  channelAccountId: r.channelAccountId,
-  threadType: r.threadType,
-  customerId: r.customerId,
-  name: r.threadType === 'group' ? r.groupName : r.customerName,
-  avatarKey: r.avatarKey,
-  status: r.status,
-  awaitingReplySince: r.awaitingReplySince?.toISOString() ?? null,
-  slaOverdue: r.slaOverdue,
-  lastMessageAt: r.lastMessageAt.toISOString(),
-  lastMessagePreview: r.lastMessagePreview,
-  lastMessageDirection: r.lastMessageDirection,
-  unreadCount: r.unreadCount,
-  phoneFull: r.phoneFull,
-});
+// The name schema's limit, in code points (a code prefix or a phone mask can lengthen a name).
+const cutName = (name: string | null) => (name === null ? null : [...name].slice(0, 2000).join(''));
+// S35-01c: `name` is the label of the list rule (customerListName: alias, else `<code> - <name>`,
+// else full or Zalo name) and `avatarName` its name part, for initials; a group has its group
+// name in both. Phones in a name are masked unless phoneFull, never inside the code.
+function namesOf(r: Selected) {
+  const mask = (text: string) => (r.phoneFull ? text : maskPhonesInText(text));
+  if (r.threadType === 'group') {
+    const group = r.groupName === null ? null : mask(r.groupName);
+    return { label: group, baseName: group };
+  }
+  return customerListName(
+    {
+      nickname: r.customerNickname,
+      fullName: r.customerProfile?.fullName,
+      displayName: r.customerZaloName,
+      customerCode: r.customerProfile?.code,
+    },
+    mask,
+  );
+}
+const rowOf = (r: Selected) => {
+  const { label, baseName } = namesOf(r);
+  return {
+    id: r.id,
+    branchId: r.branchId,
+    branchName: r.branchName,
+    channelAccountId: r.channelAccountId,
+    threadType: r.threadType,
+    customerId: r.customerId,
+    name: cutName(label),
+    avatarName: cutName(baseName),
+    avatarKey: r.avatarKey,
+    status: r.status,
+    awaitingReplySince: r.awaitingReplySince?.toISOString() ?? null,
+    slaOverdue: r.slaOverdue,
+    lastMessageAt: r.lastMessageAt.toISOString(),
+    lastMessagePreview: r.lastMessagePreview,
+    lastMessageDirection: r.lastMessageDirection,
+    unreadCount: r.unreadCount,
+    phoneFull: r.phoneFull,
+  };
+};
 export type ConversationRow = ReturnType<typeof rowOf>;
 
 // One index probe per row: with no statistics the planner expects one conversation and otherwise

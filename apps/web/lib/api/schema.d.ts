@@ -7408,6 +7408,7 @@ export interface components {
       preview: string | null;
     };
     ConversationDetailDto: {
+      avatarName: string | null;
       /**
        * Format: uri
        * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.
@@ -7460,6 +7461,7 @@ export interface components {
       nextCursor: string | null;
     };
     ConversationListItemDto: {
+      avatarName: string | null;
       /**
        * Format: uri
        * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.

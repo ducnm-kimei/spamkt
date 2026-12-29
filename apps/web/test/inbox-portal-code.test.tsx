@@ -41,6 +41,7 @@ const conversation: components['schemas']['ConversationDetailDto'] = {
   threadType: 'user',
   customerId: CID,
   name: 'Thu Hà',
+  avatarName: 'Thu Hà',
   status: 'open',
   awaitingReplySince: null,
   avatarUrl: null,

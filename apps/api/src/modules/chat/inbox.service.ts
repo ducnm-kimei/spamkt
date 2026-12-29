@@ -1,8 +1,8 @@
 // S2-13; US-INB-04/05; permissions.md §5, §7.1, §8; invariants 2, 7, 8. One withTenant per call:
 // permissions (chat.view ∪ chat.queue, customer.phone.full; chat.send for "done" and the detail's
-// display flag canSend) are read in the same transaction as the rows, never from the cache. Names,
-// message text and attachment file names are masked unless phoneFull; a full phone is audited in
-// the same transaction (detail: the customer's phone; message page: one row per page shown
+// display flag canSend) are read in the same transaction as the rows, never from the cache. Names
+// (masked by the inbox rows), message text and attachment file names are masked unless phoneFull;
+// a full phone is audited in the same transaction (detail: the customer's phone; message page: one row per page shown
 // unmasked). Media URLs are signed after the transaction. Nothing here is logged.
 import { Injectable } from '@nestjs/common';
 import {
@@ -96,7 +96,6 @@ function itemOf(row: ConversationRow, avatarUrl: string | null): ConversationLis
   return {
     ...item,
     avatarUrl,
-    name: nameOf(row.name, phoneFull),
     lastMessagePreview: nameOf(row.lastMessagePreview, phoneFull),
   };
 }
@@ -251,7 +250,7 @@ export class InboxService {
           }
           customer = {
             id: row.customerId,
-            displayName: nameOf(row.name, row.phoneFull),
+            displayName: row.name,
             phone,
             optedOut: customerOptedOut,
           };

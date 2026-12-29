@@ -265,17 +265,6 @@ const customerCode = z
     z.null(),
   ])
   .transform((s) => (s === null || s === '' ? null : s));
-/** Display priority for a customer name: Zalo alias > Zalo display name > spa-entered full name. */
-export function customerDisplayName(customer: {
-  nickname?: string | null;
-  displayName?: string | null;
-  fullName?: string | null;
-}): string | null {
-  for (const value of [customer.nickname, customer.displayName, customer.fullName]) {
-    if (typeof value === 'string' && value.trim() !== '') return value;
-  }
-  return null;
-}
 /** S35-01: the one name rule of the staff lists. `mask` covers the name part, never the code. */
 export function customerListName(
   customer: {

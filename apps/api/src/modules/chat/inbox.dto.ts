@@ -38,6 +38,8 @@ export class ConversationListItemDto implements ConversationListItem {
   @ApiProperty({ type: String, format: 'uuid', nullable: true }) customerId!: string | null;
   @ApiProperty({ type: String, nullable: true, minLength: 1, maxLength: 2000 }) name!:
     string | null;
+  @ApiProperty({ type: String, nullable: true, minLength: 1, maxLength: 2000 }) avatarName!:
+    string | null;
   @ApiProperty({
     type: String,
     format: 'uri',

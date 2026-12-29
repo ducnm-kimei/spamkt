@@ -39,6 +39,7 @@ const item = {
   threadType: 'user',
   customerId: id,
   name: 'Lan',
+  avatarName: 'Lan',
   avatarUrl: null,
   status: 'new',
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.

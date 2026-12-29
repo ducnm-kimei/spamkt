@@ -39,6 +39,8 @@ import { createTestTenant } from '../support/tenant-fixture.js';
 const hostA = `cqr-a-${uuidv7()}.spa.localhost`;
 const MARKER = `Bi mat ${uuidv7()}`;
 const PHONE = '0901234567';
+// S35-01c: the list shows `<code> - <name>` to staff; a reply sent to the customer never does.
+const CODE = 'KHLEAK01';
 const logs: string[] = [];
 let server: Server;
 let ta: string;
@@ -81,8 +83,8 @@ async function conversation(
   await withTenant(tenantId, async (tx) => {
     if (opts.group !== true) {
       await tx.execute(sql`INSERT INTO customers (id, tenant_id, source,
-          display_name)
-        VALUES (${customerId}, ${tenantId}, 'zalo', ${opts.name ?? null})`);
+          display_name, customer_code)
+        VALUES (${customerId}, ${tenantId}, 'zalo', ${opts.name ?? null}, ${CODE})`);
     }
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at,
@@ -115,6 +117,7 @@ async function itemsOf(conv: string, actor: SignedIn): Promise<ConversationQuick
   const reply = await get(conv, actor);
   expect(reply.status).toBe(200);
   expect(reply.headers['cache-control']).toBe('no-store');
+  expect(reply.text).not.toContain(CODE);
   return conversationQuickReplyListSchema.parse(json(reply.text)).items;
 }
 async function reply(branchId: string | null, title: string, body: string) {

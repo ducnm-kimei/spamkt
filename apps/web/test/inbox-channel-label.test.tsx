@@ -153,6 +153,7 @@ const conv = (id: string, accountId: string, name: string) => ({
   threadType: 'user',
   customerId: null,
   name,
+  avatarName: name,
   status: 'new',
   awaitingReplySince: null,
   avatarUrl: null,
