@@ -1448,6 +1448,69 @@ describe('listBranchOrders (S25-05a)', () => {
     expect(page.items[0]!.customerName).not.toContain('0901234567');
     expect(page.items[0]!.customerName).toBe(shared.maskPhonesInText('0901234567'));
   });
+
+  const setNames = (
+    w: World,
+    customerId: string,
+    names: { nickname?: string; code?: string; fullName?: string; displayName?: string },
+  ) =>
+    asOwnerTenant(w.tenantId, (client) =>
+      client.query(
+        `UPDATE customers SET nickname = $2, customer_code = $3, full_name = $4, display_name = $5
+          WHERE id = $1`,
+        [
+          customerId,
+          names.nickname ?? null,
+          names.code ?? null,
+          names.fullName ?? null,
+          names.displayName ?? null,
+        ],
+      ),
+    );
+  const nameIn = async (w: World) => (await list(w, customerAccess(w))).items[0]!.customerName;
+
+  it('applies the list name rule and never masks the code (S35-01e)', async () => {
+    const w = await world();
+    await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt: '2026-12-10T10:00:00.000000Z',
+    });
+    const cases = [
+      [{ nickname: 'Chi Alias', code: 'KH-01', fullName: 'Full' }, 'Chi Alias'],
+      [{ code: 'KH-01', fullName: 'Full', displayName: 'Zalo' }, 'KH-01 - Full'],
+      [{ code: 'KH-01', displayName: 'Zalo' }, 'KH-01 - Zalo'],
+      [{ code: 'KH-01' }, 'KH-01'],
+      [{ code: '\t', fullName: 'Full' }, 'Full'],
+      [
+        { code: 'KH-01', fullName: '0901234567' },
+        `KH-01 - ${shared.maskPhonesInText('0901234567')}`,
+      ],
+      [
+        { nickname: 'Lan 0901234567', code: 'KH-01', fullName: 'Full' },
+        shared.maskPhonesInText('Lan 0901234567'),
+      ],
+      [{}, null],
+    ] as const;
+    for (const [names, expected] of cases) {
+      await setNames(w, w.kB, names);
+      expect(await nameIn(w), JSON.stringify(names)).toBe(expected);
+    }
+  });
+
+  it('names a merged order by the kept profile, never with the source code (S35-01e)', async () => {
+    const w = await world();
+    await ownerOrder(w, {
+      customerId: w.merged,
+      branchId: w.B,
+      createdAt: '2026-12-10T10:00:00.000000Z',
+    });
+    await setNames(w, w.merged, { nickname: 'Source alias', code: 'SRC-01', fullName: 'Old' });
+    await setNames(w, w.kept, { fullName: 'Kept Name' });
+    expect(await nameIn(w)).toBe('Kept Name');
+    await setNames(w, w.kept, { code: 'KH-K1', fullName: 'Kept Name' });
+    expect(await nameIn(w)).toBe('KH-K1 - Kept Name');
+  });
 });
 
 // S32-02c: the balance, the debt and the payment list read from the ledger.

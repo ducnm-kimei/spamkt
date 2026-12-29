@@ -19,13 +19,13 @@ import {
   DISPLAY_TIME_ZONE,
   balanceSummary,
   billingBalanceView,
+  customerListName,
   maskPhonesInText,
   debtFromTotals,
   vndFromText,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
-import { nameOf } from '../../chat/content-mask.js';
 import { foundInScope, scopedNotFound } from '../../rbac/scope-sql.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import { type CustomerAccess, customerScopeWhere, notMerged } from '../customer-scope.js';
@@ -251,11 +251,14 @@ export async function listBranchOrders(
   const { rows } = await tx.execute<{
     orderId: string;
     customerId: string;
+    nickname: string | null;
     fullName: string | null;
     displayName: string | null;
+    customerCode: string | null;
   }>(sql`
-    SELECT o.id::text AS "orderId", k.id::text AS "customerId",
-           k.full_name AS "fullName", k.display_name AS "displayName"
+    SELECT o.id::text AS "orderId", k.id::text AS "customerId", k.nickname,
+           k.full_name AS "fullName", k.display_name AS "displayName",
+           k.customer_code AS "customerCode"
       FROM customer_orders o
       JOIN customers c0
         ON c0.tenant_id = current_setting('app.tenant_id')::uuid AND c0.id = o.customer_id
@@ -270,7 +273,7 @@ export async function listBranchOrders(
     return {
       ...order,
       customerId: row.customerId,
-      customerName: nameOf(row.fullName ?? row.displayName, false),
+      customerName: customerListName(row, maskPhonesInText).label,
     };
   });
   return { items, nextCursor: page.nextCursor };
