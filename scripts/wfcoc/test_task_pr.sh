@@ -107,5 +107,19 @@ t_delta() {
   bash "$TP" delta "$rev" | grep -q '^+fix$' && ! bash "$TP" delta "$rev" | grep -q 'big.tsx'
 }
 t_delta_rewritten() { ! bash "$TP" delta 0000000000000000000000000000000000000001 2>/dev/null; }
-for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_gitattributes t_commit_refuses_nested_gitattributes_with_space t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_sensitive_diff t_sensitive_diff_weird_names t_sensitive_rename t_sensitive_gates_and_gitattributes t_delta t_delta_rewritten; do check $f; done
+t_open_labels() { # fake gh + bare remote: the level comes from origin/dev's classifier; no grade fails closed
+  git init -q --bare "$T.remote" && git remote add origin "$T.remote" || return 1
+  mkdir -p "$T.bin"; printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n[ "$2" = list ] && echo 7\nexit 0\n' "$T.bin/calls" > "$T.bin/gh"; chmod +x "$T.bin/gh"
+  [ "$(PATH="$T.bin:$PATH" bash "$TP" open S9-01 t 2>/dev/null)" = 7 ] && grep -q -- '--add-label cook2-trial,needs-owner' "$T.bin/calls" || return 1
+  local head; head=$(git rev-parse HEAD)
+  git switch -q --detach origin/dev; mkdir -p .github/scripts
+  echo 'print(chr(123)+chr(34)+"level"+chr(34)+":"+chr(34)+"R3"+chr(34)+chr(125))' > .github/scripts/pr_risk.py
+  git add -A; git commit -qm classifier; git update-ref refs/remotes/origin/dev HEAD; git switch -q cook2/S9-01
+  : > "$T.bin/calls"
+  PATH="$T.bin:$PATH" bash "$TP" open S9-01 t >/dev/null 2>&1; rc=$?
+  git update-ref refs/remotes/origin/dev HEAD~"$(git rev-list --count "$(git merge-base HEAD origin/dev)..HEAD")"
+  [ $rc = 0 ] && grep -q -- '--add-label cook2-trial,risk:R3,needs-owner' "$T.bin/calls"; rc=$?
+  rm -rf "$T.bin" "$T.remote"; git remote remove origin; return $rc
+}
+for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_gitattributes t_commit_refuses_nested_gitattributes_with_space t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_sensitive_diff t_sensitive_diff_weird_names t_sensitive_rename t_sensitive_gates_and_gitattributes t_delta t_delta_rewritten t_open_labels; do check $f; done
 exit $fail

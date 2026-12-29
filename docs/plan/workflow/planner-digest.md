@@ -16,10 +16,10 @@ Bổ sung cho `CLAUDE.md` (`CLAUDE.md` luôn thắng), **thay** cho việc đọ
 
 ## Chia phase
 - Mặc định workflow-stable: mỗi phase = một PR, **≤ 8 file viết tay, ≤ 400 dòng viết tay** (không tính test/file sinh), xếp chồng tối đa 3 tầng (`origin/dev` hoặc nhánh phase trước). Ghi mã phase, nhánh `cook2/<phase>-<slug>`, base, PR title tiếng Anh, rủi ro.
-- Target Jev active (§J): **một task = một PR**, mỗi phase = một commit trên nhánh `cook2/<task>`; không áp trần file/dòng, không stack PR; vẫn tách phase theo lớp phụ thuộc (DB/shared → API → UI), mỗi phase tự verify được.
+- Target §J (một task một PR: mặc định của `make wfcoc`, `make wf`, Jev active; prompt nói rõ hoặc có `.cook2/<target>/task-pr`; thay dòng trên và nhánh `cook2/<phase>-<slug>` ở dưới): **một task = một PR**, mỗi phase = một commit trên nhánh `cook2/<task>`; không áp trần file/dòng, không stack PR; vẫn tách phase theo lớp phụ thuộc (DB/shared → API → UI), mỗi phase tự verify được.
 
 ## Nội dung bắt buộc của `prompt-<phase>.md` (theo thứ tự)
-1. Tiêu đề PR (English), nhánh `cook2/<phase>-<slug>`, nhánh nền, rủi ro `R0..R3`.
+1. Tiêu đề PR (English), nhánh `cook2/<phase>-<slug>` (§J: `cook2/<task>` cho mọi phase, nền `origin/dev`), nhánh nền, rủi ro `R0..R3`.
 2. Mục tiêu 2–4 dòng.
 3. Danh sách file đổi (đường dẫn thật, kèm trần 8/400 nếu không phải §J) và tối đa 5 mẫu bắt chước `file:ky-hieu`.
 4. Bước nguyên văn: `file → ký hiệu → thay đổi`.
