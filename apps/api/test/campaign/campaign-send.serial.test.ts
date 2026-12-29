@@ -316,8 +316,8 @@ async function target(
   const name = `Khach ${uuidv7()}`;
   secrets.push(name);
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
-      VALUES (${customer}, ${w.tenant}, 'manual', ${name})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, customer_code)
+      VALUES (${customer}, ${w.tenant}, 'manual', ${name}, 'KHLEAK01')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_id)
       VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${customer}, 'user',
@@ -386,6 +386,8 @@ it(
     const [m] = await messagesOf(t.conversation);
     expect(m).toMatchObject({ origin: 'campaign', ext: t.ext, status: 'sent' });
     expect(m!.text).not.toContain('{ten_khach}');
+    // S35-01d: the customer code is a staff label, never part of the greeting.
+    expect(m!.text).not.toContain('KHLEAK01');
     const r = await recipient(t.recipientId);
     expect(r).toMatchObject({ status: 'sent', reason: null, messageId: m!.id });
     expect(await inCampaignSet(t.ext)).toBe(true);

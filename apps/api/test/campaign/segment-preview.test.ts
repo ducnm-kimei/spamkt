@@ -23,6 +23,7 @@ import {
   signedIn,
 } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
+import { LIST_NAME_CASES, SET_LIST_NAME } from './list-name.fixture.js';
 
 type Key = 'owner' | 'manager' | 'none' | 'revoked' | 'noView' | 'assigned' | 'foreign' | 'noPlan';
 type Preview = {
@@ -33,7 +34,7 @@ type Preview = {
   afterExclusions: number;
   exclusions: { reason: string; count: number }[];
   notEvaluated: string[];
-  sample: { id: string; name: string | null; phone: string | null }[] | null;
+  sample: { id: string; name: string | null; greetingName: string; phone: string | null }[] | null;
 };
 let server: Server;
 let tenant: string;
@@ -409,6 +410,21 @@ describe('segments preview: sample and phone', () => {
     const { body } = await preview('assigned', w);
     expect(body!.total).toBe(2);
     expect(body!.sample!.map((s) => s.id)).toEqual([mine]);
+  });
+
+  it('names the sample by the list rule and greets without alias or code', async () => {
+    const w = nextDay();
+    const expected: { id: string; name: string; greetingName: string }[] = [];
+    for (const c of LIST_NAME_CASES) {
+      const id = await customer(w);
+      await thread(id, { status: 'done' });
+      await asOwnerTenant(tenant, (client) => client.query(SET_LIST_NAME, [id, ...c.values]));
+      expected.push({ id, name: c.name, greetingName: c.greetingName });
+    }
+    const sample = (await preview('owner', w)).body!.sample!;
+    const byId = new Map(sample.map((s) => [s.id, s]));
+    expect(expected.map((e) => byId.get(e.id))).toMatchObject(expected);
+    expect((await preview('noView', w)).body!.sample).toBeNull();
   });
 
   it('always masks the phone, even with customer.phone.full', async () => {

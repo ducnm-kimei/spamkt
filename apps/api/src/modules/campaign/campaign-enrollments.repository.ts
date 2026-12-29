@@ -3,19 +3,22 @@
 import {
   type CampaignEnrollmentQuery,
   type CampaignEnrollmentReadDto,
+  customerListName,
   maskPhone,
+  maskPhonesInText,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
-import { nameOf } from '../chat/content-mask.js';
 import { encodeInboxCursor, type InboxCursor } from '../chat/inbox-cursor.js';
 import { type CustomerAccess, customerScopeWhere } from '../customer/customer-scope.js';
 
 const iso = (column: string) =>
   sql.raw(`to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`);
 type EnrollmentRow = Omit<CampaignEnrollmentReadDto, 'name' | 'phone' | 'shortId'> & {
+  nickname: string | null;
   fullName: string | null;
   displayName: string | null;
+  customerCode: string | null;
   phone: string | null;
   cursorAt: string;
 };
@@ -47,8 +50,10 @@ export async function listEnrollments(
   const { rows } = await tx.execute<EnrollmentRow>(sql`
     SELECT campaign_enrollments.id::text AS id,
       campaign_enrollments.customer_id::text AS "customerId",
+      CASE WHEN ${seen} THEN customers.nickname END AS nickname,
       CASE WHEN ${seen} THEN customers.full_name END AS "fullName",
       CASE WHEN ${seen} THEN customers.display_name END AS "displayName",
+      CASE WHEN ${seen} THEN customers.customer_code END AS "customerCode",
       CASE WHEN ${seen} THEN (SELECT i.value FROM customer_identities i
         WHERE i.tenant_id = customers.tenant_id AND i.customer_id = customers.id
           AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) END AS phone,
@@ -76,7 +81,7 @@ export async function listEnrollments(
       id: row.id,
       customerId: row.customerId,
       shortId: row.customerId.slice(0, 4),
-      name: nameOf(row.fullName ?? row.displayName, false),
+      name: customerListName(row, maskPhonesInText).label,
       phone: row.phone === null ? null : maskPhone(row.phone),
       triggerType: row.triggerType,
       currentStep: row.currentStep,

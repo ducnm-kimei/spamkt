@@ -404,7 +404,7 @@ export function CampaignWizard({
                 dispatch={dispatch}
                 errors={errorsOf('noi-dung')}
                 branchName={branchName}
-                sampleName={preview?.sample?.[0]?.name ?? null}
+                sampleName={preview?.sample?.[0]?.greetingName ?? null}
                 imageUrl={imageUrl}
                 hasImage={hasImage}
               />
@@ -442,7 +442,7 @@ export function CampaignWizard({
               startsAt={startsAtIso(draft.startDate, draft.startTime)}
               imageUrl={imageUrl}
               message={previewMessage(draft.template, {
-                customerName: preview?.sample?.[0]?.name ?? null,
+                customerName: preview?.sample?.[0]?.greetingName ?? null,
                 branchName,
                 linkLabel: t('linkLabel'),
               })}

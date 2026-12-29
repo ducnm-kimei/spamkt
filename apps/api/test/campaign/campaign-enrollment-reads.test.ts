@@ -6,6 +6,7 @@ import * as recipients from '../../src/modules/campaign/campaign-recipients.serv
 import { decodeInboxCursor } from '../../src/modules/chat/inbox-cursor.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { type Key, transitionWorld } from './campaign-transitions.fixture.js';
+import { HIDDEN_NAME_PARTS, LIST_NAME_CASES, SET_LIST_NAME } from './list-name.fixture.js';
 
 type Item = {
   id: string;
@@ -498,5 +499,21 @@ describe('campaign enrollment reads (S7-06f)', () => {
     const owner = await read('owner', parent);
     expect(JSON.stringify(owner).includes(PHONE)).toBe(false);
     expect(owner.items.find((r) => r.id === mine.id)?.name === 'Call 09xx xxx 123').toBe(true);
+  });
+
+  it('applies the list name rule and keeps alias and code inside customer.view', async () => {
+    const parent = await campaign();
+    const expected: { id: string; name: string }[] = [];
+    for (const c of LIST_NAME_CASES) {
+      const e = await enrollment(parent);
+      await w.exec(SET_LIST_NAME, [e.customerId, ...c.values]);
+      expected.push({ id: e.id, name: c.name });
+    }
+    const owner = await read('owner', parent);
+    const byId = new Map(owner.items.map((r) => [r.id, r.name]));
+    expect(expected.map((e) => byId.get(e.id))).toEqual(expected.map((e) => e.name));
+    const hidden = await read('mc', parent);
+    expect(hidden.items.map((r) => r.name)).toEqual(expected.map(() => null));
+    expect(JSON.stringify(hidden)).not.toMatch(HIDDEN_NAME_PARTS);
   });
 });

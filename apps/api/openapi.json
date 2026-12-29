@@ -12934,6 +12934,9 @@
       },
       "SegmentPreviewSampleDto": {
         "properties": {
+          "greetingName": {
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -12947,7 +12950,7 @@
             "type": "string"
           }
         },
-        "required": ["id", "name", "phone"],
+        "required": ["id", "name", "greetingName", "phone"],
         "type": "object"
       },
       "SendMessageBodyDto": {

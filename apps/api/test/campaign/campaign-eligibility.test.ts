@@ -518,7 +518,9 @@ describe('continuous eligibility: current permissions and independent scopes', (
     // S15-08c (A13): the assigned viewer's audience is its assigned customers, counts included.
     const p = await preview('assigned', entry(w.segment));
     expect(p).toMatchObject({ total: 1, afterExclusions: 1 });
-    expect(p.sample).toEqual([{ id: mine, name: 'Call 09xx xxx 123', phone: '09xx xxx 123' }]);
+    expect(p.sample).toEqual([
+      { id: mine, name: 'Call 09xx xxx 123', greetingName: 'Quý khách', phone: '09xx xxx 123' },
+    ]);
     const owner = await preview('owner', entry(w.segment));
     expect([owner.total, owner.sample?.length]).toEqual([26, 20]);
     const noView = await preview('noView', entry(w.segment));
@@ -530,7 +532,7 @@ describe('continuous eligibility: current permissions and independent scopes', (
       phone: '+84901234123',
     });
     expect((await preview('owner', entry(isolated.segment))).sample).toEqual([
-      { id: display, name: 'Call 09xx xxx 123', phone: '09xx xxx 123' },
+      { id: display, name: 'Call 09xx xxx 123', greetingName: 'Quý khách', phone: '09xx xxx 123' },
     ]);
   });
 });
@@ -1098,7 +1100,9 @@ describe('continuous eligibility: strict body semantics and read-only behavior',
     const logStart = logs.length;
     for (const raw of [body(w.segment), entry(w.segment)]) {
       const p = await preview('owner', raw);
-      expect(p.sample).toEqual([{ id, name: 'Call 09xx xxx 123', phone: '09xx xxx 123' }]);
+      expect(p.sample).toEqual([
+        { id, name: 'Call 09xx xxx 123', greetingName: 'Quý khách', phone: '09xx xxx 123' },
+      ]);
       expect(Object.keys(p).sort()).toEqual(['afterExclusions', 'exclusions', 'sample', 'total']);
       expect(JSON.stringify(p)).not.toMatch(/0901234123|84901234123|1991-02-03/);
     }

@@ -422,12 +422,19 @@ const dto = (version: number, template: string) => ({
   kind: 'broadcast',
 });
 
+// S35-01d: the list name carries the customer code; the message preview must not.
+const CODED_SAMPLE = {
+  id: uid(60),
+  name: 'KH4688 - Ngọc Anh',
+  greetingName: 'Ngọc Anh',
+  phone: null,
+};
+
 function setupSave(post?: () => Response) {
   return mockApi((c) => {
     if (c.path === '/channel-accounts/health') return json(health);
     if (c.path === '/segments' && c.method === 'GET') return json(segments);
-    if (c.path === '/segments/preview')
-      return json({ ...preview, sample: [{ id: uid(60), name: 'Ngọc Anh', phone: null }] });
+    if (c.path === '/segments/preview') return json({ ...preview, sample: [CODED_SAMPLE] });
     if (c.path === '/tenant/campaign') return json(SETTINGS);
     if (c.path === '/campaigns' && c.method === 'POST')
       return (
@@ -464,6 +471,7 @@ describe('campaign wizard: content, schedule and draft', () => {
     await toContent();
     fill('Chào {ten_khach} tại {co_so}');
     expect(screen.getByText('Chào Ngọc Anh tại Cơ sở Q1')).toBeTruthy();
+    expect(screen.queryByText(/KH4688/)).toBeNull();
     expect(screen.getByLabelText('Ảnh gửi kèm (không bắt buộc)')).toBeTruthy();
   });
 
@@ -816,8 +824,7 @@ function setupConfirm(
     if (overridden !== undefined) return overridden;
     if (c.path === '/channel-accounts/health') return json(health);
     if (c.path === '/segments' && c.method === 'GET') return json(segments);
-    if (c.path === '/segments/preview')
-      return json({ ...preview, sample: [{ id: uid(60), name: 'Ngọc Anh', phone: null }] });
+    if (c.path === '/segments/preview') return json({ ...preview, sample: [CODED_SAMPLE] });
     if (c.path === '/tenant/campaign') return json(settings);
     if (c.path === '/campaigns' && c.method === 'POST') {
       stored = { ...stored, ...c.body };
@@ -978,6 +985,7 @@ describe('campaign wizard: guardrails and confirmation', () => {
     renderScreen(<CampaignWizard me={manager} />);
     await toConfirm();
     expect(screen.getByText('Chào Ngọc Anh')).toBeTruthy();
+    expect(screen.queryByText(/Chào KH4688/)).toBeNull();
     await userEvent.click(confirmButton());
     await screen.findByText('Khách VIP');
     expect(screen.getAllByRole('definition')[5]?.textContent).toBe('—');

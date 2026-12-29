@@ -504,7 +504,12 @@ describe('S7-06g continuous read data and privacy', () => {
     );
     try {
       expect(ok<shared.CampaignEligibilityPreviewDto>(await preview('mc', f)).sample).toEqual([
-        { id: mine.id, name: 'Call 09xx xxx 123', phone: '09xx xxx 123' },
+        {
+          id: mine.id,
+          name: 'Call 09xx xxx 123',
+          greetingName: 'Quý khách',
+          phone: '09xx xxx 123',
+        },
       ]);
       const page = ok<Page>(await list('mc', f));
       expect(page.items.find((row) => row.id === mineId)).toMatchObject({
