@@ -3429,6 +3429,8 @@ export const messages = pgTable(
     ...timestamps(),
     // S2-21c (0040): the shared page of a `link` message; content, not a media source.
     linkUrl: text('link_url'),
+    // S35-02 (0148): the SDK's numeric code of the last failed send; never leaves the server.
+    sendSdkCode: integer('send_sdk_code'),
   },
   (t) => [
     primaryKey({ name: 'messages_pkey', columns: [t.tenantId, t.id, t.sentAt] }),

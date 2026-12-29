@@ -401,6 +401,24 @@ describe('retryFailedMessage', () => {
     expect(await jobsOf(id)).toHaveLength(1);
   });
 
+  it('clears the SDK code of the failed attempt, never in the reply (S35-02)', async () => {
+    const id = await seeded(conv.cv, acct.a1);
+    const codeOf = () =>
+      withTenant(A, async (tx) => {
+        const { rows } = await tx.execute<{ code: number | null }>(
+          sql`SELECT send_sdk_code AS code FROM messages WHERE id = ${id}`,
+        );
+        return rows[0]!.code;
+      });
+    await withTenant(A, (tx) =>
+      tx.execute(sql`UPDATE messages SET send_sdk_code = 216 WHERE id = ${id}`),
+    );
+    expect(await codeOf()).toBe(216);
+    const row = await retryAs(owner(), id);
+    expect(row.message).not.toHaveProperty('sendSdkCode');
+    expect(await codeOf()).toBeNull();
+  });
+
   it.each([
     ['failed blocked', { error: 'blocked' }],
     ['failed unknown', { error: 'unknown' }],

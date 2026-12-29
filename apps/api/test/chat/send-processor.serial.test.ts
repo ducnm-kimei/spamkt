@@ -393,7 +393,12 @@ function gateway(f: Fixture, script: (request: ZaloSendRequest, n: number) => Pr
   return handle;
 }
 const viaFake = (f: Fixture) => (request: ZaloSendRequest) => f.fake.send(request.command);
-const failure = (command: SendCommand, error: string, retryable = true): SendResult =>
+const failure = (
+  command: SendCommand,
+  error: string,
+  retryable = true,
+  sdkCode?: number,
+): SendResult =>
   sendResultSchema.parse({
     status: 'failed',
     tenantId: command.tenantId,
@@ -401,6 +406,7 @@ const failure = (command: SendCommand, error: string, retryable = true): SendRes
     externalMessageId: command.externalMessageId,
     error,
     retryable,
+    sdkCode,
   });
 
 async function row(f: Fixture, id: string) {
@@ -413,6 +419,15 @@ async function row(f: Fixture, id: string) {
     }>(sql`SELECT send_status AS status, send_error AS error, send_attempts AS attempts,
         zalo_msg_id AS "zaloMsgId" FROM messages WHERE id = ${id}`);
     return rows[0]!;
+  });
+}
+/** S35-02: the stored SDK code of the last failed attempt. */
+async function sdkCodeOf(f: Fixture, id: string) {
+  return withTenant(f.tenantId, async (tx) => {
+    const { rows } = await tx.execute<{ code: number | null }>(
+      sql`SELECT send_sdk_code AS code FROM messages WHERE id = ${id}`,
+    );
+    return rows[0]!.code;
   });
 }
 async function statusEvents(f: Fixture, id: string) {
@@ -638,6 +653,38 @@ describe('send processor: results', () => {
   );
 
   it(
+    'the SDK code of a retry is stored, then cleared by the claim of the next attempt (S35-02)',
+    async () => {
+      const f = await fixture();
+      let id = '';
+      const inFlight: (number | null)[] = [];
+      const gw = gateway(f, async (request, n) => {
+        if (n === 1) return failure(request.command, 'temporary', true, 216);
+        inFlight.push(await sdkCodeOf(f, id)); // claimed, not answered yet
+        return failure(request.command, 'blocked', false);
+      });
+      await startSendWorker();
+      const m = await send(f);
+      id = m.id;
+      const job = await jobOf(f, m.id);
+      await eventually(async () => {
+        expect(await row(f, m.id)).toMatchObject({ status: 'queued', error: 'temporary' });
+        expect(await job.getState()).toBe('delayed');
+      });
+      expect(await sdkCodeOf(f, m.id)).toBe(216);
+      await skipGap(f);
+      await job.promote();
+      await eventually(async () =>
+        expect(await row(f, m.id)).toMatchObject({ status: 'failed', error: 'blocked' }),
+      );
+      expect(gw.commands.map((c) => c.attempt)).toEqual([0, 1]);
+      expect(inFlight).toEqual([null]);
+      expect(await sdkCodeOf(f, m.id)).toBeNull();
+    },
+    LONG,
+  );
+
+  it(
     'blocked fails at once: one command, one status event',
     async () => {
       const f = await fixture();
@@ -665,7 +712,7 @@ describe('send processor: results', () => {
     async (variant) => {
       const f = await fixture();
       const gw = gateway(f, async (request) => {
-        if (variant === 'failed unknown') return failure(request.command, 'unknown', false);
+        if (variant === 'failed unknown') return failure(request.command, 'unknown', false, 216);
         await f.fake.send(request.command); // it went out, but the reply never comes back
         return 'silent';
       });
@@ -686,6 +733,7 @@ describe('send processor: results', () => {
         error: 'unknown',
         attempts: 1,
       });
+      expect(await sdkCodeOf(f, m.id)).toBe(variant === 'failed unknown' ? 216 : null);
       expect(await statusEvents(f, m.id)).toEqual([
         expect.objectContaining({ status: 'unknown', error: 'unknown' }),
       ]);
@@ -845,7 +893,8 @@ describe('send processor: the retry window (owner decision on #462)', () => {
       const gw = gateway(f, viaFake(f));
       const m = await send(f);
       await withTenant(f.tenantId, (tx) =>
-        tx.execute(sql`UPDATE messages SET send_attempts = ${attempts}, send_error = ${error}
+        tx.execute(sql`UPDATE messages SET send_attempts = ${attempts}, send_error = ${error},
+            send_sdk_code = ${attempts > 0 ? 216 : null}::int
           WHERE id = ${m.id}`),
       );
       const envelope = await envelopeOf(f, m.id);
@@ -860,6 +909,7 @@ describe('send processor: the retry window (owner decision on #462)', () => {
       await startSendWorker();
       await eventually(async () => expect((await row(f, m.id)).status).toBe(status));
       if (status === 'failed') expect((await row(f, m.id)).error).toBe('temporary');
+      expect(await sdkCodeOf(f, m.id)).toBe(status === 'failed' ? 216 : null);
       expect(gw.commands).toHaveLength(commands);
     },
     LONG,

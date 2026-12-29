@@ -1037,6 +1037,13 @@
       "when": 1798790400005,
       "tag": "0147_s35_identity_display_name",
       "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1798790400006,
+      "tag": "0148_s35_send_sdk_code",
+      "breakpoints": true
     }
   ]
 }

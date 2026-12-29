@@ -1691,6 +1691,7 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'messages.recalled_at', privileges: 'UPDATE' },
         { col: 'messages.send_attempts', privileges: 'UPDATE' },
         { col: 'messages.send_error', privileges: 'UPDATE' },
+        { col: 'messages.send_sdk_code', privileges: 'UPDATE' }, // S35-02, migration 0148.
         { col: 'messages.send_status', privileges: 'UPDATE' },
         { col: 'messages.updated_at', privileges: 'UPDATE' },
         { col: 'messages.zalo_msg_id', privileges: 'UPDATE' },

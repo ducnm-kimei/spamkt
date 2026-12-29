@@ -18,15 +18,16 @@ import {
   type SendOutcome,
   type SendTarget,
 } from '../../src/modules/chat/send/send-result.js';
+import { setSendStatus } from '../../src/modules/chat/inbound/message.repository.js';
 import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 afterAll(closeDatabase);
 
 const scope = { tenantId: uuidv7(), channelAccountId: uuidv7(), externalMessageId: uuidv7() };
-const failed = (error: SendErrorCode, retryable = true): SendOutcome => ({
+const failed = (error: SendErrorCode, retryable = true, sdkCode?: number): SendOutcome => ({
   kind: 'result',
-  result: sendResultSchema.parse({ status: 'failed', ...scope, error, retryable }),
+  result: sendResultSchema.parse({ status: 'failed', ...scope, error, retryable, sdkCode }),
 });
 const sentResult = sendResultSchema.parse({
   status: 'sent',
@@ -80,6 +81,34 @@ describe('decideSendOutcome', () => {
       action: 'failed',
       code: 'temporary',
     });
+  });
+
+  // S35-02: the SDK's numeric code rides along and changes no decision.
+  it.each([216, -3])('carries the SDK code %i of a failed attempt', (sdkCode) => {
+    const ctx = { attemptsMade: 1, addedAt: NOW, now: NOW };
+    const late = { ...ctx, attemptsMade: 5 };
+    const decide = (error: SendErrorCode, at = ctx) =>
+      decideSendOutcome(failed(error, true, sdkCode), at);
+    expect(decide('unknown')).toEqual({ action: 'unknown', sdkCode });
+    expect(decide('blocked')).toEqual({ action: 'failed', code: 'blocked', sdkCode });
+    expect(decide('temporary')).toEqual({
+      action: 'retry',
+      code: 'temporary',
+      delayMs: 30_000,
+      sdkCode,
+    });
+    expect(decide('temporary', late)).toEqual({ action: 'failed', code: 'temporary', sdkCode });
+  });
+
+  it.each([
+    ['unknown without a code', failed('unknown')],
+    ['blocked without a code', failed('blocked')],
+    ['temporary without a code', failed('temporary')],
+    ['no_result', { kind: 'no_result' }],
+    ['not_accepted', { kind: 'not_accepted' }],
+  ] as [string, SendOutcome][])('%s: the decision has no sdkCode key', (_name, outcome) => {
+    const ctx = { attemptsMade: 1, addedAt: NOW, now: NOW };
+    expect(decideSendOutcome(outcome, ctx)).not.toHaveProperty('sdkCode');
   });
 
   it.each([
@@ -161,6 +190,13 @@ describe('applySendDecision (spa_app, RLS)', () => {
       );
       return rows[0];
     });
+  const sdkCodeOf = (id: string) =>
+    withTenant(tenantId, async (tx) => {
+      const { rows } = await tx.execute<{ code: number | null }>(
+        sql`SELECT send_sdk_code AS code FROM messages WHERE id = ${id}`,
+      );
+      return rows[0]!.code;
+    });
   const statusEvents = (id: string) =>
     withTenant(tenantId, async (tx) => {
       const { rows } = await tx.execute<{ payload: Record<string, unknown> }>(sql`SELECT payload
@@ -197,6 +233,61 @@ describe('applySendDecision (spa_app, RLS)', () => {
     await apply(target, { action: 'retry', code: 'temporary', delayMs: 30_000 });
     expect(await row(target.id)).toEqual({ status: 'queued', error: 'temporary' });
     expect(await statusEvents(target.id)).toEqual([]);
+  });
+
+  it.each([
+    [{ action: 'failed', code: 'blocked', sdkCode: -3 } as const, 'failed', 'blocked', -3],
+    [{ action: 'unknown', sdkCode: 216 } as const, 'unknown', 'unknown', 216],
+  ])('%j stores the SDK code on the row only', async (decision, status, error, code) => {
+    const { target, sentAt } = await message();
+    await apply(target, decision);
+    expect(await row(target.id)).toEqual({ status, error });
+    expect(await sdkCodeOf(target.id)).toBe(code);
+    // The event's exact keys: neither sdkCode nor send_sdk_code.
+    expect(await statusEvents(target.id)).toEqual([
+      { conversationId, messageId: target.id, sentAt, status, error },
+    ]);
+    // Re-delivered decisions on a row that is no longer queued: nothing changes.
+    await apply(target, { action: 'failed', code: 'temporary', sdkCode: 999 });
+    await apply(target, { action: 'unknown', sdkCode: 999 });
+    await apply(target, { action: 'retry', code: 'temporary', delayMs: 30_000, sdkCode: 999 });
+    expect(await row(target.id)).toEqual({ status, error });
+    expect(await sdkCodeOf(target.id)).toBe(code);
+    expect(await statusEvents(target.id)).toHaveLength(1);
+  });
+
+  it('a retry stores its own SDK code or none; an expired job keeps the last one', async () => {
+    const { target } = await message();
+    const retry = { action: 'retry', code: 'temporary', delayMs: 30_000 } as const;
+    await apply(target, { ...retry, sdkCode: 216 });
+    expect(await sdkCodeOf(target.id)).toBe(216);
+    await apply(target, retry);
+    expect(await sdkCodeOf(target.id)).toBeNull();
+    await apply(target, { ...retry, sdkCode: -3 });
+    await withTenant(tenantId, (tx) => markSendFailed(tx, target, 'temporary'));
+    expect(await row(target.id)).toEqual({ status: 'failed', error: 'temporary' });
+    expect(await sdkCodeOf(target.id)).toBe(-3);
+  });
+
+  it('an echo that lifts unknown to sent clears the SDK code', async () => {
+    const { target, sentAt } = await message();
+    await apply(target, { action: 'unknown', sdkCode: 216 });
+    await withTenant(tenantId, (tx) => setSendStatus(tx, { id: target.id, sentAt }, 'sent'));
+    expect(await row(target.id)).toEqual({ status: 'sent', error: null });
+    expect(await sdkCodeOf(target.id)).toBeNull();
+  });
+
+  it("another tenant's context neither reads nor writes the SDK code", async () => {
+    const { target } = await message();
+    await apply(target, { action: 'unknown', sdkCode: 216 });
+    const other = await createTestTenant(`Send result other ${uuidv7()}`);
+    const [read, written] = await withTenant(other, async (tx) => [
+      await tx.execute(sql`SELECT send_sdk_code FROM messages WHERE id = ${target.id}`),
+      await tx.execute(sql`UPDATE messages SET send_sdk_code = 1 WHERE id = ${target.id}`),
+    ]);
+    expect(read!.rows).toEqual([]);
+    expect(written!.rowCount).toBe(0);
+    expect(await sdkCodeOf(target.id)).toBe(216);
   });
 
   it('markSendFailed records channel_removed once', async () => {

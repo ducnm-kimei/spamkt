@@ -43,7 +43,7 @@ BEGIN
    CASE WHEN ac.is_grantable THEN '+' ELSE '' END,',' ORDER BY att.attname COLLATE "C") INTO got
    FROM pg_attribute att CROSS JOIN LATERAL aclexplode(att.attacl) ac
    WHERE att.attrelid=tbl AND ac.grantee <> 'spa_migrator'::regrole;
-  IF tbl='messages'::regclass THEN expected := 'cli_msg_id:spa_app:UPDATE,merged_into_id:spa_app:UPDATE,merged_into_sent_at:spa_app:UPDATE,provider_ts:spa_app:UPDATE,recalled_at:spa_app:UPDATE,send_attempts:spa_app:UPDATE,send_error:spa_app:UPDATE,send_status:spa_app:UPDATE,updated_at:spa_app:UPDATE,zalo_msg_id:spa_app:UPDATE';
+  IF tbl='messages'::regclass THEN expected := 'cli_msg_id:spa_app:UPDATE,merged_into_id:spa_app:UPDATE,merged_into_sent_at:spa_app:UPDATE,provider_ts:spa_app:UPDATE,recalled_at:spa_app:UPDATE,send_attempts:spa_app:UPDATE,send_error:spa_app:UPDATE,send_sdk_code:spa_app:UPDATE,send_status:spa_app:UPDATE,updated_at:spa_app:UPDATE,zalo_msg_id:spa_app:UPDATE';
   ELSIF tbl='message_keys'::regclass THEN expected := 'message_id:spa_app:UPDATE,message_sent_at:spa_app:UPDATE,pending_recall_at:spa_app:UPDATE,updated_at:spa_app:UPDATE';
   END IF;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '% column ACL: %',tbl,got; END IF;
@@ -55,7 +55,7 @@ BEGIN
   END LOOP;
   SELECT string_agg(attname,',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid=tbl AND attnum>0 AND NOT attisdropped;
-  IF tbl='messages'::regclass THEN expected := 'id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,text,quote_msg_id,sender_uid,sender_name,zalo_msg_id,cli_msg_id,external_message_id,send_status,send_error,send_attempts,sent_by_user_id,provider_ts,received_at,recalled_at,merged_into_id,merged_into_sent_at,created_at,updated_at,link_url';
+  IF tbl='messages'::regclass THEN expected := 'id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,text,quote_msg_id,sender_uid,sender_name,zalo_msg_id,cli_msg_id,external_message_id,send_status,send_error,send_attempts,sent_by_user_id,provider_ts,received_at,recalled_at,merged_into_id,merged_into_sent_at,created_at,updated_at,link_url,send_sdk_code';
   ELSIF tbl='message_keys'::regclass THEN expected := 'id,tenant_id,channel_account_id,kind,conversation_id,key,message_id,message_sent_at,pending_recall_at,created_at,updated_at';
   END IF;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '% columns: %',tbl,got; END IF;
