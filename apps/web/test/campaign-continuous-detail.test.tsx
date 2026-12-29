@@ -227,7 +227,7 @@ describe('continuous campaign detail', () => {
       within(unknowns)
         .getAllByRole('listitem')
         .map((row) => row.textContent),
-    ).toEqual(['Zalo không trả mã · 1', 'Mã Zalo 216 · 3', 'Mã Zalo -3 · 2']);
+    ).toEqual(['Không có mã được ghi nhận · 1', 'Mã Zalo 216 · 3', 'Mã Zalo -3 · 2']);
     expect(document.body.textContent).not.toMatch(
       /sdk_|no_code|weird_code|other_code|private_skip_code|Khách bí mật|0912345678|Tin riêng/,
     );
@@ -316,7 +316,7 @@ describe('continuous campaign detail', () => {
     setup({}, () => json(report({ totals })));
     renderScreen(<CampaignDetailPage id={ID} />);
     const block = await reportBlock();
-    expect(await within(block).findByText('Zalo không trả mã · 1')).toBeTruthy();
+    expect(await within(block).findByText('Không có mã được ghi nhận · 1')).toBeTruthy();
     expect(within(block).queryByRole('list', { name: 'Lỗi theo mã' })).toBeNull();
   });
 
@@ -356,7 +356,23 @@ describe('continuous campaign detail', () => {
       expect(screen.queryByRole('region', { name: 'Báo cáo' })).toBeNull();
       expect(screen.queryByRole('heading', { name: 'Báo cáo' })).toBeNull();
       expect(screen.queryAllByRole('alert')).toHaveLength(0);
-      expect(screen.queryByText('0')).toBeNull();
+      // The card summary comes from the campaign row, not from the refused report.
+      const summary = screen.getAllByRole('term').map((term) => ({
+        label: term.textContent,
+        value: within(term.parentElement!).getByRole('definition'),
+      }));
+      expect(summary.map(({ label, value }) => [label, value.textContent])).toEqual([
+        ['Đã gửi', '20'],
+        ['Không rõ', '0'],
+        ['Lỗi', '1'],
+        ['Bỏ qua', '3'],
+        ['Chờ', '12'],
+      ]);
+      // Nothing of the report itself is rendered, and its zeros are not faked.
+      expect(screen.queryByRole('table', { name: 'Theo bước' })).toBeNull();
+      expect(screen.queryByRole('list', { name: 'Lỗi theo mã' })).toBeNull();
+      expect(screen.queryByText('11,8%')).toBeNull();
+      expect(screen.queryAllByText('0')).toEqual([summary[1]!.value]);
       expect(screen.queryByText('0 khách')).toBeNull();
     },
   );

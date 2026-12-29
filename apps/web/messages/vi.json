@@ -805,7 +805,7 @@
     },
     "unknownCode": {
       "sdk": "Mã Zalo {code}",
-      "none": "Zalo không trả mã"
+      "none": "Không có mã được ghi nhận"
     },
     "stats": {
       "sent": "Đã gửi",

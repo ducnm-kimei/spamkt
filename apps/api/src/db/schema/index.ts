@@ -3429,7 +3429,8 @@ export const messages = pgTable(
     ...timestamps(),
     // S2-21c (0040): the shared page of a `link` message; content, not a media source.
     linkUrl: text('link_url'),
-    // S35-02 (0148): the SDK's numeric code of the last failed send; never leaves the server.
+    // S35-02 (0148): the SDK's numeric code of the last failed send. The raw value is never in a chat
+    // DTO, event, push or audit log; campaign reports return only counts grouped by code.
     sendSdkCode: integer('send_sdk_code'),
   },
   (t) => [

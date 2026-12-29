@@ -72,7 +72,9 @@ export async function campaignTotals(
       FROM (SELECT r.replied_at, ${recipientUnknownSql('r')} AS unk
         FROM campaign_recipients r WHERE r.campaign_id IN (SELECT id FROM c) AND r.status = 'sent'
           AND r.message_sent_at >= ${range.start}::timestamptz
-          AND r.message_sent_at < ${range.end}::timestamptz) s) recipients
+          AND r.message_sent_at < ${range.end}::timestamptz
+        -- OFFSET 0: no flattening, so the message lookup behind unk runs once per recipient.
+        OFFSET 0) s) recipients
     CROSS JOIN (${bookingCountsSql(sql`SELECT id FROM c`, range)}) bookings`);
   return rows[0]!;
 }

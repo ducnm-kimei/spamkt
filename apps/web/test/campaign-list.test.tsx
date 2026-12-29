@@ -245,7 +245,13 @@ describe('campaign list', () => {
     expect(within(diagram).getByText('→').getAttribute('aria-hidden')).toBe('true');
     expect(reports(calls)).toHaveLength(1);
     expect(reports(calls)[0]?.search).toBe('');
-    expect(card.getAllByRole('term')).toHaveLength(4);
+    expect(card.getAllByRole('term').map((term) => term.textContent)).toEqual([
+      'Đã gửi',
+      'Không rõ',
+      'Lỗi',
+      'Bỏ qua',
+      'Chờ',
+    ]);
     noForbidden();
   });
 
