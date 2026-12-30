@@ -25,4 +25,7 @@ Bấm **Tiếp tục** một campaign gửi một lần thì người nhận ch�
 - Mỗi người chỉ được gửi lại **một lần**: tin không rõ kết quả vẫn có thể đã tới.
 - Bỏ qua người chặn tin người lạ (mã 122) và các mã Zalo sẽ từ chối lại, người đã trả lời, hội thoại đã có tin sau tin lỗi, và tin có dấu hiệu đã tới (có ID Zalo). Mã 127 (gửi quá nhanh) được gửi lại.
 - Tin cũ giữ nguyên trong hội thoại làm lịch sử; không xóa. Số đếm của báo cáo tính theo lần gửi mới nhất.
+- Ngay trước khi gửi lại, kiểm lại tin đầu: đã được xác nhận muộn hoặc hội thoại đã có tin mới thì thôi. Tin đầu vẫn tính vào giới hạn tin mỗi khách trong 7 ngày.
+- Đổi tệp khách thì người của tệp cũ không được gửi lại.
+- Lần thử lại tự động của tin gửi cho người lạ cũng phải chờ đủ 5 phút.
 - Chi tiết: `erd.md` quyết định 110.

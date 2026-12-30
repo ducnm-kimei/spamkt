@@ -14,23 +14,42 @@ const friendContactSql = (accountId: SQLWrapper, uidIs: SQL): SQL =>
 export const threadIsFriendSql = (threadId: SQLWrapper, accountId: SQLWrapper): SQL =>
   friendContactSql(accountId, sql`= ${threadId}`);
 
-/** One of the customer's Zalo uids on the account (a thread or a known uid) is a friend. */
-export const customerIsFriendSql = (customerId: SQLWrapper, accountId: SQLWrapper): SQL =>
-  friendContactSql(
-    accountId,
-    sql`IN (SELECT ft.thread_id FROM conversations ft
+/** The uid a campaign message to the customer goes to on the account is a friend: that of the
+ * recipient's `conversationId` when it has one, else the thread ensureCampaignThread picks (keep the
+ * two orders in sync). Another uid of the customer says nothing about this send. The friends are one
+ * uncorrelated set (hashed once): a lookup per recipient reads the whole contact list each time. */
+export const customerIsFriendSql = (
+  customerId: SQLWrapper,
+  accountId: SQLWrapper,
+  conversationId: SQLWrapper = sql`NULL::uuid`,
+): SQL =>
+  sql`((${accountId}, coalesce(
+      (SELECT fc.thread_id FROM conversations fc
+        WHERE fc.tenant_id = current_setting('app.tenant_id')::uuid AND fc.id = ${conversationId}),
+      (SELECT ft.thread_id FROM conversations ft
         WHERE ft.tenant_id = current_setting('app.tenant_id')::uuid
           AND ft.customer_id = ${customerId} AND ft.channel_account_id = ${accountId}
-          AND ft.thread_type = 'user'
-      UNION ALL SELECT fi.value FROM customer_identities fi
+          AND ft.thread_type = 'user' ORDER BY ft.last_inbound_at DESC NULLS LAST, ft.id LIMIT 1),
+      (SELECT fi.value FROM customer_identities fi
         WHERE fi.tenant_id = current_setting('app.tenant_id')::uuid
           AND fi.customer_id = ${customerId} AND fi.channel_account_id = ${accountId}
-          AND fi.kind = 'zalo_uid')`,
-  );
+          AND fi.kind = 'zalo_uid' ORDER BY fi.created_at DESC, fi.id LIMIT 1), ''))
+    IN (SELECT cc.channel_account_id, cc.external_id FROM channel_contacts cc
+      WHERE cc.tenant_id = current_setting('app.tenant_id')::uuid AND cc.kind = 'user'
+        AND cc.is_friend AND cc.gone_at IS NULL))`;
 
-export async function isCustomerFriend(tx: Tx, customerId: string, accountId: string) {
+export async function isCustomerFriend(
+  tx: Tx,
+  customerId: string,
+  accountId: string,
+  conversationId: string | null = null,
+) {
   const { rows } = await tx.execute<{ friend: boolean }>(
-    sql`SELECT ${customerIsFriendSql(sql`${customerId}::uuid`, sql`${accountId}::uuid`)} AS friend`,
+    sql`SELECT ${customerIsFriendSql(
+      sql`${customerId}::uuid`,
+      sql`${accountId}::uuid`,
+      sql`${conversationId}::uuid`,
+    )} AS friend`,
   );
   return rows[0]?.friend === true;
 }

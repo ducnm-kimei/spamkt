@@ -11,6 +11,7 @@ import { createCampaignTickHandlers } from '../../src/modules/campaign/campaign-
 import { type Tx, withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import '../support/no-stranger-gap.js';
 import { transitionWorld } from './campaign-transitions.fixture.js';
 
 const DAY = 86_400_000;

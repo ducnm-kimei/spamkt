@@ -41,6 +41,7 @@ import {
   lineageAlreadyReached,
 } from './campaign-feed.repository.js';
 import { isFriendConversation } from './campaign-friend.js';
+import { resendIsMoot, skipSet } from './campaign-prior.js';
 import { contactFacts } from './segment-preview.repository.js';
 import {
   evaluateEnrollmentStop,
@@ -166,8 +167,7 @@ export async function expireCampaignRecipient(
   accountId: string,
 ): Promise<boolean> {
   const { rows } = await tx.execute<{ done: boolean }>(sql`WITH expired AS (
-      UPDATE campaign_recipients SET status = 'skipped',
-        reason_code = 'send_expired', decided_at = clock_timestamp(), updated_at = clock_timestamp()
+      UPDATE campaign_recipients SET ${skipSet('send_expired')}
       WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid
         AND status = 'queued' AND message_id IS NULL
       RETURNING id)
@@ -193,8 +193,7 @@ async function skipped(
 ) {
   const message =
     retryOf === undefined ? sql`message_id IS NULL` : sql`message_id = ${retryOf}::uuid`;
-  await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped', reason_code = ${reason},
-      decided_at = clock_timestamp(), updated_at = clock_timestamp()
+  await tx.execute(sql`UPDATE campaign_recipients SET ${skipSet(reason)}
     WHERE id = ${recipientId}::uuid AND status = 'queued' AND ${message}`);
   return { kind: 'dropped' } as const;
 }
@@ -367,6 +366,9 @@ export async function prepareCampaignSend(
     WHERE (customer_id = ${resolvedCustomerId}::uuid AND thread_type = 'user')
       OR id = ${r.conversation}::uuid
     ORDER BY id FOR UPDATE`);
+  // A resend: its earlier message may have been confirmed, or answered, since the resume.
+  if (retryOf === undefined && r.resend > 0 && (await resendIsMoot(tx, recipientId)))
+    return skip('recent_contact');
   // The thread still belongs to the checked profile (a merge moves it only while holding the
   // customer lock, held here): otherwise it was never checked for the profile it now belongs to.
   const thread = await tx.execute<{ customer: string | null; untouched: boolean }>(sql`SELECT

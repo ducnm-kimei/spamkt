@@ -14,6 +14,7 @@ import {
   QUEUE_PREFIX,
   sendQueueName,
   sendResultSchema,
+  UNFRIENDED_LIMIT,
   ZALO_SEND_CLAIM_GATEWAY,
   zaloSendClaimKey,
   zaloSendCommandKey,
@@ -40,6 +41,7 @@ import {
 } from '../../src/modules/chat/send/outbound.repository.js';
 import {
   CORE_SEND_LIMITS,
+  releaseCampaignQuota,
   reserveCampaignQuota,
   reserveSend,
 } from '../../src/modules/chat/send/send-rate.js';
@@ -912,6 +914,29 @@ it(
     });
     expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'sent' });
     expect(await recipient(t.recipientId)).toMatchObject({ status: 'sent', messageId: id });
+  },
+  LONG,
+);
+
+it(
+  'a campaign retry to a stranger waits 5 minutes after the last stranger',
+  async () => {
+    const gw = gateway();
+    const t = await target();
+    const id = await retryState(t);
+    const limit = UNFRIENDED_LIMIT as { minGapMs: number };
+    const before = limit.minGapMs;
+    const other = `${uuidv7()}:0`;
+    expect((await reserveCampaignQuota(redis, w.accA, other, false)).ok).toBe(true);
+    limit.minGapMs = 300_000;
+    try {
+      const wait = await run(id, { message: true });
+      expect(JSON.stringify(wait)).toMatch(/2[89]\d{4}|300000/);
+      expect(gw.commands).toHaveLength(0);
+    } finally {
+      limit.minGapMs = before;
+      await releaseCampaignQuota(redis, w.accA, other);
+    }
   },
   LONG,
 );

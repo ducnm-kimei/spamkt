@@ -34,7 +34,7 @@ import {
   skipPendingRecipients,
   stopActiveEnrollments,
 } from './campaign-transition.repository.js';
-import { requeueUnreached } from './campaign-resend.repository.js';
+import { closeResends, requeueUnreached } from './campaign-resend.repository.js';
 import * as active from './campaign-schedule.repository.js';
 import * as repo from './campaign.repository.js';
 import { tenantCampaignSettings } from './segment-preview.repository.js';
@@ -283,6 +283,7 @@ export class CampaignTransitionService {
         // after re-approval.
         if (!after.audience) return saved;
         await skipPendingRecipients(tx, row.id, 'audience_changed');
+        await closeResends(tx, row.id);
         return repo.withFreshCounts(tx, saved);
       },
       (tx, p, row) => editContinuousDraft(tx, this.audit, p, actor.userId, row, raw, c),

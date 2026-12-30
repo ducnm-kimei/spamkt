@@ -112,7 +112,8 @@ export async function releaseSend(redis: Redis, channelAccountId: string, member
 // S6-09c (erd.md decision 43; owner 30/12/2026): the quota of campaign sends on one account, on the
 // Redis clock like RESERVE_SCRIPT, one set for friends and one for strangers. KEYS: the set. ARGV:
 // member, perHour, perDay, ttl, gap after the previous member (0: none). The wait in ms (nothing
-// recorded), or 0 once the member is reserved.
+// recorded), or 0 once the member is reserved. A member already there (a retry) moves to now: it is
+// measured against the others only, and keeps its old place when it must wait.
 const CAMPAIGN_QUOTA_SCRIPT = `local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
 local function over(limit, window)
@@ -123,10 +124,15 @@ local function over(limit, window)
   return e[2] and (e[2] + window - now) or window
 end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - ${24 * HOUR_MS})
+local own = redis.call('ZSCORE', KEYS[1], ARGV[1])
+if own then redis.call('ZREM', KEYS[1], ARGV[1]) end
 local wait = math.max(over(tonumber(ARGV[2]), ${HOUR_MS}), over(tonumber(ARGV[3]), ${24 * HOUR_MS}))
 local last = redis.call('ZRANGE', KEYS[1], -1, -1, 'WITHSCORES')
-if last[2] and last[1] ~= ARGV[1] then wait = math.max(wait, last[2] + ARGV[5] - now) end
-if wait > 0 then return wait end
+if last[2] then wait = math.max(wait, last[2] + ARGV[5] - now) end
+if wait > 0 then
+  if own then redis.call('ZADD', KEYS[1], own, ARGV[1]) end
+  return wait
+end
 redis.call('ZADD', KEYS[1], now, ARGV[1])
 redis.call('PEXPIRE', KEYS[1], ARGV[4])
 return 0`;

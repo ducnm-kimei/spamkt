@@ -5492,9 +5492,16 @@ export const campaignRecipients = pgTable(
     lookupAttempts: smallint('lookup_attempts').notNull().default(0),
     // Migration 0149: times put back to pending by a resume after an unconfirmed send.
     resendCount: smallint('resend_count').notNull().default(0),
+    priorMessageId: uuid('prior_message_id'),
+    priorMessageSentAt: timestamp('prior_message_sent_at', { withTimezone: true }),
+    priorQueuedAt: timestamp('prior_queued_at', { withTimezone: true }),
   },
   (t) => [
     check('campaign_recipients_resend_count', sql`${t.resendCount} >= 0`),
+    check(
+      'campaign_recipients_prior_pair',
+      sql`(${t.priorMessageId} IS NULL) = (${t.priorMessageSentAt} IS NULL)`,
+    ),
     unique('campaign_recipients_tenant_id_id_key').on(t.tenantId, t.id),
     uniqueIndex('campaign_recipients_broadcast_key')
       .on(t.tenantId, t.campaignId, t.customerId)
@@ -5575,6 +5582,9 @@ export const campaignRecipients = pgTable(
     index('campaign_recipients_customer_queued_idx')
       .on(t.tenantId, t.customerId, t.queuedAt)
       .where(sql`${t.status} IN ('queued', 'sent')`),
+    index('campaign_recipients_prior_queued_idx')
+      .on(t.tenantId, t.customerId, t.priorQueuedAt)
+      .where(sql`${t.priorQueuedAt} IS NOT NULL`),
     index('campaign_recipients_conversation_idx')
       .on(t.tenantId, t.conversationId, t.channelAccountId)
       .where(sql`${t.conversationId} IS NOT NULL`),

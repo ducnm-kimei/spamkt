@@ -183,18 +183,20 @@ export function createSendHandlers(deps: {
 
   /** S6-09c (invariant 6): before a retry attempt of a campaign message, the campaign rules again
    * (send window, campaign status, opt-out, care first). A failing rule fails the message with its
-   * last not-sent code and skips the recipient, in one transaction; a paused campaign waits. */
+   * last not-sent code and skips the recipient, in one transaction; a paused campaign waits.
+   * Passing rules name the pace the retry goes at. */
   async function campaignRetryRules(
     tx: Tx,
     row: Row,
     account: string,
-  ): Promise<'ready' | 'wait' | 'dropped'> {
+  ): Promise<'friend' | 'stranger' | 'wait' | 'dropped'> {
     const rules = await recheckCampaignRetry(tx, {
       messageId: row.id,
       accountId: account,
       now: campaignNow(),
     });
-    if (rules.kind === 'ready' || rules.kind === 'wait') return rules.kind;
+    if (rules.kind === 'ready') return rules.friend ? 'friend' : 'stranger';
+    if (rules.kind === 'wait') return 'wait';
     await result.markSendFailed(tx, row, row.sendError ?? 'temporary');
     return 'dropped';
   }
@@ -368,18 +370,31 @@ export function createSendHandlers(deps: {
           const campaignRetry = attempt > 0 && row.origin === 'campaign';
           const rules = campaignRetry
             ? await ctx.inTenant((tx) => campaignRetryRules(tx, row, account))
-            : 'ready';
+            : null;
           if (rules === 'dropped') return await freeCampaignQuota(row); // nothing was reserved
           const member = `${row.externalMessageId}:${attempt}`;
           let reserved: { ok: true } | SendWait =
             rules === 'wait'
               ? { ok: false, waitMs: result.SEND_RETRY_BASE_MS, scope: 'bulk' }
-              : await reserveSend(conn(), account, member, limits, deps.random);
+              : { ok: true };
+          // A retry takes its turn like any campaign send (strangers 5 minutes apart), under attempt
+          // 0's member; only this job waits for it.
+          if (reserved.ok && rules !== null) {
+            const quota = await reserveCampaignQuota(
+              conn(),
+              account,
+              `${row.externalMessageId}:0`,
+              rules === 'friend',
+            );
+            if (!quota.ok) reserved = { ...quota, scope: 'bulk' };
+          }
+          if (reserved.ok)
+            reserved = await reserveSend(conn(), account, member, limits, deps.random);
           if (reserved.ok) {
             const claim = await ctx.inTenant(async (tx) => {
               if (campaignRetry) {
                 const again = await campaignRetryRules(tx, row, account);
-                if (again !== 'ready') return again;
+                if (again === 'wait' || again === 'dropped') return again;
               }
               const claimed = await tx.execute(sql`UPDATE messages
                 SET send_attempts = send_attempts + 1, send_error = ${IN_FLIGHT},

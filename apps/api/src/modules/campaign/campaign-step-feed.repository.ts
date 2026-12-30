@@ -20,8 +20,8 @@ import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import {
   COUNTS_AS_SENT,
   MAX_WAITING_PER_ACCOUNT,
-  msOf,
   recentSendsMs,
+  weeklySendsMs,
   skipPendingRecipient,
   type FeedResult,
   QUEUED_FRESH,
@@ -265,12 +265,7 @@ export async function feedStepOne(
     ORDER BY last_inbound_at DESC NULLS LAST, id LIMIT 1`);
   const [facts] = await contactFacts(tx, [customerId], r.account);
   const lastContact = facts?.lastContactAt ?? null;
-  const week = await tx.execute<{ t: number }>(sql`SELECT
-      (extract(epoch FROM q.queued_at) * 1000)::float8 AS t
-    FROM campaign_recipients q JOIN customers c ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
-    WHERE coalesce(c.merged_into_id, c.id) = ${customerId}::uuid
-      AND ${COUNTS_AS_SENT('q.')}
-      AND q.queued_at >= now() - interval '7 days'`);
+  const week = await weeklySendsMs(tx, customerId);
   const friend = await isCustomerFriend(tx, customerId, r.account);
 
   const decision = decideStepSend({
@@ -281,7 +276,7 @@ export async function feedStepOne(
     optedOut,
     conversationStatuses: facts?.statuses ?? [],
     lastContactAt: lastContact === null ? null : Number(lastContact),
-    queuedAtTimes: msOf(week.rows),
+    queuedAtTimes: week,
     quota: { friend, recentSendsMs: await recentSendsMs(tx, r.account, friend) },
     dueAt: r.dueAt,
     sameLocalDayOnly: c.trigger?.type === 'birthday' && r.stepNo === 1,

@@ -200,6 +200,22 @@ describe('reserveCampaignQuota', () => {
     expect(await quota(id, false)).toEqual({ ok: true });
   });
 
+  it('a retry waits for its turn after a later stranger, then moves its slot', async () => {
+    const id = account();
+    const mine = `${uuidv7()}:0`;
+    const now = await redisNow();
+    const set = key(id, 'all:campaign:stranger');
+    await redis.zadd(set, now - 6 * 60_000, mine, now - 60_000, 'other:0');
+    const result = await reserveCampaignQuota(redis, id, mine, false);
+    expect(result.ok).toBe(false);
+    await expectWaitMs(result.ok ? 0 : result.waitMs, now - 60_000, 5 * 60_000);
+    expect(Number(await redis.zscore(set, mine))).toBe(now - 6 * 60_000); // kept its place
+    await redis.zadd(set, now - 6 * 60_000, 'other:0');
+    expect(await reserveCampaignQuota(redis, id, mine, false)).toEqual({ ok: true });
+    expect(Number(await redis.zscore(set, mine))).toBeGreaterThanOrEqual(now);
+    expect((await quota(id, false)).ok).toBe(false); // the next stranger waits after the retry
+  });
+
   it('is 138 friends and 12 strangers an hour, and no daily cap', () => {
     expect(FRIEND_LIMIT).toEqual({ perHour: 138, perDay: 100_000 });
     expect(UNFRIENDED_LIMIT).toEqual({ perHour: 12, perDay: 100_000, minGapMs: 300_000 });

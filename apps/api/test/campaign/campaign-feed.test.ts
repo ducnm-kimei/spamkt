@@ -769,6 +769,27 @@ it('a stranger waits 5 minutes after the last stranger while every friend is sti
     expect(await statusOf(strangers)).toContain('queued');
   }));
 
+it('a customer whose newest thread is with a stranger uid waits, whatever another uid is', () =>
+  withGap(async () => {
+    const [last] = await customers(freshDay(), 1);
+    await queuedEarlier([{ customer: last!.id, conversation: last!.conversation, at: NOW - MIN }]);
+    const day = freshDay();
+    const x = await customer(day);
+    await befriend(x.conversation);
+    // A merged-in second uid on the same account, written to more recently: the message goes there.
+    await w.exec(
+      `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
+         thread_type, thread_id, status, status_at, last_inbound_at, last_message_at, last_message_id)
+       SELECT $2, tenant_id, branch_id, channel_account_id, customer_id, 'user', $3, 'done', now(),
+         now() - interval '2 days', now() - interval '2 days', $4 FROM conversations WHERE id = $1`,
+      [x.conversation, uuidv7(), `thr-${uuidv7()}`, uuidv7()],
+    );
+    const c = await scheduled(day.filter);
+    await w.exec(`UPDATE conversations SET last_inbound_at = NULL WHERE id = $1`, [x.conversation]);
+    expect(await run(c.id)).toBe(4 * MIN);
+    expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
+  }));
+
 it('a friend of another account only is a stranger on the sending account', () =>
   withGap(async () => {
     const [last] = await customers(freshDay(), 1);

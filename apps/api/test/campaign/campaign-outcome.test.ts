@@ -29,9 +29,16 @@ import {
   prepareCampaignSend,
   recheckCampaignRetry,
 } from '../../src/modules/campaign/campaign-send.repository.js';
-import { requeueUnreached } from '../../src/modules/campaign/campaign-resend.repository.js';
+import {
+  closeResends,
+  requeueUnreached,
+} from '../../src/modules/campaign/campaign-resend.repository.js';
 import { pendingRecipientIds } from '../../src/modules/campaign/campaign-feed.repository.js';
-import { applyCampaignTransition } from '../../src/modules/campaign/campaign-transition.repository.js';
+import { weeklySendsMs } from '../../src/modules/campaign/campaign-feed.repository.js';
+import {
+  applyCampaignTransition,
+  skipPendingRecipients,
+} from '../../src/modules/campaign/campaign-transition.repository.js';
 import { handleOwnEcho } from '../../src/modules/chat/inbound/echo-merge.js';
 import { queueCampaignMessage } from '../../src/modules/chat/send/outbound.repository.js';
 import {
@@ -778,6 +785,106 @@ it('a resume leaves out blocked, fresh, answered and replied recipients and fina
   expect(await recipientOf(offline.recipientId)).toMatchObject({ status: 'pending' });
   expect(await recipientOf(invalid.recipientId)).toMatchObject({ status: 'failed' });
   for (const t of [blocked, fresh, written, replied, delivered])
+    expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent', message: t.id });
+});
+
+/** One unconfirmed recipient put back by a resume, then queued for its resend. */
+async function resendQueued() {
+  const { c, targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  await withTenant(w.tenant, (tx) => markSendUnknown(tx, t));
+  await ageMessages([t.id]);
+  expect(await requeue(c.id)).toBe(1);
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'queued', queued_at = now() WHERE id = $1`,
+    [t.recipientId],
+  );
+  return { c, t };
+}
+const prepareResend = (t: Target) =>
+  withTenant(w.tenant, (tx) =>
+    prepareCampaignSend(tx, { recipientId: t.recipientId, accountId: w.accA, now: NOW }),
+  );
+
+it('a resend is dropped when a late echo confirms the first message meanwhile', async () => {
+  const { c, t } = await resendQueued();
+  expect(await applyEcho(t)).toBe(true);
+  expect(await prepareResend(t)).toEqual({ kind: 'dropped' });
+  expect(await messageCount(c.id)).toBe(1);
+  expect(await recipientOf(t.recipientId)).toMatchObject({
+    status: 'sent',
+    reason: null,
+    message: t.id,
+  });
+});
+
+it('a resend is dropped when someone wrote in the thread meanwhile', async () => {
+  const { c, t } = await resendQueued();
+  await withTenant(w.tenant, (tx) =>
+    queueCampaignMessage(tx, {
+      tenantId: w.tenant,
+      conversationId: t.conversationId,
+      accountId: w.accA,
+      externalMessageId: uuidv7(),
+      text: 'x',
+    }),
+  );
+  expect(await prepareResend(t)).toEqual({ kind: 'dropped' });
+  expect(await messageCount(c.id)).toBe(2);
+  expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent', message: t.id });
+});
+
+it('a resend cancelled before it goes out gives the first message back to the report', async () => {
+  const { c, t } = await resendQueued();
+  const { targets } = await queuedWithMessages(1);
+  const failed = targets[0]!;
+  await withTenant(w.tenant, (tx) => markSendFailed(tx, failed, 'not_connected'));
+  await ageMessages([failed.id]);
+  const other = (
+    await w.rows<{ id: string }>(sql`SELECT campaign_id::text AS id FROM campaign_recipients
+      WHERE id = ${failed.recipientId}::uuid`)
+  )[0]!.id;
+  expect(await requeue(other)).toBe(1);
+  for (const id of [c.id, other])
+    await withTenant(w.tenant, (tx) => skipPendingRecipients(tx, id, 'campaign_cancelled'));
+  expect(await recipientOf(t.recipientId)).toMatchObject({
+    status: 'sent',
+    reason: null,
+    message: t.id,
+  });
+  expect(await recipientOf(failed.recipientId)).toMatchObject({
+    status: 'failed',
+    reason: 'not_connected',
+    message: failed.id,
+  });
+  // Its decision is as old as the message: auto-pause does not read it as a new result.
+  const [row] = await w.rows<{ old: boolean; prior: string | null }>(sql`SELECT
+      decided_at < now() - interval '9 minutes' AS old, prior_message_id::text AS prior
+    FROM campaign_recipients WHERE id = ${t.recipientId}::uuid`);
+  expect(row).toEqual({ old: true, prior: null });
+});
+
+it('an unconfirmed message still counts toward the weekly cap while its resend waits', async () => {
+  const { t } = await resendQueued();
+  const [r] = await w.rows<{ customer: string }>(sql`SELECT customer_id::text AS customer
+    FROM campaign_recipients WHERE id = ${t.recipientId}::uuid`);
+  const times = async () =>
+    (await withTenant(w.tenant, (tx) => weeklySendsMs(tx, r!.customer))).length;
+  expect(await times()).toBe(2); // the first message and the queued resend
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'pending', queued_at = NULL WHERE id = $1`,
+    [t.recipientId],
+  );
+  expect(await times()).toBe(1);
+});
+
+it('a changed audience closes the resends of the old one', async () => {
+  const { c, targets } = await queuedWithMessages(2);
+  await settleResults(targets, 0, 2);
+  await ageMessages(targets.map((t) => t.id));
+  await withTenant(w.tenant, (tx) => closeResends(tx, c.id));
+  expect(await requeue(c.id)).toBe(0);
+  for (const t of targets)
     expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent', message: t.id });
 });
 
