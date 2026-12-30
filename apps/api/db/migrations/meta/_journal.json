@@ -1044,6 +1044,13 @@
       "when": 1798790400006,
       "tag": "0148_s35_send_sdk_code",
       "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1798790400007,
+      "tag": "0149_zalo_client_only_messages",
+      "breakpoints": true
     }
   ]
 }

@@ -3485,7 +3485,7 @@ export const messages = pgTable(
     check('messages_sender_name_length', sql`char_length(${t.senderName}) BETWEEN 1 AND 2000`),
     check(
       'messages_provider_has_zalo_id',
-      sql`${t.origin} NOT IN ('customer', 'other_device') OR ${t.zaloMsgId} IS NOT NULL`,
+      sql`(${t.origin} <> 'customer' OR ${t.zaloMsgId} IS NOT NULL) AND (${t.origin} <> 'other_device' OR ${t.zaloMsgId} IS NOT NULL OR ${t.cliMsgId} IS NOT NULL)`,
     ),
     check(
       'messages_external_id_matches_origin',

@@ -61,7 +61,8 @@ type MessageRow = Pick<
   contentKind: ReturnType<typeof contentKindOf>;
   /** Only for `link` (linkUrlOf), else null. */
   linkUrl: string | null;
-  zaloMsgId: string;
+  /** Null only for an own message known by its `cliMsgId` alone. */
+  zaloMsgId: string | null;
   providerTs: string | null;
   recalledAt: string | null;
 };
@@ -123,7 +124,7 @@ export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
   const media = mediaRefSchema.safeParse({
     tenantId: row.tenantId,
     channelAccountId: row.channelAccountId,
-    externalEventId: row.zaloMsgId,
+    externalEventId: row.zaloMsgId ?? row.id,
     href: row.attachment.href,
   });
   if (row.contentKind === 'sticker' && !media.success) return;
@@ -200,6 +201,13 @@ export async function setProviderIds(
     RETURNING id
   `);
   return updated.rows.length ? ('updated' as const) : ('conflict' as const);
+}
+/** An outbound message of the conversation with this client id, whoever holds its key. */
+export async function hasOwnMessage(tx: Tx, conversationId: string, cliMsgId: string) {
+  const result = await tx.execute(sql`SELECT 1 FROM messages
+    WHERE conversation_id = ${conversationId} AND cli_msg_id = ${cliMsgId}
+      AND direction = 'outbound' LIMIT 1`);
+  return result.rows.length > 0;
 }
 export async function claimCliKey(
   tx: Tx,

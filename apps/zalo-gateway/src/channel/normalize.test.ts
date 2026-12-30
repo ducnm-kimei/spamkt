@@ -602,6 +602,7 @@ describe('normalizeUndo (recall)', () => {
       ...scope,
       externalEventId: '7000000000099',
       recalledMsgId: '7000000000001',
+      recalledCliMsgId: '1760000000000',
       threadType: 'user',
       threadId: CUSTOMER,
       senderUid: CUSTOMER,
@@ -718,5 +719,47 @@ describe('a sticker without catalogue ids', () => {
     const result = ok(raw({ msgType: 'chat.sticker', content }));
     expect(result).toMatchObject({ supported: false, truncated: false });
     expect(result.event.attachment).toBeNull();
+  });
+});
+
+describe('an own message the phone has only a client id for', () => {
+  const item = (data: object, isSelf = true) => ({
+    type: 0,
+    threadId: '777',
+    isSelf,
+    data: { msgType: 'webchat', content: 'chao', ts: '1760000000000', ...data },
+  });
+  const at = '2026-10-20T00:00:00.000Z';
+  it('gets a local id built from the thread and the client id', () => {
+    const r = normalizeMessage(scope, item({ clientOnly: true, cliMsgId: '1760000000001' }), at);
+    expect(r).toMatchObject({
+      ok: true,
+      event: {
+        externalEventId: 'cli.777.1760000000001',
+        cliMsgId: '1760000000001',
+        origin: 'other_device',
+        delivery: 'history',
+      },
+    });
+  });
+  it.each([
+    ['no flag', item({ cliMsgId: '5' })],
+    ['no client id', item({ clientOnly: true })],
+    ['client id 0', item({ clientOnly: true, cliMsgId: '0' })],
+    ['not own', item({ clientOnly: true, cliMsgId: '5' }, false)],
+  ])('still rejects one with %s', (_name, raw) => {
+    expect(normalizeMessage(scope, raw, at)).toEqual({ ok: false, reason: 'missing_msg_id' });
+  });
+  it('uses the global id when there is one', () => {
+    const r = normalizeMessage(scope, item({ clientOnly: true, msgId: '9', cliMsgId: '5' }), at);
+    expect(r).toMatchObject({ ok: true, event: { externalEventId: '9' } });
+  });
+  it('passes the client id of a recalled message on', () => {
+    const undo = { msgId: '9', content: { globalMsgId: '8', cliMsgId: '1760000000001' } };
+    const r = normalizeUndo(scope, { ...item({}), data: undo }, at);
+    expect(r).toMatchObject({
+      ok: true,
+      event: { recalledMsgId: '8', recalledCliMsgId: '1760000000001' },
+    });
   });
 });
