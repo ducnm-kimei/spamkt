@@ -89,7 +89,9 @@ export function CampaignActions({
           ) : null}
         </div>
       ) : null}
-      {showResume && campaign.kind === 'broadcast' && countsOf(campaign).unknown > 0 ? (
+      {showResume &&
+      campaign.kind === 'broadcast' &&
+      countsOf(campaign).unknown + countsOf(campaign).failed > 0 ? (
         <p className="text-sm text-muted-foreground">{t('actions.resumeResends')}</p>
       ) : null}
       {failure ? (

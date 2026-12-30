@@ -235,7 +235,7 @@ export function createSendHandlers(deps: {
   async function closeStale(ctx: Ctx, row: Row, attempt: number, addedAt: number) {
     const age = now() - addedAt;
     const removed = row.account.lifecycle === 'removed';
-    const stale = age > result.SEND_RETRY_WINDOW_MS; // CLAIM_SAFE_MS is longer
+    const stale = age > result.retryWindowMs(row.origin); // CLAIM_SAFE_MS is longer
     if (!removed && !stale) return false;
     const account = row.channelAccountId.toLowerCase();
     if (!(await fenceSendAttempt(conn(), account, row.externalMessageId, attempt))) return false;
@@ -355,11 +355,7 @@ export function createSendHandlers(deps: {
           // Owner decision (review of #462): time spent waiting on the limiter before the first
           // attempt never expires a message; the window runs only once an attempt was made. No
           // first-attempt time is stored, so it is measured from the job's addedAt.
-          const retryWindow =
-            row.origin === 'campaign'
-              ? result.CAMPAIGN_RETRY_WINDOW_MS
-              : result.SEND_RETRY_WINDOW_MS;
-          const expired = attempt > 0 && now() > addedAt + retryWindow;
+          const expired = attempt > 0 && now() > addedAt + result.retryWindowMs(row.origin);
           if (expired || attempt > ZALO_SEND_MAX_ATTEMPT) {
             await ctx.inTenant((tx) =>
               result.markSendFailed(tx, row, row.sendError ?? 'temporary'),
@@ -411,7 +407,9 @@ export function createSendHandlers(deps: {
             if (claim !== 'claimed') {
               // Dropped (failed and skipped in that transaction) or paused: never pushed.
               await releaseSend(conn(), account, member).catch(() => undefined);
-              if (claim === 'dropped') return await freeCampaignQuota(row);
+              // Paused gives the stranger turn back too; `lost` keeps it, the other run sends.
+              await freeCampaignQuota(row);
+              if (claim === 'dropped') return;
               reserved = { ok: false, waitMs: result.SEND_RETRY_BASE_MS, scope: 'bulk' };
             }
           }
@@ -496,7 +494,12 @@ export function createSendHandlers(deps: {
         }
       }
       const decision: result.SendDecision = outcome
-        ? result.decideSendOutcome(outcome, { attemptsMade: attempt + 1, addedAt, now: now() })
+        ? result.decideSendOutcome(outcome, {
+            attemptsMade: attempt + 1,
+            addedAt,
+            now: now(),
+            windowMs: result.retryWindowMs(row.origin),
+          })
         : { action: 'failed', code: 'invalid_command' };
       const locked = {
         ...row.account,

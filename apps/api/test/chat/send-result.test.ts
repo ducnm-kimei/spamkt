@@ -14,6 +14,7 @@ import {
   markSendFailed,
   retryDelayMs,
   SEND_RETRY_WINDOW_MS,
+  retryWindowMs,
   type SendDecision,
   type SendOutcome,
   type SendTarget,
@@ -62,6 +63,14 @@ describe('decideSendOutcome', () => {
     const outcome: SendOutcome = code === 'not_accepted' ? { kind: 'not_accepted' } : failed(code);
     const ctx = { attemptsMade: attempts, addedAt: windows[w], now: NOW };
     expect(decideSendOutcome(outcome, ctx)).toEqual(expected(code, attempts, w));
+  });
+
+  it('a campaign message is retried inside its longer window', () => {
+    const ctx = { attemptsMade: 1, addedAt: NOW - 40 * 60_000, now: NOW };
+    const outcome = failed('temporary');
+    expect(decideSendOutcome(outcome, ctx)).toMatchObject({ action: 'failed' });
+    const windowMs = retryWindowMs('campaign');
+    expect(decideSendOutcome(outcome, { ...ctx, windowMs })).toMatchObject({ action: 'retry' });
   });
 
   it.each([1, 4, 5, 10])('sent and no_result do not depend on attempt %i', (attempts) => {

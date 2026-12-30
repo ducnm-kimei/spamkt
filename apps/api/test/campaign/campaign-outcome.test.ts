@@ -824,6 +824,35 @@ it('a resend is dropped when a late echo confirms the first message meanwhile', 
   });
 });
 
+it('a retry of a resend rechecks the first message, and gives it back when confirmed', async () => {
+  const { t } = await resendQueued();
+  const made = await withTenant(w.tenant, async (tx) => {
+    const m = await queueCampaignMessage(tx, {
+      tenantId: w.tenant,
+      conversationId: t.conversationId,
+      accountId: w.accA,
+      externalMessageId: uuidv7(),
+      text: 'x',
+    });
+    await tx.execute(sql`UPDATE campaign_recipients SET message_id = ${m.id}::uuid,
+        message_sent_at = ${m.sentAt}::timestamptz WHERE id = ${t.recipientId}::uuid`);
+    return m;
+  });
+  const recheck = () =>
+    withTenant(w.tenant, (tx) =>
+      recheckCampaignRetry(tx, { messageId: made.id, accountId: w.accA, now: NOW }),
+    );
+  // Its own message is no answer to the first one.
+  expect((await recheck()).kind).toBe('ready');
+  expect(await applyEcho(t)).toBe(true);
+  expect(await recheck()).toEqual({ kind: 'dropped' });
+  expect(await recipientOf(t.recipientId)).toMatchObject({
+    status: 'sent',
+    reason: null,
+    message: t.id,
+  });
+});
+
 it('a resend is dropped when someone wrote in the thread meanwhile', async () => {
   const { c, t } = await resendQueued();
   await withTenant(w.tenant, (tx) =>

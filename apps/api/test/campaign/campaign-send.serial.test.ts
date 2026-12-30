@@ -887,6 +887,7 @@ it('a campaign retry paused after the first check waits: no push, nothing held',
   expect(await sendErrorOf(id)).toBe('not_connected');
   expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: id });
   expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:1`)).toBeNull();
+  expect(await inCampaignSet(t.ext)).toBe(false);
 });
 
 it('a campaign retry past the retry window fails and gives its quota slot back', async () => {
