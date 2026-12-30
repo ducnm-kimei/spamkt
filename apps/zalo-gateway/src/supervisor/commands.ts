@@ -176,7 +176,7 @@ export class CommandSubscriber {
             for (const [reason, count] of Object.entries(p.skips ?? {}))
               this.log.info(GATEWAY_LOG.messagesSyncProgress, {
                 ...scope,
-                code: `SYNC_SKIP_${reason}`,
+                code: `SKIP_${reason}`,
                 count,
               });
           },
