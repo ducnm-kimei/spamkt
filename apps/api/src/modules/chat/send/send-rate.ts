@@ -4,7 +4,7 @@
 // override may re-impose `sendsPerHour` / `sendsPerDay` (rolling, in `:all`). The `:all` / `:bulk`
 // keys are kept (never deleted) for compatibility; old members there no longer block. Over a limit
 // nothing is recorded and the job waits (it is not refused by the gateway).
-import { UNFRIENDED_LIMIT, ZALO_SEND_LIMITS } from '@spamkt/shared';
+import { FRIEND_LIMIT, UNFRIENDED_LIMIT, ZALO_SEND_LIMITS } from '@spamkt/shared';
 import type { Redis } from 'ioredis';
 import { z } from 'zod';
 
@@ -109,9 +109,10 @@ export async function releaseSend(redis: Redis, channelAccountId: string, member
   await redis.multi().zrem(all, member).zrem(bulk, member).exec();
 }
 
-// S6-09c (Q-49 (b); erd.md decision 43): the not-yet-friend quota of campaign sends on one account,
-// on the Redis clock like RESERVE_SCRIPT, in a set of its own. KEYS: campaign. ARGV: member, perHour,
-// perDay, ttl. The wait in ms (nothing recorded), or 0 once the member is reserved.
+// S6-09c (erd.md decision 43; owner 30/12/2026): the quota of campaign sends on one account, on the
+// Redis clock like RESERVE_SCRIPT, one set for friends and one for strangers. KEYS: the set. ARGV:
+// member, perHour, perDay, ttl, gap after the previous member (0: none). The wait in ms (nothing
+// recorded), or 0 once the member is reserved.
 const CAMPAIGN_QUOTA_SCRIPT = `local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
 local function over(limit, window)
@@ -123,22 +124,26 @@ local function over(limit, window)
 end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - ${24 * HOUR_MS})
 local wait = math.max(over(tonumber(ARGV[2]), ${HOUR_MS}), over(tonumber(ARGV[3]), ${24 * HOUR_MS}))
+local last = redis.call('ZRANGE', KEYS[1], -1, -1, 'WITHSCORES')
+if last[2] and last[1] ~= ARGV[1] then wait = math.max(wait, last[2] + ARGV[5] - now) end
 if wait > 0 then return wait end
 redis.call('ZADD', KEYS[1], now, ARGV[1])
 redis.call('PEXPIRE', KEYS[1], ARGV[4])
 return 0`;
 
-const campaignKeyOf = (channelAccountId: string) => `${keysOf(channelAccountId)[0]}:campaign`;
+const campaignKeyOf = (channelAccountId: string, friend: boolean) =>
+  `${keysOf(channelAccountId)[0]}:campaign${friend ? '' : ':stranger'}`;
 
-/** Reserves one campaign send for `member` under UNFRIENDED_LIMIT (every customer counts as not yet
- * a friend, Q-49 (b)), or the wait in ms. */
+/** Reserves one campaign send for `member` under FRIEND_LIMIT, or UNFRIENDED_LIMIT (which also spaces
+ * strangers minGapMs apart, however late the feed's jobs run), or the wait in ms. */
 export async function reserveCampaignQuota(
   redis: Redis,
   channelAccountId: string,
   member: string,
+  friend: boolean,
 ): Promise<{ ok: true } | { ok: false; waitMs: number }> {
-  const { perHour, perDay } = UNFRIENDED_LIMIT;
-  const key = campaignKeyOf(channelAccountId);
+  const { perHour, perDay } = friend ? FRIEND_LIMIT : UNFRIENDED_LIMIT;
+  const key = campaignKeyOf(channelAccountId, friend);
   const reply = await redis.eval(
     CAMPAIGN_QUOTA_SCRIPT,
     1,
@@ -147,6 +152,7 @@ export async function reserveCampaignQuota(
     perHour,
     perDay,
     25 * HOUR_MS,
+    friend ? 0 : UNFRIENDED_LIMIT.minGapMs,
   );
   const waitMs = Number(reply);
   return waitMs > 0 ? { ok: false, waitMs } : { ok: true };
@@ -154,5 +160,9 @@ export async function reserveCampaignQuota(
 
 /** Frees a campaign quota reservation that was certainly not sent. */
 export async function releaseCampaignQuota(redis: Redis, channelAccountId: string, member: string) {
-  await redis.zrem(campaignKeyOf(channelAccountId), member);
+  await redis
+    .multi()
+    .zrem(campaignKeyOf(channelAccountId, true), member)
+    .zrem(campaignKeyOf(channelAccountId, false), member)
+    .exec();
 }

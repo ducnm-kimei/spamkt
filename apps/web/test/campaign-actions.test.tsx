@@ -65,6 +65,20 @@ const posts = (calls: { method: string }[]) => calls.filter((c) => c.method === 
 const lists = (calls: { path: string }[]) => calls.filter((c) => c.path === '/campaigns');
 
 describe('campaign card actions', () => {
+  it('says that resuming sends the unconfirmed recipients again first', async () => {
+    const counts = { pending: 3, queued: 0, sent: 5, unknown: 2, failed: 0, skipped: 0 };
+    setup([campaign(1, { status: 'auto_paused', recipientCounts: counts })]);
+    renderScreen(<CampaignListPage me={me} />);
+    expect(await screen.findByText(/được gửi lại trước/)).toBeTruthy();
+  });
+
+  it('says nothing about resending without unconfirmed recipients', async () => {
+    setup([campaign(1, { status: 'auto_paused' })]);
+    renderScreen(<CampaignListPage me={me} />);
+    await screen.findByRole('button', { name: 'Tiếp tục' });
+    expect(screen.queryByText(/được gửi lại trước/)).toBeNull();
+  });
+
   it('pauses with the card version, then reloads the list', async () => {
     const calls = setup([campaign(1)]);
     renderScreen(<CampaignListPage me={me} />);

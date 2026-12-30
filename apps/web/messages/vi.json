@@ -832,6 +832,7 @@
     "actions": {
       "pause": "Tạm dừng",
       "resume": "Tiếp tục",
+      "resumeResends": "Khi tiếp tục, khách có tin không rõ kết quả được gửi lại trước (mỗi khách một lần), rồi mới tới khách chưa gửi.",
       "cancel": "Hủy"
     },
     "cancelDialog": {

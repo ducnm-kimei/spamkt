@@ -33,7 +33,7 @@ const DEFAULTS = {
   maxPerCustomer7d: 2,
   autoPauseErrorPct: 10,
   approvalRequired: true,
-  unfriendedLimit: { perHour: 150, perDay: 100_000 },
+  unfriendedLimit: { perHour: 12, perDay: 100_000 },
 };
 
 describe('GET /tenant/campaign (S6-08d)', () => {

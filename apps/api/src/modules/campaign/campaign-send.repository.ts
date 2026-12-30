@@ -40,6 +40,7 @@ import {
   feedRules,
   lineageAlreadyReached,
 } from './campaign-feed.repository.js';
+import { isFriendConversation } from './campaign-friend.js';
 import { contactFacts } from './segment-preview.repository.js';
 import {
   evaluateEnrollmentStop,
@@ -47,9 +48,13 @@ import {
   stopEnrollment,
 } from './campaign-enrollment-stop.repository.js';
 
-/** The campaign message key of one recipient (decision 42): UUID v5 of (campaign, customer). */
-export const campaignExternalMessageId = (campaignId: string, customerId: string) =>
-  uuidv5(`${campaignId.toLowerCase()}/${customerId.toLowerCase()}`, uuidv5.URL).toLowerCase();
+/** The campaign message key of one recipient (decision 42): UUID v5 of (campaign, customer), and of
+ * the resend number once the recipient is resent (its first message keeps its own key). */
+export const campaignExternalMessageId = (campaignId: string, customerId: string, resend = 0) =>
+  uuidv5(
+    `${campaignId.toLowerCase()}/${customerId.toLowerCase()}${resend > 0 ? `/resend/${resend}` : ''}`,
+    uuidv5.URL,
+  ).toLowerCase();
 
 /** The campaign message key of one continuous enrollment step. */
 export const campaignStepExternalMessageId = (
@@ -86,8 +91,9 @@ export async function peekCampaignRecipient(
     status: string;
     messageId: string | null;
     messageSentAt: string | null;
+    resend: number;
   }>(sql`SELECT campaign_id::text AS campaign, customer_id::text AS customer,
-      enrollment_id::text AS enrollment, step_no AS "stepNo",
+      enrollment_id::text AS enrollment, step_no AS "stepNo", resend_count AS resend,
       channel_account_id::text AS account, status, message_id::text AS "messageId",
       ${ISO_US('message_sent_at')} AS "messageSentAt"
     FROM campaign_recipients WHERE id = ${recipientId}::uuid`);
@@ -106,14 +112,14 @@ export async function peekCampaignRecipient(
   }
   return {
     kind: 'ready',
-    externalMessageId: campaignExternalMessageId(r.campaign, r.customer),
+    externalMessageId: campaignExternalMessageId(r.campaign, r.customer, r.resend),
   };
 }
 
 export type PrepareResult =
   | { kind: 'send'; messageId: string; sentAt: string }
-  /** checkOnly: every rule passes, nothing was written. */
-  | { kind: 'ready' }
+  /** checkOnly: every rule passes, nothing was written. `friend`: whose quota the send takes. */
+  | { kind: 'ready'; friend: boolean }
   | { kind: 'settle'; messageId: string; messageSentAt: string }
   | { kind: 'dropped' }
   /** retryOf: the campaign is paused (or the tenant gate is shut); nothing was written. */
@@ -146,6 +152,7 @@ type RecipientLock = {
   dueAtMs: number;
   messageId: string | null;
   messageSentAt: string | null;
+  resend: number;
   expired: boolean;
 };
 
@@ -304,7 +311,7 @@ export async function prepareCampaignSend(
       campaign_id::text AS campaign, customer_id::text AS customer,
       conversation_id::text AS conversation, status, message_id::text AS "messageId",
       ${ISO_US('message_sent_at')} AS "messageSentAt",
-      (extract(epoch FROM due_at) * 1000)::float8 AS "dueAtMs",
+      (extract(epoch FROM due_at) * 1000)::float8 AS "dueAtMs", resend_count AS resend,
       queued_at < clock_timestamp() - ${CAMPAIGN_QUEUED_MAX_MS}::bigint * interval '1 millisecond'
         AS expired
     FROM campaign_recipients
@@ -425,7 +432,9 @@ export async function prepareCampaignSend(
     if (retryOf === undefined) return backToPending(tx, recipientId);
     return decision.reason === 'not_due' ? { kind: 'wait' } : skip(decision.reason);
   }
-  if (retryOf !== undefined) return { kind: 'ready' };
+  const ready = async () =>
+    ({ kind: 'ready', friend: await isFriendConversation(tx, r.conversation!) }) as const;
+  if (retryOf !== undefined) return ready();
 
   const branch = await tx.execute<{ name: string }>(
     sql`SELECT name FROM branches WHERE id = ${campaign.branchId}::uuid`,
@@ -451,7 +460,7 @@ export async function prepareCampaignSend(
         : publicBookingUrl(campaign.linkOrigin, link.token),
   });
   if (!rendered.ok) return skipped(tx, recipientId, 'link_unavailable');
-  if (input.checkOnly === true) return { kind: 'ready' };
+  if (input.checkOnly === true) return ready();
 
   if (link !== null)
     await createCampaignLink(tx, {
@@ -469,7 +478,7 @@ export async function prepareCampaignSend(
     accountId,
     externalMessageId: continuous
       ? campaignStepExternalMessageId(campaignId, enrollmentId!, stepNo!)
-      : campaignExternalMessageId(campaignId, r.customer),
+      : campaignExternalMessageId(campaignId, r.customer, r.resend),
     text: rendered.text,
     // US-CMP-26: one shared object, one attachment row per recipient; read under the campaign lock.
     ...(campaign.imageKey === null

@@ -12,6 +12,7 @@ import {
   canCancel,
   canPause,
   canResume,
+  countsOf,
   type Campaign,
 } from '@/lib/campaign/model';
 import { useCampaignAction } from '@/lib/campaign/queries';
@@ -87,6 +88,9 @@ export function CampaignActions({
             </Button>
           ) : null}
         </div>
+      ) : null}
+      {showResume && campaign.kind === 'broadcast' && countsOf(campaign).unknown > 0 ? (
+        <p className="text-sm text-muted-foreground">{t('actions.resumeResends')}</p>
       ) : null}
       {failure ? (
         <Notice tone="danger" live>

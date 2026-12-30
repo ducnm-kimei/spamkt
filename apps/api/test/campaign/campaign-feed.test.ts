@@ -8,6 +8,7 @@
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { UNFRIENDED_LIMIT } from '@spamkt/shared';
 import '../support/low-campaign-quota.js';
 import {
   type CampaignLookupFn,
@@ -720,6 +721,70 @@ it('defers the next recipient while 3 were queued on the account in the last hou
   expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
   expect(await sendJobs(c.id)).toEqual([]);
 });
+
+/** The customer's thread on account A is with a Zalo friend of the account. */
+const befriend = (conversation: string, isFriend = true) =>
+  w.exec(
+    `INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id, is_friend,
+       last_synced_at)
+     SELECT $2, tenant_id, channel_account_id, 'user', thread_id, $3, now()
+     FROM conversations WHERE id = $1`,
+    [conversation, uuidv7(), isFriend],
+  );
+/** Runs `fn` with the real gap between strangers (this file switches it off). */
+async function withGap(fn: () => Promise<void>) {
+  const limit = UNFRIENDED_LIMIT as { minGapMs: number };
+  limit.minGapMs = 5 * MIN;
+  try {
+    await fn();
+  } finally {
+    limit.minGapMs = 0;
+  }
+}
+
+it('a stranger waits 5 minutes after the last stranger while every friend is still fed', () =>
+  withGap(async () => {
+    const [last] = await customers(freshDay(), 1);
+    await queuedEarlier([
+      { customer: last!.id, conversation: last!.conversation, at: NOW - 2 * MIN },
+    ]);
+    const day = freshDay();
+    // Strangers come first in the list: they must not hold the friends behind them back.
+    const strangers = await customers(day, 2);
+    await befriend(strangers[1]!.conversation, false);
+    const friends = await customers(day, 4);
+    for (const f of friends) await befriend(f.conversation);
+    const c = await scheduled(day.filter);
+    expect(await run(c.id)).toBe(FEED_TICK_MS);
+    const statusOf = async (list: { id: string }[]) => {
+      const rows = await recipients(c.id);
+      return list.map((x) => rows.find((r) => r.customer === x.id)?.status);
+    };
+    expect(await statusOf(friends)).toEqual(['queued', 'queued', 'queued', 'queued']);
+    expect(await statusOf(strangers)).toEqual(['pending', 'pending']);
+    // Only strangers are left: the job sleeps until the next turn.
+    expect(await run(c.id)).toBe(3 * MIN);
+    // The turn has come (5 minutes after the last one): a stranger goes out.
+    await run(c.id, { now: NOW + 3 * MIN });
+    expect(await statusOf(strangers)).toContain('queued');
+  }));
+
+it('a friend of another account only is a stranger on the sending account', () =>
+  withGap(async () => {
+    const [last] = await customers(freshDay(), 1);
+    await queuedEarlier([{ customer: last!.id, conversation: last!.conversation, at: NOW - MIN }]);
+    const day = freshDay();
+    const x = await customer(day);
+    await w.exec(
+      `INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id,
+         is_friend, last_synced_at)
+       SELECT $2, tenant_id, $3, 'user', thread_id, true, now() FROM conversations WHERE id = $1`,
+      [x.conversation, uuidv7(), w.accB],
+    );
+    const c = await scheduled(day.filter);
+    expect(await run(c.id)).toBe(4 * MIN);
+    expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
+  }));
 
 it('changes nothing for a paused campaign and ends the job', async () => {
   const day = freshDay();

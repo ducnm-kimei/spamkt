@@ -164,14 +164,15 @@ describe('decideStepSend', () => {
     ],
     [
       'an unfriended quota retains the earliest allowed retry',
-      { unfriended: { recentSendsMs: [D - 3000, D - 2000, D - 1000], perHour: 3 } },
+      { quota: { friend: false, recentSendsMs: [D - 3000, D - 2000, D - 1000], perHour: 3 } },
       { action: 'defer', until: D - 3000 + HOUR_MS, reason: 'unfriended_quota' },
     ],
     [
       'an unfriended quota retry beyond 24 hours expires',
       {
         now: D + DAY_MS - 30 * 60_000,
-        unfriended: {
+        quota: {
+          friend: false,
           recentSendsMs: Array.from({ length: 3 }, () => D + DAY_MS - 30 * 60_000 - 1000),
           perHour: 3,
         },

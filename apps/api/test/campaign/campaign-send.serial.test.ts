@@ -100,7 +100,7 @@ const gateways: { stop(): Promise<void> }[] = [];
 const keys = new Set<string>();
 
 const rateKey = (account: string, set: string) => `spamkt:send-rate:${account}:${set}`;
-const campaignKey = (account: string) => rateKey(account, 'all:campaign');
+const campaignKey = (account: string) => rateKey(account, 'all:campaign:stranger');
 const limiterKeys = (account: string) => [
   rateKey(account, 'all'),
   rateKey(account, 'bulk'),
@@ -760,7 +760,7 @@ it('a campaign message given up past a day, never sent, gives its quota slot bac
   );
   // Attempt 0 was refused retryably (not in flight): the message certainly never left.
   await w.exec(`UPDATE messages SET send_error = 'temporary' WHERE id = $1`, [id]);
-  expect((await reserveCampaignQuota(redis, w.accA, `${t.ext}:0`)).ok).toBe(true);
+  expect((await reserveCampaignQuota(redis, w.accA, `${t.ext}:0`, false)).ok).toBe(true);
   expect(await inCampaignSet(t.ext)).toBe(true);
   const old = Date.now() - 25 * 3_600_000;
   expect(await run(id, { message: true, failFirst: true, addedAt: old })).toBeNull();
@@ -803,7 +803,7 @@ async function retryState(t: Target) {
     `UPDATE messages SET send_attempts = 1, send_error = 'not_connected' WHERE id = $1`,
     [id],
   );
-  expect((await reserveCampaignQuota(redis, w.accA, `${t.ext}:0`)).ok).toBe(true);
+  expect((await reserveCampaignQuota(redis, w.accA, `${t.ext}:0`, false)).ok).toBe(true);
   return id;
 }
 const sendErrorOf = async (id: string) =>

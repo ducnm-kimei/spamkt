@@ -1557,6 +1557,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'queued_at',
           'reason_code',
           'replied_at',
+          'resend_count',
           'status',
           'updated_at',
         ],

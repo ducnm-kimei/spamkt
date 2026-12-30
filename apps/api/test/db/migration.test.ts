@@ -1125,6 +1125,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'campaign_recipients.queued_at',
           'campaign_recipients.reason_code',
           'campaign_recipients.replied_at',
+          'campaign_recipients.resend_count',
           'campaign_recipients.status',
           'campaign_recipients.updated_at',
           // S7-02b: import/export state only; actor, snapshot and counts stay fixed.

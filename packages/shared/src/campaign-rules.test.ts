@@ -187,7 +187,10 @@ describe('decideRecipient', () => {
   it('unfriended quota', () => {
     const hourly = (n: number) => Array.from({ length: n }, (_, i) => NOW - 30 * 60_000 + i * 1000);
     const u = (recentSendsMs: number[], extra = {}) =>
-      decideRecipient({ ...base, unfriended: { recentSendsMs, perHour: 3, perDay: 25, ...extra } });
+      decideRecipient({
+        ...base,
+        quota: { friend: false, recentSendsMs, perHour: 3, perDay: 25, ...extra },
+      });
     expect(u(hourly(2)).action).toBe('send');
     expect(u(hourly(3))).toEqual({
       action: 'defer',
@@ -205,6 +208,26 @@ describe('decideRecipient', () => {
     const both = [...day, ...hourly(3)].sort((a, b) => a - b);
     const d = u(both) as { until: number };
     expect(d.until).toBe(Math.max(hourly(3)[0]! + HOUR_MS, both[both.length - 25]! + DAY_MS));
+  });
+  it('a stranger waits 5 minutes after the last one, a friend only for the 139th of the hour', () => {
+    const q = (friend: boolean, recentSendsMs: number[]) =>
+      decideRecipient({ ...base, quota: { friend, recentSendsMs } });
+    const GAP = 5 * 60_000;
+    expect(q(false, [])).toEqual({ action: 'send' });
+    expect(q(false, [NOW - 1000])).toEqual({
+      action: 'defer',
+      until: NOW - 1000 + GAP,
+      reason: 'unfriended_quota',
+    });
+    expect(q(false, [NOW - GAP])).toEqual({ action: 'send' });
+    expect(q(true, [NOW - 1000])).toEqual({ action: 'send' });
+    const sends = (n: number) => Array.from({ length: n }, (_, i) => NOW - 30 * 60_000 + i * 3000);
+    expect(q(true, sends(137))).toEqual({ action: 'send' });
+    expect(q(true, sends(138))).toEqual({
+      action: 'defer',
+      until: NOW - 30 * 60_000 + HOUR_MS,
+      reason: 'friend_quota',
+    });
   });
 });
 

@@ -12,7 +12,6 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { tenantSuspendedSubscription } from '../../src/modules/auth/tenant-suspension.consumer.js';
 import {
   createCampaignDispatchHandlers,
-  FEED_FULL_RETRY_MS,
   FEED_TICK_MS,
 } from '../../src/modules/campaign/campaign-dispatch.job.js';
 import { evaluateCampaignOfMessage } from '../../src/modules/campaign/campaign-outcome.repository.js';
@@ -284,9 +283,11 @@ it('a resumed campaign is not paused again from an old not_connected result', as
   await withTenant(w.tenant, (tx) => markSendFailed(tx, targets[0]!, 'not_connected'));
   await withTenant(w.tenant, (tx) => evaluateCampaignOfMessage(tx, targets[0]!.id));
   expect(await campaignOf(c.id)).toEqual(PAUSED_DOWN);
-  // The account is up; the owner resumes. The second recipient's message is still unsettled.
+  // The account is up; the owner resumes: the first recipient, whose message never left, is fed
+  // again. The second recipient's message is still unsettled.
   await resume(c.id);
-  expect(await run(c.id)).toBe(FEED_FULL_RETRY_MS);
+  expect(await run(c.id)).toBe(FEED_TICK_MS);
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['queued', 'queued']);
   expect(await campaignOf(c.id)).toEqual({ status: 'running', reason: null });
   expect(await pauses(c.id)).toHaveLength(1);
 });

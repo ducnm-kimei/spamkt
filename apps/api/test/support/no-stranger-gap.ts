@@ -1,0 +1,9 @@
+import { UNFRIENDED_LIMIT } from '@spamkt/shared';
+
+// Import for its effect: this test file sends to several strangers in a row and is not about their
+// pace (one every 5 minutes, asserted in campaign-feed.test.ts and test/chat/send-rate.test.ts).
+// Vitest isolates modules per file, so no other file sees this.
+Object.assign(UNFRIENDED_LIMIT as { perHour: number; minGapMs: number }, {
+  perHour: 150,
+  minGapMs: 0,
+});

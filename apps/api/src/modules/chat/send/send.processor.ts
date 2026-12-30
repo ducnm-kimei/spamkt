@@ -566,7 +566,7 @@ export function createSendHandlers(deps: {
       let quota: { ok: true } | { ok: false; waitMs: number };
       let reserved: { ok: true } | SendWait = { ok: true };
       try {
-        quota = await reserveCampaignQuota(conn(), account, member);
+        quota = await reserveCampaignQuota(conn(), account, member, checked.friend);
         if (quota.ok) reserved = await reserveSend(conn(), account, member, limits, deps.random);
       } catch {
         await release(); // nothing was sent

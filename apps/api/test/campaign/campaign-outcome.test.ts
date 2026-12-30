@@ -29,6 +29,8 @@ import {
   prepareCampaignSend,
   recheckCampaignRetry,
 } from '../../src/modules/campaign/campaign-send.repository.js';
+import { requeueUnreached } from '../../src/modules/campaign/campaign-resend.repository.js';
+import { pendingRecipientIds } from '../../src/modules/campaign/campaign-feed.repository.js';
 import { applyCampaignTransition } from '../../src/modules/campaign/campaign-transition.repository.js';
 import { handleOwnEcho } from '../../src/modules/chat/inbound/echo-merge.js';
 import { queueCampaignMessage } from '../../src/modules/chat/send/outbound.repository.js';
@@ -679,6 +681,104 @@ it('unknown results decided before the last resume do not pause again', async ()
   expect(await evaluate(c.id)).toBe('none');
   expect(await campaignOf(c.id)).toMatchObject({ status: 'running' });
   expect(await stopAudits(c.id)).toHaveLength(1);
+});
+
+/** Ages the messages past the settle time of a late echo, optionally with the SDK's code. */
+const ageMessages = (ids: string[], code: number | null = null) =>
+  w.exec(
+    `UPDATE messages SET updated_at = now() - interval '10 minutes', send_sdk_code = $2
+     WHERE id = ANY($1::uuid[])`,
+    [ids, code],
+  );
+const requeue = (campaignId: string, tenant = w.tenant) =>
+  withTenant(tenant, (tx) => requeueUnreached(tx, campaignId));
+
+it('a resume sends unconfirmed recipients again first, once each, with a message of its own', async () => {
+  const { c, targets } = await queuedWithMessages(4, 2);
+  await settleResults(targets, 2, 2);
+  const lost = targets.slice(2);
+  await ageMessages(
+    lost.map((t) => t.id),
+    127,
+  );
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'pending', queued_at = NULL
+     WHERE campaign_id = $1 AND message_id IS NULL`,
+    [c.id],
+  );
+  // Another tenant touches nothing.
+  expect(await requeue(c.id, w.otherTenant)).toBe(0);
+  expect(await requeue(c.id)).toBe(2);
+  for (const t of lost) {
+    expect(await recipientOf(t.recipientId)).toMatchObject({
+      status: 'pending',
+      reason: null,
+      decided: false,
+      message: null,
+    });
+    expect(await messageStatus(t.id)).toBe('unknown'); // the old message stays as history
+  }
+  for (const t of targets.slice(0, 2))
+    expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent', message: t.id });
+  const order = await withTenant(w.tenant, (tx) => pendingRecipientIds(tx, c.id, 50, false));
+  expect(order).toHaveLength(4);
+  expect(order.slice(0, 2).sort()).toEqual(lost.map((t) => t.recipientId).sort());
+
+  // The resend is a new message; unconfirmed again, it is not sent a third time.
+  const again = lost[0]!;
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'queued', queued_at = now() WHERE id = $1`,
+    [again.recipientId],
+  );
+  const made = await withTenant(w.tenant, (tx) =>
+    prepareCampaignSend(tx, { recipientId: again.recipientId, accountId: w.accA, now: NOW }),
+  );
+  if (made.kind !== 'send') throw new Error(`EXPECTED_SEND_${made.kind}`);
+  expect(made.messageId).not.toBe(again.id);
+  await withTenant(w.tenant, (tx) =>
+    markSendUnknown(tx, { ...again, id: made.messageId, sentAt: made.sentAt }),
+  );
+  await ageMessages([made.messageId]);
+  expect(await requeue(c.id)).toBe(0);
+  expect(await recipientOf(again.recipientId)).toMatchObject({ status: 'sent' });
+});
+
+it('a resume leaves out blocked, fresh, answered and replied recipients and final failures', async () => {
+  const { c, targets } = await queuedWithMessages(7);
+  const [blocked, fresh, written, replied, invalid, offline, delivered] = targets as [
+    Target,
+    Target,
+    Target,
+    Target,
+    Target,
+    Target,
+    Target,
+  ];
+  for (const t of [blocked, fresh, written, replied, delivered])
+    await withTenant(w.tenant, (tx) => markSendUnknown(tx, t));
+  await withTenant(w.tenant, (tx) => markSendFailed(tx, invalid, 'blocked'));
+  await withTenant(w.tenant, (tx) => markSendFailed(tx, offline, 'not_connected'));
+  await ageMessages([written.id, replied.id, invalid.id, offline.id, delivered.id]);
+  await ageMessages([blocked.id], 122);
+  // Staff wrote in the thread after the campaign message.
+  await withTenant(w.tenant, (tx) =>
+    queueCampaignMessage(tx, {
+      tenantId: w.tenant,
+      conversationId: written.conversationId,
+      accountId: w.accA,
+      externalMessageId: uuidv7(),
+      text: 'x',
+    }),
+  );
+  await w.exec(`UPDATE campaign_recipients SET replied_at = now() WHERE id = $1`, [
+    replied.recipientId,
+  ]);
+  expect(await applyEcho(delivered)).toBe(true);
+  expect(await requeue(c.id)).toBe(1);
+  expect(await recipientOf(offline.recipientId)).toMatchObject({ status: 'pending' });
+  expect(await recipientOf(invalid.recipientId)).toMatchObject({ status: 'failed' });
+  for (const t of [blocked, fresh, written, replied, delivered])
+    expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent', message: t.id });
 });
 
 it("another tenant's evaluation of unknown results changes nothing", async () => {

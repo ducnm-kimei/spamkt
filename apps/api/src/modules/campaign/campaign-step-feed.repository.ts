@@ -21,10 +21,12 @@ import {
   COUNTS_AS_SENT,
   MAX_WAITING_PER_ACCOUNT,
   msOf,
+  recentSendsMs,
   skipPendingRecipient,
   type FeedResult,
   QUEUED_FRESH,
 } from './campaign-feed.repository.js';
+import { customerIsFriendSql, isCustomerFriend } from './campaign-friend.js';
 import { contactFacts } from './segment-preview.repository.js';
 import {
   evaluateEnrollmentStop,
@@ -39,11 +41,13 @@ export async function dueStepRecipientIds(
   campaignId: string,
   limit: number,
   now: number,
+  friend: boolean,
 ): Promise<string[]> {
   const { rows } = await tx.execute<{ id: string }>(sql`SELECT id::text AS id
     FROM campaign_recipients
     WHERE campaign_id = ${campaignId}::uuid AND status = 'pending' AND enrollment_id IS NOT NULL
       AND due_at <= ${iso(now)}::timestamptz
+      AND ${customerIsFriendSql(sql`campaign_recipients.customer_id`, sql`campaign_recipients.channel_account_id`)} = ${friend}
     ORDER BY due_at, id LIMIT ${limit}`);
   return rows.map((row) => row.id);
 }
@@ -267,11 +271,7 @@ export async function feedStepOne(
     WHERE coalesce(c.merged_into_id, c.id) = ${customerId}::uuid
       AND ${COUNTS_AS_SENT('q.')}
       AND q.queued_at >= now() - interval '7 days'`);
-  const day = await tx.execute<{ t: number }>(sql`SELECT
-      (extract(epoch FROM queued_at) * 1000)::float8 AS t
-    FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
-      AND ${COUNTS_AS_SENT('')}
-      AND queued_at >= now() - interval '24 hours'`);
+  const friend = await isCustomerFriend(tx, customerId, r.account);
 
   const decision = decideStepSend({
     now,
@@ -282,7 +282,7 @@ export async function feedStepOne(
     conversationStatuses: facts?.statuses ?? [],
     lastContactAt: lastContact === null ? null : Number(lastContact),
     queuedAtTimes: msOf(week.rows),
-    unfriended: { recentSendsMs: msOf(day.rows) },
+    quota: { friend, recentSendsMs: await recentSendsMs(tx, r.account, friend) },
     dueAt: r.dueAt,
     sameLocalDayOnly: c.trigger?.type === 'birthday' && r.stepNo === 1,
   });

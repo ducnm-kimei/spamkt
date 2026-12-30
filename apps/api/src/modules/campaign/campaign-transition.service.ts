@@ -34,6 +34,7 @@ import {
   skipPendingRecipients,
   stopActiveEnrollments,
 } from './campaign-transition.repository.js';
+import { requeueUnreached } from './campaign-resend.repository.js';
 import * as active from './campaign-schedule.repository.js';
 import * as repo from './campaign.repository.js';
 import { tenantCampaignSettings } from './segment-preview.repository.js';
@@ -485,7 +486,8 @@ export class CampaignTransitionService {
     return this.decide(actor, id, raw, c, 'schedule', origin);
   }
 
-  /** paused|auto_paused → scheduled before the start, else running; never an edited campaign. */
+  /** paused|auto_paused → scheduled before the start, else running; never an edited campaign. The
+   * recipients a broadcast did not reach are sent to again first, once each (requeueUnreached). */
   resume(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
     const go = async (tx: Tx, p: shared.EffectivePermissions, row: Row) => {
       const body = shared.campaignActionBodySchema.safeParse(raw);
@@ -524,8 +526,9 @@ export class CampaignTransitionService {
         audit: { action: 'campaign.resumed', after: { from } },
         context: c,
       });
+      const resent = await requeueUnreached(tx, row.id);
       await active.enqueueCampaignDispatch(tx, row.id, saved.version);
-      return saved;
+      return resent === 0 ? saved : repo.withFreshCounts(tx, saved);
     };
     return this.run(actor, 'view', id, go, go);
   }

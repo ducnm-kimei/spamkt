@@ -5490,8 +5490,11 @@ export const campaignRecipients = pgTable(
     // Migration 0144 (lookupUnknown): when the feed last asked Zalo for the phone, failed answers.
     lookupAt: timestamp('lookup_at', { withTimezone: true }),
     lookupAttempts: smallint('lookup_attempts').notNull().default(0),
+    // Migration 0149: times put back to pending by a resume after an unconfirmed send.
+    resendCount: smallint('resend_count').notNull().default(0),
   },
   (t) => [
+    check('campaign_recipients_resend_count', sql`${t.resendCount} >= 0`),
     unique('campaign_recipients_tenant_id_id_key').on(t.tenantId, t.id),
     uniqueIndex('campaign_recipients_broadcast_key')
       .on(t.tenantId, t.campaignId, t.customerId)
