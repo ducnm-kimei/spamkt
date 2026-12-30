@@ -53,6 +53,7 @@ import {
   expireUnsettledRecipients,
   FEED_BATCH,
   feedOne,
+  type FeedResult,
   feedRules,
   hasUnfinishedRecipients,
   nextLookupRecipientId,
@@ -107,7 +108,13 @@ type Tick =
   | { next: 'done' }
   | { next: 'complete' }
   | { next: 'delay'; ms: number; reconcile?: boolean }
-  | { next: 'feed'; rules: CampaignRules; ids: string[]; lookupId: string | null };
+  | {
+      next: 'feed';
+      rules: CampaignRules;
+      strangerIds: string[];
+      friendIds: string[];
+      lookupId: string | null;
+    };
 
 /** One feed tick of a running campaign; always ends in a delay, unless nothing is left to feed
  * (no pending recipient, none queued without a message, none whose message is unsettled): then the
@@ -147,19 +154,20 @@ async function feed(
     await addListNewcomers(tx, locked);
     if ((await evaluateCampaign(tx, campaignId)) !== 'none') return { next: 'done' };
     await expireUnsettledRecipients(tx, campaignId);
-    const ids = await pendingRecipientIds(tx, campaignId, FEED_BATCH);
+    const strangerIds = await pendingRecipientIds(tx, campaignId, FEED_BATCH, false);
+    const friendIds = await pendingRecipientIds(tx, campaignId, FEED_BATCH, true);
     // Nothing pending: one statement over pending and queued-without-message decides whether to
     // look again (a recipient campaign.send just sent back to pending); then a queued recipient
     // whose message has no final result yet keeps the job alive; else the campaign completes.
     const lookupId = await nextLookupRecipientId(tx, campaignId);
-    if (ids.length === 0 && lookupId === null) {
+    if (strangerIds.length === 0 && friendIds.length === 0 && lookupId === null) {
       if (await hasUnfinishedRecipients(tx, campaignId))
         return { next: 'delay', ms: FEED_FULL_RETRY_MS, reconcile: true };
       if (await hasUnsettledRecipients(tx, campaignId))
         return { next: 'delay', ms: FEED_FULL_RETRY_MS, reconcile: true };
       return { next: 'complete' };
     }
-    return { next: 'feed', rules, ids, lookupId };
+    return { next: 'feed', rules, strangerIds, friendIds, lookupId };
   });
   if (tick.next === 'complete' || (tick.next === 'delay' && tick.reconcile))
     await reconcileReplies((fn) => job.inTenant(fn), 100, logger).catch(() => {
@@ -173,22 +181,21 @@ async function feed(
     if ((await job.inTenant((tx) => evaluateCampaign(tx, campaignId))) !== 'none') return;
     return job.delay(FEED_FULL_RETRY_MS);
   }
-  let wait = tick.ids.length > 0 ? FEED_TICK_MS : FEED_FULL_RETRY_MS;
-  for (const recipientId of tick.ids) {
-    const t = now();
-    const result = await job.inTenant((tx) =>
-      feedOne(tx, { campaignId, recipientId, rules: tick.rules, now: t }),
-    );
-    if (result === 'stopped') return;
-    if (result === 'full') {
+  const one = (recipientId: string, t: number) =>
+    job.inTenant((tx) => feedOne(tx, { campaignId, recipientId, rules: tick.rules, now: t }));
+  let wait = Infinity;
+  // Strangers first: at most one goes out, and their wait never holds the friends back.
+  for (const ids of [tick.strangerIds, tick.friendIds]) {
+    if (ids.length === 0) continue;
+    const group = await feedGroup(ids, now, one);
+    if (group === 'stopped') return;
+    if (group === 'full') {
       wait = FEED_FULL_RETRY_MS;
       break;
     }
-    if (typeof result === 'object' && 'defer' in result) {
-      wait = Math.max(1_000, result.defer - t);
-      break;
-    }
+    wait = Math.min(wait, group.deferMs ?? FEED_TICK_MS);
   }
+  if (wait === Infinity) wait = FEED_FULL_RETRY_MS;
   // Lookups have a pace of their own: a full message queue or quota does not hold them back.
   if (tick.lookupId !== null) {
     const next = await lookUpOne(campaignId, tick.lookupId, tick.rules, job, now, lookup);
@@ -196,6 +203,24 @@ async function feed(
     wait = Math.min(wait, next);
   }
   return job.delay(wait);
+}
+
+/** Feeds one group (friends or strangers) in order, up to the first recipient who must wait. */
+async function feedGroup(
+  ids: readonly string[],
+  now: Clock,
+  one: (recipientId: string, t: number) => Promise<FeedResult>,
+): Promise<'stopped' | 'full' | { deferMs: number | null; worked: boolean }> {
+  let worked = false;
+  for (const id of ids) {
+    const t = now();
+    const result = await one(id, t);
+    if (result === 'stopped' || result === 'full') return result;
+    if (typeof result === 'object' && 'defer' in result)
+      return { deferMs: Math.max(1_000, result.defer - t), worked };
+    if (result === 'queued' || result === 'skipped') worked = true;
+  }
+  return { deferMs: null, worked };
 }
 
 /** Looks one recipient's phone up when the account's turn has come; answers when to tick again. */
@@ -239,7 +264,13 @@ async function lookUpOne(
 type ContinuousTick =
   | { next: 'done' }
   | { next: 'delay'; ms: number }
-  | { next: 'feed'; rules: CampaignRules; enrollmentIds: string[]; recipientIds: string[] };
+  | {
+      next: 'feed';
+      rules: CampaignRules;
+      enrollmentIds: string[];
+      strangerIds: string[];
+      friendIds: string[];
+    };
 
 async function feedContinuous(campaignId: string, job: Job, now: Clock): Promise<void> {
   const slotEnd = Math.floor((job.addedAt ?? now()) / HOUR_MS) * HOUR_MS + HOUR_MS;
@@ -279,7 +310,8 @@ async function feedContinuous(campaignId: string, job: Job, now: Clock): Promise
       next: 'feed',
       rules,
       enrollmentIds: await advanceCandidates(tx, campaignId, FEED_BATCH),
-      recipientIds: await dueStepRecipientIds(tx, campaignId, FEED_BATCH, t),
+      strangerIds: await dueStepRecipientIds(tx, campaignId, FEED_BATCH, t, false),
+      friendIds: await dueStepRecipientIds(tx, campaignId, FEED_BATCH, t, true),
     };
   });
 
@@ -294,18 +326,20 @@ async function feedContinuous(campaignId: string, job: Job, now: Clock): Promise
     if (result === 'stopped') return;
     if (result === 'created' || result === 'completed') didWork = true;
   }
-  for (const recipientId of tick.recipientIds) {
-    const t = now();
-    const result = await job.inTenant((tx) =>
-      feedStepOne(tx, { campaignId, recipientId, rules: tick.rules, now: t }),
-    );
-    if (result === 'stopped') return;
-    if (result === 'full') return job.delay(CONTINUOUS_MAX_DELAY_MS);
-    if (typeof result === 'object' && 'defer' in result)
-      return job.delay(Math.max(1_000, Math.min(CONTINUOUS_MAX_DELAY_MS, result.defer - t)));
-    if (result === 'queued' || result === 'skipped') didWork = true;
+  const one = (recipientId: string, t: number) =>
+    job.inTenant((tx) => feedStepOne(tx, { campaignId, recipientId, rules: tick.rules, now: t }));
+  let wait = CONTINUOUS_MAX_DELAY_MS;
+  let deferred = false;
+  for (const ids of [tick.strangerIds, tick.friendIds]) {
+    const group = await feedGroup(ids, now, one);
+    if (group === 'stopped') return;
+    if (group === 'full') return job.delay(CONTINUOUS_MAX_DELAY_MS);
+    if (group.deferMs !== null) {
+      deferred = true;
+      wait = Math.min(wait, group.deferMs);
+    } else if (group.worked) wait = FEED_TICK_MS;
   }
-  return job.delay(didWork ? FEED_TICK_MS : CONTINUOUS_MAX_DELAY_MS);
+  return job.delay(didWork && !deferred ? FEED_TICK_MS : wait);
 }
 
 async function dispatch(

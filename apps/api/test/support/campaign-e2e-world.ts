@@ -79,7 +79,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const connection = () => ({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
 const connect = () => new Redis(connection()).on('error', () => undefined);
 const rateKey = (account: string, set: string) => `spamkt:send-rate:${account}:${set}`;
-const rateSets = ['all', 'bulk', 'all:campaign'] as const;
+const rateSets = ['all', 'bulk', 'all:campaign', 'all:campaign:stranger'] as const;
 const limiterKeys = (account: string) => [...rateSets, 'next'].map((set) => rateKey(account, set));
 
 export type CustomerKind =

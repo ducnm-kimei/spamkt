@@ -2,6 +2,7 @@
 // feed and per-account send queue. FakeChannel is the only outbound boundary. Markers are set by the
 // owner role on the harness clock (two local days ahead of the real one).
 import { utcMsToLocal, type CampaignTriggerType } from '@spamkt/shared';
+import '../support/no-stranger-gap.js';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';

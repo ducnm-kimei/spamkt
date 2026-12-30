@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { UNFRIENDED_LIMIT } from './campaign-rules.ts';
+import { CAMPAIGN_SENDS_PER_HOUR, FRIEND_LIMIT, UNFRIENDED_LIMIT } from './campaign-rules.ts';
 import { ZALO_SEND_LIMITS } from './send-limits.ts';
 
 describe('ZALO_SEND_LIMITS (A16)', () => {
@@ -18,7 +18,9 @@ describe('ZALO_SEND_LIMITS (A16)', () => {
     expect(Object.isFrozen(ZALO_SEND_LIMITS)).toBe(true);
   });
 
-  it('leaves the unfriended campaign quota unchanged (Q-49 (b))', () => {
-    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 150, perDay: 100_000 });
+  it('splits 150 campaign sends an hour: a stranger every 5 minutes, friends the rest', () => {
+    expect(CAMPAIGN_SENDS_PER_HOUR).toBe(150);
+    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 12, perDay: 100_000, minGapMs: 5 * 60_000 });
+    expect(FRIEND_LIMIT).toEqual({ perHour: 138, perDay: 100_000 });
   });
 });

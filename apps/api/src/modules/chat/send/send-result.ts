@@ -19,6 +19,12 @@ import { applySentResult } from '../inbound/echo-merge.js';
 
 export const SEND_AUTO_ATTEMPTS = 5;
 export const SEND_RETRY_WINDOW_MS = 30 * 60_000;
+/** A campaign retry also waits for its turn among strangers (one every 5 minutes): that wait must not
+ * fail it. The campaign rules are rechecked at every attempt. */
+export const CAMPAIGN_RETRY_WINDOW_MS = 2 * 3_600_000;
+/** How long after its job was added a message of `origin` may still be retried or settled. */
+export const retryWindowMs = (origin: string) =>
+  origin === 'campaign' ? CAMPAIGN_RETRY_WINDOW_MS : SEND_RETRY_WINDOW_MS;
 export const SEND_RETRY_BASE_MS = 30_000;
 export const SEND_RETRY_MAX_MS = 5 * 60_000;
 
@@ -44,7 +50,7 @@ export const retryDelayMs = (attemptsMade: number) =>
 /** The decision for one outcome; `attemptsMade` counts this attempt (pure). */
 export function decideSendOutcome(
   outcome: SendOutcome,
-  ctx: { attemptsMade: number; addedAt: number; now: number },
+  ctx: { attemptsMade: number; addedAt: number; now: number; windowMs?: number },
 ): SendDecision {
   const result = outcome.kind === 'result' ? outcome.result : undefined;
   if (result?.status === 'sent') return { action: 'sent', result };
@@ -58,7 +64,7 @@ export function decideSendOutcome(
   const again =
     ctx.attemptsMade < SEND_AUTO_ATTEMPTS &&
     ctx.attemptsMade < MAX_SEND_ATTEMPTS &&
-    ctx.now + delayMs < ctx.addedAt + SEND_RETRY_WINDOW_MS;
+    ctx.now + delayMs < ctx.addedAt + (ctx.windowMs ?? SEND_RETRY_WINDOW_MS);
   return again ? { action: 'retry', code, delayMs, ...sdk } : { action: 'failed', code, ...sdk };
 }
 

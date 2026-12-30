@@ -975,7 +975,7 @@ it('does not treat the recipient itself as a merged-lineage duplicate on retry',
         retryOf: message.id,
       }),
     ),
-  ).toEqual({ kind: 'ready' });
+  ).toEqual({ kind: 'ready', friend: false });
   expect((await states(row)).recipients[1]).toMatchObject({
     status: 'queued',
     reason: null,

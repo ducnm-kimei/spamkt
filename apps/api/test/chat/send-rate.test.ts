@@ -2,7 +2,7 @@
 // invariant 6). Past reservations are seeded with ZADD at scores relative to the Redis clock (TIME),
 // never by sleeping. Random account UUIDs isolate runs; the keys of each account are deleted after
 // every test (no KEYS, no FLUSH).
-import { UNFRIENDED_LIMIT } from '@spamkt/shared';
+import { FRIEND_LIMIT, UNFRIENDED_LIMIT } from '@spamkt/shared';
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -10,6 +10,7 @@ import {
   CORE_SEND_LIMITS,
   type CoreSendLimits,
   releaseSend,
+  releaseCampaignQuota,
   reserveCampaignQuota,
   reserveSend,
   resolveCoreSendLimits,
@@ -25,11 +26,13 @@ const redis = new Redis(connection);
 redis.on('error', () => {
   /* Awaited commands report failures. */
 });
-type SetName = 'all' | 'bulk' | 'all:campaign';
+type SetName = 'all' | 'bulk' | 'all:campaign' | 'all:campaign:stranger';
 const accounts: string[] = [];
 const key = (account: string, k: SetName | 'next') => `spamkt:send-rate:${account}:${k}`;
 const keysOf = (account: string) =>
-  (['all', 'bulk', 'next', 'all:campaign'] as const).map((k) => key(account, k));
+  (['all', 'bulk', 'next', 'all:campaign', 'all:campaign:stranger'] as const).map((k) =>
+    key(account, k),
+  );
 afterEach(async () => {
   const keys = accounts.splice(0).flatMap(keysOf);
   if (keys.length) await redis.del(...keys);
@@ -173,17 +176,55 @@ describe('reserveSend: a ceiling re-imposed by an override', () => {
   });
 });
 
-describe('reserveCampaignQuota: unchanged by A16', () => {
-  const quota = (id: string) => reserveCampaignQuota(redis, id, `${uuidv7()}:0`);
+describe('reserveCampaignQuota', () => {
+  const quota = (id: string, friend = true) =>
+    reserveCampaignQuota(redis, id, `${uuidv7()}:0`, friend);
 
-  it('is 150 per hour and no daily cap', () => {
-    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 150, perDay: 100_000 });
+  it('spaces strangers 5 minutes apart and never holds friends back', async () => {
+    const id = account();
+    const oldest = await seed(id, 'all:campaign:stranger', 1, 60_000);
+    const result = await quota(id, false);
+    expect(result.ok).toBe(false);
+    await expectWaitMs(result.ok ? 0 : result.waitMs, oldest, 5 * 60_000);
+    expect(await quota(id)).toEqual({ ok: true });
+    expect(await quota(id)).toEqual({ ok: true });
+  });
+
+  it('a released stranger gives the turn back; the same member may reserve again', async () => {
+    const id = account();
+    const member = `${uuidv7()}:0`;
+    expect(await reserveCampaignQuota(redis, id, member, false)).toEqual({ ok: true });
+    expect(await reserveCampaignQuota(redis, id, member, false)).toEqual({ ok: true });
+    expect((await quota(id, false)).ok).toBe(false);
+    await releaseCampaignQuota(redis, id, member);
+    expect(await quota(id, false)).toEqual({ ok: true });
+  });
+
+  it('a retry waits for its turn after a later stranger, then moves its slot', async () => {
+    const id = account();
+    const mine = `${uuidv7()}:0`;
+    const now = await redisNow();
+    const set = key(id, 'all:campaign:stranger');
+    await redis.zadd(set, now - 6 * 60_000, mine, now - 60_000, 'other:0');
+    const result = await reserveCampaignQuota(redis, id, mine, false);
+    expect(result.ok).toBe(false);
+    await expectWaitMs(result.ok ? 0 : result.waitMs, now - 60_000, 5 * 60_000);
+    expect(Number(await redis.zscore(set, mine))).toBe(now - 6 * 60_000); // kept its place
+    await redis.zadd(set, now - 6 * 60_000, 'other:0');
+    expect(await reserveCampaignQuota(redis, id, mine, false)).toEqual({ ok: true });
+    expect(Number(await redis.zscore(set, mine))).toBeGreaterThanOrEqual(now);
+    expect((await quota(id, false)).ok).toBe(false); // the next stranger waits after the retry
+  });
+
+  it('is 138 friends and 12 strangers an hour, and no daily cap', () => {
+    expect(FRIEND_LIMIT).toEqual({ perHour: 138, perDay: 100_000 });
+    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 12, perDay: 100_000, minGapMs: 300_000 });
   });
 
   it.each([
     // [name, seeded in all:campaign, oldest ago, window that blocks (null: reserved)]
-    ['150 in the hour', 150, 30 * 60_000, HOUR],
-    ['149 in the hour', 149, 30 * 60_000, null],
+    ['138 in the hour', 138, 30 * 60_000, HOUR],
+    ['137 in the hour', 137, 30 * 60_000, null],
     ['150 over the last day, none in the hour', 150, 3 * HOUR, null],
   ] as const)('%s', async (_name, count, ago, blocks) => {
     const id = account();
@@ -200,9 +241,9 @@ describe('reserveCampaignQuota: unchanged by A16', () => {
     const id = account();
     await seed(id, 'all', 150, 30 * 60_000);
     await seed(id, 'bulk', 105, 30 * 60_000);
-    await seed(id, 'all:campaign', 149, 30 * 60_000);
-    expect(await quota(id)).toEqual({ ok: true }); // the 150th in the hour
-    expect((await quota(id)).ok).toBe(false); // the 151st
+    await seed(id, 'all:campaign', 137, 30 * 60_000);
+    expect(await quota(id)).toEqual({ ok: true }); // the 138th in the hour
+    expect((await quota(id)).ok).toBe(false); // the 139th
   });
 });
 

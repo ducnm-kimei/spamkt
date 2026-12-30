@@ -410,15 +410,48 @@ it('stops on an opted-out enrollment and campaign end without creating a next st
   expect((await recipients(ended)).filter((r) => r.step > 1)).toHaveLength(0);
 });
 
+/** Friends of the account: strangers would wait 5 minutes for each other. */
+const befriend = (people: { threads: string[] }[]) =>
+  w.exec(
+    `INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id, is_friend,
+       last_synced_at)
+     SELECT gen_random_uuid(), tenant_id, channel_account_id, 'user', thread_id, true, now()
+     FROM conversations WHERE id = ANY($1::uuid[])`,
+    [people.map((p) => p.threads[0])],
+  );
+
+it('a due stranger waits their turn while a due friend is fed', async () => {
+  const c = await continuous();
+  const last = await person();
+  await w.exec(
+    `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id,
+      customer_id, conversation_id, status, queued_at) VALUES ($1, $2, $3, $4, $5, $6, 'queued', $7)`,
+    [uuidv7(), w.tenant, c, w.accA, last.customer, last.threads[0], iso(NOW - 1000)],
+  );
+  const stranger = await person();
+  const friend = await person();
+  await befriend([friend]);
+  await enroll(c, stranger.customer);
+  await enroll(c, friend.customer);
+  await run(c);
+  const rows = await w.rows<{ customer: string; status: string }>(sql`SELECT
+      customer_id::text AS customer, status
+    FROM campaign_recipients WHERE campaign_id = ${c}::uuid`);
+  expect(rows.find((r) => r.customer === friend.customer)?.status).toBe('queued');
+  expect(rows.find((r) => r.customer === stranger.customer)?.status).toBe('pending');
+});
+
 it('serializes two feeders and resumes after a crash without duplicate jobs', async () => {
   const c = await continuous();
   const targets = await Promise.all(Array.from({ length: 10 }, () => person()));
+  await befriend(targets);
   for (const p of targets) await enroll(c, p.customer);
   await Promise.all([run(c), run(c)]);
   expect((await sendJobs(c)).length).toBe(10);
 
   const resumed = await continuous();
   const crashTargets = await Promise.all(Array.from({ length: 10 }, () => person()));
+  await befriend(crashTargets);
   for (const p of crashTargets) await enroll(resumed, p.customer);
   await expect(run(resumed, { failAfter: 5 })).rejects.toThrow('TEST_CRASH');
   expect((await sendJobs(resumed)).length).toBe(3);

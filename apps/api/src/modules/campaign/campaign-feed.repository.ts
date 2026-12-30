@@ -1,4 +1,4 @@
-// S6-09b; CLAUDE.md invariants 1, 6; erd.md decisions 42, 43; Q-49 (b). The feed step of the
+// S6-09b; CLAUDE.md invariants 1, 6; erd.md decisions 42, 43. The feed step of the
 // campaign.dispatch job, inside the caller's withTenant: one pending recipient per transaction is
 // decided by decideRecipient and becomes skipped(reason) or queued + a campaign.send job on its
 // account's send queue. No messages row here (decision 43: the send job creates it).
@@ -20,6 +20,8 @@ import { accountBelongsToTenant } from '../channel/channel-account.repository.js
 import { lockAccountFeed, lookupWaitMs } from '../channel/lookup-pace.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
+import { customerIsFriendSql, isCustomerFriend, threadIsFriendSql } from './campaign-friend.js';
+import { skipSet } from './campaign-prior.js';
 import { ensureCampaignThread, knownUidSql, openableBy } from './campaign-thread.repository.js';
 import { contactFacts, tenantCampaignSettings } from './segment-preview.repository.js';
 
@@ -46,6 +48,20 @@ export const COUNTS_AS_SENT = (q: string) =>
   sql.raw(`(${q}status IN ('queued', 'sent')
     OR (${q}status = 'skipped' AND ${q}reason_code = 'send_expired' AND ${q}message_id IS NOT NULL)
     OR (${q}status = 'failed' AND ${q}reason_code NOT IN (${CAMPAIGN_NOT_SENT_CODES.map((c) => `'${c}'`).join(', ')})))`);
+/** The times of the last 7 days (epoch ms) at which `customerId`'s merge lineage counts as messaged by
+ * any campaign of the tenant (decision 42), the unconfirmed message before a resend included: it may
+ * have arrived (decision 46). */
+export async function weeklySendsMs(tx: Tx, customerId: string): Promise<number[]> {
+  const lineage = sql`JOIN customers c ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
+    WHERE coalesce(c.merged_into_id, c.id) = ${customerId}::uuid`;
+  const { rows } = await tx.execute<{ t: number }>(sql`SELECT
+      (extract(epoch FROM q.queued_at) * 1000)::float8 AS t
+    FROM campaign_recipients q ${lineage}
+      AND ${COUNTS_AS_SENT('q.')} AND q.queued_at >= now() - interval '7 days'
+    UNION ALL SELECT (extract(epoch FROM q.prior_queued_at) * 1000)::float8
+    FROM campaign_recipients q ${lineage} AND q.prior_queued_at >= now() - interval '7 days'`);
+  return msOf(rows);
+}
 /** Another profile of `customerId`'s merge lineage has a message of this campaign that may
  * have reached Zalo (same rule as the weekly cap), so the kept profile must not get it again. */
 export async function lineageAlreadyReached(tx: Tx, campaignId: string, customerId: string) {
@@ -53,12 +69,25 @@ export async function lineageAlreadyReached(tx: Tx, campaignId: string, customer
     SELECT 1 FROM campaign_recipients q JOIN customers c
       ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
     WHERE q.campaign_id = ${campaignId}::uuid AND q.customer_id <> ${customerId}::uuid
-      AND c.merged_into_id = ${customerId}::uuid AND q.message_id IS NOT NULL
-      AND ${COUNTS_AS_SENT('q.')}) AS found`);
+      AND c.merged_into_id = ${customerId}::uuid
+      AND ((q.message_id IS NOT NULL AND ${COUNTS_AS_SENT('q.')})
+        OR q.prior_queued_at IS NOT NULL)) AS found`);
   return rows[0]?.found === true;
 }
 
-/** Pending recipients read per feed tick. */
+/** The account's campaign sends of the last 24 hours to friends, or to strangers (epoch ms). */
+export async function recentSendsMs(tx: Tx, accountId: string, friend: boolean): Promise<number[]> {
+  const { rows } = await tx.execute<{ t: number }>(sql`SELECT
+      (extract(epoch FROM q.queued_at) * 1000)::float8 AS t
+    FROM campaign_recipients q
+    JOIN conversations cv ON cv.tenant_id = q.tenant_id AND cv.id = q.conversation_id
+    WHERE q.channel_account_id = ${accountId}::uuid
+      AND ${COUNTS_AS_SENT('q.')} AND q.queued_at >= now() - interval '24 hours'
+      AND ${threadIsFriendSql(sql`cv.thread_id`, sql`q.channel_account_id`)} = ${friend}`);
+  return msOf(rows);
+}
+
+/** Pending recipients read per feed tick, for each of friends and strangers. */
 export const FEED_BATCH = 20;
 
 /** The tighter of the approval snapshot and the tenant's current settings (decision 45). A snapshot
@@ -72,15 +101,26 @@ export async function feedRules(
   return effectiveRules(snapshot, current);
 }
 
+/** A late echo may still confirm an unconfirmed message this young: its resend waits. */
+const RESEND_SETTLE_MS = 5 * 60_000;
+
+/** Recipients to resend come first (resend_count), then those found by a lookup.
+ * Friends and strangers are read apart: a stranger waiting for their turn never holds back friends. */
 export async function pendingRecipientIds(
   tx: Tx,
   campaignId: string,
   limit: number,
+  friend: boolean,
 ): Promise<string[]> {
   const { rows } = await tx.execute<{ id: string }>(sql`SELECT r.id::text AS id
     FROM campaign_recipients r JOIN campaigns c ON c.tenant_id = r.tenant_id AND c.id = r.campaign_id
     WHERE r.campaign_id = ${campaignId}::uuid AND r.status = 'pending' AND NOT ${NEEDS_LOOKUP}
-    ORDER BY r.lookup_at IS NULL, r.id LIMIT ${limit}`);
+      AND ${customerIsFriendSql(sql`r.customer_id`, sql`r.channel_account_id`, sql`r.conversation_id`)} = ${friend}
+      AND (r.prior_message_id IS NULL OR NOT EXISTS (SELECT 1 FROM messages pm
+        WHERE pm.tenant_id = r.tenant_id AND pm.id = r.prior_message_id
+          AND pm.sent_at = r.prior_message_sent_at
+          AND pm.send_status = 'unknown' AND pm.updated_at > now() - ${RESEND_SETTLE_MS}::int * interval '1 millisecond'))
+    ORDER BY r.resend_count DESC, r.lookup_at IS NULL, r.id LIMIT ${limit}`);
   return rows.map((r) => r.id);
 }
 
@@ -117,8 +157,7 @@ export async function hasUnfinishedRecipients(tx: Tx, campaignId: string): Promi
  * have no message (their send job is gone). Only campaign_recipients rows are locked; a send job
  * that creates the message first wins (the guard is re-evaluated on the locked row). */
 export async function expireStaleRecipients(tx: Tx, campaignId: string): Promise<number> {
-  const result = await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
-      reason_code = 'send_expired', decided_at = clock_timestamp(), updated_at = clock_timestamp()
+  const result = await tx.execute(sql`UPDATE campaign_recipients SET ${skipSet('send_expired')}
     WHERE campaign_id = ${campaignId}::uuid AND status = 'queued' AND message_id IS NULL
       AND NOT (${QUEUED_FRESH})`);
   return result.rowCount ?? 0;
@@ -167,8 +206,7 @@ export async function skipPendingRecipient(
   recipientId: string,
   reason: string,
 ): Promise<FeedResult> {
-  const { rowCount } = await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
-      reason_code = ${reason}, decided_at = clock_timestamp(), updated_at = clock_timestamp()
+  const { rowCount } = await tx.execute(sql`UPDATE campaign_recipients SET ${skipSet(reason)}
     WHERE id = ${recipientId}::uuid AND status = 'pending'`);
   return (rowCount ?? 0) > 0 ? 'skipped' : 'gone';
 }
@@ -253,17 +291,8 @@ export async function feedOne(
 
   const lastContact = facts?.lastContactAt ?? null;
   const optedOut = await isCustomerOptedOut(tx, r.customer);
-  // Every profile of the merge lineage, every campaign of the tenant (decision 42).
-  const week = await tx.execute<{ t: number }>(sql`SELECT
-      (extract(epoch FROM q.queued_at) * 1000)::float8 AS t
-    FROM campaign_recipients q JOIN customers c ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
-    WHERE coalesce(c.merged_into_id, c.id) = ${r.customer}::uuid
-      AND ${COUNTS_AS_SENT('q.')} AND q.queued_at >= now() - interval '7 days'`);
-  // Q-49 (b): every customer counts as not yet a friend, so the account's low quota binds all.
-  const day = await tx.execute<{ t: number }>(sql`SELECT
-      (extract(epoch FROM queued_at) * 1000)::float8 AS t
-    FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
-      AND ${COUNTS_AS_SENT('')} AND queued_at >= now() - interval '24 hours'`);
+  const week = await weeklySendsMs(tx, r.customer);
+  const friend = await isCustomerFriend(tx, r.customer, r.account, r.conversation);
 
   const decision = decideRecipient({
     now,
@@ -274,8 +303,11 @@ export async function feedOne(
     optedOut,
     conversationStatuses: facts?.statuses ?? [],
     lastContactAt: lastContact === null ? null : Number(lastContact),
-    queuedAtTimes: msOf(week.rows),
-    unfriended: { recentSendsMs: phone === null ? msOf(day.rows) : [] },
+    queuedAtTimes: week,
+    quota: {
+      friend,
+      recentSendsMs: phone === null ? await recentSendsMs(tx, r.account, friend) : [],
+    },
   });
   if (decision.action === 'skip') return skipPendingRecipient(tx, recipientId, decision.reason);
   if (decision.action === 'defer') return { defer: decision.until };

@@ -8,6 +8,7 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import type { AuditWriter } from '../audit/audit-writer.js';
 import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign.repository.js';
+import { skipSet } from './campaign-prior.js';
 import { enqueueCampaignNotify } from './campaign-notify.js';
 
 export type CampaignTransitionAudit =
@@ -122,9 +123,7 @@ export async function skipPendingRecipients(
   campaignId: string,
   reasonCode: 'campaign_cancelled' | 'audience_changed',
 ): Promise<void> {
-  await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
-      reason_code = ${reasonCode}, decided_at = clock_timestamp(),
-      updated_at = clock_timestamp()
+  await tx.execute(sql`UPDATE campaign_recipients SET ${skipSet(reasonCode)}
     WHERE campaign_id = ${campaignId}::uuid
       AND (status = 'pending' OR (status = 'queued' AND message_id IS NULL))`);
 }

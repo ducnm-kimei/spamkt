@@ -185,6 +185,11 @@ export async function safetyFacts(
         OFFSET 0
       ) q
       UNION ALL
+      SELECT l.root, 'queued', NULL, NULL, NULL, p.prior_queued_at
+      FROM lineage l JOIN campaign_recipients p
+        ON p.tenant_id = current_setting('app.tenant_id')::uuid AND p.customer_id = l.id
+          AND p.prior_queued_at >= ${new Date(now - 7 * DAY_MS).toISOString()}::timestamptz
+      UNION ALL
       SELECT i.id, NULL, NULL, NULL, NULL, NULL FROM unnest(${sql.param(ids)}::uuid[]) AS i(id)
     )
     SELECT f.root::text AS id, coalesce(bool_or(f.has_thread), false) AS "hasThread",

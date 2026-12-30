@@ -44,7 +44,7 @@ BEGIN
   FROM (SELECT col.attname || ':' || CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(x.grantee) END
    || ':' || x.privilege_type || CASE WHEN x.is_grantable THEN '+' ELSE '' END AS e
    FROM pg_attribute col, aclexplode(col.attacl) x WHERE col.attrelid = tbl) AS acl;
- IF got IS DISTINCT FROM 'conversation_id:spa_app:UPDATE,decided_at:spa_app:UPDATE,lookup_at:spa_app:UPDATE,lookup_attempts:spa_app:UPDATE,message_id:spa_app:UPDATE,message_sent_at:spa_app:UPDATE,queued_at:spa_app:UPDATE,reason_code:spa_app:UPDATE,replied_at:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE' THEN
+ IF got IS DISTINCT FROM 'conversation_id:spa_app:UPDATE,decided_at:spa_app:UPDATE,lookup_at:spa_app:UPDATE,lookup_attempts:spa_app:UPDATE,message_id:spa_app:UPDATE,message_sent_at:spa_app:UPDATE,prior_message_id:spa_app:UPDATE,prior_message_sent_at:spa_app:UPDATE,prior_queued_at:spa_app:UPDATE,queued_at:spa_app:UPDATE,reason_code:spa_app:UPDATE,replied_at:spa_app:UPDATE,resend_count:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE' THEN
   RAISE EXCEPTION 'campaign_recipients: column ACL is %', got;
  END IF;
 
@@ -78,11 +78,11 @@ BEGIN
  SELECT string_agg(attname || ':' || format_type(atttypid, atttypmod) || ':' || attnotnull::text, ',' ORDER BY attnum)
   INTO got FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped
    AND attname NOT IN ('enrollment_id', 'step_no', 'due_at', 'replied_at');
- IF got IS DISTINCT FROM 'id:uuid:true,tenant_id:uuid:true,campaign_id:uuid:true,channel_account_id:uuid:true,customer_id:uuid:true,conversation_id:uuid:false,status:text:true,reason_code:text:false,message_id:uuid:false,message_sent_at:timestamp with time zone:false,queued_at:timestamp with time zone:false,decided_at:timestamp with time zone:false,created_at:timestamp with time zone:true,updated_at:timestamp with time zone:true,lookup_at:timestamp with time zone:false,lookup_attempts:smallint:true' THEN
+ IF got IS DISTINCT FROM 'id:uuid:true,tenant_id:uuid:true,campaign_id:uuid:true,channel_account_id:uuid:true,customer_id:uuid:true,conversation_id:uuid:false,status:text:true,reason_code:text:false,message_id:uuid:false,message_sent_at:timestamp with time zone:false,queued_at:timestamp with time zone:false,decided_at:timestamp with time zone:false,created_at:timestamp with time zone:true,updated_at:timestamp with time zone:true,lookup_at:timestamp with time zone:false,lookup_attempts:smallint:true,resend_count:smallint:true,prior_message_id:uuid:false,prior_message_sent_at:timestamp with time zone:false,prior_queued_at:timestamp with time zone:false' THEN
   RAISE EXCEPTION 'campaign_recipients: columns are %', got;
  END IF;
- IF (SELECT count(*) FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped) <> 20 THEN
-  RAISE EXCEPTION 'campaign_recipients: expected 18 columns';
+ IF (SELECT count(*) FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped) <> 24 THEN
+  RAISE EXCEPTION 'campaign_recipients: expected 24 columns';
  END IF;
  FOR r IN SELECT * FROM (VALUES
   ('enrollment_id', 'uuid', false), ('step_no', 'smallint', true),
@@ -118,10 +118,10 @@ BEGIN
  END LOOP;
  SELECT string_agg(conname, ',' ORDER BY conname COLLATE "C") INTO got
   FROM pg_constraint WHERE conrelid = tbl AND contype = 'c';
- IF got IS DISTINCT FROM 'campaign_recipients_broadcast_step,campaign_recipients_conversation_required,campaign_recipients_decided_at,campaign_recipients_due_pair,campaign_recipients_message_pair,campaign_recipients_queued_at,campaign_recipients_reason_code_format,campaign_recipients_reason_required,campaign_recipients_replied_at,campaign_recipients_status,campaign_recipients_step_no' THEN
+ IF got IS DISTINCT FROM 'campaign_recipients_broadcast_step,campaign_recipients_conversation_required,campaign_recipients_decided_at,campaign_recipients_due_pair,campaign_recipients_message_pair,campaign_recipients_prior_pair,campaign_recipients_queued_at,campaign_recipients_reason_code_format,campaign_recipients_reason_required,campaign_recipients_replied_at,campaign_recipients_resend_count,campaign_recipients_status,campaign_recipients_step_no' THEN
   RAISE EXCEPTION 'campaign_recipients: checks are %', got;
  END IF;
- IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl) <> 18 THEN
+ IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl) <> 20 THEN
   RAISE EXCEPTION 'campaign_recipients: unexpected constraint count';
  END IF;
  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = tbl AND
@@ -129,12 +129,13 @@ BEGIN
   RAISE EXCEPTION 'campaign_recipients: constraints must be validated, with immediate NO ACTION FKs';
  END IF;
 
- IF (SELECT count(*) FROM pg_index WHERE indrelid = tbl) <> 11 THEN
-  RAISE EXCEPTION 'campaign_recipients: expected four key indexes and seven lookup indexes';
+ IF (SELECT count(*) FROM pg_index WHERE indrelid = tbl) <> 12 THEN
+  RAISE EXCEPTION 'campaign_recipients: expected four key indexes and eight lookup indexes';
  END IF;
  FOR r IN SELECT * FROM (VALUES
   ('campaign_recipients_campaign_status_idx', 'CREATE INDEX campaign_recipients_campaign_status_idx ON public.campaign_recipients USING btree (tenant_id, campaign_id, status)'),
   ('campaign_recipients_customer_queued_idx', 'CREATE INDEX campaign_recipients_customer_queued_idx ON public.campaign_recipients USING btree (tenant_id, customer_id, queued_at) WHERE (status = ANY (ARRAY[''queued''::text, ''sent''::text]))'),
+  ('campaign_recipients_prior_queued_idx', 'CREATE INDEX campaign_recipients_prior_queued_idx ON public.campaign_recipients USING btree (tenant_id, customer_id, prior_queued_at) WHERE (prior_queued_at IS NOT NULL)'),
   ('campaign_recipients_conversation_idx', 'CREATE INDEX campaign_recipients_conversation_idx ON public.campaign_recipients USING btree (tenant_id, conversation_id, channel_account_id) WHERE (conversation_id IS NOT NULL)'),
   ('campaign_recipients_message_idx', 'CREATE INDEX campaign_recipients_message_idx ON public.campaign_recipients USING btree (tenant_id, message_id) WHERE (message_id IS NOT NULL)'),
   ('campaign_recipients_broadcast_key', 'CREATE UNIQUE INDEX campaign_recipients_broadcast_key ON public.campaign_recipients USING btree (tenant_id, campaign_id, customer_id) WHERE (enrollment_id IS NULL)'),
