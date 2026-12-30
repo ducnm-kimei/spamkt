@@ -2,6 +2,7 @@
 // logging. Never drops silently (invariant 4): a bad cosmetic field degrades to null or `unknown`;
 // only a missing identity field rejects, and the caller dead-letters the stored raw payload.
 import {
+  clientOnlyEventId,
   inboundMessageSchema,
   inboundRecallSchema,
   UNKNOWN_MSG_TYPE,
@@ -25,6 +26,8 @@ export interface RawZcaMessage {
   data: {
     msgId?: RawId;
     cliMsgId?: RawId;
+    /** Set by sync-convert.ts only: an own message the phone has no `msgId` for. */
+    clientOnly?: boolean;
     uidFrom?: RawId;
     dName?: unknown;
     msgType?: unknown;
@@ -242,9 +245,14 @@ function envelope(
   // Non-object input (null in an `old_messages` batch, a number) rejects; it never throws.
   if (!isRecord(raw)) return 'schema_mismatch';
   const d = isRecord(raw.data) ? raw.data : {};
-  const externalEventId = toId(d.msgId);
-  if (!externalEventId) return 'missing_msg_id';
   const threadId = toId(raw.threadId);
+  const cliMsgId = toId(d.cliMsgId);
+  const externalEventId =
+    toId(d.msgId) ??
+    (d.clientOnly === true && raw.isSelf === true && threadId && cliMsgId
+      ? clientOnlyEventId(threadId, cliMsgId)
+      : null);
+  if (!externalEventId) return 'missing_msg_id';
   if (!threadId) return 'missing_thread_id';
   const threadType = threadKind(raw);
   if (threadType !== 'user' && threadType !== 'group') return threadType;

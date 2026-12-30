@@ -217,6 +217,16 @@ BEGIN
   INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at) VALUES(gen_random_uuid(),a,ts,cv,ca,'inbound','customer','webchat','text',repeat('x',129),ts);
   RAISE EXCEPTION 'expected check_violation';
  EXCEPTION WHEN check_violation THEN NULL; END;
+-- Migration 0149: an own message may have the client id alone; a customer message may not.
+ INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,received_at,cli_msg_id) VALUES(gen_random_uuid(),a,ts,cv,ca,'outbound','other_device','webchat','text',ts,'client-only');
+ BEGIN
+  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,received_at) VALUES(gen_random_uuid(),a,ts,cv,ca,'outbound','other_device','webchat','text',ts);
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,received_at,cli_msg_id) VALUES(gen_random_uuid(),a,ts,cv,ca,'inbound','customer','webchat','text',ts,'client-only');
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at,cli_msg_id) VALUES(gen_random_uuid(),a,ts,cv,ca,'inbound','customer','webchat','text','provider',ts,repeat('x',128));
  BEGIN
   INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at,cli_msg_id) VALUES(gen_random_uuid(),a,ts,cv,ca,'inbound','customer','webchat','text','provider',ts,repeat('x',129));

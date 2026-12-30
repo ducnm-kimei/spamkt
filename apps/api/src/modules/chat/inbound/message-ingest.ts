@@ -1,6 +1,7 @@
 import { v7 as uuidv7 } from 'uuid';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
 import {
+  clientOnlyEventId,
   E164_PHONE_PATTERN,
   isPlatformBlockedGlobalId,
   normalizeZaloDisplayName,
@@ -53,6 +54,14 @@ export function createMessageHandler(
   const saveAvatar = deps.saveAvatar ?? saveProfileAvatarSource;
   return async (tx, account, input, _record, hint) => {
     let event = input;
+    // A text typed on the phone that a sync returned without its Zalo id: known by its client id in
+    // its conversation. The event id is ours, so it never becomes a `zalo_msg_id` or a key.
+    const clientOnly =
+      event.direction === 'outbound' &&
+      event.cliMsgId !== null &&
+      event.externalEventId === clientOnlyEventId(event.threadId, event.cliMsgId);
+    if (clientOnly && event.direction === 'outbound')
+      event = { ...event, origin: 'other_device', externalMessageId: null };
     if (event.origin === 'staff' || event.origin === 'campaign') {
       if (await handleOwnEcho(tx, account, event, logger)) return;
       event = { ...event, origin: 'other_device', externalMessageId: null };
@@ -64,12 +73,15 @@ export function createMessageHandler(
       const key =
         conversationId &&
         (await findByKey(tx, account.id, 'cli_msg_id', event.cliMsgId, conversationId));
+      if (key && clientOnly) return; // Already in the chat.
       if (key && 'messageId' in key) {
         const canonical = await findMessage(tx, { id: key.messageId, sentAt: key.sentAt });
         if (
           (canonical.origin === 'staff' ||
             canonical.origin === 'campaign' ||
-            canonical.origin === 'system') &&
+            canonical.origin === 'system' ||
+            // Stored from a phone sync without its Zalo id, which is here now.
+            (canonical.origin === 'other_device' && canonical.zaloMsgId === null)) &&
           (canonical.zaloMsgId === null || canonical.zaloMsgId === event.externalEventId)
         ) {
           const claimed = await claimProviderKey(tx, account.id, event.externalEventId, canonical);
@@ -125,7 +137,9 @@ export function createMessageHandler(
     if (event.automatic === true && event.threadType === 'user') return;
     const { sentAt, outOfWindow } = messageTime(event.ts, event.receivedAt);
     const id = uuidv7();
-    const claim = await claimProviderKey(tx, account.id, event.externalEventId, { id, sentAt });
+    const claim = clientOnly
+      ? ({ claimed: true, pendingRecallAt: null } as const)
+      : await claimProviderKey(tx, account.id, event.externalEventId, { id, sentAt });
     if (!claim.claimed) return;
     const known =
       event.threadType === 'user' &&
@@ -260,7 +274,7 @@ export function createMessageHandler(
       channelAccountId: account.id,
       contentKind,
       linkUrl,
-      zaloMsgId: event.externalEventId,
+      zaloMsgId: clientOnly ? null : event.externalEventId,
       providerTs: event.ts,
       recalledAt: claim.pendingRecallAt,
     });

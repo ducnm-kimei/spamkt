@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { convertSync } from './sync-convert.js';
+import { convertSync, SKIP_KEY } from './sync-convert.js';
 
 const msg = (o: Record<string, unknown>) => ({
   msgId: '100',
@@ -74,7 +74,7 @@ describe('convertSync', () => {
             threadId: 'p',
             type: 0,
             messages: [
-              msg({ ...mine, msgId: '0' }),
+              msg({ ...mine, msgId: '0', cliMsgId: '0' }),
               msg({ ...mine, msgId: '0', content: '{"title":"SECRET","params":""}' }),
               msg({ ...mine, content: '{"title":"SECRET"}' }),
               msg({ ...mine, content: '{"href":"SECRET"}' }),
@@ -101,5 +101,91 @@ describe('convertSync', () => {
     });
     expect(out.skipped).toBe(8);
     expect(JSON.stringify(out.skips)).not.toContain('SECRET');
+  });
+
+  it('keeps an own text without a global id under its client id, in private and group chats', () => {
+    const own = { uidFrom: 'me', msgType: 0, msgId: '0' };
+    const out = convertSync(
+      {
+        conversations: [
+          { threadId: 'p', type: 0, messages: [msg({ ...own, cliMsgId: '1760000000001' })] },
+          { threadId: 'g', type: 1, messages: [msg({ ...own, cliMsgId: '1760000000002' })] },
+          {
+            threadId: 'q',
+            type: 0,
+            messages: [
+              msg({ ...own, cliMsgId: '0' }),
+              msg({ ...own, cliMsgId: undefined }),
+              // Someone else's message always has a global id: without one it stays skipped.
+              msg({ msgType: 0, msgId: '0', cliMsgId: '1760000000003' }),
+            ],
+          },
+        ],
+      },
+      'me',
+    );
+    expect(out.user).toEqual([
+      {
+        type: 0,
+        threadId: 'p',
+        isSelf: true,
+        data: {
+          clientOnly: true,
+          cliMsgId: '1760000000001',
+          uidFrom: 'me',
+          idTo: 'p',
+          ts: '1760000000000',
+          msgType: 'webchat',
+          content: 'xin chao',
+        },
+      },
+    ]);
+    expect(out.group).toHaveLength(1);
+    expect(out.skips).toEqual({ SELF_TEXT_ID: 2, PEER_TEXT_ID: 1 });
+  });
+
+  it('describes the shape of a skipped attachment without any of its content', () => {
+    const attach = (o: object, m: object = {}) =>
+      msg({ msgType: 53, content: '', meta: { attachs: [o] }, ...m });
+    const out = convertSync(
+      {
+        conversations: [
+          {
+            threadId: 'p',
+            type: 0,
+            messages: [
+              attach({
+                href: 'https://photo.zdn.vn/SECRET.JPG?x=1',
+                thumb: 'https://SECRET/',
+                title: 'SECRET',
+                params: '{"SECRET":1}',
+                extInfo: 'SECRET',
+                description: 'SECRET',
+                catId: 5,
+                id: 6,
+                type: 'SECRET',
+              }),
+              attach({ catId: 5, id: 6, type: '12' }, { msgType: 4, uidFrom: 'me', msgId: '0' }),
+              attach({ href: 'http://x/SECRET.secret' }, { msgType: 99_999 }),
+              attach({ title: 'SECRET.PDF' }),
+              msg({ msgType: 3, content: '', meta: { attachs: [{}, {}] } }),
+              msg({ msgType: 3, content: '', meta: { attachs: 'x' } }),
+              msg({ msgType: 3, content: '' }),
+            ],
+          },
+        ],
+      },
+      'me',
+    );
+    expect(out.skips).toEqual({
+      M53_N1_HTIPDCE_JPG_AX: 1,
+      M4_N1_OZC_NONE_A12: 1,
+      M9999_N1_U_OTHER_A: 1,
+      M53_N1_I_PDF_A: 1,
+      M3_N2__NONE_A: 1,
+      PEER_OTHER_EMPTY: 2,
+    });
+    expect(JSON.stringify(out)).not.toMatch(/secret/i);
+    for (const k of Object.keys(out.skips)) expect(k).toMatch(SKIP_KEY);
   });
 });

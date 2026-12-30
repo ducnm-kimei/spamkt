@@ -61,7 +61,8 @@ type MessageRow = Pick<
   contentKind: ReturnType<typeof contentKindOf>;
   /** Only for `link` (linkUrlOf), else null. */
   linkUrl: string | null;
-  zaloMsgId: string;
+  /** Null only for an own message known by its `cliMsgId` alone. */
+  zaloMsgId: string | null;
   providerTs: string | null;
   recalledAt: string | null;
 };
@@ -123,7 +124,7 @@ export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
   const media = mediaRefSchema.safeParse({
     tenantId: row.tenantId,
     channelAccountId: row.channelAccountId,
-    externalEventId: row.zaloMsgId,
+    externalEventId: row.zaloMsgId ?? row.id,
     href: row.attachment.href,
   });
   if (row.contentKind === 'sticker' && !media.success) return;
