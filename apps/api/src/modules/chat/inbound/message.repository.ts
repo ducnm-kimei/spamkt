@@ -202,6 +202,13 @@ export async function setProviderIds(
   `);
   return updated.rows.length ? ('updated' as const) : ('conflict' as const);
 }
+/** An outbound message of the conversation with this client id, whoever holds its key. */
+export async function hasOwnMessage(tx: Tx, conversationId: string, cliMsgId: string) {
+  const result = await tx.execute(sql`SELECT 1 FROM messages
+    WHERE conversation_id = ${conversationId} AND cli_msg_id = ${cliMsgId}
+      AND direction = 'outbound' LIMIT 1`);
+  return result.rows.length > 0;
+}
 export async function claimCliKey(
   tx: Tx,
   accountId: string,

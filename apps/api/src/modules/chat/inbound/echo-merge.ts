@@ -106,6 +106,16 @@ export async function applySentResult(
         }
       } else await claimCliKey(tx, account.id, canonical.conversationId, providerKey, canonical);
     }
+    // A phone sync may have stored this very message before, on its client id alone.
+    const local =
+      kind === 'zalo_msg_id' && result.cliMsgId !== null
+        ? await findByKey(tx, account.id, 'cli_msg_id', result.cliMsgId, canonical.conversationId)
+        : null;
+    if (local && 'messageId' in local && local.messageId !== canonical.id) {
+      const synced = await findMessage(tx, { id: local.messageId, sentAt: local.sentAt });
+      if (synced.origin === 'other_device' && synced.zaloMsgId === null)
+        await mergeProvisional(tx, synced, canonical);
+    }
     if (
       (await setProviderIds(tx, canonical, {
         zaloMsgId: result.externalEventId,

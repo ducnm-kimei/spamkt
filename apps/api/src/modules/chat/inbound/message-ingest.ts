@@ -22,6 +22,7 @@ import {
   findMessage,
   setProviderIds,
   claimProviderKey,
+  hasOwnMessage,
   insertMessage,
 } from './message.repository.js';
 import { createIngestLogger } from '../../channel/inbound/core-consumer.js';
@@ -73,8 +74,16 @@ export function createMessageHandler(
       const key =
         conversationId &&
         (await findByKey(tx, account.id, 'cli_msg_id', event.cliMsgId, conversationId));
-      if (key && clientOnly) return; // Already in the chat.
-      if (key && 'messageId' in key) {
+      if (clientOnly && conversationId && key && 'messageId' in key) {
+        const owner = await findMessage(tx, { id: key.messageId, sentAt: key.sentAt });
+        // Already in the chat. A client id is a sender's clock in ms, so someone else's message of
+        // the thread may hold the key: then only the row itself tells.
+        if (
+          owner.origin !== 'customer' ||
+          (await hasOwnMessage(tx, conversationId, event.cliMsgId))
+        )
+          return;
+      } else if (key && 'messageId' in key) {
         const canonical = await findMessage(tx, { id: key.messageId, sentAt: key.sentAt });
         if (
           (canonical.origin === 'staff' ||

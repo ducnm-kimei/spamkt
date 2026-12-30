@@ -602,6 +602,7 @@ describe('normalizeUndo (recall)', () => {
       ...scope,
       externalEventId: '7000000000099',
       recalledMsgId: '7000000000001',
+      recalledCliMsgId: '1760000000000',
       threadType: 'user',
       threadId: CUSTOMER,
       senderUid: CUSTOMER,
@@ -752,5 +753,13 @@ describe('an own message the phone has only a client id for', () => {
   it('uses the global id when there is one', () => {
     const r = normalizeMessage(scope, item({ clientOnly: true, msgId: '9', cliMsgId: '5' }), at);
     expect(r).toMatchObject({ ok: true, event: { externalEventId: '9' } });
+  });
+  it('passes the client id of a recalled message on', () => {
+    const undo = { msgId: '9', content: { globalMsgId: '8', cliMsgId: '1760000000001' } };
+    const r = normalizeUndo(scope, { ...item({}), data: undo }, at);
+    expect(r).toMatchObject({
+      ok: true,
+      event: { recalledMsgId: '8', recalledCliMsgId: '1760000000001' },
+    });
   });
 });

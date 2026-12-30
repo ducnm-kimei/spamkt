@@ -74,8 +74,13 @@ describe('convertSync', () => {
             threadId: 'p',
             type: 0,
             messages: [
-              msg({ ...mine, msgId: '0', cliMsgId: '0' }),
-              msg({ ...mine, msgId: '0', content: '{"title":"SECRET","params":""}' }),
+              msg({ ...mine, msgId: '0', cliMsgId: '0', status: 3 }),
+              msg({
+                ...mine,
+                msgId: '0',
+                status: 3,
+                content: '{"title":"SECRET","params":""}',
+              }),
               msg({ ...mine, content: '{"title":"SECRET"}' }),
               msg({ ...mine, content: '{"href":"SECRET"}' }),
               msg({ msgType: 0, uidFrom: null }),
@@ -104,7 +109,7 @@ describe('convertSync', () => {
   });
 
   it('keeps an own text without a global id under its client id, in private and group chats', () => {
-    const own = { uidFrom: 'me', msgType: 0, msgId: '0' };
+    const own = { uidFrom: 'me', msgType: 0, msgId: '0', status: 3 };
     const out = convertSync(
       {
         conversations: [
@@ -118,6 +123,13 @@ describe('convertSync', () => {
               msg({ ...own, cliMsgId: undefined }),
               // Someone else's message always has a global id: without one it stays skipped.
               msg({ msgType: 0, msgId: '0', cliMsgId: '1760000000003' }),
+              // Never left the phone (failed, sending) or not known to have.
+              msg({ ...own, status: 1 }),
+              msg({ ...own, status: 2 }),
+              msg({ ...own, status: 0 }),
+              // Not a plain text: its attachment would be lost.
+              msg({ ...own, msgType: 32 }),
+              msg({ ...own, meta: { attachs: [{ href: 'https://x/a.jpg' }] } }),
             ],
           },
         ],
@@ -141,7 +153,14 @@ describe('convertSync', () => {
       },
     ]);
     expect(out.group).toHaveLength(1);
-    expect(out.skips).toEqual({ SELF_TEXT_ID: 2, PEER_TEXT_ID: 1 });
+    expect(out.skips).toEqual({
+      SELF_TEXT_ID: 3,
+      PEER_TEXT_ID: 1,
+      SELF_TEXT_ID_STB: 1,
+      SELF_TEXT_ID_STC: 1,
+      SELF_TEXT_ID_STA: 1,
+      SELF_OTHER_ID: 1,
+    });
   });
 
   it('describes the shape of a skipped attachment without any of its content', () => {
@@ -165,7 +184,10 @@ describe('convertSync', () => {
                 id: 6,
                 type: 'SECRET',
               }),
-              attach({ catId: 5, id: 6, type: '12' }, { msgType: 4, uidFrom: 'me', msgId: '0' }),
+              attach(
+                { catId: 5, id: 6, type: '12', title: 'SECRET.mp4' },
+                { msgType: 4, uidFrom: 'me', msgId: '0' },
+              ),
               attach({ href: 'http://x/SECRET.secret' }, { msgType: 99_999 }),
               attach({ title: 'SECRET.PDF' }),
               msg({ msgType: 3, content: '', meta: { attachs: [{}, {}] } }),
@@ -178,14 +200,49 @@ describe('convertSync', () => {
       'me',
     );
     expect(out.skips).toEqual({
-      M53_N1_HTIPDCE_JPG_AX: 1,
-      M4_N1_OZC_NONE_A12: 1,
-      M9999_N1_U_OTHER_A: 1,
-      M53_N1_I_PDF_A: 1,
-      M3_N2__NONE_A: 1,
+      // Digits are letters (0 = A … 9 = J): M53, one attachment, status 1.
+      MFD_NB_HTIPDCE_JPG_AX_STB: 1,
+      ME_NB_OZIC_MPE_ABC_STB: 1,
+      MJJJJ_NB_U_OTHER_A_STB: 1,
+      MFD_NB_I_PDF_A_STB: 1,
+      MD_NC__NONE_A_STB: 1,
       PEER_OTHER_EMPTY: 2,
     });
     expect(JSON.stringify(out)).not.toMatch(/secret/i);
     for (const k of Object.keys(out.skips)) expect(k).toMatch(SKIP_KEY);
+    // The longest key passes the IPC check and, with `SKIP_`, the logger's 40 characters.
+    const longest = convertSync(
+      {
+        conversations: [
+          {
+            threadId: 'p',
+            type: 0,
+            messages: [
+              msg({
+                uidFrom: 'me',
+                msgId: '0',
+                msgType: 99_999,
+                meta: {
+                  attachs: Array(12).fill({
+                    href: 'https://x/a.unknown',
+                    thumb: 'https://x',
+                    title: 't',
+                    params: 'p',
+                    description: 'd',
+                    catId: 1,
+                    id: 1,
+                    extInfo: 'e',
+                    type: '9999',
+                  }),
+                },
+              }),
+            ],
+          },
+        ],
+      },
+      'me',
+    );
+    expect(Object.keys(longest.skips)).toEqual(['MJJJJ_NJ_OZHTIPDCE_OTHER_AJJJJ_STB']);
+    expect(Object.keys(longest.skips)[0]).toMatch(SKIP_KEY);
   });
 });

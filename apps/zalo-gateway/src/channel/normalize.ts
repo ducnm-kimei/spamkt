@@ -341,10 +341,12 @@ export function normalizeUndo(
   const recalledMsgId = isRecord(d.content) ? toId(d.content.globalMsgId) : null;
   if (!recalledMsgId) return { ok: false, reason: 'missing_recalled_msg_id' };
 
+  const recalledCliMsgId = isRecord(d.content) ? toId(d.content.cliMsgId) : null;
   const parsed = inboundRecallSchema.safeParse({
     type: 'recall',
     ...fields,
     recalledMsgId,
+    ...(recalledCliMsgId ? { recalledCliMsgId } : {}),
     isSelf: head.raw.isSelf,
     selfUid: toId(scope.selfUid),
   });

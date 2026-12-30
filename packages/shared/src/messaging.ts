@@ -102,7 +102,6 @@ const providerTsSchema = z.unknown().transform(toUtcInstant).catch(null);
 
 const nonBlank = (s: string) => s.trim().length > 0;
 
-/** Provider ids that only decorate a message: an empty, missing or malformed value becomes null. */
 /**
  * Event id of an own message the provider gave no message id for (a phone sync of a text typed on that
  * phone). Not a provider id: the core dedupes it on `(conversation, cliMsgId)` and never stores it as
@@ -111,6 +110,7 @@ const nonBlank = (s: string) => s.trim().length > 0;
 export const clientOnlyEventId = (threadId: string, cliMsgId: string) =>
   `cli.${threadId}.${cliMsgId}`;
 
+/** Provider ids that only decorate a message: an empty, missing or malformed value becomes null. */
 const optionalIdSchema = externalIdSchema.nullable().catch(null);
 
 /** Keeps at most `max` code points: inbound text is cut, never rejected (invariant 4). */
@@ -277,6 +277,8 @@ export const inboundRecallSchema = z
     ...scoped,
     externalEventId: externalIdSchema,
     recalledMsgId: externalIdSchema,
+    /** The recalled message's `cliMsgId`, for a row stored without its provider id. */
+    recalledCliMsgId: optionalIdSchema.optional(),
     threadType: threadTypeSchema,
     threadId: externalIdSchema,
     senderUid: optionalIdSchema,
