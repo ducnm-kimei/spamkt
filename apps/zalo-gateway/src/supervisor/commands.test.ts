@@ -98,7 +98,13 @@ describe('CommandSubscriber', () => {
     const s = await setup();
     s.supervisor.syncMessages.mockImplementationOnce(async (...args: unknown[]) => {
       const { onProgress } = args[3] as { onProgress: (p: object) => void };
-      onProgress({ partitions: ['oneone/1'], done: 1, total: 2, messages: 3 });
+      onProgress({
+        partitions: ['oneone/1'],
+        done: 1,
+        total: 2,
+        messages: 3,
+        skips: { SELF_TEXT_NO_ID: 2 },
+      });
       return { ok: false, code: 'sync_messages_failed' } as never;
     });
     await s.publish(s.event('sync_messages'));
@@ -109,6 +115,8 @@ describe('CommandSubscriber', () => {
       true,
       { skip: ['oneone/1'] },
     ]);
+    const skip = s.lines.find((l) => l.includes('SYNC_SKIP_SELF_TEXT_NO_ID'));
+    expect(JSON.parse(skip ?? '{}')).toMatchObject({ msg: 'messages.sync_progress', count: 2 });
     await eventually(() => expect(s.lines.join('')).toContain('messages.synced'));
   });
 

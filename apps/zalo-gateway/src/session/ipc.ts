@@ -289,6 +289,8 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     done: z.int().nonnegative(),
     total: z.int().nonnegative(),
     messages: z.int().nonnegative(),
+    /** Skipped messages by reason (sync-convert.ts): codes and counts only. */
+    skips: z.record(z.string().regex(/^[A-Z_]{1,80}$/), z.int().nonnegative()).optional(),
   }),
   z.strictObject({
     type: z.literal('sync_messages_result'),
