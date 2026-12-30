@@ -247,7 +247,7 @@ describe('convertSync', () => {
     expect(Object.keys(longest.skips)[0]).toMatch(SKIP_KEY);
   });
 
-  it('keeps an own text whatever extra entry comes with it', () => {
+  it('keeps an own type 0 text whatever extra entry comes with it, no other type', () => {
     const own = { uidFrom: 'me', msgId: '0', cliMsgId: '1760000000001', status: 4 };
     const out = convertSync(
       {
@@ -259,14 +259,16 @@ describe('convertSync', () => {
               // The phone puts an entry next to a plain text too.
               msg({ ...own, msgType: 0, meta: { attachs: [{ params: '{}' }] } }),
               msg({ ...own, msgType: 0, meta: { attachs: [{ href: 'https://x/', thumb: 'x' }] } }),
-              msg({ ...own, msgType: 36, meta: { attachs: [{ params: '{}' }] } }),
+              // Another type with any entry may be a file without an address: it would be lost.
+              msg({ ...own, msgType: 3, meta: { attachs: [{ title: 'x.pdf', params: '{}' }] } }),
+              msg({ ...own, msgType: 36, meta: { attachs: [] } }),
             ],
           },
         ],
       },
       'me',
     );
-    expect(out.skips).toEqual({});
+    expect(Object.values(out.skips)).toEqual([1]);
     expect(out.group).toHaveLength(3);
   });
 
@@ -302,5 +304,54 @@ describe('convertSync', () => {
     );
     const [key] = Object.keys(out.skips);
     expect(key).toMatch(SKIP_KEY);
+  });
+
+  it('takes an own photo with a link the chat can show, with or without a global id', () => {
+    const own = { uidFrom: 'me', msgType: 4, content: '', status: 3 };
+    const entry = (params: object) => ({
+      attachs: [
+        {
+          href: 'https://a.zdn.vn/x.jxl',
+          thumb: 'https://a.zdn.vn/t.jpg',
+          params: JSON.stringify(params),
+        },
+      ],
+    });
+    const out = convertSync(
+      {
+        conversations: [
+          {
+            threadId: 'p',
+            type: 0,
+            messages: [
+              msg({
+                ...own,
+                msgId: '0',
+                cliMsgId: '1760000000001',
+                meta: entry({ hd: 'https://a.zdn.vn/h.jpg' }),
+              }),
+              msg({ ...own, msgId: '77', meta: entry({ hd: 'https://a.zdn.vn/h.jxl' }) }),
+              // Only JXL, not delivered, or someone else's: left out.
+              msg({ ...own, msgId: '78', meta: { attachs: [{ href: 'https://a.zdn.vn/x.jxl' }] } }),
+              msg({ ...own, msgId: '79', status: 1, meta: entry({}) }),
+              msg({ ...own, msgId: '80', uidFrom: 'peer1', meta: entry({}) }),
+            ],
+          },
+        ],
+      },
+      'me',
+    );
+    expect(out.user).toMatchObject([
+      {
+        data: {
+          clientOnly: true,
+          msgType: 'chat.photo',
+          content: { href: 'https://a.zdn.vn/h.jpg', thumb: 'https://a.zdn.vn/t.jpg' },
+        },
+      },
+      { data: { msgId: '77', content: { href: 'https://a.zdn.vn/t.jpg' } } },
+    ]);
+    expect(out.skipped).toBe(3);
+    expect(out.skips.PHOTO_H_NONE_L_JXL_T_NONE).toBe(1);
   });
 });
