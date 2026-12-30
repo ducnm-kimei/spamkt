@@ -11,8 +11,8 @@ import type { SyncDiag } from '../channel/sync-diag.js';
 import type { SyncMessagesResult } from '../session/ipc.js';
 import { GATEWAY_LOG, type GatewayLogger } from '../logger.js';
 import type { Supervisor } from './supervisor.js';
-/** How far back a phone sync reaches (zca `syncMessages` default is 14 days). */
-const SYNC_DAYS = 14;
+/** How far back a phone sync reaches (zca `syncMessages` default is 14 days; the IPC allows 30). */
+const SYNC_DAYS = 30;
 /** A sync gives up after this many attempts, or after this many in a row that stored nothing new. */
 const MAX_ATTEMPTS = 30;
 const MAX_STALLED = 3;
@@ -139,7 +139,7 @@ export class CommandSubscriber {
     await this.supervisor.rescan(accountId);
   }
   /**
-   * One phone history sync, last 14 days, into the durable ingress. A dropped socket restarts the
+   * One phone history sync, last 30 days, into the durable ingress. A dropped socket restarts the
    * session; the sync then goes on with the conversations not yet stored. Logs counts only.
    */
   async #syncMessages(scope: { tenantId: string; channelAccountId: string }): Promise<void> {
@@ -173,6 +173,12 @@ export class CommandSubscriber {
               conversations: p.total,
               messages: p.messages,
             });
+            for (const [reason, count] of Object.entries(p.skips ?? {}))
+              this.log.info(GATEWAY_LOG.messagesSyncProgress, {
+                ...scope,
+                code: `SKIP_${reason}`,
+                count,
+              });
           },
         });
         if (!result.ok) {

@@ -1110,7 +1110,7 @@ describe('ZcaPort syncMessages failures (stable code + numeric SDK code, never S
     await port.syncMessages(0, async (batch) => void got.push(batch), ['oneone/0']);
     expect(got).toEqual([{ partitions: ['oneone/1'] }, { conversations: [] }]);
     expect(api.syncMessages).toHaveBeenCalledWith(
-      expect.objectContaining({ pauseMs: 5_000, skipPartitions: ['oneone/0'] }),
+      expect.objectContaining({ pauseMs: 20_000, skipPartitions: ['oneone/0'] }),
     );
   });
 

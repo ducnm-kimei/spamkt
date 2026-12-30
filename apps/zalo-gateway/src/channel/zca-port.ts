@@ -155,8 +155,11 @@ type PortLookupResult =
   | { status: 'not_connected' }
   | { status: 'failed'; reason: 'provider_error' | 'malformed_result' };
 
-/** Rest before each message request of a phone sync: back-to-back requests got 1006. */
-export const SYNC_PAUSE_MS = 5_000;
+/**
+ * Rest before each message request of a phone sync: back-to-back requests got 1006, and so did 5 s
+ * on 635 conversations (30/12/2026: four drops, each at the 4th or 6th request).
+ */
+export const SYNC_PAUSE_MS = 20_000;
 
 /** The real SDK. zca-js's typed EventEmitter is narrower than ZcaListener's string events. */
 export const zcaSdk: ZcaSdkFactory = (options) => new Zalo(options) as unknown as ZcaClient;

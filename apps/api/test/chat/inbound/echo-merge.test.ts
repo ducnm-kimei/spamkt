@@ -4,7 +4,9 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  clientOnlyEventId,
   inboundMessageSchema,
+  inboundRecallSchema,
   type InboundMessage,
   type SendCommand,
   type SendResult,
@@ -672,5 +674,143 @@ describe('excluded group echoes (S15-15e)', () => {
         ).rows[0]!.n,
     );
     expect(raw).toBe(1);
+  });
+});
+
+describe('own messages of a phone sync that have only a client id', () => {
+  type Thread = Pick<InboundMessage, 'threadId' | 'threadType'>;
+  const own = (f: Fixture, t: Thread, cli: string, overrides: object = {}) =>
+    event(f, {
+      ...t,
+      direction: 'outbound',
+      origin: 'other_device',
+      cliMsgId: cli,
+      externalEventId: clientOnlyEventId(t.threadId, cli),
+      delivery: 'history',
+      ...overrides,
+    } as Partial<InboundMessage>);
+  const visible = async (f: Fixture) =>
+    (await snapshot(f)).messages.filter((m) => m.merged_into_id === null);
+
+  it.each(['user', 'group'] as const)('stores one once in a %s chat', async (threadType) => {
+    const f = await fixture();
+    const t = { threadId: `t-${uuidv7()}`, threadType };
+    await f.fake.inject(own(f, t, '1001'));
+    // The same sync again, and a second message of the thread.
+    await f.fake.inject(own(f, t, '1001'));
+    await f.fake.inject(own(f, t, '1002'));
+    await drained(f, consume(f), 6);
+    const rows = await visible(f);
+    expect(rows).toHaveLength(2);
+    for (const row of rows)
+      expect(row).toMatchObject({ origin: 'other_device', zalo_msg_id: null });
+    const keys = await withTenant(f.tenantId, (tx) =>
+      tx.execute(
+        sql`SELECT kind FROM message_keys WHERE channel_account_id = ${f.channelAccountId}`,
+      ),
+    );
+    expect(keys.rows).toEqual([{ kind: 'cli_msg_id' }, { kind: 'cli_msg_id' }]);
+  });
+
+  it('adds nothing when the message is already in the chat', async () => {
+    const f = await fixture();
+    const t = { threadId: `t-${uuidv7()}`, threadType: 'user' as const };
+    await f.fake.inject(own(f, t, '1001', { externalEventId: '555' }));
+    await f.fake.inject(own(f, t, '1001'));
+    await drained(f, consume(f), 4);
+    expect(await visible(f)).toMatchObject([{ zalo_msg_id: '555' }]);
+  });
+
+  it('takes the global id that arrives later instead of a second copy', async () => {
+    const f = await fixture();
+    const t = { threadId: `t-${uuidv7()}`, threadType: 'user' as const };
+    await f.fake.inject(own(f, t, '1001'));
+    await f.fake.inject(own(f, t, '1001', { externalEventId: '555' }));
+    await f.fake.inject(own(f, t, '1001', { externalEventId: '555' }));
+    await f.fake.inject(own(f, t, '1001'));
+    await drained(f, consume(f), 8);
+    expect(await visible(f)).toMatchObject([{ zalo_msg_id: '555', origin: 'other_device' }]);
+  });
+
+  it('keeps the same client id of two chats apart', async () => {
+    const f = await fixture();
+    for (const n of [1, 2])
+      await f.fake.inject(own(f, { threadId: `t${n}-${uuidv7()}`, threadType: 'user' }, '1001'));
+    await drained(f, consume(f), 4);
+    expect(await visible(f)).toHaveLength(2);
+  });
+
+  it('never writes the local id as a Zalo id of a staff message', async () => {
+    const f = await fixture();
+    const q = await queued(f);
+    const t = { threadId: q.command.threadId, threadType: 'user' as const };
+    await f.fake.inject(
+      own(f, t, '1001', { origin: 'staff', externalMessageId: q.command.externalMessageId }),
+    );
+    await drained(f, q.outcomes, 4);
+    for (const row of (await snapshot(f)).messages)
+      expect(row.zalo_msg_id ?? '').not.toMatch(/^cli\./);
+  });
+
+  it('keeps an own message whose client id a customer of the group used first', async () => {
+    const f = await fixture();
+    const t = { threadId: `t-${uuidv7()}`, threadType: 'group' as const };
+    await f.fake.inject(event(f, { ...t, cliMsgId: '1001' } as Partial<InboundMessage>));
+    await f.fake.inject(own(f, t, '1001'));
+    await f.fake.inject(own(f, t, '1001'));
+    await drained(f, consume(f), 6);
+    const origins = (await visible(f)).map((m) => m.origin).sort();
+    expect(origins).toEqual(['customer', 'other_device']);
+  });
+
+  it('merges the synced copy of a staff message once its echo brings both ids', async () => {
+    const f = await fixture();
+    const q = await queued(f);
+    const t = { threadId: q.command.threadId, threadType: 'user' as const };
+    await f.fake.inject(own(f, t, '1001'));
+    await f.fake.inject(
+      own(f, t, '1001', {
+        origin: 'staff',
+        externalMessageId: q.command.externalMessageId,
+        externalEventId: '555',
+      }),
+    );
+    await f.fake.inject(own(f, t, '1001'));
+    await drained(f, q.outcomes, 8);
+    const rows = (await visible(f)).filter((m) => m.origin !== 'customer');
+    expect(rows).toMatchObject([{ id: q.id, zalo_msg_id: '555', send_status: 'sent' }]);
+  });
+
+  it('marks a recalled one, and nobody else with the same client id', async () => {
+    const f = await fixture();
+    const t = { threadId: `t-${uuidv7()}`, threadType: 'user' as const };
+    const other = { threadId: `t-${uuidv7()}`, threadType: 'user' as const };
+    await f.fake.inject(own(f, t, '1001'));
+    await f.fake.inject(own(f, other, '1001'));
+    await f.fake.inject(own(f, t, '1002'));
+    await f.fake.inject(
+      inboundRecallSchema.parse({
+        type: 'recall',
+        tenantId: f.tenantId,
+        channelAccountId: f.channelAccountId,
+        externalEventId: '900',
+        recalledMsgId: '555',
+        recalledCliMsgId: '1001',
+        ...t,
+        senderUid: null,
+        isSelf: true,
+        ts: new Date().toISOString(),
+        receivedAt: new Date().toISOString(),
+      }),
+    );
+    await drained(f, consume(f), 8);
+    const rows = await visible(f);
+    expect(rows).toHaveLength(3);
+    expect(rows.filter((m) => m.recalled_at !== null)).toHaveLength(1);
+    // The Zalo id that arrives later finds the pending recall and the same row.
+    await f.fake.inject(own(f, t, '1001', { externalEventId: '555' }));
+    await drained(f, consume(f), 1);
+    const row = (await visible(f)).filter((m) => m.recalled_at !== null);
+    expect(row).toMatchObject([{ zalo_msg_id: '555' }]);
   });
 });

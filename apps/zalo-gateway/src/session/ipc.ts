@@ -34,7 +34,7 @@ import {
   GROUP_MAX,
   type ContactSnapshot,
 } from '../channel/contacts.js';
-import { syncPartitionSchema } from '../channel/sync-convert.js';
+import { syncPartitionSchema, SKIP_KEY } from '../channel/sync-convert.js';
 import { syncDiagSchema } from '../channel/sync-diag.js';
 import { type QuotaKind, quotaKindSchema, quotaSnapshotSchema } from '../channel/send-limits.js';
 import { scopeId } from '../config.js';
@@ -289,6 +289,8 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     done: z.int().nonnegative(),
     total: z.int().nonnegative(),
     messages: z.int().nonnegative(),
+    /** Skipped messages by reason (sync-convert.ts): codes and counts only. */
+    skips: z.record(z.string().regex(SKIP_KEY), z.int().nonnegative()).optional(),
   }),
   z.strictObject({
     type: z.literal('sync_messages_result'),

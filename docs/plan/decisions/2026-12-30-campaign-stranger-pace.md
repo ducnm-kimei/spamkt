@@ -28,4 +28,4 @@ Bấm **Tiếp tục** một campaign gửi một lần thì người nhận ch�
 - Ngay trước khi gửi lại, kiểm lại tin đầu: đã được xác nhận muộn hoặc hội thoại đã có tin mới thì thôi. Tin đầu vẫn tính vào giới hạn tin mỗi khách trong 7 ngày.
 - Đổi tệp khách thì người của tệp cũ không được gửi lại.
 - Lần thử lại tự động của tin gửi cho người lạ cũng phải chờ đủ 5 phút, tối đa 2 giờ kể từ lần gửi đầu.
-- Chi tiết: `erd.md` quyết định 110.
+- Chi tiết: `erd.md` quyết định 111.

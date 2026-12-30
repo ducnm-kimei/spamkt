@@ -1,8 +1,11 @@
 // Phone sync (zca `syncMessages`) -> the listener's message shape, so the same durable ingress and
 // normalizer take it. Pure and bounded; no logging, no content ever leaves. A message whose content
-// is not plain text (stickers, photos, files carry a JSON string) is counted and skipped for now.
+// is not plain text (stickers, photos and files sit in `meta.attachs`) is counted and skipped for now.
 
 import { z } from 'zod';
+
+/** Every key of `SyncConversion.skips`: no digits, the logger drops a code with more than four. */
+export const SKIP_KEY = /^[A-Z_]{1,35}$/;
 
 /** Which conversations one request covered; partition ids are Zalo's noised ids, never logged. */
 export const syncPartitionSchema = z.string().min(1).max(128);
@@ -26,11 +29,102 @@ export interface SyncConversion {
   errors: number;
   /** Histogram of `msgType` (numeric in the sync protocol) across every message, for diagnosis. */
   types: Record<string, number>;
+  /** Why messages were skipped: sender, kind and every failed check (`SELF_TEXT_ID`): count. */
+  skips: Record<string, number>;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
+const letter = (digit: string) => 'ABCDEFGHIJ'.charAt(Number(digit));
+/** `SyncMessageStatus`: 0 unspecified, 1 failed, 2 sending, 3 sent, 4 received, 5 seen. */
+const statusKey = (m: Record<string, unknown>) =>
+  `ST${Number.isInteger(m.status) && Number(m.status) >= 0 && Number(m.status) <= 9 ? letter(String(m.status)) : 'X'}`;
+const hasAttachment = (m: Record<string, unknown>) =>
+  isObject(m.meta) && Array.isArray(m.meta.attachs) && m.meta.attachs.length > 0;
+const delivered = (m: Record<string, unknown>) =>
+  m.status === 3 || m.status === 4 || m.status === 5;
+
+const EXTENSIONS = new Set(
+  'JPG JPEG PNG WEBP GIF JXL HEIC MP4 MOV AAC M4A AMR MP3 PDF DOC DOCX XLS XLSX PPT PPTX ZIP RAR TXT'.split(
+    ' ',
+  ),
+);
+
+/**
+ * A skipped non-text message as `M<type>_N<attachments>_<flags>_<extension>_A<attachment type>_ST<status>`
+ * with every digit as a letter (0 = A … 9 = J), so the
+ * sync types can be mapped to the listener's. Flags: own (O), no global id (Z), https link (H), other
+ * link (U), https thumb (T), title (I), params (P), description (D), sticker ids (C), extra info (E).
+ * Only presence and values of closed lists are kept, never content.
+ */
+function attachmentKey(m: Record<string, unknown>, selfUid: string): string | null {
+  const attachs = isObject(m.meta) ? m.meta.attachs : null;
+  if (typeof m.msgType !== 'number' || m.msgType <= 0 || !Array.isArray(attachs)) return null;
+  const a: unknown = attachs[0];
+  if (!isObject(a)) return null;
+  const href = URL.parse(str(a.href) ?? '');
+  const flags = [
+    ['O', m.uidFrom === selfUid],
+    ['Z', !/^[1-9][0-9]{0,29}$/.test(String(m.msgId))],
+    ['H', href?.protocol === 'https:'],
+    ['U', str(a.href) !== null && href?.protocol !== 'https:'],
+    ['T', (str(a.thumb) ?? '').startsWith('https://')],
+    ['I', str(a.title) !== null],
+    ['P', str(a.params) !== null],
+    ['D', str(a.description) !== null],
+    ['C', Number(a.catId) > 0 && Number(a.id) > 0],
+    ['E', str(a.extInfo) !== null],
+  ];
+  const extension = (v: string) => /\.([0-9a-z]{1,8})$/i.exec(v)?.[1]?.toUpperCase();
+  const ext = extension(href?.pathname ?? '') ?? extension(str(a.title) ?? '');
+  const kind = str(a.type);
+  return [
+    `M${Math.min(Math.trunc(m.msgType), 9_999)}`,
+    `N${Math.min(attachs.length, 9)}`,
+    flags.map(([flag, on]) => (on ? flag : '')).join(''),
+    ext === undefined ? 'NONE' : EXTENSIONS.has(ext) ? ext : 'OTHER',
+    kind === null ? 'A' : /^[0-9]{1,4}$/.test(kind) ? `A${kind}` : 'AX',
+    statusKey(m),
+  ]
+    .join('_')
+    .replace(/[0-9]/g, letter);
+}
+
+/**
+ * The failed checks of a skipped message as a stable key; the content is only looked at, never kept.
+ * Thread, sender, time, global id, empty, JSON, JSON with a `title`. `SKIP_` + the longest key must fit
+ * the logger's 40-character codes, or the reason is dropped from the line.
+ */
+function skipKey(m: Record<string, unknown>, threadId: string | null, selfUid: string): string {
+  const shape = attachmentKey(m, selfUid);
+  if (shape) return shape;
+  const id = (v: string | null) => v !== null && ID.test(v);
+  const uidFrom = str(m.uidFrom);
+  const content = str(m.content);
+  const why: string[] = [];
+  if (!id(threadId)) why.push('THR');
+  if (!id(uidFrom)) why.push('SND');
+  if (typeof m.ts !== 'number' || !Number.isFinite(m.ts)) why.push('TIME');
+  if (!/^[1-9][0-9]{0,29}$/.test(String(m.msgId))) why.push('ID');
+  // An own text without a global id counts only once it left the phone.
+  if (why.at(-1) === 'ID' && uidFrom === selfUid && m.msgType === 0 && !delivered(m))
+    why.push(statusKey(m));
+  if (content === null) why.push('EMPTY');
+  else if (content.startsWith('{')) {
+    let title: unknown;
+    try {
+      title = (JSON.parse(content) as { title?: unknown }).title;
+    } catch {
+      title = undefined;
+    }
+    why.push(str(title) === null ? 'JSON' : 'TITLE');
+  }
+  const who = !id(uidFrom) ? 'ANON' : uidFrom === selfUid ? 'SELF' : 'PEER';
+  // msgType 0 is a text message in the sync protocol.
+  return [who, m.msgType === 0 ? 'TEXT' : 'OTHER', ...why].join('_');
+}
 
 export function convertSync(raw: unknown, selfUid: string): SyncConversion {
   const out: SyncConversion = {
@@ -41,6 +135,7 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
     skipped: 0,
     errors: 0,
     types: {},
+    skips: {},
   };
   if (!isObject(raw)) return out;
   out.errors = Array.isArray(raw.errors) ? raw.errors.length : 0;
@@ -61,10 +156,21 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
       const uidFrom = str(m.uidFrom);
       // The phone's global id is the listener's `msgId` (same id space, verified on a live account:
       // 153 of 160 synced ids were already stored with the same timestamp). `"0"` = the phone has none;
-      // no id is invented (the normalizer refuses non-numeric ids): such a message is skipped.
+      // the text was typed on
+      // that very phone and is identified by its client id, which the listener's copy also has (equal
+      // in 3,146 of 3,146 messages seen both ways). Anyone else's message without one is skipped.
       const msgId =
         /^[0-9]{1,30}$/.test(String(m.msgId)) && m.msgId !== '0' ? String(m.msgId) : null;
       const cliMsgId = str(m.cliMsgId);
+      const isSelf = uidFrom === selfUid;
+      const clientOnly =
+        msgId === null &&
+        isSelf &&
+        m.msgType === 0 &&
+        !hasAttachment(m) &&
+        delivered(m) &&
+        cliMsgId !== null &&
+        /^[1-9][0-9]{0,29}$/.test(cliMsgId);
       const ts = typeof m.ts === 'number' && Number.isFinite(m.ts) ? m.ts : null;
       const plain = content !== null && content !== '' && !content.startsWith('{');
       if (
@@ -74,18 +180,19 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
         !ID.test(uidFrom) ||
         ts === null ||
         !plain ||
-        msgId === null
+        (msgId === null && !clientOnly)
       ) {
         out.skipped++;
+        const key = skipKey(m, threadId, selfUid);
+        out.skips[key] = (out.skips[key] ?? 0) + 1;
         continue;
       }
-      const isSelf = uidFrom === selfUid;
       (isGroup ? out.group : out.user).push({
         type: isGroup ? 1 : 0,
         threadId,
         isSelf,
         data: {
-          msgId,
+          ...(msgId === null ? { clientOnly: true } : { msgId }),
           cliMsgId: cliMsgId ?? '0',
           uidFrom,
           idTo: isGroup ? threadId : isSelf ? threadId : selfUid,

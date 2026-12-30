@@ -3485,7 +3485,7 @@ export const messages = pgTable(
     check('messages_sender_name_length', sql`char_length(${t.senderName}) BETWEEN 1 AND 2000`),
     check(
       'messages_provider_has_zalo_id',
-      sql`${t.origin} NOT IN ('customer', 'other_device') OR ${t.zaloMsgId} IS NOT NULL`,
+      sql`(${t.origin} <> 'customer' OR ${t.zaloMsgId} IS NOT NULL) AND (${t.origin} <> 'other_device' OR ${t.zaloMsgId} IS NOT NULL OR ${t.cliMsgId} IS NOT NULL)`,
     ),
     check(
       'messages_external_id_matches_origin',
@@ -5490,7 +5490,7 @@ export const campaignRecipients = pgTable(
     // Migration 0144 (lookupUnknown): when the feed last asked Zalo for the phone, failed answers.
     lookupAt: timestamp('lookup_at', { withTimezone: true }),
     lookupAttempts: smallint('lookup_attempts').notNull().default(0),
-    // Migration 0149: times put back to pending by a resume after an unconfirmed send.
+    // Migration 0150: times put back to pending by a resume after an unconfirmed send.
     resendCount: smallint('resend_count').notNull().default(0),
     priorMessageId: uuid('prior_message_id'),
     priorMessageSentAt: timestamp('prior_message_sent_at', { withTimezone: true }),

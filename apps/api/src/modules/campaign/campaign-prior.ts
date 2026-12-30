@@ -1,4 +1,4 @@
-// CLAUDE.md invariants 1, 4, 6; erd.md decision 110. A recipient waiting for its resend keeps its
+// CLAUDE.md invariants 1, 4, 6; erd.md decision 111. A recipient waiting for its resend keeps its
 // earlier message in prior_*: a resend that will not go out gives it back, so the report and the
 // timeline never lose a message that may have arrived.
 import { type SQL, sql } from 'drizzle-orm';

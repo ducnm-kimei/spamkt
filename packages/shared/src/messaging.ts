@@ -102,6 +102,14 @@ const providerTsSchema = z.unknown().transform(toUtcInstant).catch(null);
 
 const nonBlank = (s: string) => s.trim().length > 0;
 
+/**
+ * Event id of an own message the provider gave no message id for (a phone sync of a text typed on that
+ * phone). Not a provider id: the core dedupes it on `(conversation, cliMsgId)` and never stores it as
+ * one. Zalo ids are digits only, so it cannot collide.
+ */
+export const clientOnlyEventId = (threadId: string, cliMsgId: string) =>
+  `cli.${threadId}.${cliMsgId}`;
+
 /** Provider ids that only decorate a message: an empty, missing or malformed value becomes null. */
 const optionalIdSchema = externalIdSchema.nullable().catch(null);
 
@@ -190,7 +198,8 @@ export type MessageDelivery = (typeof MESSAGE_DELIVERIES)[number];
 const messageBase = z.object({
   type: z.literal('message'),
   ...scoped,
-  /** Provider message id (zca `msgId`); unique per `(channelAccountId, externalEventId)`. */
+  /** Provider message id (zca `msgId`), unique per `(channelAccountId, externalEventId)`; or a
+   * `clientOnlyEventId`. */
   externalEventId: externalIdSchema,
   /** zca `cliMsgId`; on an echo it is the fallback merge key with a `sent` result's `cliMsgId`. */
   cliMsgId: optionalIdSchema,
@@ -268,6 +277,8 @@ export const inboundRecallSchema = z
     ...scoped,
     externalEventId: externalIdSchema,
     recalledMsgId: externalIdSchema,
+    /** The recalled message's `cliMsgId`, for a row stored without its provider id. */
+    recalledCliMsgId: optionalIdSchema.optional(),
     threadType: threadTypeSchema,
     threadId: externalIdSchema,
     senderUid: optionalIdSchema,
