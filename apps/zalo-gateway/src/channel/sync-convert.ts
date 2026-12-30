@@ -3,6 +3,7 @@
 // is not plain text is counted and skipped, except the account's own photos; stickers, files and
 // other kinds wait.
 
+import { allowedMediaUrl } from '@spamkt/shared';
 import { z } from 'zod';
 
 /** Every key of `SyncConversion.skips`: no digits, the logger drops a code with more than four. */
@@ -81,8 +82,9 @@ function photoLinks(a: Record<string, unknown>) {
   return { hd: p.hd, href: a.href, raw: p.rawUrl, thumb: a.thumb };
 }
 const showable = (v: unknown): string | null => {
-  const url = URL.parse(str(v) ?? '');
-  return url?.protocol === 'https:' && SHOWABLE.test(url.pathname) ? url.href : null;
+  // Only a host the media job downloads from: anything else would be stored as a failed picture.
+  const url = URL.parse(allowedMediaUrl(str(v) ?? '') ?? '');
+  return url && SHOWABLE.test(url.pathname) ? url.href : null;
 };
 
 /** The listener's `chat.photo` content of an own photo, or why none of its links can be shown. */
@@ -244,7 +246,10 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
         !uidFrom ||
         !ID.test(uidFrom) ||
         ts === null ||
-        (picture === null && (!plain || m.msgType === STICKER)) ||
+        // An own photo without its picture never becomes a text: its caption would take the id and
+        // the listener's copy of the picture would be dropped.
+        (picture === null &&
+          (!plain || m.msgType === STICKER || (isSelf && m.msgType === PHOTO))) ||
         (msgId === null && !clientOnly)
       ) {
         out.skipped++;
@@ -252,6 +257,9 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
         out.skips[key] = (out.skips[key] ?? 0) + 1;
         continue;
       }
+      // One message holds one picture; more would show up here.
+      if (picture && (m.meta as { attachs: unknown[] }).attachs.length > 1)
+        out.skips.PHOTO_EXTRA = (out.skips.PHOTO_EXTRA ?? 0) + 1;
       (isGroup ? out.group : out.user).push({
         type: isGroup ? 1 : 0,
         threadId,

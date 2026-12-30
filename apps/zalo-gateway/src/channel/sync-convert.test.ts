@@ -354,4 +354,43 @@ describe('convertSync', () => {
     expect(out.skipped).toBe(3);
     expect(out.skips.PHOTO_H_NONE_L_JXL_T_NONE).toBe(1);
   });
+
+  it('never turns an own photo without its picture into a text, nor takes a foreign link', () => {
+    const own = { uidFrom: 'me', msgType: 4, content: 'truoc va sau', status: 3 };
+    const out = convertSync(
+      {
+        conversations: [
+          {
+            threadId: 'p',
+            type: 0,
+            messages: [
+              msg({ ...own, msgId: '81', meta: { attachs: [{ href: 'https://a.zdn.vn/x.jxl' }] } }),
+              msg({ ...own, msgId: '82', status: 1, meta: { attachs: [{}] } }),
+              msg({
+                ...own,
+                msgId: '83',
+                meta: {
+                  attachs: [
+                    {
+                      href: 'https://a.zdn.vn/ok.jpg',
+                      params: JSON.stringify({ hd: 'https://evil.example/h.jpg' }),
+                    },
+                    {},
+                  ],
+                },
+              }),
+            ],
+          },
+        ],
+      },
+      'me',
+    );
+    expect(out.user).toMatchObject([
+      {
+        data: { msgId: '83', content: { href: 'https://a.zdn.vn/ok.jpg', title: 'truoc va sau' } },
+      },
+    ]);
+    expect(out.skipped).toBe(2);
+    expect(out.skips.PHOTO_EXTRA).toBe(1);
+  });
 });
