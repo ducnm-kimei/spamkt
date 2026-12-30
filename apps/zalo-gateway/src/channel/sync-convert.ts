@@ -26,11 +26,42 @@ export interface SyncConversion {
   errors: number;
   /** Histogram of `msgType` (numeric in the sync protocol) across every message, for diagnosis. */
   types: Record<string, number>;
+  /** Why messages were skipped: sender, kind and every failed check (`SELF_TEXT_ID`): count. */
+  skips: Record<string, number>;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
+/**
+ * The failed checks of a skipped message as a stable key; the content is only looked at, never kept.
+ * Thread, sender, time, global id, empty, JSON, JSON with a `title`. `SKIP_` + the longest key must fit
+ * the logger's 40-character codes, or the reason is dropped from the line.
+ */
+function skipKey(m: Record<string, unknown>, threadId: string | null, selfUid: string): string {
+  const id = (v: string | null) => v !== null && ID.test(v);
+  const uidFrom = str(m.uidFrom);
+  const content = str(m.content);
+  const why: string[] = [];
+  if (!id(threadId)) why.push('THR');
+  if (!id(uidFrom)) why.push('SND');
+  if (typeof m.ts !== 'number' || !Number.isFinite(m.ts)) why.push('TIME');
+  if (!/^[1-9][0-9]{0,29}$/.test(String(m.msgId))) why.push('ID');
+  if (content === null) why.push('EMPTY');
+  else if (content.startsWith('{')) {
+    let title: unknown;
+    try {
+      title = (JSON.parse(content) as { title?: unknown }).title;
+    } catch {
+      title = undefined;
+    }
+    why.push(str(title) === null ? 'JSON' : 'TITLE');
+  }
+  const who = !id(uidFrom) ? 'ANON' : uidFrom === selfUid ? 'SELF' : 'PEER';
+  // msgType 0 is a text message in the sync protocol.
+  return [who, m.msgType === 0 ? 'TEXT' : 'OTHER', ...why].join('_');
+}
 
 export function convertSync(raw: unknown, selfUid: string): SyncConversion {
   const out: SyncConversion = {
@@ -41,6 +72,7 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
     skipped: 0,
     errors: 0,
     types: {},
+    skips: {},
   };
   if (!isObject(raw)) return out;
   out.errors = Array.isArray(raw.errors) ? raw.errors.length : 0;
@@ -77,6 +109,8 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
         msgId === null
       ) {
         out.skipped++;
+        const key = skipKey(m, threadId, selfUid);
+        out.skips[key] = (out.skips[key] ?? 0) + 1;
         continue;
       }
       const isSelf = uidFrom === selfUid;

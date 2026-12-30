@@ -60,7 +60,46 @@ describe('convertSync', () => {
     );
     expect(out.user).toHaveLength(0);
     expect(out).toMatchObject({ messages: 1, skipped: 1 });
+    expect(out.skips).toEqual({ PEER_OTHER_ID: 1 });
     expect(convertSync(null, 'me').messages).toBe(0);
     expect(convertSync({ conversations: 'x' }, 'me').conversations).toBe(0);
+  });
+
+  it('counts why each message was skipped, by sender and kind, and never its content', () => {
+    const mine = { uidFrom: 'me', msgType: 0 };
+    const out = convertSync(
+      {
+        conversations: [
+          {
+            threadId: 'p',
+            type: 0,
+            messages: [
+              msg({ ...mine, msgId: '0' }),
+              msg({ ...mine, msgId: '0', content: '{"title":"SECRET","params":""}' }),
+              msg({ ...mine, content: '{"title":"SECRET"}' }),
+              msg({ ...mine, content: '{"href":"SECRET"}' }),
+              msg({ msgType: 0, uidFrom: null }),
+              msg({ msgType: 3, content: '{SECRET' }),
+              msg({ msgType: 0, content: '' }),
+              msg({ msgType: 0 }),
+            ],
+          },
+          { threadId: null, type: 0, messages: [msg({ msgType: 0, ts: 'x' })] },
+        ],
+      },
+      'me',
+    );
+    expect(out.skips).toEqual({
+      SELF_TEXT_ID: 1,
+      SELF_TEXT_ID_TITLE: 1,
+      SELF_TEXT_TITLE: 1,
+      SELF_TEXT_JSON: 1,
+      ANON_TEXT_SND: 1,
+      PEER_OTHER_JSON: 1,
+      PEER_TEXT_EMPTY: 1,
+      PEER_TEXT_THR_TIME: 1,
+    });
+    expect(out.skipped).toBe(8);
+    expect(JSON.stringify(out.skips)).not.toContain('SECRET');
   });
 });

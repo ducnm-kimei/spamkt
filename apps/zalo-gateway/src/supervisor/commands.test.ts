@@ -1,6 +1,7 @@
 // Real pub/sub on a dedicated socket; random tenants isolate channels across repeated test runs.
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
+import { convertSync } from '../channel/sync-convert.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CHANNEL_ACCOUNT_COMMAND_EVENT, channelAccountCommandChannel } from '@spamkt/shared';
 import { eventually } from '@spamkt/shared/testing/eventually';
@@ -96,9 +97,23 @@ describe('CommandSubscriber', () => {
 
   it('resumes a dropped sync with the conversations already stored', async () => {
     const s = await setup();
+    // Every check failed at once: the longest key convertSync can make must survive the real logger.
+    const [longest] = Object.keys(
+      convertSync(
+        { conversations: [{ messages: [{ msgType: 1, content: '{"title":"x"}' }] }] },
+        'me',
+      ).skips,
+    ) as [string];
+    expect(longest).toBe('ANON_OTHER_THR_SND_TIME_ID_TITLE');
     s.supervisor.syncMessages.mockImplementationOnce(async (...args: unknown[]) => {
       const { onProgress } = args[3] as { onProgress: (p: object) => void };
-      onProgress({ partitions: ['oneone/1'], done: 1, total: 2, messages: 3 });
+      onProgress({
+        partitions: ['oneone/1'],
+        done: 1,
+        total: 2,
+        messages: 3,
+        skips: { [longest]: 2 },
+      });
       return { ok: false, code: 'sync_messages_failed' } as never;
     });
     await s.publish(s.event('sync_messages'));
@@ -109,6 +124,8 @@ describe('CommandSubscriber', () => {
       true,
       { skip: ['oneone/1'] },
     ]);
+    const skip = s.lines.find((l) => l.includes(`SKIP_${longest}`));
+    expect(JSON.parse(skip ?? '{}')).toMatchObject({ msg: 'messages.sync_progress', count: 2 });
     await eventually(() => expect(s.lines.join('')).toContain('messages.synced'));
   });
 

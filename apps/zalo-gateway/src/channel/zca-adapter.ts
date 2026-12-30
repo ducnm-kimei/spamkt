@@ -123,6 +123,7 @@ export interface SyncProgress {
   done: number;
   total: number;
   messages: number;
+  skips: Record<string, number>;
 }
 export interface SyncResume {
   /** Conversations an earlier attempt already stored. */
@@ -405,7 +406,9 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
       for (const [type, n] of Object.entries(conv.types))
         sum.types[type] = (sum.types[type] ?? 0) + n;
       const batch = syncBatchSchema.safeParse(raw);
-      if (batch.success) onProgress?.({ ...batch.data, messages: conv.messages });
+      if (batch.success) {
+        onProgress?.({ ...batch.data, messages: conv.messages, skips: conv.skips });
+      }
     };
     const { diag } = await this.#port.syncMessages(from, store, skip);
     return { ...sum, ...(diag ? { diag } : {}) };
