@@ -84,7 +84,9 @@ function photoLinks(a: Record<string, unknown>) {
 const showable = (v: unknown): string | null => {
   // Only a host the media job downloads from: anything else would be stored as a failed picture.
   const url = URL.parse(allowedMediaUrl(str(v) ?? '') ?? '');
-  return url && SHOWABLE.test(url.pathname) ? url.href : null;
+  return url?.protocol === 'https:' && !url.username && !url.password && SHOWABLE.test(url.pathname)
+    ? url.href
+    : null;
 };
 
 /** The listener's `chat.photo` content of an own photo, or why none of its links can be shown. */

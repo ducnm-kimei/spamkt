@@ -373,7 +373,10 @@ describe('convertSync', () => {
                   attachs: [
                     {
                       href: 'https://a.zdn.vn/ok.jpg',
-                      params: JSON.stringify({ hd: 'https://evil.example/h.jpg' }),
+                      params: JSON.stringify({
+                        hd: 'https://evil.example/h.jpg',
+                        rawUrl: 'http://a.zdn.vn/r.jpg',
+                      }),
                     },
                     {},
                   ],
