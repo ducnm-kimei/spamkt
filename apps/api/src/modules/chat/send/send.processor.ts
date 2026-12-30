@@ -355,7 +355,11 @@ export function createSendHandlers(deps: {
           // Owner decision (review of #462): time spent waiting on the limiter before the first
           // attempt never expires a message; the window runs only once an attempt was made. No
           // first-attempt time is stored, so it is measured from the job's addedAt.
-          const expired = attempt > 0 && now() > addedAt + result.SEND_RETRY_WINDOW_MS;
+          const retryWindow =
+            row.origin === 'campaign'
+              ? result.CAMPAIGN_RETRY_WINDOW_MS
+              : result.SEND_RETRY_WINDOW_MS;
+          const expired = attempt > 0 && now() > addedAt + retryWindow;
           if (expired || attempt > ZALO_SEND_MAX_ATTEMPT) {
             await ctx.inTenant((tx) =>
               result.markSendFailed(tx, row, row.sendError ?? 'temporary'),

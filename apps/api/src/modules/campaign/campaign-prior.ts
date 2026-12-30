@@ -29,7 +29,7 @@ export const skipSet = (reason: string): SQL => sql`
   prior_queued_at = CASE WHEN ${WAITING} THEN NULL ELSE prior_queued_at END,
   updated_at = clock_timestamp()`;
 
-/** The earlier message is confirmed by now (a late echo), or someone wrote in its thread since: the
+/** The earlier message is confirmed by now (a late echo), or someone wrote in its thread or booked since: the
  * resend must not go out. The caller holds the thread's row lock. */
 export async function resendIsMoot(tx: Tx, recipientId: string): Promise<boolean> {
   const { rows } = await tx.execute<{ moot: boolean }>(sql`SELECT EXISTS (
@@ -37,14 +37,20 @@ export async function resendIsMoot(tx: Tx, recipientId: string): Promise<boolean
       AND m.id = r.prior_message_id AND m.sent_at = r.prior_message_sent_at
     WHERE r.id = ${recipientId}::uuid
       AND (m.send_status = 'sent' OR m.zalo_msg_id IS NOT NULL OR m.cli_msg_id IS NOT NULL
-        OR ${writtenSince('m')})) AS moot`);
+        OR ${answeredSince('m', 'r')})) AS moot`);
   return rows[0]?.moot === true;
 }
 
-/** Anyone wrote in the thread of message `alias` (trusted SQL) after it. */
-export const writtenSince = (alias: string): SQL => {
-  const m = sql.raw(alias);
-  return sql`EXISTS (SELECT 1 FROM messages later
+/** Anyone wrote in the thread of `message` after it, or the customer booked through the link the
+ * campaign sent in it: `recipient` was reached. Both are aliases (trusted SQL). */
+export const answeredSince = (message: string, recipient: string): SQL => {
+  const m = sql.raw(message);
+  const r = sql.raw(recipient);
+  return sql`(EXISTS (SELECT 1 FROM messages later
     WHERE later.tenant_id = ${m}.tenant_id AND later.conversation_id = ${m}.conversation_id
-      AND later.id <> ${m}.id AND later.sent_at >= ${m}.sent_at)`;
+      AND later.id <> ${m}.id AND later.sent_at >= ${m}.sent_at)
+    OR EXISTS (SELECT 1 FROM booking_links bl JOIN appointments ap
+        ON ap.tenant_id = bl.tenant_id AND ap.booking_link_id = bl.id AND ap.source = 'booking_link'
+      WHERE bl.tenant_id = ${m}.tenant_id AND bl.conversation_id = ${m}.conversation_id
+        AND bl.campaign_id = ${r}.campaign_id))`;
 };

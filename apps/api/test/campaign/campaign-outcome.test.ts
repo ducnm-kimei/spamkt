@@ -750,7 +750,7 @@ it('a resume sends unconfirmed recipients again first, once each, with a message
   expect(await recipientOf(again.recipientId)).toMatchObject({ status: 'sent' });
 });
 
-it('a resume leaves out blocked, fresh, answered and replied recipients and final failures', async () => {
+it('a resume leaves out blocked, answered and replied recipients and final failures', async () => {
   const { c, targets } = await queuedWithMessages(7);
   const [blocked, fresh, written, replied, invalid, offline, delivered] = targets as [
     Target,
@@ -781,10 +781,16 @@ it('a resume leaves out blocked, fresh, answered and replied recipients and fina
     replied.recipientId,
   ]);
   expect(await applyEcho(delivered)).toBe(true);
-  expect(await requeue(c.id)).toBe(1);
+  // The fresh one goes back too, but is fed only once a late echo can no longer confirm it.
+  expect(await requeue(c.id)).toBe(2);
   expect(await recipientOf(offline.recipientId)).toMatchObject({ status: 'pending' });
+  expect(await recipientOf(fresh.recipientId)).toMatchObject({ status: 'pending' });
+  const fed = () => withTenant(w.tenant, (tx) => pendingRecipientIds(tx, c.id, 50, false));
+  expect(await fed()).toEqual([offline.recipientId]);
+  await ageMessages([fresh.id]);
+  expect((await fed()).sort()).toEqual([offline.recipientId, fresh.recipientId].sort());
   expect(await recipientOf(invalid.recipientId)).toMatchObject({ status: 'failed' });
-  for (const t of [blocked, fresh, written, replied, delivered])
+  for (const t of [blocked, written, replied, delivered])
     expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent', message: t.id });
 });
 
@@ -832,6 +838,54 @@ it('a resend is dropped when someone wrote in the thread meanwhile', async () =>
   expect(await prepareResend(t)).toEqual({ kind: 'dropped' });
   expect(await messageCount(c.id)).toBe(2);
   expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent', message: t.id });
+});
+
+it('a resend is dropped, or never queued, once the customer booked through the campaign link', async () => {
+  const book = async (c: Campaign, t: Target) => {
+    const service = uuidv7();
+    const link = uuidv7();
+    const actor = w.actors.owner.userId;
+    await w.exec(
+      `INSERT INTO services (id, tenant_id, name, duration_minutes) VALUES ($1, $2, $1::uuid::text, 60)`,
+      [service, w.tenant],
+    );
+    await w.exec(
+      `INSERT INTO branch_services (tenant_id, branch_id, service_id) VALUES ($1, $2, $3)`,
+      [w.tenant, w.A, service],
+    );
+    await w.exec(
+      `INSERT INTO branch_performers (tenant_id, branch_id, user_id) VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING`,
+      [w.tenant, w.A, actor],
+    );
+    await w.exec(
+      `INSERT INTO booking_links (id, tenant_id, customer_id, branch_id, conversation_id, purpose,
+         token_digest, expires_at, created_by, campaign_id)
+       SELECT $1, tenant_id, customer_id, branch_id, id, 'booking',
+         sha256(convert_to(random()::text, 'UTF8')), now() + interval '6 days', $3, $4
+       FROM conversations WHERE id = $2`,
+      [link, t.conversationId, actor, c.id],
+    );
+    await w.exec(
+      `INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+         performer_user_id, starts_at, ends_at, blocked_until, status, source, booking_link_id,
+         consent_text_version, consented_at)
+       SELECT $1, tenant_id, customer_id, branch_id, $3, $4, now() + interval '1 day',
+         now() + interval '1 day 1 hour', now() + interval '1 day 1 hour', 'cancelled',
+         'booking_link', $5, 'v1', now()
+       FROM conversations WHERE id = $2`,
+      [uuidv7(), t.conversationId, service, actor, link],
+    );
+  };
+  const waiting = await resendQueued();
+  await book(waiting.c, waiting.t);
+  expect(await prepareResend(waiting.t)).toEqual({ kind: 'dropped' });
+  expect(await messageCount(waiting.c.id)).toBe(1);
+  const { c, targets } = await queuedWithMessages(1);
+  await settleResults(targets, 0, 1);
+  await ageMessages([targets[0]!.id]);
+  await book(c, targets[0]!);
+  expect(await requeue(c.id)).toBe(0);
 });
 
 it('a resend cancelled before it goes out gives the first message back to the report', async () => {

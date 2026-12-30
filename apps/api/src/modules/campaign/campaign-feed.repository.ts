@@ -101,6 +101,9 @@ export async function feedRules(
   return effectiveRules(snapshot, current);
 }
 
+/** A late echo may still confirm an unconfirmed message this young: its resend waits. */
+const RESEND_SETTLE_MS = 5 * 60_000;
+
 /** Recipients to resend come first (resend_count), then those found by a lookup.
  * Friends and strangers are read apart: a stranger waiting for their turn never holds back friends. */
 export async function pendingRecipientIds(
@@ -113,6 +116,10 @@ export async function pendingRecipientIds(
     FROM campaign_recipients r JOIN campaigns c ON c.tenant_id = r.tenant_id AND c.id = r.campaign_id
     WHERE r.campaign_id = ${campaignId}::uuid AND r.status = 'pending' AND NOT ${NEEDS_LOOKUP}
       AND ${customerIsFriendSql(sql`r.customer_id`, sql`r.channel_account_id`, sql`r.conversation_id`)} = ${friend}
+      AND (r.prior_message_id IS NULL OR NOT EXISTS (SELECT 1 FROM messages pm
+        WHERE pm.tenant_id = r.tenant_id AND pm.id = r.prior_message_id
+          AND pm.sent_at = r.prior_message_sent_at
+          AND pm.send_status = 'unknown' AND pm.updated_at > now() - ${RESEND_SETTLE_MS}::int * interval '1 millisecond'))
     ORDER BY r.resend_count DESC, r.lookup_at IS NULL, r.id LIMIT ${limit}`);
   return rows.map((r) => r.id);
 }

@@ -47,7 +47,7 @@ import {
 } from '../../src/modules/chat/send/send-rate.js';
 import {
   SEND_RETRY_BASE_MS,
-  SEND_RETRY_WINDOW_MS,
+  CAMPAIGN_RETRY_WINDOW_MS,
 } from '../../src/modules/chat/send/send-result.js';
 import { createSendHandlers } from '../../src/modules/chat/send/send.processor.js';
 import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
@@ -893,12 +893,23 @@ it('a campaign retry past the retry window fails and gives its quota slot back',
   const gw = gateway();
   const t = await target();
   const id = await retryState(t);
-  const addedAt = Date.now() - SEND_RETRY_WINDOW_MS - 60_000;
+  const addedAt = Date.now() - CAMPAIGN_RETRY_WINDOW_MS - 60_000;
   expect(await run(id, { message: true, addedAt })).toBeNull();
   expect(gw.commands).toHaveLength(0);
   expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'failed' });
   expect(await inCampaignSet(t.ext)).toBe(false);
 });
+
+it(
+  'a campaign retry that waited 40 minutes for its turn is still pushed',
+  async () => {
+    const gw = gateway();
+    const id = await retryState(await target());
+    expect(await run(id, { message: true, addedAt: Date.now() - 40 * 60_000 })).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+  },
+  LONG,
+);
 
 it(
   'a campaign retry whose rules still hold is pushed as attempt 1',

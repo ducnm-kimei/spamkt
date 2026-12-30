@@ -3,12 +3,10 @@
 // ones. The old message stays as it is (history); the resend is a message of its own.
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
-import { writtenSince } from './campaign-prior.js';
+import { answeredSince } from './campaign-prior.js';
 
 /** Resends per recipient: an unconfirmed message may still have arrived, so never again and again. */
 export const MAX_CAMPAIGN_RESENDS = 1;
-/** A late echo may still confirm a message this young. */
-const SETTLE_MS = 5 * 60_000;
 /** Failures of a message that certainly never left, worth another try. */
 const RETRYABLE = sql`('not_connected', 'temporary', 'rate_limited')`;
 /** Zalo's refusals (its CHATTABLE_RESULT codes) that a resend meets again: the recipient's own
@@ -17,7 +15,7 @@ const FINAL_CODES = sql`(119, 120, 121, 122, 123, 124, 125, 126, 128, 129, 130, 
 
 /** Sends the unreached recipients of a broadcast back to pending; returns how many. The caller holds
  * the campaign row lock. Left out: a confirmed message, a refusal that would repeat, a recipient
- * already resent, and a thread where anyone wrote after the failed message. The first message moves
+ * already resent, a customer who booked through its link, and a thread where anyone wrote after it. The first message moves
  * to prior_*; at their turn it is checked again (resendIsMoot), with every campaign rule. */
 export async function requeueUnreached(tx: Tx, campaignId: string): Promise<number> {
   const result = await tx.execute(sql`UPDATE campaign_recipients r SET status = 'pending',
@@ -31,10 +29,9 @@ export async function requeueUnreached(tx: Tx, campaignId: string): Promise<numb
       AND m.tenant_id = r.tenant_id AND m.id = r.message_id AND m.sent_at = r.message_sent_at
       AND m.zalo_msg_id IS NULL AND m.cli_msg_id IS NULL
       AND ((r.status = 'sent' AND m.send_status = 'unknown'
-          AND (m.send_sdk_code IS NULL OR m.send_sdk_code NOT IN ${FINAL_CODES})
-          AND m.updated_at < now() - ${SETTLE_MS}::int * interval '1 millisecond')
+          AND (m.send_sdk_code IS NULL OR m.send_sdk_code NOT IN ${FINAL_CODES}))
         OR (r.status = 'failed' AND m.send_status = 'failed' AND m.send_error IN ${RETRYABLE}))
-      AND NOT ${writtenSince('m')}`);
+      AND NOT ${answeredSince('m', 'r')}`);
   return result.rowCount ?? 0;
 }
 

@@ -19,6 +19,9 @@ import { applySentResult } from '../inbound/echo-merge.js';
 
 export const SEND_AUTO_ATTEMPTS = 5;
 export const SEND_RETRY_WINDOW_MS = 30 * 60_000;
+/** A campaign retry also waits for its turn among strangers (one every 5 minutes): that wait must not
+ * fail it. The campaign rules are rechecked at every attempt. */
+export const CAMPAIGN_RETRY_WINDOW_MS = 2 * 3_600_000;
 export const SEND_RETRY_BASE_MS = 30_000;
 export const SEND_RETRY_MAX_MS = 5 * 60_000;
 
