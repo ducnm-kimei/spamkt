@@ -3337,7 +3337,7 @@
       "button": "Đồng bộ tin nhắn",
       "buttonLabel": "Đồng bộ tin nhắn Zalo cho {branch}",
       "title": "Đồng bộ tin nhắn · {branch}",
-      "intro": "Lấy các cuộc trò chuyện 14 ngày gần đây từ điện thoại về hộp chat. Tin đã có sẽ không bị trùng.",
+      "intro": "Lấy các cuộc trò chuyện 30 ngày gần đây từ điện thoại về hộp chat. Tin đã có sẽ không bị trùng.",
       "step1": "Mở ứng dụng Zalo trên điện thoại của tài khoản {name} (điện thoại cần có mạng).",
       "step2": "Bấm \"Gửi yêu cầu\" bên dưới.",
       "step3": "Trên điện thoại, khi Zalo hỏi đồng bộ tin nhắn, bấm \"Đồng ý\" trong vòng 2 phút.",
