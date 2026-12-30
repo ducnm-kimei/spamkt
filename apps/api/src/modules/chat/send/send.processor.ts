@@ -183,18 +183,20 @@ export function createSendHandlers(deps: {
 
   /** S6-09c (invariant 6): before a retry attempt of a campaign message, the campaign rules again
    * (send window, campaign status, opt-out, care first). A failing rule fails the message with its
-   * last not-sent code and skips the recipient, in one transaction; a paused campaign waits. */
+   * last not-sent code and skips the recipient, in one transaction; a paused campaign waits.
+   * Passing rules name the pace the retry goes at. */
   async function campaignRetryRules(
     tx: Tx,
     row: Row,
     account: string,
-  ): Promise<'ready' | 'wait' | 'dropped'> {
+  ): Promise<'friend' | 'stranger' | 'wait' | 'dropped'> {
     const rules = await recheckCampaignRetry(tx, {
       messageId: row.id,
       accountId: account,
       now: campaignNow(),
     });
-    if (rules.kind === 'ready' || rules.kind === 'wait') return rules.kind;
+    if (rules.kind === 'ready') return rules.friend ? 'friend' : 'stranger';
+    if (rules.kind === 'wait') return 'wait';
     await result.markSendFailed(tx, row, row.sendError ?? 'temporary');
     return 'dropped';
   }
@@ -233,7 +235,7 @@ export function createSendHandlers(deps: {
   async function closeStale(ctx: Ctx, row: Row, attempt: number, addedAt: number) {
     const age = now() - addedAt;
     const removed = row.account.lifecycle === 'removed';
-    const stale = age > result.SEND_RETRY_WINDOW_MS; // CLAIM_SAFE_MS is longer
+    const stale = age > result.retryWindowMs(row.origin); // CLAIM_SAFE_MS is longer
     if (!removed && !stale) return false;
     const account = row.channelAccountId.toLowerCase();
     if (!(await fenceSendAttempt(conn(), account, row.externalMessageId, attempt))) return false;
@@ -353,7 +355,7 @@ export function createSendHandlers(deps: {
           // Owner decision (review of #462): time spent waiting on the limiter before the first
           // attempt never expires a message; the window runs only once an attempt was made. No
           // first-attempt time is stored, so it is measured from the job's addedAt.
-          const expired = attempt > 0 && now() > addedAt + result.SEND_RETRY_WINDOW_MS;
+          const expired = attempt > 0 && now() > addedAt + result.retryWindowMs(row.origin);
           if (expired || attempt > ZALO_SEND_MAX_ATTEMPT) {
             await ctx.inTenant((tx) =>
               result.markSendFailed(tx, row, row.sendError ?? 'temporary'),
@@ -368,18 +370,31 @@ export function createSendHandlers(deps: {
           const campaignRetry = attempt > 0 && row.origin === 'campaign';
           const rules = campaignRetry
             ? await ctx.inTenant((tx) => campaignRetryRules(tx, row, account))
-            : 'ready';
+            : null;
           if (rules === 'dropped') return await freeCampaignQuota(row); // nothing was reserved
           const member = `${row.externalMessageId}:${attempt}`;
           let reserved: { ok: true } | SendWait =
             rules === 'wait'
               ? { ok: false, waitMs: result.SEND_RETRY_BASE_MS, scope: 'bulk' }
-              : await reserveSend(conn(), account, member, limits, deps.random);
+              : { ok: true };
+          // A retry takes its turn like any campaign send (strangers 5 minutes apart), under attempt
+          // 0's member; only this job waits for it.
+          if (reserved.ok && rules !== null) {
+            const quota = await reserveCampaignQuota(
+              conn(),
+              account,
+              `${row.externalMessageId}:0`,
+              rules === 'friend',
+            );
+            if (!quota.ok) reserved = { ...quota, scope: 'bulk' };
+          }
+          if (reserved.ok)
+            reserved = await reserveSend(conn(), account, member, limits, deps.random);
           if (reserved.ok) {
             const claim = await ctx.inTenant(async (tx) => {
               if (campaignRetry) {
                 const again = await campaignRetryRules(tx, row, account);
-                if (again !== 'ready') return again;
+                if (again === 'wait' || again === 'dropped') return again;
               }
               const claimed = await tx.execute(sql`UPDATE messages
                 SET send_attempts = send_attempts + 1, send_error = ${IN_FLIGHT},
@@ -392,7 +407,9 @@ export function createSendHandlers(deps: {
             if (claim !== 'claimed') {
               // Dropped (failed and skipped in that transaction) or paused: never pushed.
               await releaseSend(conn(), account, member).catch(() => undefined);
-              if (claim === 'dropped') return await freeCampaignQuota(row);
+              // Paused gives the stranger turn back too; `lost` keeps it, the other run sends.
+              await freeCampaignQuota(row);
+              if (claim === 'dropped') return;
               reserved = { ok: false, waitMs: result.SEND_RETRY_BASE_MS, scope: 'bulk' };
             }
           }
@@ -477,7 +494,12 @@ export function createSendHandlers(deps: {
         }
       }
       const decision: result.SendDecision = outcome
-        ? result.decideSendOutcome(outcome, { attemptsMade: attempt + 1, addedAt, now: now() })
+        ? result.decideSendOutcome(outcome, {
+            attemptsMade: attempt + 1,
+            addedAt,
+            now: now(),
+            windowMs: result.retryWindowMs(row.origin),
+          })
         : { action: 'failed', code: 'invalid_command' };
       const locked = {
         ...row.account,
@@ -566,7 +588,7 @@ export function createSendHandlers(deps: {
       let quota: { ok: true } | { ok: false; waitMs: number };
       let reserved: { ok: true } | SendWait = { ok: true };
       try {
-        quota = await reserveCampaignQuota(conn(), account, member);
+        quota = await reserveCampaignQuota(conn(), account, member, checked.friend);
         if (quota.ok) reserved = await reserveSend(conn(), account, member, limits, deps.random);
       } catch {
         await release(); // nothing was sent

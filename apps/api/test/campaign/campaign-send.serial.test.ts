@@ -14,6 +14,7 @@ import {
   QUEUE_PREFIX,
   sendQueueName,
   sendResultSchema,
+  UNFRIENDED_LIMIT,
   ZALO_SEND_CLAIM_GATEWAY,
   zaloSendClaimKey,
   zaloSendCommandKey,
@@ -40,12 +41,13 @@ import {
 } from '../../src/modules/chat/send/outbound.repository.js';
 import {
   CORE_SEND_LIMITS,
+  releaseCampaignQuota,
   reserveCampaignQuota,
   reserveSend,
 } from '../../src/modules/chat/send/send-rate.js';
 import {
   SEND_RETRY_BASE_MS,
-  SEND_RETRY_WINDOW_MS,
+  CAMPAIGN_RETRY_WINDOW_MS,
 } from '../../src/modules/chat/send/send-result.js';
 import { createSendHandlers } from '../../src/modules/chat/send/send.processor.js';
 import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
@@ -100,7 +102,7 @@ const gateways: { stop(): Promise<void> }[] = [];
 const keys = new Set<string>();
 
 const rateKey = (account: string, set: string) => `spamkt:send-rate:${account}:${set}`;
-const campaignKey = (account: string) => rateKey(account, 'all:campaign');
+const campaignKey = (account: string) => rateKey(account, 'all:campaign:stranger');
 const limiterKeys = (account: string) => [
   rateKey(account, 'all'),
   rateKey(account, 'bulk'),
@@ -760,7 +762,7 @@ it('a campaign message given up past a day, never sent, gives its quota slot bac
   );
   // Attempt 0 was refused retryably (not in flight): the message certainly never left.
   await w.exec(`UPDATE messages SET send_error = 'temporary' WHERE id = $1`, [id]);
-  expect((await reserveCampaignQuota(redis, w.accA, `${t.ext}:0`)).ok).toBe(true);
+  expect((await reserveCampaignQuota(redis, w.accA, `${t.ext}:0`, false)).ok).toBe(true);
   expect(await inCampaignSet(t.ext)).toBe(true);
   const old = Date.now() - 25 * 3_600_000;
   expect(await run(id, { message: true, failFirst: true, addedAt: old })).toBeNull();
@@ -803,7 +805,7 @@ async function retryState(t: Target) {
     `UPDATE messages SET send_attempts = 1, send_error = 'not_connected' WHERE id = $1`,
     [id],
   );
-  expect((await reserveCampaignQuota(redis, w.accA, `${t.ext}:0`)).ok).toBe(true);
+  expect((await reserveCampaignQuota(redis, w.accA, `${t.ext}:0`, false)).ok).toBe(true);
   return id;
 }
 const sendErrorOf = async (id: string) =>
@@ -885,18 +887,30 @@ it('a campaign retry paused after the first check waits: no push, nothing held',
   expect(await sendErrorOf(id)).toBe('not_connected');
   expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: id });
   expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:1`)).toBeNull();
+  expect(await inCampaignSet(t.ext)).toBe(false);
 });
 
 it('a campaign retry past the retry window fails and gives its quota slot back', async () => {
   const gw = gateway();
   const t = await target();
   const id = await retryState(t);
-  const addedAt = Date.now() - SEND_RETRY_WINDOW_MS - 60_000;
+  const addedAt = Date.now() - CAMPAIGN_RETRY_WINDOW_MS - 60_000;
   expect(await run(id, { message: true, addedAt })).toBeNull();
   expect(gw.commands).toHaveLength(0);
   expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'failed' });
   expect(await inCampaignSet(t.ext)).toBe(false);
 });
+
+it(
+  'a campaign retry that waited 40 minutes for its turn is still pushed',
+  async () => {
+    const gw = gateway();
+    const id = await retryState(await target());
+    expect(await run(id, { message: true, addedAt: Date.now() - 40 * 60_000 })).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+  },
+  LONG,
+);
 
 it(
   'a campaign retry whose rules still hold is pushed as attempt 1',
@@ -912,6 +926,29 @@ it(
     });
     expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'sent' });
     expect(await recipient(t.recipientId)).toMatchObject({ status: 'sent', messageId: id });
+  },
+  LONG,
+);
+
+it(
+  'a campaign retry to a stranger waits 5 minutes after the last stranger',
+  async () => {
+    const gw = gateway();
+    const t = await target();
+    const id = await retryState(t);
+    const limit = UNFRIENDED_LIMIT as { minGapMs: number };
+    const before = limit.minGapMs;
+    const other = `${uuidv7()}:0`;
+    expect((await reserveCampaignQuota(redis, w.accA, other, false)).ok).toBe(true);
+    limit.minGapMs = 300_000;
+    try {
+      const wait = await run(id, { message: true });
+      expect(JSON.stringify(wait)).toMatch(/2[89]\d{4}|300000/);
+      expect(gw.commands).toHaveLength(0);
+    } finally {
+      limit.minGapMs = before;
+      await releaseCampaignQuota(redis, w.accA, other);
+    }
   },
   LONG,
 );

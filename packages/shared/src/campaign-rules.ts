@@ -22,12 +22,22 @@ export const CAMPAIGN_SKIP_REASONS = [
   'lookup_failed',
 ] as const;
 export type CampaignSkipReason = (typeof CAMPAIGN_SKIP_REASONS)[number];
-export type CampaignDeferReason = 'outside_window' | 'window_closed' | 'unfriended_quota';
+export type CampaignDeferReason =
+  'outside_window' | 'window_closed' | 'unfriended_quota' | 'friend_quota';
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 86_400_000;
 export const WINDOW_CLOSED_RETRY_MS = 3_600_000;
-export const UNFRIENDED_LIMIT = { perHour: 150, perDay: 100_000 } as const; // Owner 16/12/2026: raised from 3/25; no daily cap in practice.
+/** Campaign messages an hour on one Zalo account, friends and strangers together (owner 16/12/2026). */
+export const CAMPAIGN_SENDS_PER_HOUR = 150;
+/** Owner 30/12/2026: Zalo refuses quick sends to strangers (code 127, SPAM_BY_SPEED), so a customer
+ * who is not a friend of the sending account gets one message every 5 minutes; no daily cap. */
+export const UNFRIENDED_LIMIT = { perHour: 12, perDay: 100_000, minGapMs: 300_000 } as const;
+/** Friends get the rest of the hour, so they never use up the strangers' turns. */
+export const FRIEND_LIMIT = {
+  perHour: CAMPAIGN_SENDS_PER_HOUR - UNFRIENDED_LIMIT.perHour,
+  perDay: 100_000,
+} as const;
 
 const toMin = (hm: string): number => parseHm(hm);
 
@@ -112,7 +122,13 @@ export interface RecipientInput {
   conversationStatuses: readonly string[];
   lastContactAt: number | null;
   queuedAtTimes: readonly number[];
-  unfriended?: { recentSendsMs: readonly number[]; perHour?: number; perDay?: number };
+  /** The account's recent campaign sends to the same group (friends or strangers) as this customer. */
+  quota?: {
+    friend: boolean;
+    recentSendsMs: readonly number[];
+    perHour?: number;
+    perDay?: number;
+  };
 }
 
 export type RecipientDecision =
@@ -165,20 +181,21 @@ export function decideRecipient(input: RecipientInput): RecipientDecision {
       reason: 'outside_window',
     };
   }
-  if (input.unfriended) {
-    const perHour = Math.min(
-      input.unfriended.perHour ?? UNFRIENDED_LIMIT.perHour,
-      UNFRIENDED_LIMIT.perHour,
-    );
-    const perDay = Math.min(
-      input.unfriended.perDay ?? UNFRIENDED_LIMIT.perDay,
-      UNFRIENDED_LIMIT.perDay,
-    );
-    const sorted = [...input.unfriended.recentSendsMs].sort((a, b) => a - b);
+  if (input.quota) {
+    const { friend } = input.quota;
+    const limit = friend ? FRIEND_LIMIT : UNFRIENDED_LIMIT;
+    const perHour = Math.min(input.quota.perHour ?? limit.perHour, limit.perHour);
+    const perDay = Math.min(input.quota.perDay ?? limit.perDay, limit.perDay);
+    const sorted = [...input.quota.recentSendsMs].sort((a, b) => a - b);
+    const g = friend ? null : quotaUntil(sorted, now, UNFRIENDED_LIMIT.minGapMs, 1);
     const h = quotaUntil(sorted, now, HOUR_MS, perHour);
     const d = quotaUntil(sorted, now, DAY_MS, perDay);
-    if (h !== null || d !== null) {
-      return { action: 'defer', until: Math.max(h ?? 0, d ?? 0), reason: 'unfriended_quota' };
+    if (g !== null || h !== null || d !== null) {
+      return {
+        action: 'defer',
+        until: Math.max(g ?? 0, h ?? 0, d ?? 0),
+        reason: friend ? 'friend_quota' : 'unfriended_quota',
+      };
     }
   }
   return { action: 'send' };

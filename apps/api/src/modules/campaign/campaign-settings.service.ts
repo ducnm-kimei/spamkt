@@ -25,7 +25,10 @@ const SETTING_CODES: Record<Key, string> = {
 const invalid = () => new AppException(422, shared.CAMPAIGN_ERROR_CODES.CAMPAIGN_SETTINGS_INVALID);
 const view = (s: shared.CampaignSettings) => ({
   ...s,
-  unfriendedLimit: { ...shared.UNFRIENDED_LIMIT },
+  unfriendedLimit: {
+    perHour: shared.UNFRIENDED_LIMIT.perHour,
+    perDay: shared.UNFRIENDED_LIMIT.perDay,
+  },
 });
 const objectOf = (v: unknown): Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};

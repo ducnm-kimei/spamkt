@@ -456,6 +456,7 @@ it.each([true, false])(
     const input = { recipientId: recipient!.id, accountId: w.accA, now: at, checkOnly: true };
     expect(await withTenant(w.tenant, (tx) => prepareCampaignSend(tx, input))).toEqual({
       kind: 'ready',
+      friend: false,
     });
     await w.exec(`UPDATE appointments SET status = 'cancelled' WHERE id = $1`, [source.id]);
     expect(

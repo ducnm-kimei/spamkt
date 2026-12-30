@@ -36,7 +36,7 @@ const settings = (over: Record<string, unknown> = {}) => ({
   maxPerCustomer7d: 2,
   autoPauseErrorPct: 10,
   approvalRequired: true,
-  unfriendedLimit: { perHour: 150, perDay: 100_000 },
+  unfriendedLimit: { perHour: 12, perDay: 100_000 },
   ...over,
 });
 function setup(
@@ -163,7 +163,7 @@ describe('campaign settings page', () => {
       await screen.findByRole('heading', { name: 'Hạn mức mỗi tài khoản Zalo' })
     ).closest('div')!.parentElement!;
     expect(
-      within(card).getByText('Khách chưa kết bạn: tối đa 150 tin/giờ, không giới hạn theo ngày.'),
+      within(card).getByText('Khách chưa kết bạn: tối đa 12 tin/giờ, không giới hạn theo ngày.'),
     ).toBeTruthy();
     const note = within(card).getByText(/chỉ để xem/);
     expect(note.textContent).toMatch(/cách nhau ít nhất 2 giây/);

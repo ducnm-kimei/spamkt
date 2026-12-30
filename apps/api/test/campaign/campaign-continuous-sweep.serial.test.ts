@@ -12,6 +12,7 @@ import {
   jobEnvelopeSchema,
   sendQueueName,
 } from '@spamkt/shared';
+import '../support/no-stranger-gap.js';
 import { FakeChannel } from '@spamkt/shared/testing';
 import { Queue } from 'bullmq';
 import { sql } from 'drizzle-orm';

@@ -2,7 +2,7 @@
 // campaign quota are keyed by Zalo account, never by branch. One account shared by Q.1 and Q.3 has a
 // single budget (the limiter takes no branch); two accounts are independent. Runs on the Compose
 // Valkey like send-rate.test.ts: random account UUIDs, keys deleted after every test.
-import { UNFRIENDED_LIMIT, ZALO_SEND_LIMITS } from '@spamkt/shared';
+import { FRIEND_LIMIT, UNFRIENDED_LIMIT, ZALO_SEND_LIMITS } from '@spamkt/shared';
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -46,7 +46,8 @@ type Campaign = 'q1-campaign' | 'q3-campaign';
 const member = (campaign: Campaign) => `${campaign}-${uuidv7()}:0`;
 const send = (id: string, campaign: Campaign) =>
   reserveSend(redis, id, member(campaign), CORE_SEND_LIMITS, () => 0);
-const quota = (id: string, campaign: Campaign) => reserveCampaignQuota(redis, id, member(campaign));
+const quota = (id: string, campaign: Campaign) =>
+  reserveCampaignQuota(redis, id, member(campaign), true);
 /** A refused result whose wait ends `window` ms after `from`, measured just now (±50 ms). */
 async function expectWait(
   result: { ok: true } | { ok: false; waitMs: number },
@@ -67,7 +68,7 @@ describe('send limits are per Zalo account (A16, Q-49 (b))', () => {
     expect(ZALO_SEND_LIMITS.lookupsPerHour).toBe(30);
     for (const k of ['sendsPerHour', 'sendsPerDay', 'perHour', 'perDay'])
       expect(ZALO_SEND_LIMITS).not.toHaveProperty(k);
-    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 150, perDay: 100_000 });
+    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 12, perDay: 100_000, minGapMs: 300_000 });
   });
 
   it('a fresh account: the first send and the first quota pass at once', async () => {
@@ -95,14 +96,14 @@ describe('send limits are per Zalo account (A16, Q-49 (b))', () => {
     expect((await send(s, 'q3-campaign')).ok).toBe(false); // S itself is still inside its gap
   });
 
-  it('quota on a shared account: 150 across both campaigns pass, the 151st waits; R is untouched', async () => {
+  it('quota on a shared account: 138 friends across both campaigns pass, the 139th waits; R is untouched', async () => {
     const s = account();
     const r = account();
-    for (let i = 0; i < UNFRIENDED_LIMIT.perHour; i++)
+    for (let i = 0; i < FRIEND_LIMIT.perHour; i++)
       expect(await quota(s, i % 2 ? 'q3-campaign' : 'q1-campaign')).toEqual({ ok: true });
     const [, oldest] = await redis.zrange(campaignKeyOf(s), '0', '0', 'WITHSCORES');
     await expectWait(await quota(s, 'q3-campaign'), Number(oldest), HOUR);
-    expect(await redis.zcard(campaignKeyOf(s))).toBe(UNFRIENDED_LIMIT.perHour);
+    expect(await redis.zcard(campaignKeyOf(s))).toBe(FRIEND_LIMIT.perHour);
     expect(await quota(r, 'q1-campaign')).toEqual({ ok: true });
   });
 });

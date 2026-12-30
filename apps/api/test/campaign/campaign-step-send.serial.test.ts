@@ -84,7 +84,7 @@ const gateways: { stop(): Promise<void> }[] = [];
 const keys = new Set<string>();
 
 const rateKey = (account: string, set: string) => `spamkt:send-rate:${account}:${set}`;
-const campaignKey = (account: string) => rateKey(account, 'all:campaign');
+const campaignKey = (account: string) => rateKey(account, 'all:campaign:stranger');
 const limiterKeys = (account: string) => [
   rateKey(account, 'all'),
   rateKey(account, 'bulk'),

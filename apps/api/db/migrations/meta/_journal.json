@@ -1051,6 +1051,13 @@
       "when": 1798790400007,
       "tag": "0149_zalo_client_only_messages",
       "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1798790400008,
+      "tag": "0150_campaign_resend",
+      "breakpoints": true
     }
   ]
 }
