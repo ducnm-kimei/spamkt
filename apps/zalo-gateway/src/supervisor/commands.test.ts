@@ -105,7 +105,7 @@ describe('CommandSubscriber', () => {
     await eventually(() => expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(2));
     expect(s.supervisor.syncMessages.mock.calls[1]).toMatchObject([
       {},
-      14,
+      30,
       true,
       { skip: ['oneone/1'] },
     ]);
@@ -172,7 +172,7 @@ describe('CommandSubscriber', () => {
     await s.publish(s.event('stop'));
     await eventually(() => expect(s.reconcile).toHaveBeenCalledTimes(3));
   });
-  it('runs one 14-day phone sync per sync_messages command without blocking the queue', async () => {
+  it('runs one 30-day phone sync per sync_messages command without blocking the queue', async () => {
     const s = await setup();
     let release: () => void = () => undefined;
     s.supervisor.syncMessages.mockImplementationOnce(
@@ -194,7 +194,7 @@ describe('CommandSubscriber', () => {
     await eventually(() => expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(1));
     expect(s.supervisor.syncMessages).toHaveBeenCalledWith(
       { tenantId: s.tenantId, channelAccountId: s.channelAccountId },
-      14,
+      30,
       true,
       expect.objectContaining({ skip: [] }),
     );

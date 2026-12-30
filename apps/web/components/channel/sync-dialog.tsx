@@ -1,5 +1,5 @@
 'use client';
-// "Đồng bộ tin nhắn": the owner asks the phone for the last 14 days of chats (POST …/sync-messages).
+// "Đồng bộ tin nhắn": the owner asks the phone for the last 30 days of chats (POST …/sync-messages).
 // The phone owner confirms in the Zalo app (up to 2 minutes), so the steps are shown before the
 // request is sent; the chats then arrive in the inbox by themselves. Mounted only while open.
 import { useState } from 'react';

@@ -3,7 +3,7 @@
 // Zalo dropped the socket (1006) when the SDK asked the phone for message batches back to back,
 // and the SDK returns nothing until every batch is in, so one drop lost the whole sync. The patch
 // adds three options and changes nothing when none is given:
-//   - `pauseMs`: rest before each message request (5 s went through where no rest did not);
+//   - `pauseMs`: rest before each message request (5 s went through where no rest did not, 20 s since 30/12/2026);
 //   - `onBatch(batch)`: receives the conversations of each request as soon as they are decrypted
 //     (ids resolved), instead of one result at the end; `await`ed before the next request;
 //   - `skipPartitions`: conversations already delivered, so a later call goes on where one stopped.
