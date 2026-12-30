@@ -95,7 +95,7 @@ describe('convertSync', () => {
       'me',
     );
     expect(out.skips).toEqual({
-      SELF_TEXT_ID: 1,
+      SELF_TEXT_ID_CLI: 1,
       SELF_TEXT_ID_TITLE: 1,
       SELF_TEXT_TITLE: 1,
       SELF_TEXT_JSON: 1,
@@ -128,8 +128,8 @@ describe('convertSync', () => {
               msg({ ...own, status: 2 }),
               msg({ ...own, status: 0 }),
               // Not a plain text: its attachment would be lost.
-              msg({ ...own, msgType: 32 }),
-              msg({ ...own, meta: { attachs: [{ href: 'https://x/a.jpg' }] } }),
+              msg({ ...own, msgType: 32, meta: { attachs: [{ href: 'https://x/a.jpg' }] } }),
+              msg({ ...own, msgType: 32, meta: { attachs: [{ thumb: 'https://x/a.jpg' }] } }),
             ],
           },
         ],
@@ -154,12 +154,13 @@ describe('convertSync', () => {
     ]);
     expect(out.group).toHaveLength(1);
     expect(out.skips).toEqual({
-      SELF_TEXT_ID: 3,
+      SELF_TEXT_ID_CLI: 2,
       PEER_TEXT_ID: 1,
       SELF_TEXT_ID_STB: 1,
       SELF_TEXT_ID_STC: 1,
       SELF_TEXT_ID_STA: 1,
-      SELF_OTHER_ID: 1,
+      MDC_NB_OZH_JPG_A_STD: 1,
+      MDC_NB_OZT_NONE_A_STD: 1,
     });
   });
 
@@ -244,5 +245,62 @@ describe('convertSync', () => {
     );
     expect(Object.keys(longest.skips)).toEqual(['MJJJJ_NJ_OZHTIPDCE_OTHER_AJJJJ_STB']);
     expect(Object.keys(longest.skips)[0]).toMatch(SKIP_KEY);
+  });
+
+  it('keeps an own text whatever extra entry comes with it', () => {
+    const own = { uidFrom: 'me', msgId: '0', cliMsgId: '1760000000001', status: 4 };
+    const out = convertSync(
+      {
+        conversations: [
+          {
+            threadId: 'g',
+            type: 1,
+            messages: [
+              // The phone puts an entry next to a plain text too.
+              msg({ ...own, msgType: 0, meta: { attachs: [{ params: '{}' }] } }),
+              msg({ ...own, msgType: 0, meta: { attachs: [{ href: 'https://x/', thumb: 'x' }] } }),
+              msg({ ...own, msgType: 36, meta: { attachs: [{ params: '{}' }] } }),
+            ],
+          },
+        ],
+      },
+      'me',
+    );
+    expect(out.skips).toEqual({});
+    expect(out.group).toHaveLength(3);
+  });
+
+  it('never stores a sticker as its text code', () => {
+    const out = convertSync(
+      {
+        conversations: [
+          {
+            threadId: 'p',
+            type: 0,
+            messages: [
+              msg({ msgType: 10, content: '[^22423,10296^]' }),
+              msg({ msgType: 10, content: '[^1,2^]', uidFrom: 'me', msgId: '0', status: 4 }),
+              // A person may type the same characters.
+              msg({ msgType: 0, content: '[^1,2^]' }),
+            ],
+          },
+        ],
+      },
+      'me',
+    );
+    expect(out.user).toHaveLength(1);
+    expect(out.skips).toEqual({ PEER_OTHER_STK: 1, SELF_OTHER_ID_STK: 1 });
+  });
+
+  it('cuts a key with every failed check to what the IPC and the logger accept', () => {
+    const bad = { msgId: '0', cliMsgId: '0', uidFrom: 'me', ts: 'x', msgType: 10, status: 1 };
+    const out = convertSync(
+      {
+        conversations: [{ threadId: null, messages: [msg({ ...bad, content: '{"title":"a"}' })] }],
+      },
+      'me',
+    );
+    const [key] = Object.keys(out.skips);
+    expect(key).toMatch(SKIP_KEY);
   });
 });

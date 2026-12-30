@@ -41,8 +41,14 @@ const letter = (digit: string) => 'ABCDEFGHIJ'.charAt(Number(digit));
 /** `SyncMessageStatus`: 0 unspecified, 1 failed, 2 sending, 3 sent, 4 received, 5 seen. */
 const statusKey = (m: Record<string, unknown>) =>
   `ST${Number.isInteger(m.status) && Number(m.status) >= 0 && Number(m.status) <= 9 ? letter(String(m.status)) : 'X'}`;
-const hasAttachment = (m: Record<string, unknown>) =>
-  isObject(m.meta) && Array.isArray(m.meta.attachs) && m.meta.attachs.length > 0;
+/** A photo, file or link sits in the entry; a plain text has one too, with neither address. */
+const hasFile = (m: Record<string, unknown>) =>
+  isObject(m.meta) &&
+  Array.isArray(m.meta.attachs) &&
+  m.meta.attachs.some((a) => isObject(a) && (str(a.href) !== null || str(a.thumb) !== null));
+/** Sync `msgType` of a sticker: its content is a code (`[^id,category^]`), not a text. */
+const STICKER = 10;
+const CLIENT_ID = /^[1-9][0-9]{0,29}$/;
 const delivered = (m: Record<string, unknown>) =>
   m.status === 3 || m.status === 4 || m.status === 5;
 
@@ -109,8 +115,11 @@ function skipKey(m: Record<string, unknown>, threadId: string | null, selfUid: s
   if (typeof m.ts !== 'number' || !Number.isFinite(m.ts)) why.push('TIME');
   if (!/^[1-9][0-9]{0,29}$/.test(String(m.msgId))) why.push('ID');
   // An own text without a global id counts only once it left the phone.
-  if (why.at(-1) === 'ID' && uidFrom === selfUid && m.msgType === 0 && !delivered(m))
-    why.push(statusKey(m));
+  if (why.at(-1) === 'ID' && uidFrom === selfUid) {
+    if (!CLIENT_ID.test(str(m.cliMsgId) ?? '')) why.push('CLI');
+    if (!delivered(m)) why.push(statusKey(m));
+  }
+  if (m.msgType === STICKER) why.push('STK');
   if (content === null) why.push('EMPTY');
   else if (content.startsWith('{')) {
     let title: unknown;
@@ -123,7 +132,7 @@ function skipKey(m: Record<string, unknown>, threadId: string | null, selfUid: s
   }
   const who = !id(uidFrom) ? 'ANON' : uidFrom === selfUid ? 'SELF' : 'PEER';
   // msgType 0 is a text message in the sync protocol.
-  return [who, m.msgType === 0 ? 'TEXT' : 'OTHER', ...why].join('_');
+  return [who, m.msgType === 0 ? 'TEXT' : 'OTHER', ...why].join('_').slice(0, 35);
 }
 
 export function convertSync(raw: unknown, selfUid: string): SyncConversion {
@@ -166,11 +175,11 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
       const clientOnly =
         msgId === null &&
         isSelf &&
-        m.msgType === 0 &&
-        !hasAttachment(m) &&
+        // 0 is a text whatever comes with it; another type only without a file that would be lost.
+        (m.msgType === 0 || !hasFile(m)) &&
         delivered(m) &&
         cliMsgId !== null &&
-        /^[1-9][0-9]{0,29}$/.test(cliMsgId);
+        CLIENT_ID.test(cliMsgId);
       const ts = typeof m.ts === 'number' && Number.isFinite(m.ts) ? m.ts : null;
       const plain = content !== null && content !== '' && !content.startsWith('{');
       if (
@@ -180,6 +189,7 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
         !ID.test(uidFrom) ||
         ts === null ||
         !plain ||
+        m.msgType === STICKER ||
         (msgId === null && !clientOnly)
       ) {
         out.skipped++;
