@@ -7,6 +7,15 @@
 #   MEDIA_HOST           browser-facing object storage host (same host as STORAGE_PUBLIC_ENDPOINT)
 {
 	auto_https off
+	# A room token travels in the query of /livekit/rtc and proxy errors log the URI.
+	log {
+		format filter {
+			wrap json
+			request>uri query {
+				replace access_token REDACTED
+			}
+		}
+	}
 	# cloudflared connects from a private address. Trusting it keeps its X-Forwarded-Proto: the API's
 	# same-origin guard compares the browser's https Origin with it, and every write is a 403 otherwise.
 	servers {
@@ -28,6 +37,14 @@ http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost, http:/
 	handle @api {
 		uri strip_prefix /api
 		reverse_proxy api:3000 {
+			header_up X-Forwarded-Host {http.request.host}
+		}
+	}
+	# In-app calls (compose.call.yaml): signaling only, never LiveKit's admin API; 502 when off.
+	@livekit path /livekit/rtc /livekit/rtc/*
+	handle @livekit {
+		uri strip_prefix /livekit
+		reverse_proxy livekit:7880 {
 			header_up X-Forwarded-Host {http.request.host}
 		}
 	}

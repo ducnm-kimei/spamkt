@@ -37,8 +37,9 @@ const nextConfig = {
   outputFileTracingRoot: repoRoot,
   // Turbopack must share the tracing root, otherwise Next warns and infers a root on its own.
   turbopack: { root: repoRoot, resolveAlias: workspaceSourceAliases() },
-  // No allowedDevOrigins: `next dev` already allows '**.localhost' (any depth), which covers the
-  // tenant hosts <tenant>.spa.localhost for /_next/* and HMR.
+  // `next dev` already allows '**.localhost' (any depth), which covers the tenant hosts
+  // <tenant>.spa.localhost for /_next/* and HMR. Only DEV_ORIGIN (a tunnel hostname) adds an origin.
+  ...(process.env.DEV_ORIGIN ? { allowedDevOrigins: [process.env.DEV_ORIGIN] } : {}),
   poweredByHeader: false,
   // One source for the worker URL: lib/pwa-registration.tsx reads it as process.env.SW_URL.
   env: { SW_URL },

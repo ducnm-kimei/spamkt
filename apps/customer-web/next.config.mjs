@@ -43,6 +43,8 @@ export const nextConfig = {
   output: 'standalone',
   outputFileTracingRoot: repoRoot,
   turbopack: { root: repoRoot, resolveAlias: workspaceSourceAliases() },
+  // A tunnel hostname for `next dev` (compose.call.yaml); unset = Next's own localhost rule.
+  ...(process.env.DEV_ORIGIN ? { allowedDevOrigins: [process.env.DEV_ORIGIN] } : {}),
   poweredByHeader: false,
   rewrites: async () => ({
     beforeFiles: [{ source: SW_URL, destination: SW_PUBLIC_PATH }],
