@@ -1,0 +1,245 @@
+// S36-02b: calls between a customer and a branch (docs/plan/in-app-calling-spec.md; Q-108, Q-110,
+// Q-112). Staff reach the calls of the branches their call.answer covers, re-read in every
+// transaction; placing one from the inbox also needs chat.send on that thread. A customer only
+// reaches their own calls. TURN credentials wait on the network, so never inside a transaction.
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  API_ERROR_CODES,
+  AUTH_ERROR_CODES,
+  CALL_ERROR_CODES,
+  type CallErrorCode,
+  type CallJoin,
+  type CustomerCall,
+  type CustomerCallSession,
+  type EffectivePermissions,
+  placeCallBodySchema,
+  scopeOf,
+  type StaffCall,
+  type StaffCallSession,
+  startCallBodySchema,
+} from '@spamkt/shared';
+import { type Tx, withTenant } from '../../platform/db/index.js';
+import { AppException } from '../../platform/errors/problem.filter.js';
+import { queueReachOf } from '../chat/conversation-scope.js';
+import type { CustomerPrincipal } from '../portal/auth/customer-session.guard.js';
+import { portalState, requirePortalAvailable } from '../portal/portal-gate.js';
+import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
+import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
+import { scopedNotFound, verifiedScope } from '../rbac/scope-sql.js';
+import { CallMedia } from './call-media.js';
+import * as repo from './call.repository.js';
+
+const CALLS_PER_5_MINUTES = 5;
+const badRequest = () => new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+const conflict = (code: CallErrorCode) => new AppException(409, code);
+
+/** The row, or the one 404 for missing, out of scope and foreign. */
+function found<T>(row: T | undefined): T {
+  if (row === undefined) throw scopedNotFound();
+  return row;
+}
+
+export interface StaffActor {
+  readonly tenantId: string;
+  readonly userId: string;
+}
+
+@Injectable()
+export class CallService {
+  constructor(@Inject(CallMedia) private readonly media: CallMedia) {}
+
+  async list(actor: StaffActor): Promise<{ calls: StaffCall[] }> {
+    return {
+      calls: await this.staff(actor, (tx, p, userId) => repo.listStaffCalls(tx, p, userId)),
+    };
+  }
+
+  /** The staff member calls the customer of a 1-1 thread they may write in. */
+  async place(actor: StaffActor, rawBody: unknown): Promise<StaffCallSession> {
+    const body = placeCallBodySchema.safeParse(rawBody);
+    if (!body.success) throw badRequest();
+    const call = await this.staff(actor, async (tx, effective, userId) => {
+      const send = scopeOf(effective, 'chat.send');
+      if (send === undefined) throw new AppException(403, PERMISSION_DENIED);
+      const access = { userId, send: verifiedScope(send), queueReach: queueReachOf(effective) };
+      const { customerId, branchId } = found(
+        await repo.outboundTarget(
+          tx,
+          access,
+          scopeOf(effective, 'call.answer'),
+          body.data.conversationId,
+        ),
+      );
+      this.media.requireConfigured();
+      if (
+        !(await repo.hasCustomerAccount(tx, customerId)) ||
+        (await portalState(tx)) !== 'available'
+      ) {
+        throw conflict(CALL_ERROR_CODES.CALL_CUSTOMER_UNREACHABLE);
+      }
+      await repo.lockCustomerCalls(tx, customerId);
+      await repo.expireCustomerCalls(tx, customerId);
+      if ((await repo.customerOpenCall(tx, customerId)) !== undefined) {
+        throw conflict(CALL_ERROR_CODES.CALL_BUSY);
+      }
+      const id = await repo.insertCall(tx, {
+        tenantId: actor.tenantId,
+        customerId,
+        branchId,
+        direction: 'outbound',
+        staffUserId: userId,
+      });
+      return found(await repo.findStaffCall(tx, effective, userId, id));
+    });
+    return { call, join: await this.joinNew(actor.tenantId, call.id, 'staff') };
+  }
+
+  /** Answer an inbound call (the first staff member wins), or rejoin the one they are on. */
+  async accept(actor: StaffActor, id: string): Promise<StaffCallSession> {
+    const isMine = (call: StaffCall, userId: string) =>
+      call.status === 'active' && call.staffUserId === userId;
+    const rejoin = await this.staff(actor, async (tx, effective, userId) => {
+      const call = found(await repo.findStaffCall(tx, effective, userId, id));
+      this.media.requireConfigured();
+      if (isMine(call, userId)) return true;
+      if (call.status === 'ringing' && call.direction === 'inbound') return false;
+      throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
+    });
+    // Before answering: without TURN credentials the call keeps ringing for someone else.
+    const iceServers = await this.media.iceServers();
+    const call = await this.staff(actor, async (tx, effective, userId) => {
+      const current = found(await repo.findStaffCall(tx, effective, userId, id));
+      const joined = rejoin ? isMine(current, userId) : await repo.answer(tx, current.id, userId);
+      if (!joined) throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
+      return rejoin ? current : found(await repo.findStaffCall(tx, effective, userId, id));
+    });
+    const token = await this.media.token(actor.tenantId.toLowerCase(), call.id, 'staff');
+    return { call, join: { token, iceServers } };
+  }
+
+  /** Hang up a call the caller placed or answered (idempotent). */
+  async end(actor: StaffActor, id: string): Promise<void> {
+    await this.staff(actor, async (tx, effective, userId) => {
+      const call = found(await repo.findStaffCall(tx, effective, userId, id));
+      if (call.staffUserId !== userId) throw scopedNotFound();
+      await repo.close(tx, call.id, 'cancelled');
+    });
+  }
+
+  async current(principal: CustomerPrincipal): Promise<{ call: CustomerCall | null }> {
+    const call = await this.customer(principal, (tx) =>
+      repo.customerOpenCall(tx, principal.customerId),
+    );
+    return { call: call ?? null };
+  }
+
+  /** One own call, also after it closed; one that rang out reads missed even before the job ran. */
+  async get(principal: CustomerPrincipal, id: string): Promise<CustomerCall> {
+    return this.customer(principal, async (tx) => {
+      const { customerId } = principal;
+      const call = found(await repo.findCustomerCall(tx, customerId, id));
+      if (!(await repo.expireRinging(tx, call.id))) return call;
+      return found(await repo.findCustomerCall(tx, customerId, id));
+    });
+  }
+
+  /** The customer calls the branch they picked; a call they left open is closed first. */
+  async start(principal: CustomerPrincipal, rawBody: unknown): Promise<CustomerCallSession> {
+    const body = startCallBodySchema.safeParse(rawBody);
+    if (!body.success) throw badRequest();
+    const call = await this.customer(principal, async (tx) => {
+      const { tenantId, customerId } = principal;
+      const { branchId } = body.data;
+      if (!(await repo.isActiveBranch(tx, branchId))) throw scopedNotFound();
+      this.media.requireConfigured();
+      await repo.lockCustomerCalls(tx, customerId);
+      await repo.expireCustomerCalls(tx, customerId);
+      const open = await repo.customerOpenCall(tx, customerId);
+      if (open !== undefined) await this.closeForCustomer(tx, open);
+      if ((await repo.recentInboundCount(tx, customerId)) >= CALLS_PER_5_MINUTES) {
+        throw new AppException(429, CALL_ERROR_CODES.CALL_RATE_LIMITED);
+      }
+      const id = await repo.insertCall(tx, {
+        tenantId,
+        customerId,
+        branchId,
+        direction: 'inbound',
+        staffUserId: null,
+      });
+      return found(await repo.findCustomerCall(tx, customerId, id));
+    });
+    return { call, join: await this.joinNew(principal.tenantId, call.id, 'customer') };
+  }
+
+  /** The customer answers a call from the spa, or rejoins the call they are on. */
+  async customerAccept(principal: CustomerPrincipal, id: string): Promise<CustomerCallSession> {
+    const { customerId } = principal;
+    const rejoin = await this.customer(principal, async (tx) => {
+      const call = found(await repo.findCustomerCall(tx, customerId, id));
+      this.media.requireConfigured();
+      if (call.status === 'active') return true;
+      if (call.status === 'ringing' && call.direction === 'outbound') return false;
+      throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
+    });
+    const iceServers = await this.media.iceServers();
+    const call = await this.customer(principal, async (tx) => {
+      const current = found(await repo.findCustomerCall(tx, customerId, id));
+      const joined = rejoin ? current.status === 'active' : await repo.answer(tx, current.id, null);
+      if (!joined) throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
+      return rejoin ? current : found(await repo.findCustomerCall(tx, customerId, id));
+    });
+    const token = await this.media.token(principal.tenantId.toLowerCase(), call.id, 'customer');
+    return { call, join: { token, iceServers } };
+  }
+
+  /** The customer hangs up or declines one of their own calls (idempotent). */
+  async customerEnd(principal: CustomerPrincipal, id: string): Promise<void> {
+    await this.customer(principal, async (tx) => {
+      const call = found(await repo.findCustomerCall(tx, principal.customerId, id));
+      await this.closeForCustomer(tx, call);
+    });
+  }
+
+  private closeForCustomer(tx: Tx, call: CustomerCall): Promise<void> {
+    return repo.close(tx, call.id, call.direction === 'outbound' ? 'rejected' : 'cancelled');
+  }
+
+  /** `fn` with the permissions stored now: 401 for an unknown user, 403 without call.answer. */
+  private staff<T>(
+    actor: StaffActor,
+    fn: (tx: Tx, effective: EffectivePermissions, userId: string) => Promise<T>,
+  ): Promise<T> {
+    const userId = actor.userId.toLowerCase(); // compared with ids read from the database
+    return withTenant(actor.tenantId, async (tx) => {
+      const loaded = await loadEffectivePermissions(tx, userId);
+      if (loaded === undefined) throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
+      if (scopeOf(loaded.effective, 'call.answer') === undefined) {
+        throw new AppException(403, PERMISSION_DENIED);
+      }
+      return fn(tx, loaded.effective, userId);
+    });
+  }
+
+  private customer<T>(principal: CustomerPrincipal, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return withTenant(principal.tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      return fn(tx);
+    });
+  }
+
+  /** Credentials for a call just created (after its commit); without them the call is cancelled. */
+  private async joinNew(
+    tenantId: string,
+    callId: string,
+    side: 'staff' | 'customer',
+  ): Promise<CallJoin> {
+    try {
+      const iceServers = await this.media.iceServers();
+      // Both sides must name the same room, so the tenant id is lowercase too.
+      return { token: await this.media.token(tenantId.toLowerCase(), callId, side), iceServers };
+    } catch (error) {
+      await withTenant(tenantId, (tx) => repo.close(tx, callId, 'cancelled'));
+      throw error;
+    }
+  }
+}
