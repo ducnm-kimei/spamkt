@@ -14,6 +14,7 @@ import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { expect } from 'vitest';
 import { HoldService } from '../../src/modules/booking/hold.service.js';
+import type { ApiCallConfig } from '../../src/platform/config/config.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import { send, type Reply } from '../support/http.js';
@@ -37,7 +38,7 @@ export interface PortalUser {
 export const json = <T = Record<string, unknown>>(reply: Reply) => JSON.parse(reply.text) as T;
 export const keyOf = () => `key-${uuid()}`;
 
-export async function bookingWorld(opts: { logs?: string[] } = {}) {
+export async function bookingWorld(opts: { logs?: string[]; calls?: ApiCallConfig } = {}) {
   const f = await portalWorld();
   const { server, port } = await startPortalApp(f, opts);
   const crypto = f.app.get(CryptoService, { strict: false });

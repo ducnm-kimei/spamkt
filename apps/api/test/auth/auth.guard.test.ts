@@ -709,6 +709,11 @@ describe('route access metadata', () => {
           'POST /portal/me/consents': 'public',
           'POST /portal/me/holds': 'public',
           'GET /portal/me/balance-history': 'public', // S33-06e
+          'GET /portal/me/calls/current': 'public', // S36-02c
+          'GET /portal/me/calls/:id': 'public',
+          'POST /portal/me/calls': 'public',
+          'POST /portal/me/calls/:id/accept': 'public',
+          'POST /portal/me/calls/:id/end': 'public',
           'GET /portal/me/orders': 'public', // S20-04a
           'GET /portal/me/payments': 'public', // S20-04b
           'GET /portal/me/treatment-history': 'public', // S20-04 treatment history
@@ -784,6 +789,10 @@ describe('route access metadata', () => {
           'GET /channel-accounts': 'permission:channel.connect', // S2-11c
           'GET /channel-accounts/health': 'permission:channel.view', // S2-12b
           'GET /channel-accounts/status': 'permission:chat.view',
+          'GET /calls': 'permission:call.answer', // S36-02c
+          'POST /calls': 'permission:call.answer',
+          'POST /calls/:id/accept': 'permission:call.answer',
+          'POST /calls/:id/end': 'permission:call.answer',
           'GET /conversations': 'permission:chat.view', // S2-13b
           'GET /conversations/counts': 'permission:chat.view',
           'GET /conversations/:id': 'permission:chat.view',
