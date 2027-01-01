@@ -1167,8 +1167,6 @@ describe('migrations 0000-0003: tenant tables', () => {
           'customer_import_rows.found_global_id',
           'customer_import_rows.found_name',
           // S36-01a, migration 0152: call state only; branch, customer and direction stay fixed.
-          'calls.status',
-          'calls.staff_user_id',
           'calls.answered_at',
           'calls.ended_at',
           'calls.updated_at',
@@ -1328,9 +1326,11 @@ describe('migrations 0000-0003: tenant tables', () => {
           'branch_id',
           'customer_id',
           'direction',
-          'status',
-          'staff_user_id',
         ]),
+        ...['status', 'staff_user_id'].map((c) => ({
+          col: `calls.${c}`,
+          privileges: 'INSERT,UPDATE',
+        })),
         // S19-01a, migration 0106: orders (state columns updatable), immutable items, payment ledger.
         ...insert('customer_orders', [
           'id',
