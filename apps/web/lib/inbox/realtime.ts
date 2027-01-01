@@ -102,8 +102,8 @@ export function useInboxRealtime(openConversationId: string | null): void {
   });
 
   useRealtimeEvent(REALTIME_EVENTS.messageStatusChanged, (event) => {
-    // The server may have cleared the row's preview; conversation.updated does not carry it.
-    if (event.status === 'failed' || event.status === 'unknown') reloadLists();
+    // The server clears or restores the row's preview; conversation.updated does not carry it.
+    reloadLists();
     const key = INBOX_KEYS.messages(event.conversationId);
     const held = client
       .getQueryData<MessagesData>(key)

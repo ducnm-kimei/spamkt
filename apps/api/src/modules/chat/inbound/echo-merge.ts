@@ -140,7 +140,11 @@ export async function applySentResult(
   });
   await applyConversation(tx, canonical.conversationId, next);
   // A campaign message that read `unknown` had its preview cleared (send-result.ts).
-  if (canonical.origin === 'campaign' && updated.recalledAt === null)
+  if (
+    canonical.origin === 'campaign' &&
+    updated.sendStatus === 'sent' &&
+    updated.recalledAt === null
+  )
     await restorePreviewIfLast(tx, canonical.conversationId, canonical.id, previewOf(updated.text));
 }
 export async function handleOwnEcho(
