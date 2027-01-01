@@ -277,17 +277,44 @@ describe('decideAutoPause', () => {
 
 describe('CAMPAIGN_SKIP_REASONS', () => {
   it('has the S6-09c reasons: link_unavailable, campaign_completed, send_expired (in that order), then the lookup ones', () => {
-    expect(CAMPAIGN_SKIP_REASONS.slice(-6)).toEqual([
+    expect(CAMPAIGN_SKIP_REASONS.slice(-7)).toEqual([
       'link_unavailable',
       'campaign_completed',
       'send_expired',
       'zalo_not_found',
       'zalo_conflict',
       'lookup_failed',
+      'zalo_account_disabled',
     ]);
   });
 
   it('every reason fits the reason_code CHECK of campaign_recipients', () => {
     for (const reason of CAMPAIGN_SKIP_REASONS) expect(reason).toMatch(/^[a-z][a-z0-9_]{0,39}$/);
+  });
+});
+
+describe('decideRecipient deactivated Zalo account', () => {
+  const input = {
+    now: Date.parse('2027-01-04T10:00:00+07:00'),
+    rules: {
+      sendWindowStart: '08:00',
+      sendWindowEnd: '20:00',
+      maxPerCustomer7d: 2,
+      autoPauseErrorPct: 10,
+    },
+    merged: false,
+    hasThread: true,
+    optedOut: false,
+    conversationStatuses: [],
+    lastContactAt: null,
+    queuedAtTimes: [],
+  };
+
+  it('skips a recipient whose Zalo account is deactivated', () => {
+    expect(decideRecipient({ ...input, accountDisabled: true })).toEqual({
+      action: 'skip',
+      reason: 'zalo_account_disabled',
+    });
+    expect(decideRecipient({ ...input, accountDisabled: false })).toEqual({ action: 'send' });
   });
 });

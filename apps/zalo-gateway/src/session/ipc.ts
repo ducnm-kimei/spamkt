@@ -86,6 +86,7 @@ const contactUser = z.strictObject({
   aliasName: contactName.optional(),
   globalId: z.string().regex(CONTACT_GLOBAL_ID).nullable(),
   isFriend: z.boolean(),
+  accountStatus: z.int().min(0).max(32_767).optional(),
   phone: z.string().regex(E164_PHONE_PATTERN).optional(),
   avatarUrl: z.string().max(2000).nullable(),
 });

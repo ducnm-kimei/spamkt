@@ -20,7 +20,11 @@ export const CAMPAIGN_SKIP_REASONS = [
   'zalo_not_found',
   'zalo_conflict',
   'lookup_failed',
+  // Zalo says the recipient's account is deactivated.
+  'zalo_account_disabled',
 ] as const;
+/** `accountStatus` Zalo gives a deactivated account (seen with send code 126, 01/01/2027). */
+export const ZALO_ACCOUNT_DISABLED_STATUS = 3;
 export type CampaignSkipReason = (typeof CAMPAIGN_SKIP_REASONS)[number];
 export type CampaignDeferReason =
   'outside_window' | 'window_closed' | 'unfriended_quota' | 'friend_quota';
@@ -119,6 +123,8 @@ export interface RecipientInput {
   hasThread: boolean;
   options?: CampaignAudienceOptions;
   optedOut: boolean;
+  /** The Zalo account the message would go to is deactivated. */
+  accountDisabled?: boolean;
   conversationStatuses: readonly string[];
   lastContactAt: number | null;
   queuedAtTimes: readonly number[];
@@ -155,6 +161,7 @@ export function decideRecipient(input: RecipientInput): RecipientDecision {
   if (input.merged) return skip('merged');
   if (!input.hasThread) return skip('no_thread');
   if (input.optedOut) return skip('opted_out');
+  if (input.accountDisabled) return skip('zalo_account_disabled');
   const options = input.options ?? CAMPAIGN_AUDIENCE_DEFAULTS;
   if (
     !options.includeOpenConversations &&

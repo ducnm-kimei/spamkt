@@ -20,7 +20,12 @@ import { accountBelongsToTenant } from '../channel/channel-account.repository.js
 import { lockAccountFeed, lookupWaitMs } from '../channel/lookup-pace.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
-import { customerIsFriendSql, isCustomerFriend, threadIsFriendSql } from './campaign-friend.js';
+import {
+  customerIsFriendSql,
+  isCustomerAccountDisabled,
+  isCustomerFriend,
+  threadIsFriendSql,
+} from './campaign-friend.js';
 import { skipSet } from './campaign-prior.js';
 import { ensureCampaignThread, knownUidSql, openableBy } from './campaign-thread.repository.js';
 import { contactFacts, tenantCampaignSettings } from './segment-preview.repository.js';
@@ -294,9 +299,17 @@ export async function feedOne(
   const week = await weeklySendsMs(tx, r.customer);
   const friend = await isCustomerFriend(tx, r.customer, r.account, r.conversation);
 
+  const accountDisabled = await isCustomerAccountDisabled(
+    tx,
+    r.customer,
+    r.account,
+    r.conversation,
+  );
+
   const decision = decideRecipient({
     now,
     rules,
+    accountDisabled,
     merged: false,
     hasThread: canOpen || phone !== null,
     options,

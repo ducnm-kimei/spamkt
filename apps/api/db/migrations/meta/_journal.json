@@ -1058,6 +1058,13 @@
       "when": 1798790400008,
       "tag": "0150_campaign_resend",
       "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1798790400009,
+      "tag": "0151_contact_account_status",
+      "breakpoints": true
     }
   ]
 }

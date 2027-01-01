@@ -895,3 +895,18 @@ describe('collectContacts aliases (S29-01)', () => {
     expect(second).toMatchObject({ usersComplete: true, aliasesIncomplete: true });
   });
 });
+
+describe('parseFriends account status', () => {
+  it.each([
+    { label: 'normal', value: 0, expected: 0 },
+    { label: 'disabled', value: 3, expected: 3 },
+    { label: 'absent', value: undefined, expected: undefined },
+    { label: 'string', value: '3', expected: undefined },
+    { label: 'negative', value: -1, expected: undefined },
+    { label: 'fraction', value: 1.5, expected: undefined },
+    { label: 'too large', value: 40_000, expected: undefined },
+  ])('keeps accountStatus only when it is a small integer: $label', ({ value, expected }) => {
+    const [user] = parseFriends([{ userId: 'u-1', accountStatus: value }]).users;
+    expect(user?.accountStatus).toBe(expected);
+  });
+});

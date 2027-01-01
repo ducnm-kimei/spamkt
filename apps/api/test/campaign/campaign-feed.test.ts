@@ -807,6 +807,36 @@ it('a friend of another account only is a stranger on the sending account', () =
     expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
   }));
 
+it('skips a contact whose Zalo account is deactivated and feeds the active one', async () => {
+  const day = freshDay();
+  const [off, on, former] = await customers(day, 3);
+  for (const [x, status] of [
+    [off!, 3],
+    [on!, 0],
+    [former!, 3],
+  ] as const) {
+    await befriend(x.conversation);
+    await w.exec(
+      `UPDATE channel_contacts SET account_status = $2 WHERE external_id =
+         (SELECT thread_id FROM conversations WHERE id = $1)`,
+      [x.conversation, status],
+    );
+  }
+  // No longer a friend: the stored status is stale, the friend list no longer reports it.
+  await w.exec(
+    `UPDATE channel_contacts SET is_friend = false WHERE external_id =
+       (SELECT thread_id FROM conversations WHERE id = $1)`,
+    [former!.conversation],
+  );
+  const c = await scheduled(day.filter);
+  await run(c.id);
+  const rows = await recipients(c.id);
+  const of = (id: string) => rows.find((r) => r.customer === id);
+  expect(of(former!.id)?.status).not.toBe('skipped');
+  expect(of(off!.id)).toMatchObject({ status: 'skipped', reason: 'zalo_account_disabled' });
+  expect(of(on!.id)?.status).toBe('queued');
+});
+
 it('changes nothing for a paused campaign and ends the job', async () => {
   const day = freshDay();
   await customers(day, 2);

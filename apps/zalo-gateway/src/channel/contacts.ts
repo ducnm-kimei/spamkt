@@ -27,6 +27,8 @@ export type ContactUser = {
   aliasName?: string | null;
   globalId: string | null;
   isFriend: boolean;
+  /** Zalo's `accountStatus`; absent when the friend list gives none (a stored one is then kept). */
+  accountStatus?: number;
   /** E.164, absent when the friend list gives none (a stored phone is then kept). */
   phone?: string;
   /** S26-01: a clean Zalo CDN https URL (normalizeZaloAvatarUrl) or null; never logged. */
@@ -121,12 +123,18 @@ export function parseFriends(raw: unknown): {
       const fallback = displayName === null ? item['zaloName'] : undefined;
       if (hasNul(rawName) || hasNul(fallback)) dropped++;
       const phone = phoneOf(item);
+      const status = item['accountStatus'];
+      const accountStatus =
+        typeof status === 'number' && Number.isInteger(status) && status >= 0 && status <= 32_767
+          ? status
+          : undefined;
       users.set(id, {
         kind: 'user',
         externalId: id,
         displayName: displayName ?? name(fallback),
         globalId: typeof globalId === 'string' && GLOBAL_ID.test(globalId) ? globalId : null,
         isFriend: item['isFr'] === 1,
+        ...(accountStatus === undefined ? {} : { accountStatus }),
         ...(phone === null ? {} : { phone }),
         avatarUrl: avatarOf(item, ['avatar']),
       });

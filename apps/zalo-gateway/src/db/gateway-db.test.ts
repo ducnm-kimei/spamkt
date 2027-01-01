@@ -432,6 +432,30 @@ describe('channel_contacts as spa_gateway (DB)', () => {
     expect((await rows(tenantId))[0]?.alias_name).toBeNull();
   });
 
+  it('stores the Zalo account status and keeps it when a sync has none', async () => {
+    const { tenantId, account } = await fixture();
+    const sync = async (h: number, accountStatus?: number) => {
+      const row = {
+        ...user('1001', 'G1001'),
+        ...(accountStatus === undefined ? {} : { accountStatus }),
+      };
+      await db.withTenant(tenantId, (q) =>
+        q.upsertContacts(account, new Date(`2026-12-12T0${h}:00:00Z`), [row, group('2001')]),
+      );
+      return asOwner(tenantId, async (c) => {
+        const r = await c.query<{ account_status: number | null }>(
+          "SELECT account_status FROM channel_contacts WHERE tenant_id = $1 AND kind = 'user'",
+          [tenantId],
+        );
+        return r.rows[0]?.account_status;
+      });
+    };
+    expect(await sync(1)).toBeNull();
+    expect(await sync(2, 3)).toBe(3);
+    expect(await sync(3)).toBe(3);
+    expect(await sync(4, 0)).toBe(0);
+  });
+
   it('stores a phone, keeps it when a sync has none, and moves phone_changed_at only on a change', async () => {
     const { tenantId, account } = await fixture();
     const at = (h: number) => new Date(`2026-12-12T0${h}:00:00Z`);

@@ -509,6 +509,7 @@ describe('migrations 0000-0003: tenant tables', () => {
                       }),
                     ),
                     ...[
+                      'account_status',
                       'alias_changed_at',
                       'alias_name',
                       'global_id',
