@@ -16,6 +16,7 @@ import {
   settleCampaignRecipient,
 } from '../../campaign/campaign-outcome.repository.js';
 import { applySentResult } from '../inbound/echo-merge.js';
+import { clearPreviewIfLast } from '../inbound/thread.repository.js';
 
 export const SEND_AUTO_ATTEMPTS = 5;
 export const SEND_RETRY_WINDOW_MS = 30 * 60_000;
@@ -80,22 +81,24 @@ async function finish(
 ) {
   // The campaign recipient before the message row (lock order, campaign-outcome.repository.ts).
   await lockRecipientOfMessage(tx, msg.id);
-  const { rows } = await tx.execute<{ sentAt: string }>(sql`UPDATE messages
+  const { rows } = await tx.execute<{ sentAt: string; origin: string }>(sql`UPDATE messages
     SET send_status = ${status}, send_error = ${code},
       send_sdk_code = coalesce(${sdkCode ?? null}::int, send_sdk_code), updated_at = now()
     WHERE id = ${msg.id}::uuid AND sent_at = ${msg.sentAt}::timestamptz AND send_status = 'queued'
-    RETURNING ${ISO_SENT_AT} AS "sentAt"`);
+    RETURNING ${ISO_SENT_AT} AS "sentAt", origin`);
   const changed = rows[0];
   const { id: messageId, conversationId } = msg;
   if (changed) {
     await writeChatEvent(tx, MESSAGE_STATUS_CHANGED_EVENT, {
       conversationId,
       messageId,
-      ...changed,
+      sentAt: changed.sentAt,
       status,
       error: code,
     });
     await settleCampaignRecipient(tx, messageId);
+    // Hidden from the thread (message-page.repository.ts), so not in the list preview either.
+    if (changed.origin === 'campaign') await clearPreviewIfLast(tx, conversationId, messageId);
   }
 }
 
