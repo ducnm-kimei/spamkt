@@ -227,6 +227,10 @@ async function fixture() {
       await tx.execute(
         sql`INSERT INTO customer_import_rows (tenant_id,import_id,row_number,outcome,matched_by,customer_id) VALUES (${tenantId},${importId},2,'matched','code_name',${id})`,
       );
+      // S36-01a: a call keeps the profile it was made with (one open call per customer).
+      await tx.execute(
+        sql`INSERT INTO calls (id,tenant_id,branch_id,customer_id,direction,status) VALUES (${uuidv7()},${tenantId},${b},${id},'inbound','ringing')`,
+      );
       // S15-09a: conflict rows stay on their lineage customer; `third` is outside the merge.
       await tx.execute(
         sql`INSERT INTO customer_identity_conflicts (id,tenant_id,kind,customer_id,other_customer_id) VALUES (${uuidv7()},${tenantId},'phone',${id},${third})`,

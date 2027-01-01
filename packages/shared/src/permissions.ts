@@ -68,6 +68,8 @@ export const PERMISSION_CATALOGUE = Object.freeze({
    * audit-logged (message.recalled_viewed). Never part of the message page.
    */
   'chat.recalled.view': p('chat', BRANCH, SENSITIVE),
+  /** Answer and place in-app voice calls of a branch (S36-01, Q-108, Q-110). */
+  'call.answer': p('call', BRANCH),
   'user.manage': p('user', BRANCH),
   'role.manage': p('role', BRANCH),
   /**

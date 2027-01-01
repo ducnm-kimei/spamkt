@@ -71,6 +71,8 @@ describe('role editor', { timeout: 30_000 }, () => {
     expect((await radio('Xem hội thoại: Được chỉ định')).checked).toBe(true);
     expect((await radio('Xem hội thoại: Toàn chuỗi')).disabled).toBe(false);
     expect((await radio('Gửi tin: Không')).checked).toBe(true);
+    expect((await radio('Nghe và gọi thoại: Cơ sở')).disabled).toBe(false);
+    expect((await radio('Nghe và gọi thoại: Toàn chuỗi')).disabled).toBe(false);
     expect((await radio('Cài đặt App khách hàng: Cơ sở')).disabled).toBe(false);
     expect((await radio('Quản lý gói liệu trình: Được chỉ định')).disabled).toBe(false);
     expect((await radio('Cấp mã app khách tại quầy: Được chỉ định')).disabled).toBe(false);

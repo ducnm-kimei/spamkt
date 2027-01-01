@@ -38,6 +38,9 @@ import {
   CUSTOMER_MATCH_OUTCOMES,
   CUSTOMER_MATCH_REASONS,
   CUSTOMER_MATCH_WARNINGS,
+  CALL_DIRECTIONS,
+  CALL_OPEN_STATUSES,
+  CALL_STATUSES,
 } from '@spamkt/shared';
 import {
   bigint,
@@ -7327,6 +7330,63 @@ export const customerPayments = pgTable(
     index('customer_payments_grant_idx')
       .on(t.tenantId, t.grantId)
       .where(sql`${t.grantId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// In-app voice calls (S36-01a, migration 0152, erd.md §21): one branch per call, at most one open
+// call per customer. spa_app may not insert created_at (nor answered_at, ended_at, updated_at), and
+// a Drizzle insert() names every column: insert with raw SQL.
+export const calls = pgTable(
+  'calls',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    direction: text('direction', { enum: CALL_DIRECTIONS }).notNull(),
+    status: text('status', { enum: CALL_STATUSES }).notNull(),
+    staffUserId: uuid('staff_user_id'),
+    answeredAt: timestamp('answered_at', { withTimezone: true }),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('calls_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'calls_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'calls_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'calls_staff_fk',
+      columns: [t.tenantId, t.staffUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('calls_direction', sql`${t.direction} IN (${inList(CALL_DIRECTIONS)})`),
+    check('calls_status', sql`${t.status} IN (${inList(CALL_STATUSES)})`),
+    check(
+      'calls_ended_at',
+      sql`${t.status} = 'callback' OR (${t.status} IN (${inList(CALL_OPEN_STATUSES)})) = (${t.endedAt} IS NULL)`,
+    ),
+    check(
+      'calls_answered_at',
+      sql`(${t.status} IN ('active', 'ended')) = (${t.answeredAt} IS NOT NULL) AND (${t.answeredAt} IS NULL OR ${t.staffUserId} IS NOT NULL)`,
+    ),
+    check('calls_outbound_staff', sql`${t.direction} = 'inbound' OR ${t.staffUserId} IS NOT NULL`),
+    uniqueIndex('calls_customer_open_key')
+      .on(t.tenantId, t.customerId)
+      .where(sql`${t.status} IN (${inList(CALL_OPEN_STATUSES)})`),
+    index('calls_branch_open_idx')
+      .on(t.tenantId, t.branchId, t.createdAt)
+      .where(sql`${t.status} IN (${inList(CALL_OPEN_STATUSES)})`),
+    index('calls_customer_idx').on(t.tenantId, t.customerId, t.createdAt),
+    index('calls_staff_idx').on(t.tenantId, t.staffUserId, t.createdAt),
     tenantIsolation(),
   ],
 ).enableRLS();

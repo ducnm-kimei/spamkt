@@ -58,6 +58,7 @@ export * from './inbox.ts';
 export * from './quick-replies.ts';
 export * from './chat-assignees.ts';
 export * from './realtime.ts';
+export * from './calls.ts';
 export * from './media-fetch.ts';
 export * from './zalo-avatar.ts';
 export * from './zalo-display-name.ts';

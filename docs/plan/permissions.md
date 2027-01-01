@@ -23,6 +23,7 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `chat.assign` | all | branch | — | — | — |
 | `chat.queue` (hàng chờ chưa phân công của cơ sở) | all | branch | — | branch | — |
 | `chat.recalled.view` (xem nội dung gốc tin bị thu hồi, Q-10) | all | branch | — | — | — |
+| `call.answer` (nghe và gọi thoại trong app theo cơ sở; S36-01, Q-108) | all | branch | — | — | — |
 | `user.manage`, `role.manage` | all | branch (không vượt quyền mình) | — | — | — |
 | `channel.connect` (kết nối/QR/gỡ Zalo; chỉ role hệ thống) | all | branch (kết nối, quét lại trong cơ sở được gán; không gỡ Zalo dùng chung, không sửa danh sách Zalo) | — | — | — |
 | `channel.view` (xem sức khỏe kết nối Zalo) | all | branch | — | — | — |
@@ -72,7 +73,7 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
    | `all` | `tenant.settings`, `subscription.manage`, `customer.portal_code_view` |
-   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `customer.refund`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `inventory.cost_view`, `audit.view` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `call.answer`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `customer.refund`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `inventory.cost_view`, `audit.view` |
    | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `customer.order`, `customer.payment`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
@@ -95,6 +96,8 @@ Ngày 16/12/2026 (S19-01, T5): thêm `customer.order` và `customer.payment` (Ch
 Ngày 23/12/2026 (S32-07, V12): thêm `customer.refund` (hủy voucher / đóng số dư cấp; Chủ sở hữu `all`, Quản lý `all`, role khác tắt; quyền nhạy cảm, không system-only; phạm vi `branch`/`all`); tenant đã có nhận grant qua migration 0135; custom role, kể cả bản nhân bản, không đổi. S33-01 dùng lại quyền này.
 
 Ngày 19/12/2026 (S25-01a, Q-89/Q-92): thêm `inventory.cost_view` (Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; quyền nhạy cảm, không system-only; phạm vi `branch`/`all`); tenant đã có nhận grant qua migration 0114; custom role, kể cả bản nhân bản, không đổi.
+
+Ngày 02/01/2027 (S36-01, Q-108, Q-110): thêm `call.answer` (nghe và gọi thoại trong app; Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; không phải quyền nhạy cảm, không system-only, cấp được cho role tùy chỉnh; phạm vi `branch`/`all`, theo cơ sở của cuộc gọi); tenant đã có nhận grant qua migration 0152; custom role, kể cả bản nhân bản, không đổi.
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 

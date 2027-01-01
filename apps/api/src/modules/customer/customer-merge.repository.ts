@@ -41,6 +41,7 @@ export const CUSTOMER_LINKS = {
   appointment_holds: 'lineage', // S12-01a: portal hold keeps original customer_id (temporary row), read through customerLineage
   campaign_recipients: 'lineage', // S6-04: rows keep their profile; feed and send read the lineage
   customer_import_rows: 'lineage', // match import: the result keeps its profile; lists follow merged_into_id
+  calls: 'lineage', // S36-01a: a call keeps the profile it was made with
   // S7-03a, ERD 42/43/52: merge preserves original profiles without moving/stopping enrollments.
   // The later S7 feeder checks the whole merge chain and stops duplicate enrollments with merged.
   campaign_enrollments: 'lineage',

@@ -2947,6 +2947,9 @@
         "view": "Xem nội dung gốc tin bị thu hồi"
       }
     },
+    "call": {
+      "answer": "Nghe và gọi thoại"
+    },
     "user": {
       "manage": "Quản lý nhân viên"
     },
@@ -3022,6 +3025,7 @@
     "portal": "App khách hàng",
     "booking": "Đặt lịch",
     "chat": "Hộp chat",
+    "call": "Cuộc gọi",
     "user": "Nhân viên",
     "role": "Vai trò",
     "channel": "Kênh Zalo",
