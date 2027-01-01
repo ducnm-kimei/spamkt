@@ -25,6 +25,7 @@ const DOCUMENTED = [
   'chat.assign',
   'chat.queue',
   'chat.recalled.view',
+  'call.answer',
   'user.manage',
   'role.manage',
   'channel.connect',
@@ -71,6 +72,7 @@ const VALID_SCOPES: Record<string, string[]> = {
   'chat.assign': ['branch', 'all'],
   'chat.queue': ['branch', 'all'],
   'chat.recalled.view': ['branch', 'all'],
+  'call.answer': ['branch', 'all'],
   'channel.view': ['branch', 'all'],
   'user.manage': ['branch', 'all'],
   'role.manage': ['branch', 'all'],
@@ -199,6 +201,23 @@ describe('permission catalogue', () => {
     for (const scope of ['assigned', 'own'] as const) {
       expect(isValidPermissionScope(permission, scope)).toBe(false);
       expect(permissionGrantSchema.safeParse({ permission, scope }).success).toBe(false);
+      expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(false);
+    }
+  });
+
+  it('has call.answer as a delegable, non-sensitive Phase 1 permission at branch/all only (Q-108, Q-110, S36-01)', () => {
+    const permission = 'call.answer';
+    expect(PERMISSION_CATALOGUE[permission]).toEqual({
+      module: 'call',
+      scopes: ['branch', 'all'],
+      systemOnly: false,
+      sensitive: false,
+      phase: 1,
+    });
+    for (const scope of ['branch', 'all'] as const) {
+      expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(true);
+    }
+    for (const scope of ['assigned', 'own'] as const) {
       expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(false);
     }
   });

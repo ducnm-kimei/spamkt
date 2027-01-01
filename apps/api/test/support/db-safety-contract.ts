@@ -827,6 +827,23 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S36-01a, migration 0152: no DELETE; only the call state columns are updatable; created_at is
+    // server-stamped.
+    'public.calls': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'id',
+          'tenant_id',
+          'branch_id',
+          'customer_id',
+          'direction',
+          'status',
+          'staff_user_id',
+        ],
+        UPDATE: ['status', 'staff_user_id', 'answered_at', 'ended_at', 'updated_at'],
+      },
+    },
     // S19-01a, migration 0106: no DELETE; only the order state columns are updatable, items are
     // immutable and payments append-only; created_at is server-stamped.
     'public.customer_orders': {

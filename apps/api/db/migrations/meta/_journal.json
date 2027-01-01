@@ -1065,6 +1065,13 @@
       "when": 1798790400009,
       "tag": "0151_contact_account_status",
       "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1798790400010,
+      "tag": "0152_calls",
+      "breakpoints": true
     }
   ]
 }

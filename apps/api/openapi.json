@@ -10175,7 +10175,7 @@
             "items": {
               "$ref": "#/components/schemas/PermissionCatalogueEntryDto"
             },
-            "maxItems": 41,
+            "maxItems": 42,
             "type": "array"
           }
         },
@@ -10205,6 +10205,7 @@
               "chat.assign",
               "chat.queue",
               "chat.recalled.view",
+              "call.answer",
               "user.manage",
               "role.manage",
               "channel.connect",
@@ -12546,7 +12547,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 41,
+            "maxItems": 42,
             "type": "array"
           },
           "name": {
@@ -12574,7 +12575,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 41,
+            "maxItems": 42,
             "type": "array"
           },
           "id": {
@@ -12627,6 +12628,7 @@
               "chat.assign",
               "chat.queue",
               "chat.recalled.view",
+              "call.answer",
               "user.manage",
               "role.manage",
               "channel.connect",
@@ -12751,7 +12753,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 41,
+            "maxItems": 42,
             "type": "array"
           },
           "name": {

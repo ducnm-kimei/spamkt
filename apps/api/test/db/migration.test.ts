@@ -1166,6 +1166,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'customer_import_rows.found_uid',
           'customer_import_rows.found_global_id',
           'customer_import_rows.found_name',
+          // S36-01a, migration 0152: call state only; branch, customer and direction stay fixed.
+          'calls.answered_at',
+          'calls.ended_at',
+          'calls.updated_at',
           'customer_exports.status',
           'customer_exports.file_key',
           'customer_exports.file_expires_at',
@@ -1315,6 +1319,12 @@ describe('migrations 0000-0003: tenant tables', () => {
           'reason',
           'tenant_id',
         ]),
+        // S36-01a, migration 0152: in-app calls; created_at is server-stamped.
+        ...insert('calls', ['id', 'tenant_id', 'branch_id', 'customer_id', 'direction']),
+        ...['status', 'staff_user_id'].map((c) => ({
+          col: `calls.${c}`,
+          privileges: 'INSERT,UPDATE',
+        })),
         // S19-01a, migration 0106: orders (state columns updatable), immutable items, payment ledger.
         ...insert('customer_orders', [
           'id',

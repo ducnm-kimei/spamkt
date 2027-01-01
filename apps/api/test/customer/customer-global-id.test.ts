@@ -148,6 +148,9 @@ const BLOCKERS: Record<string, (tx: Tx, w: World, id: string) => Promise<unknown
   package: (tx, w, id) =>
     tx.execute(sql`INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
       VALUES (${uuidv7()}, ${w.tenantId}, ${id}, 'Synthetic package', ${w.userId})`),
+  call: (tx, w, id) =>
+    tx.execute(sql`INSERT INTO calls (id, tenant_id, branch_id, customer_id, direction, status)
+      VALUES (${uuidv7()}, ${w.tenantId}, ${w.branchId}, ${id}, 'inbound', 'ringing')`),
   not_provisional: (tx, _w, id) =>
     tx.execute(sql`UPDATE customers SET provisional = false WHERE id = ${id}`),
 };

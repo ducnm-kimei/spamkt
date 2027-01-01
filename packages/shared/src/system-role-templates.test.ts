@@ -20,6 +20,7 @@ chat.send               all branch all    assigned assigned
 chat.assign             all branch -      -        -
 chat.queue              all branch -      branch   -
 chat.recalled.view      all branch -      -        -
+call.answer             all branch -      -        -
 user.manage             all branch -      -        -
 role.manage             all branch -      -        -
 channel.connect         all branch -      -        -
