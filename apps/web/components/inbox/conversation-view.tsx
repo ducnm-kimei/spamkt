@@ -10,7 +10,7 @@
 // §3.7; invariants 2, 6): the queue hint comes from the assignee list; after the first reply the
 // list is read again and the notice says when another person became the customer's sale.
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CheckCheck, PanelRight, UserRound, UsersRound } from 'lucide-react';
+import { ArrowLeft, CheckCheck, PanelRight, Phone, UserRound, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -27,6 +27,7 @@ import { useToast } from '@/components/ui/toast';
 import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, useMe } from '@/lib/auth/use-me';
+import { requestCall } from '@/lib/calls/events';
 import { inQueue, queueOutcome, useAssignees } from '@/lib/inbox/assignees';
 import {
   composerStateOf,
@@ -321,6 +322,17 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
             >
               <CheckCheck aria-hidden="true" className="size-4" />
               {t('conversation.done')}
+            </Button>
+          ) : null}
+          {customer && conversation.canSend && me.data && can(me.data, 'call.answer') ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={t('conversation.call')}
+              title={t('conversation.call')}
+              onClick={() => requestCall(id)}
+            >
+              <Phone aria-hidden="true" className="size-5" />
             </Button>
           ) : null}
           {customer ? (

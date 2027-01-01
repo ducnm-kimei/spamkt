@@ -5,6 +5,7 @@
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
+import { CallDock } from '@/components/calls/call-dock';
 import { ChannelAlertBar } from '@/components/channel/channel-alert-bar';
 import { PushOnboarding } from '@/components/push/push-onboarding';
 import { Button } from '@/components/ui/button';
@@ -217,6 +218,7 @@ function Frame({
         />
         {/* S3-19e: the one-time "Bật thông báo" dialog; nothing until the device list is known. */}
         <PushOnboarding />
+        <CallDock me={me} tenantId={tenant.data?.id} />
       </RealtimeProvider>
     </div>
   );
