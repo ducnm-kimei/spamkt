@@ -257,18 +257,18 @@ describe('listMessages', () => {
         [1, 'campaign', 'sent'],
         [2, 'campaign', 'failed'],
         [3, 'campaign', 'unknown'],
-        [4, 'other_device', 'failed'],
+        [4, 'staff', 'failed'],
       ] as const) {
         await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
             channel_account_id, direction, origin, msg_type, content_kind, text,
-            external_message_id, send_status, received_at)
+            external_message_id, send_status, received_at, sent_by_user_id)
           VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${at(i)}::timestamptz,
             ${id}, ${ca1}, 'outbound', ${origin}, 'webchat', 'text', ${`${origin}-${status}`},
-            ${uuidv7()}, ${status}, now())`);
+            ${uuidv7()}, ${status}, now(), ${origin === 'staff' ? user.sale : null})`);
       }
       return (await listMessages(tx, owner(), id, { limit: 50 })).rows;
     });
-    expect(rows.map((r) => r.text)).toEqual(['other_device-failed', 'campaign-sent']);
+    expect(rows.map((r) => r.text)).toEqual(['staff-failed', 'campaign-sent']);
   });
 
   it('recalled: no text; staff sender name from users; no provider id in the row', async () => {
