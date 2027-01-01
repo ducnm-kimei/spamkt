@@ -218,7 +218,7 @@ function Frame({
         />
         {/* S3-19e: the one-time "Bật thông báo" dialog; nothing until the device list is known. */}
         <PushOnboarding />
-        <CallDock me={me} />
+        <CallDock me={me} tenantId={tenant.data?.id} />
       </RealtimeProvider>
     </div>
   );

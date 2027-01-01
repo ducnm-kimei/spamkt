@@ -19,6 +19,9 @@ export async function requestMicrophone(): Promise<MicError | null> {
   }
 }
 
+/** How long the other side may be away (a reload, a rejoin) before the call counts as over. */
+const PEER_GRACE_MS = 8_000;
+
 export interface CallRoom {
   leave(): void;
   startAudio(): Promise<void>;
@@ -31,17 +34,22 @@ export async function joinCallRoom(
     ended(reason: 'peer' | 'lost' | 'replaced'): void;
     audioBlocked(blocked: boolean): void;
   },
+  /** Aborted when the call is dropped: leave at once, never publish the microphone. */
+  signal?: AbortSignal,
 ): Promise<CallRoom> {
   const { DisconnectReason, Room, RoomEvent } = await import('livekit-client');
   const room = new Room();
   const players: HTMLMediaElement[] = [];
   let over = false;
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  const stay = () => clearTimeout(grace);
   const end = (reason: 'peer' | 'lost' | 'replaced') => {
     if (over) return;
     over = true;
     on.ended(reason);
   };
   const leave = () => {
+    stay();
     room.removeAllListeners();
     for (const element of players.splice(0)) element.remove();
     void room.disconnect();
@@ -56,26 +64,43 @@ export async function joinCallRoom(
   };
   room
     .on(RoomEvent.TrackSubscribed, (track) => {
+      stay();
       const element = track.attach();
       players.push(element);
       document.body.append(element);
       on.connected();
     })
-    .on(RoomEvent.ParticipantDisconnected, () => end('peer'))
+    .on(RoomEvent.ParticipantDisconnected, () => {
+      stay();
+      grace = setTimeout(() => end('peer'), PEER_GRACE_MS);
+    })
+    .on(RoomEvent.ParticipantConnected, stay)
     .on(RoomEvent.Disconnected, (reason) =>
       end(reason === DisconnectReason.DUPLICATE_IDENTITY ? 'replaced' : 'lost'),
     )
     .on(RoomEvent.AudioPlaybackStatusChanged, () => on.audioBlocked(!room.canPlaybackAudio));
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  const stopIfDropped = () => {
+    if (signal?.aborted) throw new DOMException('The call was dropped', 'AbortError');
+  };
+  signal?.addEventListener('abort', leave, { once: true });
   try {
+    stopIfDropped();
     await room.connect(`${scheme}://${window.location.host}/livekit`, join.token, {
       rtcConfig: join.iceServers.length > 0 ? { iceServers: join.iceServers } : {},
     });
+    stopIfDropped();
     await startAudio();
-    await room.localParticipant.setMicrophoneEnabled(true);
+    stopIfDropped();
+    const microphone = await room.localParticipant.setMicrophoneEnabled(true);
+    // Published after the disconnect: release the device too.
+    if (signal?.aborted) microphone?.track?.stop();
+    stopIfDropped();
   } catch (error) {
     leave();
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', leave);
   }
   return { leave, startAudio };
 }

@@ -2,7 +2,7 @@
 // @vitest-environment-options { "url": "http://localhost/" }
 // S36-03: the hotline button of /khach. The room, the ring and the API are fakes; polls are driven
 // by invalidating the query.
-import { QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -138,6 +138,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  focusManager.setFocused(undefined);
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -150,6 +152,7 @@ function setup() {
   );
   const view = render(tree());
   return {
+    view,
     client,
     user: userEvent.setup(),
     rerender: () => view.rerender(tree()),
@@ -378,4 +381,70 @@ it('signing out (queries removed, page changed) leaves the room', async () => {
   rerender();
   await waitFor(() => expect(screen.queryByRole('region')).toBeNull());
   expect(media.leave).toHaveBeenCalled();
+});
+
+// CALL_RING_SECONDS plus the 10 s margin of the box.
+const DEADLINE_MS = 40_000;
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const fakeTime = () => vi.useFakeTimers({ shouldAdvanceTime: true });
+const reads = () => requests.filter((r) => r.path === '/portal/me/calls/current').length;
+
+it('keeps polling in a hidden tab while a call is open', async () => {
+  fakeTime();
+  await dial();
+  focusManager.setFocused(false);
+  const before = reads();
+  await wait(6_000);
+  expect(reads()).toBeGreaterThan(before + 1);
+});
+
+it('a call of my own never connected is hung up with no answer', async () => {
+  fakeTime();
+  await dial();
+  await wait(DEADLINE_MS);
+  expect(await screen.findByText(t('call.noAnswer'))).toBeTruthy();
+  expect(media.leave).toHaveBeenCalled();
+  await waitFor(() => expect(posts('/end')).toHaveLength(1));
+});
+
+it('an accepted call never connected is hung up with a connection error', async () => {
+  fakeTime();
+  server.current = aCall({ direction: 'outbound' });
+  const { user } = setup();
+  await user.click(await button(t('call.accept')));
+  await waitFor(() => expect(media.join).toHaveBeenCalled());
+  await wait(DEADLINE_MS);
+  expect(await screen.findByText(t('call.error.connect'))).toBeTruthy();
+  await waitFor(() => expect(posts('/end')).toHaveLength(1));
+});
+
+it('a connected call has no deadline', async () => {
+  fakeTime();
+  await dial();
+  act(() => media.on!.connected());
+  await wait(DEADLINE_MS * 2);
+  expect(posts('/end')).toEqual([]);
+});
+
+it('the incoming ring stops after the deadline even if the call stays open', async () => {
+  fakeTime();
+  server.current = aCall({ direction: 'outbound' });
+  setup();
+  expect(await screen.findByText(t('call.incoming'))).toBeTruthy();
+  await wait(DEADLINE_MS);
+  expect(screen.queryByText(t('call.incoming'))).toBeNull();
+  expect(media.stopRing).toHaveBeenCalled();
+  expect(posts()).toEqual([]);
+});
+
+it.each(['hang up', 'unmount'])('%s while joining aborts the join', async (how) => {
+  media.join.mockImplementation(() => new Promise(() => undefined));
+  const { user, view } = setup();
+  await user.click(await loaded());
+  await waitFor(() => expect(media.join).toHaveBeenCalled());
+  const signal = media.join.mock.calls[0]![2] as AbortSignal;
+  expect(signal.aborted).toBe(false);
+  if (how === 'unmount') view.unmount();
+  else await user.click(await button(t('call.hangUp')));
+  expect(signal.aborted).toBe(true);
 });

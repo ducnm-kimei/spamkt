@@ -4,6 +4,7 @@
 // gets it. The server decides when a call is over; this only follows it. Error bodies never show.
 import {
   CALL_ERROR_CODES,
+  CALL_RING_SECONDS,
   PORTAL_ERROR_CODES,
   type CustomerCall,
   type CustomerCallSession,
@@ -40,6 +41,10 @@ export function CallHotline() {
   return <Hotline />;
 }
 
+/** A call not connected this long after it is set up (or ringing this long) is given up here too:
+ * a hidden tab may never learn that the server closed it. */
+const DEADLINE_MS = (CALL_RING_SECONDS + 10) * 1_000;
+
 /** Keys under `call` of the messages. */
 type Notice =
   | 'busy'
@@ -69,6 +74,10 @@ interface Held {
 interface Slot {
   callId: string | null;
   room: CallRoom | null;
+  /** Aborted when this tab drops the call, also while the room is still joining. */
+  readonly dropped: AbortController;
+  /** This tab placed the call (not answered or rejoined). */
+  readonly placing: boolean;
 }
 type Current = { call: CustomerCall | null };
 
@@ -77,6 +86,8 @@ function Hotline() {
   const [held, setHeld] = useState<Held | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [choosing, setChoosing] = useState(false);
+  /** An incoming ring given up by the deadline. */
+  const [expired, setExpired] = useState<string | null>(null);
   // Refs: every await below must see what happened meanwhile (hang up, unmount).
   const slot = useRef<Slot | null>(null);
   const generation = useRef(0);
@@ -98,6 +109,9 @@ function Hotline() {
         error instanceof ApiError && error.code === PORTAL_ERROR_CODES.PORTAL_UNAVAILABLE;
       return closed ? false : 2_000;
     },
+    // A held or open call must be followed in a hidden tab too: it holds the microphone or rings.
+    refetchIntervalInBackground:
+      held !== null || Boolean(client.getQueryData<Current>(CALL_KEY)?.call),
   });
   useEffect(() => signedOut(current.error), [current.error, signedOut]);
   const branches = usePublicBranches(true);
@@ -105,6 +119,7 @@ function Hotline() {
   /** Drops the media and the held call of this tab; says nothing to the server. */
   const release = useCallback(() => {
     generation.current += 1;
+    slot.current?.dropped.abort();
     slot.current?.room?.leave();
     slot.current = null;
     setHeld(null);
@@ -139,7 +154,12 @@ function Hotline() {
       }
       const mine = ++generation.current;
       const stale = () => generation.current !== mine;
-      const holding: Slot = { callId: null, room: null };
+      const holding: Slot = {
+        callId: null,
+        room: null,
+        dropped: new AbortController(),
+        placing,
+      };
       slot.current = holding;
       setNotice(null);
       setHeld({ call: null, connected: false, audioBlocked: false });
@@ -163,24 +183,28 @@ function Hotline() {
         if (stale()) return;
         client.setQueryData<Current>(CALL_KEY, { call });
         patch({ call });
-        const room = await joinCallRoom(join, {
-          connected: () => {
-            if (!stale()) patch({ connected: true });
+        const room = await joinCallRoom(
+          join,
+          {
+            connected: () => {
+              if (!stale()) patch({ connected: true });
+            },
+            ended: (reason) => {
+              if (stale()) return;
+              // Another tab or device took over: the call itself goes on.
+              if (reason === 'replaced') {
+                release();
+                return;
+              }
+              hangUp();
+              if (reason === 'lost') setNotice('lost');
+            },
+            audioBlocked: (audioBlocked) => {
+              if (!stale()) patch({ audioBlocked });
+            },
           },
-          ended: (reason) => {
-            if (stale()) return;
-            // Another tab or device took over: the call itself goes on.
-            if (reason === 'replaced') {
-              release();
-              return;
-            }
-            hangUp();
-            if (reason === 'lost') setNotice('lost');
-          },
-          audioBlocked: (audioBlocked) => {
-            if (!stale()) patch({ audioBlocked });
-          },
-        });
+          holding.dropped.signal,
+        );
         if (stale()) room.leave();
         else holding.room = room;
       } catch (error) {
@@ -236,9 +260,22 @@ function Hotline() {
       });
   }, [client, current.data, held, release, signedOut]);
 
+  const unconnected = held && !held.connected ? held.call?.id : undefined;
+  useEffect(() => {
+    if (!unconnected) return;
+    const timer = setTimeout(() => {
+      const placing = slot.current?.placing;
+      const answered = client.getQueryData<Current>(CALL_KEY)?.call?.status === 'active';
+      hangUp();
+      setNotice(placing ? (answered ? 'ended' : 'noAnswer') : 'error.connect');
+    }, DEADLINE_MS);
+    return () => clearTimeout(timer);
+  }, [client, hangUp, unconnected]);
+
   useEffect(
     () => () => {
       generation.current += 1;
+      slot.current?.dropped.abort();
       slot.current?.room?.leave();
       slot.current = null;
     },
@@ -246,10 +283,20 @@ function Hotline() {
   );
 
   // An open call this tab does not hold: the spa ringing, or my own after a reload.
-  const other = held ? null : (current.data?.call ?? null);
+  const openCall = held ? null : (current.data?.call ?? null);
+  const other = openCall?.id === expired && openCall.status === 'ringing' ? null : openCall;
   const incoming = other?.direction === 'outbound' && other.status === 'ringing' ? other : null;
   const incomingId = incoming?.id;
-  useEffect(() => (incomingId ? startRing() : undefined), [incomingId]);
+  useEffect(() => {
+    if (!incomingId) return;
+    const stop = startRing();
+    // Silenced here even if no poll says the ring is over.
+    const timer = setTimeout(() => setExpired(incomingId), DEADLINE_MS);
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  }, [incomingId]);
 
   const boxed = held !== null || other !== null || notice !== null;
   const state = held

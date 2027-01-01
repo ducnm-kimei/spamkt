@@ -2,12 +2,13 @@
 // S36-03; invariants 2, 7: the staff call dock. The media room and the ring tone are stubs; polls
 // are driven by invalidating the query.
 import { REALTIME_EVENTS } from '@spamkt/shared';
-import { QueryClient } from '@tanstack/react-query';
+import { focusManager, QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CallDock } from '../components/calls/call-dock';
 import type { Me } from '../lib/auth/use-me';
 import { requestCall } from '../lib/calls/events';
+import { scopedQueryKey } from '../lib/query-keys';
 import { json, mockApi, problem, renderScreen, uid } from './helpers/api-harness';
 
 const media = vi.hoisted(() => ({
@@ -32,6 +33,10 @@ vi.mock('@/lib/realtime/realtime-provider', () => ({
 
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
 const ME_ID = uid(1);
+const TENANT_ID = uid(5);
+const CALLS_KEY = scopedQueryKey({ tenantId: TENANT_ID, userId: ME_ID, branchId: null }, 'calls');
+// CALL_RING_SECONDS plus the 10 s margin of the dock.
+const DEADLINE_MS = 40_000;
 const meWith = (permissions: Record<string, unknown>) =>
   ({ user: { id: ME_ID }, permissions }) as unknown as Me;
 const me = meWith({ 'call.answer': ALL });
@@ -72,6 +77,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  focusManager.setFocused(undefined);
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -97,11 +104,11 @@ function setup(server: Server, viewer: Me = me) {
     return undefined;
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = renderScreen(<CallDock me={viewer} />, client);
-  const poll = () => act(() => client.invalidateQueries({ queryKey: ['calls'] }));
+  const view = renderScreen(<CallDock me={viewer} tenantId={TENANT_ID} />, client);
+  const poll = () => act(() => client.invalidateQueries({ queryKey: CALLS_KEY }));
   const posts = () => calls.filter((c) => c.method === 'POST').map((c) => c.path);
   const reads = () => calls.filter((c) => c.method === 'GET' && c.path === '/calls').length;
-  return { view, calls, poll, posts, reads };
+  return { view, client, calls, poll, posts, reads };
 }
 const button = (name: string) => screen.getByRole('button', { name });
 const press = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }));
@@ -250,5 +257,89 @@ describe('call dock: visibility', () => {
     await waitFor(() => expect(reads()).toBe(1));
     act(() => realtime.handlers.get(REALTIME_EVENTS.callChanged)?.());
     await waitFor(() => expect(reads()).toBe(2));
+  });
+});
+
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const fakeTime = () => vi.useFakeTimers({ shouldAdvanceTime: true });
+
+describe('call dock: hidden tab and deadline', () => {
+  it('keeps polling in a hidden tab while a call is open', async () => {
+    fakeTime();
+    const { reads } = setup({ list: [callOf()] });
+    await screen.findByText('Thu Hà');
+    focusManager.setFocused(false);
+    const before = reads();
+    await wait(10_000);
+    expect(reads()).toBeGreaterThan(before + 1);
+  });
+
+  it('an outgoing call never connected is hung up with no answer', async () => {
+    fakeTime();
+    const { posts, reads } = setup({ list: [] });
+    await waitFor(() => expect(reads()).toBe(1));
+    act(() => requestCall(uid(60)));
+    await waitFor(() => expect(media.joinCallRoom).toHaveBeenCalled());
+    await wait(DEADLINE_MS);
+    expect(await screen.findByText('Khách không nghe máy.')).toBeTruthy();
+    expect(room.leave).toHaveBeenCalled();
+    expect(posts()).toEqual(['/calls', END]);
+  });
+
+  it('an accepted call never connected is hung up with a connection error', async () => {
+    fakeTime();
+    const { posts } = setup({ list: [callOf()] });
+    await press('Nghe');
+    await waitFor(() => expect(media.joinCallRoom).toHaveBeenCalled());
+    await wait(DEADLINE_MS);
+    await waitFor(() => expect(posts()).toEqual([ACCEPT, END]));
+    expect(screen.getByRole('alert').textContent).toMatch(/kết nối/);
+  });
+
+  it('a connected call has no deadline', async () => {
+    fakeTime();
+    const { posts } = setup({ list: [callOf()] });
+    await press('Nghe');
+    await waitFor(() => expect(media.joinCallRoom).toHaveBeenCalled());
+    act(() => events.connected());
+    await wait(DEADLINE_MS * 2);
+    expect(posts()).toEqual([ACCEPT]);
+  });
+
+  it('the incoming ring stops after the deadline even if the list never changes', async () => {
+    fakeTime();
+    const { posts } = setup({ list: [callOf()] });
+    await screen.findByText('Thu Hà');
+    await wait(DEADLINE_MS);
+    expect(screen.queryByRole('region', { name: 'Cuộc gọi' })).toBeNull();
+    expect(media.stopRing).toHaveBeenCalled();
+    expect(posts()).toEqual([]);
+  });
+});
+
+describe('call dock: dropped while joining', () => {
+  const pending = () => {
+    media.joinCallRoom.mockImplementation(() => new Promise(() => undefined));
+    return () => media.joinCallRoom.mock.calls[0]![2] as AbortSignal;
+  };
+
+  it.each(['hang up', 'unmount'])('%s aborts the join', async (how) => {
+    const signal = pending();
+    const { view } = setup({ list: [callOf()] });
+    await press('Nghe');
+    await waitFor(() => expect(media.joinCallRoom).toHaveBeenCalled());
+    expect(signal().aborted).toBe(false);
+    if (how === 'unmount') view.unmount();
+    else await press('Tắt máy');
+    expect(signal().aborted).toBe(true);
+  });
+});
+
+describe('call dock: cache', () => {
+  it('keeps the calls under the tenant and user of the session', async () => {
+    const { client } = setup({ list: [callOf()] });
+    await screen.findByText('Thu Hà');
+    expect(client.getQueryData(CALLS_KEY)).toBeTruthy();
+    expect(client.getQueryData(['calls'])).toBeUndefined();
   });
 });

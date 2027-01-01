@@ -4,14 +4,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { joinCallRoom, requestMicrophone } from '../lib/calls/room';
 
 const fake = vi.hoisted(() => ({
-  rooms: [] as { emit(event: string, ...args: unknown[]): void }[],
+  rooms: [] as {
+    emit(event: string, ...args: unknown[]): void;
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+    localParticipant: { setMicrophoneEnabled: ReturnType<typeof vi.fn> };
+  }[],
+  connect: async (): Promise<undefined> => undefined,
+  microphone: async (): Promise<unknown> => undefined,
 }));
 vi.mock('livekit-client', () => {
   class Room {
     handlers = new Map<string, (...args: unknown[]) => void>();
     canPlaybackAudio = true;
-    localParticipant = { setMicrophoneEnabled: vi.fn(async () => undefined) };
-    connect = vi.fn(async () => undefined);
+    localParticipant = { setMicrophoneEnabled: vi.fn(() => fake.microphone()) };
+    connect = vi.fn(() => fake.connect());
     startAudio = vi.fn(async () => undefined);
     disconnect = vi.fn(async () => {
       this.emit('disconnected');
@@ -35,6 +42,7 @@ vi.mock('livekit-client', () => {
     Room,
     RoomEvent: {
       TrackSubscribed: 'trackSubscribed',
+      ParticipantConnected: 'participantConnected',
       ParticipantDisconnected: 'participantDisconnected',
       Disconnected: 'disconnected',
       AudioPlaybackStatusChanged: 'audioPlaybackChanged',
@@ -53,8 +61,13 @@ const join = { token: 'fake-token', iceServers: [] };
 
 beforeEach(() => {
   fake.rooms.length = 0;
+  fake.connect = async () => undefined;
+  fake.microphone = async () => undefined;
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('requestMicrophone', () => {
   it('stops every track when granted', async () => {
@@ -89,11 +102,71 @@ describe('joinCallRoom', () => {
     expect(on.ended.mock.calls).toEqual([['replaced']]);
   });
 
-  it('the other side leaving is peer', async () => {
+  it('the other side leaving is peer only after 8 s', async () => {
     const on = listeners();
     await joinCallRoom(join, on);
+    vi.useFakeTimers();
     fake.rooms[0]!.emit('participantDisconnected');
+    vi.advanceTimersByTime(7_999);
+    expect(on.ended).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
     expect(on.ended.mock.calls).toEqual([['peer']]);
+  });
+
+  it.each(['participantConnected', 'trackSubscribed'])(
+    'the other side coming back (%s) keeps the call',
+    async (event) => {
+      const on = listeners();
+      await joinCallRoom(join, on);
+      vi.useFakeTimers();
+      fake.rooms[0]!.emit('participantDisconnected');
+      vi.advanceTimersByTime(3_000);
+      fake.rooms[0]!.emit(event, { attach: () => document.createElement('audio') });
+      vi.advanceTimersByTime(20_000);
+      expect(on.ended).not.toHaveBeenCalled();
+    },
+  );
+
+  it('leave clears the grace timer', async () => {
+    const on = listeners();
+    const call = await joinCallRoom(join, on);
+    vi.useFakeTimers();
+    fake.rooms[0]!.emit('participantDisconnected');
+    call.leave();
+    vi.advanceTimersByTime(20_000);
+    expect(on.ended).not.toHaveBeenCalled();
+  });
+
+  it('aborted while connecting: disconnects and never turns the microphone on', async () => {
+    let connected: () => void = () => undefined;
+    fake.connect = () => new Promise((resolve) => (connected = () => resolve(undefined)));
+    const dropped = new AbortController();
+    const joining = joinCallRoom(join, listeners(), dropped.signal);
+    const refused = expect(joining).rejects.toThrow();
+    await vi.waitFor(() => expect(fake.rooms[0]?.connect).toHaveBeenCalled());
+    dropped.abort();
+    expect(fake.rooms[0]!.disconnect).toHaveBeenCalled();
+    connected();
+    await refused;
+    expect(fake.rooms[0]!.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+  });
+
+  it('aborted while the microphone is published: the track is stopped', async () => {
+    let published: () => void = () => undefined;
+    const stop = vi.fn();
+    fake.microphone = () =>
+      new Promise((resolve) => (published = () => resolve({ track: { stop } })));
+    const dropped = new AbortController();
+    const joining = joinCallRoom(join, listeners(), dropped.signal);
+    const refused = expect(joining).rejects.toThrow();
+    await vi.waitFor(() =>
+      expect(fake.rooms[0]?.localParticipant.setMicrophoneEnabled).toHaveBeenCalled(),
+    );
+    dropped.abort();
+    published();
+    await refused;
+    expect(stop).toHaveBeenCalled();
+    expect(fake.rooms[0]!.disconnect).toHaveBeenCalled();
   });
 
   it('leave never reports ended', async () => {

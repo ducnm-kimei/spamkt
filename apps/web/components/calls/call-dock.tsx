@@ -3,10 +3,15 @@
 // call.answer: rings for a customer, places a call from the inbox, holds the talking call. The
 // server decides who won an answer and when a call is over; this only follows it. Only names are
 // shown, never an id, a code or a phone number (invariant 7).
-import { REALTIME_EVENTS, type StaffCall, type StaffCallSession } from '@spamkt/shared';
+import {
+  CALL_RING_SECONDS,
+  REALTIME_EVENTS,
+  type StaffCall,
+  type StaffCallSession,
+} from '@spamkt/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Phone, PhoneOff, Volume2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { ApiError, unwrap } from '@/lib/api/client';
@@ -15,9 +20,12 @@ import { can, type Me } from '@/lib/auth/use-me';
 import { PLACE_CALL_EVENT } from '@/lib/calls/events';
 import { startRing } from '@/lib/calls/ring';
 import { joinCallRoom, requestMicrophone, type CallRoom, type MicError } from '@/lib/calls/room';
+import { scopedQueryKey } from '@/lib/query-keys';
 import { useRealtimeEvent, useRealtimeSync } from '@/lib/realtime/realtime-provider';
 
-const CALLS_KEY = ['calls'] as const;
+/** A call not connected this long after it is set up (or ringing this long) is given up here too:
+ * a hidden tab may never learn that the server closed it. */
+const DEADLINE_MS = (CALL_RING_SECONDS + 10) * 1_000;
 const ERRORS = [
   'CALL_UNAVAILABLE',
   'CALL_NOT_RINGING',
@@ -35,8 +43,10 @@ type CallNotice =
   | `mic.${MicError}`
   | `error.${(typeof ERRORS)[number] | 'NOT_FOUND' | 'connect' | 'generic'}`;
 
-export function CallDock({ me }: Readonly<{ me: Me }>) {
-  return can(me, 'call.answer') ? <Dock userId={me.user.id} /> : null;
+export function CallDock({ me, tenantId }: Readonly<{ me: Me; tenantId: string | undefined }>) {
+  if (!tenantId || !can(me, 'call.answer')) return null;
+  // Keyed: another identity starts with nothing of the previous one.
+  return <Dock key={`${tenantId}:${me.user.id}`} tenantId={tenantId} userId={me.user.id} />;
 }
 
 /** The call this tab holds; `call` is null until the server answered. */
@@ -48,9 +58,13 @@ interface Held {
 interface Slot {
   callId: string | null;
   room: CallRoom | null;
+  /** Aborted when this tab drops the call, also while the room is still joining. */
+  readonly dropped: AbortController;
+  /** This tab placed the call (not answered or rejoined). */
+  readonly placing: boolean;
 }
 
-function Dock({ userId }: Readonly<{ userId: string }>) {
+function Dock({ tenantId, userId }: Readonly<{ tenantId: string; userId: string }>) {
   const t = useTranslations('call');
   const session = useAuthSession();
   const client = useQueryClient();
@@ -61,15 +75,23 @@ function Dock({ userId }: Readonly<{ userId: string }>) {
   const slot = useRef<Slot | null>(null);
   const generation = useRef(0);
 
+  const callsKey = useMemo(
+    () => scopedQueryKey({ tenantId, userId, branchId: null }, 'calls'),
+    [tenantId, userId],
+  );
+
   const calls = useQuery({
-    queryKey: CALLS_KEY,
+    queryKey: callsKey,
     queryFn: () => unwrap(session.api().GET('/calls')),
     // Realtime is the fast path; the poll covers a lost event and the ring timeout.
     refetchInterval: (query) => (query.state.data?.calls.length ? 3_000 : 20_000),
+    // A held or open call must be followed in a hidden tab too: it holds the microphone or rings.
+    refetchIntervalInBackground:
+      held !== null || Boolean(client.getQueryData<CallList>(callsKey)?.calls.length),
   });
   const refresh = useCallback(
-    () => void client.invalidateQueries({ queryKey: CALLS_KEY }),
-    [client],
+    () => void client.invalidateQueries({ queryKey: callsKey }),
+    [callsKey, client],
   );
   useRealtimeEvent(REALTIME_EVENTS.callChanged, refresh);
   useRealtimeSync([REALTIME_EVENTS.callChanged], refresh);
@@ -77,6 +99,7 @@ function Dock({ userId }: Readonly<{ userId: string }>) {
   /** Drops the media and the held call of this tab; says nothing to the server. */
   const release = useCallback(() => {
     generation.current += 1;
+    slot.current?.dropped.abort();
     slot.current?.room?.leave();
     slot.current = null;
     setHeld(null);
@@ -105,7 +128,12 @@ function Dock({ userId }: Readonly<{ userId: string }>) {
       }
       const mine = ++generation.current;
       const stale = () => generation.current !== mine;
-      const holding: Slot = { callId: null, room: null };
+      const holding: Slot = {
+        callId: null,
+        room: null,
+        dropped: new AbortController(),
+        placing,
+      };
       slot.current = holding;
       setNotice(null);
       setHeld({ call: null, connected: false, audioBlocked: false });
@@ -125,30 +153,34 @@ function Dock({ userId }: Readonly<{ userId: string }>) {
           return;
         }
         holding.callId = call.id;
-        await client.cancelQueries({ queryKey: CALLS_KEY });
+        await client.cancelQueries({ queryKey: callsKey });
         if (stale()) return;
-        client.setQueryData<CallList>(CALLS_KEY, (old) => ({
+        client.setQueryData<CallList>(callsKey, (old) => ({
           calls: [...(old?.calls ?? []).filter((other) => other.id !== call.id), call],
         }));
         patch({ call });
-        const room = await joinCallRoom(join, {
-          connected: () => {
-            if (!stale()) patch({ connected: true });
+        const room = await joinCallRoom(
+          join,
+          {
+            connected: () => {
+              if (!stale()) patch({ connected: true });
+            },
+            ended: (reason) => {
+              if (stale()) return;
+              // Another tab or device took over: the call itself goes on.
+              if (reason === 'replaced') {
+                release();
+                return;
+              }
+              hangUp();
+              if (reason === 'lost') setNotice('lost');
+            },
+            audioBlocked: (audioBlocked) => {
+              if (!stale()) patch({ audioBlocked });
+            },
           },
-          ended: (reason) => {
-            if (stale()) return;
-            // Another tab or device took over: the call itself goes on.
-            if (reason === 'replaced') {
-              release();
-              return;
-            }
-            hangUp();
-            if (reason === 'lost') setNotice('lost');
-          },
-          audioBlocked: (audioBlocked) => {
-            if (!stale()) patch({ audioBlocked });
-          },
-        });
+          holding.dropped.signal,
+        );
         if (stale()) room.leave();
         else holding.room = room;
       } catch (error) {
@@ -163,7 +195,7 @@ function Dock({ userId }: Readonly<{ userId: string }>) {
         refresh();
       }
     },
-    [client, end, hangUp, refresh, release],
+    [callsKey, client, end, hangUp, refresh, release],
   );
 
   const accept = (id: string) =>
@@ -185,15 +217,30 @@ function Dock({ userId }: Readonly<{ userId: string }>) {
   useEffect(() => {
     const call = held?.call;
     if (!call) return;
-    const list = client.getQueryData<CallList>(CALLS_KEY)?.calls;
+    const list = client.getQueryData<CallList>(callsKey)?.calls;
     if (!list || list.some((other) => other.id === call.id)) return;
     release();
     setNotice(call.direction === 'outbound' && !held.connected ? 'noAnswer' : 'ended');
-  }, [calls.data, client, held, release]);
+  }, [calls.data, callsKey, client, held, release]);
+
+  const unconnected = held && !held.connected ? held.call?.id : undefined;
+  useEffect(() => {
+    if (!unconnected) return;
+    const timer = setTimeout(() => {
+      const placing = slot.current?.placing;
+      const answered =
+        client.getQueryData<CallList>(callsKey)?.calls.find((call) => call.id === unconnected)
+          ?.status === 'active';
+      hangUp();
+      setNotice(placing ? (answered ? 'ended' : 'noAnswer') : 'error.connect');
+    }, DEADLINE_MS);
+    return () => clearTimeout(timer);
+  }, [callsKey, client, hangUp, unconnected]);
 
   useEffect(
     () => () => {
       generation.current += 1;
+      slot.current?.dropped.abort();
       slot.current?.room?.leave();
       slot.current = null;
     },
@@ -218,7 +265,16 @@ function Dock({ userId }: Readonly<{ userId: string }>) {
             !dismissed.includes(call.id),
         );
   const ringingId = ringing?.id;
-  useEffect(() => (ringingId ? startRing() : undefined), [ringingId]);
+  useEffect(() => {
+    if (!ringingId) return;
+    const stop = startRing();
+    // Silenced here even if no poll says the ring is over.
+    const timer = setTimeout(() => setDismissed((ids) => [...ids, ringingId]), DEADLINE_MS);
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  }, [ringingId]);
 
   const shown = held?.call ?? ringing ?? own;
   if (!held && !shown && !notice) return null;
