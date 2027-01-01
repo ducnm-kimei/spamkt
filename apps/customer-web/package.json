@@ -15,6 +15,7 @@
   "dependencies": {
     "@spamkt/shared": "*",
     "@tanstack/react-query": "5.104.1",
+    "livekit-client": "2.26.3",
     "lucide-react": "1.61.0",
     "next": "^16.4.2",
     "openapi-fetch": "^0.17.0",
