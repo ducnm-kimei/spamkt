@@ -821,11 +821,11 @@ Nguồn: [đặc tả](in-app-calling-spec.md), Q-108, Q-110, Q-112; bảng `cal
 | Route | Quyền | Phạm vi / ghi chú |
 | --- | --- | --- |
 | `GET /api/calls` | `call.answer` | cuộc khách gọi đang đổ chuông ở cơ sở được phủ, và cuộc đang mở của chính người gọi API |
-| `POST /api/calls` (body: `conversationId`) | `call.answer` + `chat.send` | hội thoại 1-1 trong phạm vi `chat.send`; hội thoại nhóm hoặc không có cơ sở nào được phủ → 404; khách chưa có tài khoản app hoặc app khách đang tắt → 409 `CALL_CUSTOMER_UNREACHABLE`; khách đang có cuộc mở → 409 `CALL_BUSY` |
+| `POST /api/calls` (body: `conversationId`) | `call.answer` + `chat.send` | hội thoại 1-1 trong phạm vi `chat.send`; hội thoại nhóm hoặc không có cơ sở nào được phủ → 404; khách chưa có tài khoản app hoặc app khách đang tắt → 409 `CALL_CUSTOMER_UNREACHABLE`; khách đang có cuộc mở → 409 `CALL_BUSY`; cuộc vừa tạo đã đóng trước khi lấy xong thông tin kết nối → 409 `CALL_NOT_RINGING`, không cấp token |
 | `POST /api/calls/:id/accept` | `call.answer` | cuộc khách gọi đang đổ chuông, người đầu tiên thắng, người sau 409 `CALL_NOT_RINGING`; gọi lại trên cuộc đang nghe của chính mình thì nhận token mới; cuộc đã đóng không bao giờ cấp token |
 | `POST /api/calls/:id/end` | `call.answer` | chỉ người đã nghe hoặc đã gọi cuộc đó, người khác → 404; gọi lại không đổi gì |
 | `GET /api/portal/me/calls/current`, `GET /api/portal/me/calls/:id` | phiên khách | chỉ cuộc của chính khách, kể cả cuộc nằm ở hồ sơ đã gộp vào khách |
-| `POST /api/portal/me/calls` (body: `branchId`) | phiên khách | cơ sở đang hoạt động của tenant, không thì 404; cuộc khách còn để mở bị đóng trước; quá 5 cuộc trong 5 phút → 429 `CALL_RATE_LIMITED` |
+| `POST /api/portal/me/calls` (body: `branchId`) | phiên khách | cơ sở đang hoạt động của tenant, không thì 404; mọi cuộc khách còn để mở (kể cả ở hồ sơ đã gộp vào khách) bị đóng trước; quá 5 cuộc trong 5 phút → 429 `CALL_RATE_LIMITED`; cuộc vừa tạo đã đóng trước khi lấy xong thông tin kết nối → 409 `CALL_NOT_RINGING`, không cấp token |
 | `POST /api/portal/me/calls/:id/accept`, `POST /api/portal/me/calls/:id/end` | phiên khách | nghe cuộc spa gọi tới hoặc lấy token mới cho cuộc đang nghe (409 `CALL_NOT_RINGING` khi không còn đổ chuông); hủy, từ chối hoặc tắt máy, gọi lại không đổi gì |
 
 Route của khách chỉ nhận cookie phiên khách: không có phiên → 401 `PORTAL_SESSION_INVALID`, app khách đang tắt → 404 `PORTAL_UNAVAILABLE`. Tenant lấy từ Host, khách lấy từ phiên, không bao giờ từ body. Chưa cấu hình gọi thoại, hoặc không lấy được thông tin TURN → 503 `CALL_UNAVAILABLE`, kiểm sau 404; chưa cấu hình thì không tạo cuộc.

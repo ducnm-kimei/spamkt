@@ -82,6 +82,7 @@ export class PortalCallController {
   @ApiProblemResponse(400, 'BAD_REQUEST')
   @ApiProblemResponse(401, 'PORTAL_SESSION_INVALID')
   @ApiProblemResponse(404, 'NOT_FOUND, PORTAL_UNAVAILABLE')
+  @ApiProblemResponse(409, 'CALL_NOT_RINGING')
   @ApiProblemResponse(429, 'CALL_RATE_LIMITED')
   @ApiProblemResponse(503, 'CALL_UNAVAILABLE')
   start(@Req() req: Request, @Body() body: unknown) {

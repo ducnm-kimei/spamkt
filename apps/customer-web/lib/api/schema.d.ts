@@ -7281,6 +7281,15 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
+      /** @description CALL_NOT_RINGING */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
         headers: {

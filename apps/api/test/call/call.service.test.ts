@@ -61,6 +61,25 @@ const NOT_FOUND = [404, 'NOT_FOUND'];
 const NOT_RINGING = [409, 'CALL_NOT_RINGING'];
 const UNAVAILABLE = [503, 'CALL_UNAVAILABLE'];
 
+/** Cloudflare answers only after `release`; `waiting` settles once `requests` of them have asked. */
+function heldTurn(requests = 1) {
+  const asked = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let count = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async () => {
+      count += 1;
+      if (count === requests) asked.resolve();
+      await gate.promise;
+      return Response.json({
+        iceServers: [{ urls: ['turn:turn.test:3478'], username: 'u', credential: 'c' }],
+      });
+    }),
+  );
+  return { waiting: asked.promise, release: () => gate.resolve() };
+}
+
 type StoredCall = {
   id: string;
   branchId: string;
@@ -155,6 +174,35 @@ describe('the customer calls a branch', () => {
       'CALL_RATE_LIMITED',
     ]);
     expect(await callsOf(customer.customerId)).toEqual(five);
+  });
+});
+
+describe('a customer with a merged profile', () => {
+  it('closes the open calls of both profiles before the new one', async () => {
+    const kept = await w.newUser();
+    const merged = await w.newUser();
+    const older = (await service.start(kept, { branchId: f.branchA })).call.id;
+    await service.accept(actor('mgrA'), older);
+    const newer = (await service.start(merged, { branchId: f.branchA })).call.id;
+    await asOwnerTenant(f.ta, (client) =>
+      client.query('UPDATE customers SET merged_into_id = $1, merged_at = now() WHERE id = $2', [
+        kept.customerId,
+        merged.customerId,
+      ]),
+    );
+    const { call } = await service.start(kept, { branchId: f.branchA });
+    expect((await stored(older))?.status).toBe('ended');
+    expect((await stored(newer))?.status).toBe('cancelled');
+    expect((await stored(call.id))?.status).toBe('ringing');
+    for (const [id, status] of [
+      [older, 'ended'],
+      [newer, 'cancelled'],
+    ] as const) {
+      expect(
+        await w.rows(sql`SELECT payload FROM outbox_events WHERE event_type = 'call.changed'
+          AND payload->>'callId' = ${id} AND payload->>'status' = ${status}`),
+      ).toHaveLength(1);
+    }
   });
 });
 
@@ -371,6 +419,84 @@ describe('media credentials', () => {
     const { id } = await inbound();
     expect(await refusal(withTurn.accept(actor('mgrA'), id))).toEqual(UNAVAILABLE);
     expect(await stored(id)).toEqual({ status: 'ringing', staff: null });
+  });
+});
+
+describe('a call that changes while the TURN credentials are on their way', () => {
+  it('gives the customer no token for a call they cancelled meanwhile', async () => {
+    const turn = heldTurn();
+    const customer = await w.newUser();
+    const outcome = refusal(withTurn.start(customer, { branchId: f.branchA }));
+    await turn.waiting;
+    const [call] = await callsOf(customer.customerId);
+    await service.customerEnd(customer, call!.id);
+    turn.release();
+    expect(await outcome).toEqual(NOT_RINGING);
+    expect((await stored(call!.id))?.status).toBe('cancelled');
+  });
+
+  it('gives staff no token for a call the customer declined meanwhile', async () => {
+    const turn = heldTurn();
+    const customer = await w.newUser();
+    const conversationId = await thread(customer.customerId);
+    const outcome = refusal(withTurn.place(actor('mgrA'), { conversationId }));
+    await turn.waiting;
+    const [call] = await callsOf(customer.customerId);
+    await service.customerEnd(customer, call!.id);
+    turn.release();
+    expect(await outcome).toEqual(NOT_RINGING);
+    expect((await stored(call!.id))?.status).toBe('rejected');
+  });
+
+  it('returns the call as active when staff answered it meanwhile', async () => {
+    const turn = heldTurn();
+    const customer = await w.newUser();
+    const started = withTurn.start(customer, { branchId: f.branchA });
+    await turn.waiting;
+    const [row] = await callsOf(customer.customerId);
+    await service.accept(actor('mgrA'), row!.id);
+    turn.release();
+    const { call, join } = await started;
+    expect(call).toMatchObject({ id: row!.id, status: 'active' });
+    expect(call.answeredAt).not.toBeNull();
+    expect(join.token).not.toBe('');
+  });
+
+  it('lets both requests of a double click by the same staff member join', async () => {
+    const { id } = await inbound();
+    const turn = heldTurn(2);
+    const clicks = Promise.all([1, 2].map(() => withTurn.accept(actor('mgrA'), id)));
+    await turn.waiting;
+    turn.release();
+    for (const { call, join } of await clicks) {
+      expect(call).toMatchObject({ id, status: 'active', staffUserId: f.actors.mgrA.userId });
+      expect(join.token).not.toBe('');
+    }
+  });
+
+  it('still refuses another staff member who was waiting too', async () => {
+    const { id } = await inbound();
+    const turn = heldTurn();
+    const outcome = refusal(withTurn.accept(actor('owner'), id));
+    await turn.waiting;
+    await service.accept(actor('mgrA'), id);
+    turn.release();
+    expect(await outcome).toEqual(NOT_RINGING);
+    expect(await stored(id)).toEqual({ status: 'active', staff: f.actors.mgrA.userId });
+  });
+
+  it('lets both requests of a double click by the customer join', async () => {
+    const customer = await w.newUser();
+    const conversationId = await thread(customer.customerId);
+    const { id } = (await service.place(actor('mgrA'), { conversationId })).call;
+    const turn = heldTurn(2);
+    const clicks = Promise.all([1, 2].map(() => withTurn.customerAccept(customer, id)));
+    await turn.waiting;
+    turn.release();
+    for (const { call, join } of await clicks) {
+      expect(call).toMatchObject({ id, status: 'active' });
+      expect(join.token).not.toBe('');
+    }
   });
 });
 

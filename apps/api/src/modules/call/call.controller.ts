@@ -55,7 +55,7 @@ export class CallController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'PERMISSION_DENIED')
   @ApiProblemResponse(404, 'NOT_FOUND')
-  @ApiProblemResponse(409, 'CALL_BUSY, CALL_CUSTOMER_UNREACHABLE')
+  @ApiProblemResponse(409, 'CALL_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_NOT_RINGING')
   @ApiProblemResponse(503, 'CALL_UNAVAILABLE')
   place(@Req() req: Request, @Body() body: unknown) {
     return guarded(this.calls.place(actorOf(req), body));

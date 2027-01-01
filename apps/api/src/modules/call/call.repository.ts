@@ -28,7 +28,8 @@ import { scopePredicate } from '../rbac/scope-sql.js';
 import { writeCallChanged } from './call-events.js';
 import { callScopeWhere } from './call-scope.js';
 
-/** An answered call left open by two closed browsers is ended after this long. */
+/** An answered call older than this counts as left open by two closed browsers. Nothing ends it on
+ * time: it is ended only when that customer next gets a new call (expireCustomerCalls). */
 const ACTIVE_MAX_MINUTES = 60;
 /** Still within the ring time; a ringing call past it is missed, whether or not the job ran yet. */
 const FRESH = sql`calls.created_at > now() - make_interval(secs => ${CALL_RING_SECONDS})`;
@@ -113,15 +114,15 @@ export async function findStaffCall(
   return (await selectStaffCalls(tx, effective, userId, sql`calls.id = ${id}::uuid`))[0];
 }
 
-async function selectCustomerCall(
+async function selectCustomerCalls(
   tx: Tx,
   customerId: string,
   where: SQL,
-): Promise<CustomerCall | undefined> {
+): Promise<CustomerCall[]> {
   const { rows } = await tx.execute<CustomerCall>(sql`SELECT ${columns} FROM calls
     WHERE ${ofCustomer(customerId)} AND (${where})
-    ORDER BY calls.created_at DESC, calls.id DESC LIMIT 1`);
-  return rows[0] === undefined ? undefined : customerCallSchema.parse(rows[0]);
+    ORDER BY calls.created_at DESC, calls.id DESC`);
+  return rows.map((row) => customerCallSchema.parse(row));
 }
 
 export async function findCustomerCall(
@@ -130,15 +131,21 @@ export async function findCustomerCall(
   id: string,
 ): Promise<CustomerCall | undefined> {
   if (!isUuid(id)) return undefined;
-  return selectCustomerCall(tx, customerId, sql`calls.id = ${id}::uuid`);
+  return (await selectCustomerCalls(tx, customerId, sql`calls.id = ${id}::uuid`))[0];
 }
 
-export const customerOpenCall = (tx: Tx, customerId: string) =>
-  selectCustomerCall(
+/** Newest first. More than one only after a merge: each profile may have kept its own open call. */
+export const customerOpenCalls = (tx: Tx, customerId: string) =>
+  selectCustomerCalls(
     tx,
     customerId,
     sql`calls.status = 'active' OR (calls.status = 'ringing' AND ${FRESH})`,
   );
+
+export const customerOpenCall = async (
+  tx: Tx,
+  customerId: string,
+): Promise<CustomerCall | undefined> => (await customerOpenCalls(tx, customerId))[0];
 
 /** One open call per customer: serialises the two ways of creating one. */
 export async function lockCustomerCalls(tx: Tx, customerId: string): Promise<void> {

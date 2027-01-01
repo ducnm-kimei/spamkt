@@ -23402,7 +23402,7 @@
                 }
               }
             },
-            "description": "CALL_BUSY, CALL_CUSTOMER_UNREACHABLE"
+            "description": "CALL_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_NOT_RINGING"
           },
           "415": {
             "content": {
@@ -61617,6 +61617,16 @@
               }
             },
             "description": "NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "CALL_NOT_RINGING"
           },
           "415": {
             "content": {

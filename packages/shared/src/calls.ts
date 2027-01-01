@@ -57,7 +57,7 @@ export const CALL_ERROR_CODES = {
   CALL_UNAVAILABLE: 'CALL_UNAVAILABLE',
   /** 409: the call no longer rings (answered by someone else, cancelled, missed). */
   CALL_NOT_RINGING: 'CALL_NOT_RINGING',
-  /** 409: the customer or the staff member is already on a call. */
+  /** 409: the customer is already on a call. A busy staff member is not checked yet (S36-05). */
   CALL_BUSY: 'CALL_BUSY',
   /** 409: staff cannot call this customer in the app. */
   CALL_CUSTOMER_UNREACHABLE: 'CALL_CUSTOMER_UNREACHABLE',

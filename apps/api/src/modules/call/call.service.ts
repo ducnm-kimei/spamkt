@@ -8,7 +8,6 @@ import {
   AUTH_ERROR_CODES,
   CALL_ERROR_CODES,
   type CallErrorCode,
-  type CallJoin,
   type CustomerCall,
   type CustomerCallSession,
   type EffectivePermissions,
@@ -91,27 +90,32 @@ export class CallService {
       });
       return found(await repo.findStaffCall(tx, effective, userId, id));
     });
-    return { call, join: await this.joinNew(actor.tenantId, call.id, 'staff') };
+    return this.joinNew(actor.tenantId, call.id, 'staff', () =>
+      this.staff(actor, async (tx, effective, userId) =>
+        found(await repo.findStaffCall(tx, effective, userId, call.id)),
+      ),
+    );
   }
 
   /** Answer an inbound call (the first staff member wins), or rejoin the one they are on. */
   async accept(actor: StaffActor, id: string): Promise<StaffCallSession> {
     const isMine = (call: StaffCall, userId: string) =>
       call.status === 'active' && call.staffUserId === userId;
-    const rejoin = await this.staff(actor, async (tx, effective, userId) => {
+    await this.staff(actor, async (tx, effective, userId) => {
       const call = found(await repo.findStaffCall(tx, effective, userId, id));
       this.media.requireConfigured();
-      if (isMine(call, userId)) return true;
-      if (call.status === 'ringing' && call.direction === 'inbound') return false;
-      throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
+      const canAnswer = call.status === 'ringing' && call.direction === 'inbound';
+      if (!canAnswer && !isMine(call, userId)) throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
     });
     // Before answering: without TURN credentials the call keeps ringing for someone else.
     const iceServers = await this.media.iceServers();
     const call = await this.staff(actor, async (tx, effective, userId) => {
       const current = found(await repo.findStaffCall(tx, effective, userId, id));
-      const joined = rejoin ? isMine(current, userId) : await repo.answer(tx, current.id, userId);
-      if (!joined) throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
-      return rejoin ? current : found(await repo.findStaffCall(tx, effective, userId, id));
+      // No-op when it no longer rings; the row then tells a rejoin (or double click) from a loss.
+      await repo.answer(tx, current.id, userId);
+      const latest = found(await repo.findStaffCall(tx, effective, userId, id));
+      if (!isMine(latest, userId)) throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
+      return latest;
     });
     const token = await this.media.token(actor.tenantId.toLowerCase(), call.id, 'staff');
     return { call, join: { token, iceServers } };
@@ -143,7 +147,7 @@ export class CallService {
     });
   }
 
-  /** The customer calls the branch they picked; a call they left open is closed first. */
+  /** The customer calls the branch they picked; every call they left open is closed first. */
   async start(principal: CustomerPrincipal, rawBody: unknown): Promise<CustomerCallSession> {
     const body = startCallBodySchema.safeParse(rawBody);
     if (!body.success) throw badRequest();
@@ -154,8 +158,9 @@ export class CallService {
       this.media.requireConfigured();
       await repo.lockCustomerCalls(tx, customerId);
       await repo.expireCustomerCalls(tx, customerId);
-      const open = await repo.customerOpenCall(tx, customerId);
-      if (open !== undefined) await this.closeForCustomer(tx, open);
+      for (const open of await repo.customerOpenCalls(tx, customerId)) {
+        await this.closeForCustomer(tx, open);
+      }
       if ((await repo.recentInboundCount(tx, customerId)) >= CALLS_PER_5_MINUTES) {
         throw new AppException(429, CALL_ERROR_CODES.CALL_RATE_LIMITED);
       }
@@ -168,25 +173,31 @@ export class CallService {
       });
       return found(await repo.findCustomerCall(tx, customerId, id));
     });
-    return { call, join: await this.joinNew(principal.tenantId, call.id, 'customer') };
+    return this.joinNew(principal.tenantId, call.id, 'customer', () =>
+      this.customer(principal, async (tx) =>
+        found(await repo.findCustomerCall(tx, principal.customerId, call.id)),
+      ),
+    );
   }
 
   /** The customer answers a call from the spa, or rejoins the call they are on. */
   async customerAccept(principal: CustomerPrincipal, id: string): Promise<CustomerCallSession> {
     const { customerId } = principal;
-    const rejoin = await this.customer(principal, async (tx) => {
+    await this.customer(principal, async (tx) => {
       const call = found(await repo.findCustomerCall(tx, customerId, id));
       this.media.requireConfigured();
-      if (call.status === 'active') return true;
-      if (call.status === 'ringing' && call.direction === 'outbound') return false;
-      throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
+      const canAnswer = call.status === 'ringing' && call.direction === 'outbound';
+      if (!canAnswer && call.status !== 'active') {
+        throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
+      }
     });
     const iceServers = await this.media.iceServers();
     const call = await this.customer(principal, async (tx) => {
       const current = found(await repo.findCustomerCall(tx, customerId, id));
-      const joined = rejoin ? current.status === 'active' : await repo.answer(tx, current.id, null);
-      if (!joined) throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
-      return rejoin ? current : found(await repo.findCustomerCall(tx, customerId, id));
+      await repo.answer(tx, current.id, null); // no-op when it no longer rings, as in accept()
+      const latest = found(await repo.findCustomerCall(tx, customerId, id));
+      if (latest.status !== 'active') throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
+      return latest;
     });
     const token = await this.media.token(principal.tenantId.toLowerCase(), call.id, 'customer');
     return { call, join: { token, iceServers } };
@@ -227,17 +238,28 @@ export class CallService {
     });
   }
 
-  /** Credentials for a call just created (after its commit); without them the call is cancelled. */
-  private async joinNew(
+  /**
+   * Credentials for a call just created (after its commit); without them the call is cancelled. The
+   * wait is long enough for the other side to answer or close it, so `reread` decides what is
+   * returned: a closed call never gives a token.
+   */
+  private async joinNew<T extends CustomerCall>(
     tenantId: string,
     callId: string,
     side: 'staff' | 'customer',
-  ): Promise<CallJoin> {
+    reread: () => Promise<T>,
+  ) {
     try {
       const iceServers = await this.media.iceServers();
+      const call = await reread();
+      if (call.status !== 'ringing' && call.status !== 'active') {
+        throw conflict(CALL_ERROR_CODES.CALL_NOT_RINGING);
+      }
       // Both sides must name the same room, so the tenant id is lowercase too.
-      return { token: await this.media.token(tenantId.toLowerCase(), callId, side), iceServers };
+      const token = await this.media.token(tenantId.toLowerCase(), callId, side);
+      return { call, join: { token, iceServers } };
     } catch (error) {
+      // No-op for a call that is already closed.
       await withTenant(tenantId, (tx) => repo.close(tx, callId, 'cancelled'));
       throw error;
     }

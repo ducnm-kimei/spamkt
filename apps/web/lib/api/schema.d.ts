@@ -16785,7 +16785,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description CALL_BUSY, CALL_CUSTOMER_UNREACHABLE */
+      /** @description CALL_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_NOT_RINGING */
       409: {
         headers: {
           [name: string]: unknown;
@@ -39132,6 +39132,15 @@ export interface operations {
       };
       /** @description NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CALL_NOT_RINGING */
+      409: {
         headers: {
           [name: string]: unknown;
         };
