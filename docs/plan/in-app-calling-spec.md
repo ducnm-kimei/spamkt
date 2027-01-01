@@ -1,6 +1,6 @@
 # Gọi thoại trong app (bản nháp, 02/01/2027)
 
-Khách gọi nhân viên ngay trên nền web này (PWA), qua internet. **Không gọi qua Zalo, không gọi qua SIM/mạng điện thoại**; SĐT chỉ dùng để đăng nhập. App mobile làm sau, thiết kế chừa sẵn chỗ (mục 4a). Tính năng này **nằm ngoài brief** (chủ dự án yêu cầu thêm); chưa có task, chưa có code ứng dụng. Bộ thử giai đoạn 0 và code làm dở: nhánh cục bộ `feat/in-app-calling`.
+Khách gọi nhân viên ngay trên nền web này (PWA), qua internet. **Không gọi qua Zalo, không gọi qua SIM/mạng điện thoại**; SĐT chỉ dùng để đăng nhập. App mobile làm sau, thiết kế chừa sẵn chỗ (mục 4a). Tính năng này **nằm ngoài brief** (chủ dự án yêu cầu thêm); task ở [tasks/S36.md](tasks/S36.md), chưa có code ứng dụng trên `dev`. Bộ thử giai đoạn 0 và code làm dở: nhánh cục bộ `feat/in-app-calling`.
 
 ## 1. Đã chốt
 
@@ -8,6 +8,9 @@ Khách gọi nhân viên ngay trên nền web này (PWA), qua internet. **Không
 - Khách đăng nhập bằng SĐT theo cơ chế cổng khách sẵn có.
 - 2–3 nhân viên nghe, xếp lượt FIFO: đổ chuông mọi nhân viên rảnh, người nhận đầu tiên thắng.
 - Đổ chuông 30 giây; khách chờ tối đa 5 phút, hàng đợi tối đa 10 người, quá thì hẹn gọi lại.
+
+- Nhân viên cũng gọi được khách, bằng nút trong khung chat Inbox (hội thoại 1-1, cần `call.answer` và `chat.send` trên hội thoại đó). Khách chỉ nhận được khi có tài khoản và đang mở app.
+- Nút gọi của khách nổi ở góc phải dưới app khách.
 
 ## 2. Mặc định đề xuất (chủ dự án chưa phản đối, chưa xác nhận)
 
@@ -26,7 +29,7 @@ Khách gọi nhân viên ngay trên nền web này (PWA), qua internet. **Không
 
 ## 4. Thiết kế
 
-- **Trạng thái ở DB**, bảng `calls` có `tenant_id` + RLS (migration kế tiếp: 0152): `waiting → ringing → active → ended`, hoặc `missed` / `cancelled` / `callback`. Outbox và pub/sub có thể rớt sự kiện nên không giữ hàng đợi ở đó.
+- **Trạng thái ở DB**, bảng `calls` có `tenant_id` + RLS (migration số kế tiếp lúc làm): `waiting → ringing → active → ended`, hoặc `missed` / `rejected` / `cancelled` / `callback`; cột `direction` là `inbound` hoặc `outbound`. Pub/sub có thể rớt sự kiện nên trạng thái và hàng đợi nằm ở DB.
 - **Nhận cuộc:** `UPDATE … WHERE id = ? AND status = 'ringing'`; không đổi được dòng nào nghĩa là người khác đã nhận.
 - **Hết giờ** (30 giây, 5 phút): job BullMQ trễ, kiểm lại trạng thái trước khi đổi.
 - **Khách:** REST dưới `/api/portal/calls`, hỏi trạng thái định kỳ 2 giây (không mở socket cho khách ở bản đầu).
