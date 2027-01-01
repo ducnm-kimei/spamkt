@@ -12,12 +12,13 @@ Khách gọi nhân viên ngay trên nền web này (PWA), qua internet. **Không
 - Nhân viên cũng gọi được khách, bằng nút trong khung chat Inbox (hội thoại 1-1, cần `call.answer` và `chat.send` trên hội thoại đó). Khách chỉ nhận được khi có tài khoản và đang mở app.
 - Nút gọi của khách nổi ở góc phải dưới app khách.
 
-## 2. Mặc định đề xuất (chủ dự án chưa phản đối, chưa xác nhận)
+## 2. Chốt thêm ngày 02/01/2027
 
-- Không ưu tiên khách, khách không chọn nhân viên, không ghi âm.
-- Hàng đợi chung cho cả tenant (khách không có cơ sở chính, A7).
-- Quyền mới `call.answer`, chỉ phạm vi `all`.
-- "Rảnh" = đã bật "đang trực" và không ở trong cuộc khác.
+- Quyền `call.answer` cấp được trong cài đặt quyền; phạm vi `branch` hoặc `all` (Chủ sở hữu `all`, Quản lý `branch`).
+- Không ghi âm.
+- Hàng đợi riêng theo cơ sở. Khách chọn cơ sở khi gọi nếu spa có nhiều cơ sở (Q-112, mặc định chưa xác nhận).
+- Thông báo khi đóng app: tính sau khi nghe gọi đã chạy.
+- "Rảnh" = đã bật "đang trực" và không ở trong cuộc khác. Không ưu tiên khách, khách không chọn nhân viên.
 
 ## 3. Hiện trạng mã ảnh hưởng tới thiết kế
 
@@ -33,9 +34,9 @@ Khách gọi nhân viên ngay trên nền web này (PWA), qua internet. **Không
 - **Nhận cuộc:** `UPDATE … WHERE id = ? AND status = 'ringing'`; không đổi được dòng nào nghĩa là người khác đã nhận.
 - **Hết giờ** (30 giây, 5 phút): job BullMQ trễ, kiểm lại trạng thái trước khi đổi.
 - **Khách:** REST dưới `/api/portal/calls`, hỏi trạng thái định kỳ 2 giây (không mở socket cho khách ở bản đầu).
-- **Nhân viên:** sự kiện Socket.IO chỉ tới người có `call.answer`; SĐT che theo quyền.
+- **Nhân viên:** sự kiện Socket.IO chỉ tới người có `call.answer` ở cơ sở của cuộc gọi; SĐT che theo quyền.
 - **LiveKit:** `api` cấp token ngắn hạn, mỗi cuộc một phòng có tiền tố tenant; khóa nằm trong secret file.
-- **Push (giai đoạn 3):** đường riêng, TTL ≤ 30 giây, có thông báo thay thế khi cuộc đã được nhận hoặc đã tắt; không chứa SĐT.
+- **Push (hoãn):** đường riêng, TTL ≤ 30 giây, có thông báo thay thế khi cuộc đã được nhận hoặc đã tắt; không chứa SĐT.
 
 ## 4a. Chỗ chừa cho app mobile (chưa làm bây giờ)
 
