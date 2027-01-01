@@ -8,6 +8,9 @@ describe('classifySendFailure', () => {
       [119, 'blocked'],
       [122, 'blocked'],
     ]);
+    expect(classifySendFailure(126)).toBe('invalid_recipient');
+    expect(classifySendFailure(119)).toBe('blocked');
+    expect(classifySendFailure(122)).toBe('blocked');
   });
 
   it.each([216, -3, undefined])('keeps code %s unknown with the real table', (code) => {
