@@ -685,6 +685,7 @@
       "zalo_not_found": "SĐT không có Zalo",
       "zalo_conflict": "Zalo của SĐT thuộc khách khác",
       "lookup_failed": "Không tìm được Zalo theo SĐT",
+      "zalo_account_disabled": "Tài khoản Zalo đã vô hiệu hóa",
       "unknown": "Bỏ qua"
     },
     "error": {

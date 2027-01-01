@@ -144,6 +144,9 @@ export async function recentResults(
         WHEN ${recipientUnknownSql('r')} THEN 'unknown' ELSE 'sent' END AS status
     FROM campaign_recipients r WHERE r.campaign_id = ${campaignId}::uuid
       AND (r.status = 'sent' OR (r.status = 'failed' AND r.reason_code NOT IN (${excluded})))
+      -- A deactivated recipient (Zalo 126) says nothing about the account or the content.
+      AND NOT EXISTS (SELECT 1 FROM messages dm WHERE dm.tenant_id = r.tenant_id
+        AND dm.id = r.message_id AND dm.sent_at = r.message_sent_at AND dm.send_sdk_code = 126)
       AND r.decided_at > COALESCE((SELECT max(h.created_at) FROM campaign_status_history h
         WHERE h.campaign_id = ${campaignId}::uuid AND h.to_status = 'running'),
         '-infinity'::timestamptz)

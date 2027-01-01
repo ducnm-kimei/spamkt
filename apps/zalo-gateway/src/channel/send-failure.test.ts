@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { classifySendFailure, VERIFIED_REFUSALS } from './send-failure.js';
 
 describe('classifySendFailure', () => {
-  it('has no verified refusal yet', () => {
-    expect(VERIFIED_REFUSALS.size).toBe(0);
+  it('refuses only a deactivated recipient (126)', () => {
+    expect([...VERIFIED_REFUSALS]).toEqual([[126, 'invalid_recipient']]);
+    expect(classifySendFailure(126)).toBe('invalid_recipient');
   });
 
   it.each([216, -3, undefined])('keeps code %s unknown with the real table', (code) => {

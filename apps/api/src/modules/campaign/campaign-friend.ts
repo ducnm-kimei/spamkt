@@ -1,6 +1,7 @@
 // Owner 30/12/2026; CLAUDE.md invariants 1, 5, 6. Who counts as a Zalo friend of the sending account
 // for the pace of campaign sends: the account's synced contact says so. Anything else (not a friend,
 // unknown, gone from the list, a contact of another account) is a stranger and gets the slow pace.
+import { ZALO_ACCOUNT_DISABLED_STATUS } from '@spamkt/shared';
 import { type SQL, type SQLWrapper, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 
@@ -23,7 +24,14 @@ export const customerIsFriendSql = (
   accountId: SQLWrapper,
   conversationId: SQLWrapper = sql`NULL::uuid`,
 ): SQL =>
-  sql`((${accountId}, coalesce(
+  sql`((${accountId}, ${sentUidSql(customerId, accountId, conversationId)})
+    IN (SELECT cc.channel_account_id, cc.external_id FROM channel_contacts cc
+      WHERE cc.tenant_id = current_setting('app.tenant_id')::uuid AND cc.kind = 'user'
+        AND cc.is_friend AND cc.gone_at IS NULL))`;
+
+/** The uid a campaign message to the customer goes to on the account, '' when none is known. */
+const sentUidSql = (customerId: SQLWrapper, accountId: SQLWrapper, conversationId: SQLWrapper) =>
+  sql`coalesce(
       (SELECT fc.thread_id FROM conversations fc
         WHERE fc.tenant_id = current_setting('app.tenant_id')::uuid AND fc.id = ${conversationId}),
       (SELECT ft.thread_id FROM conversations ft
@@ -33,10 +41,27 @@ export const customerIsFriendSql = (
       (SELECT fi.value FROM customer_identities fi
         WHERE fi.tenant_id = current_setting('app.tenant_id')::uuid
           AND fi.customer_id = ${customerId} AND fi.channel_account_id = ${accountId}
-          AND fi.kind = 'zalo_uid' ORDER BY fi.created_at DESC, fi.id LIMIT 1), ''))
-    IN (SELECT cc.channel_account_id, cc.external_id FROM channel_contacts cc
-      WHERE cc.tenant_id = current_setting('app.tenant_id')::uuid AND cc.kind = 'user'
-        AND cc.is_friend AND cc.gone_at IS NULL))`;
+          AND fi.kind = 'zalo_uid' ORDER BY fi.created_at DESC, fi.id LIMIT 1), '')`;
+
+/** The synced contact of that uid says its Zalo account is deactivated. */
+export async function isCustomerAccountDisabled(
+  tx: Tx,
+  customerId: string,
+  accountId: string,
+  conversationId: string | null = null,
+) {
+  const uid = sentUidSql(
+    sql`${customerId}::uuid`,
+    sql`${accountId}::uuid`,
+    sql`${conversationId}::uuid`,
+  );
+  const { rows } = await tx.execute<{ disabled: boolean }>(sql`SELECT EXISTS (
+      SELECT 1 FROM channel_contacts cc
+      WHERE cc.tenant_id = current_setting('app.tenant_id')::uuid
+        AND cc.channel_account_id = ${accountId}::uuid AND cc.kind = 'user' AND cc.gone_at IS NULL
+        AND cc.account_status = ${ZALO_ACCOUNT_DISABLED_STATUS} AND cc.external_id = ${uid}) AS disabled`);
+  return rows[0]?.disabled === true;
+}
 
 export async function isCustomerFriend(
   tx: Tx,

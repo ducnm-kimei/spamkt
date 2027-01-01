@@ -2102,6 +2102,8 @@ export const channelContacts = pgTable(
     phoneSyncedAt: timestamp('phone_synced_at', { withTimezone: true }),
     globalId: text('global_id'),
     isFriend: boolean('is_friend'),
+    // Migration 0151: Zalo's accountStatus from the friend list; 3 = deactivated.
+    accountStatus: smallint('account_status'),
     memberCount: integer('member_count'),
     lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }).notNull(),
     goneAt: timestamp('gone_at', { withTimezone: true }),
@@ -2142,6 +2144,7 @@ export const channelContacts = pgTable(
     ),
     check('channel_contacts_global_id', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
     check('channel_contacts_member_count', sql`${t.memberCount} >= 0`),
+    check('channel_contacts_account_status', sql`${t.accountStatus} >= 0`),
     check(
       'channel_contacts_kind_shape',
       sql`(${t.kind} = 'user' AND ${t.memberCount} IS NULL AND ${t.historyPulledAt} IS NULL AND ${t.isFriend} IS NOT NULL) OR (${t.kind} = 'group' AND ${t.globalId} IS NULL AND ${t.isFriend} IS NULL AND ${t.customerId} IS NULL)`,

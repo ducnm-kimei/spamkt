@@ -40,7 +40,7 @@ import {
   feedRules,
   lineageAlreadyReached,
 } from './campaign-feed.repository.js';
-import { isFriendConversation } from './campaign-friend.js';
+import { isCustomerAccountDisabled, isFriendConversation } from './campaign-friend.js';
 import { RESEND_NEVER_LEFT, resendIsMoot, skipSet } from './campaign-prior.js';
 import { contactFacts } from './segment-preview.repository.js';
 import {
@@ -417,6 +417,12 @@ export async function prepareCampaignSend(
     hasThread: true,
     options: campaign,
     optedOut,
+    accountDisabled: await isCustomerAccountDisabled(
+      tx,
+      resolvedCustomerId,
+      accountId,
+      r.conversation,
+    ),
     conversationStatuses: facts?.statuses ?? [],
     lastContactAt: lastContact === null ? null : Number(lastContact),
     queuedAtTimes: [],
