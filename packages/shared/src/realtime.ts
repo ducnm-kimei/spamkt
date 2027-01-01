@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import { APPOINTMENT_STATUSES } from './appointment-status.ts';
 import { AUTH_ERROR_CODES } from './auth.ts';
+import { CALL_STATUSES } from './calls.ts';
 import { channelHealthItemSchema, channelStatusItemSchema } from './channel-health.ts';
 import { API_ERROR_CODES } from './errors.ts';
 import { conversationStatusSchema, INBOX_CONTENT_KINDS, INBOX_SEND_STATUSES } from './inbox.ts';
@@ -33,6 +34,7 @@ export const REALTIME_EVENTS = {
   appointmentsPendingChanged: 'appointments.pending_changed',
   shiftChanged: 'shift.changed',
   timeOffChanged: 'time_off.changed',
+  callChanged: 'call.changed',
   resync: 'realtime.resync',
 } as const;
 export type RealtimeEventName = (typeof REALTIME_EVENTS)[keyof typeof REALTIME_EVENTS];
@@ -132,6 +134,12 @@ export const realtimeTimeOffChangedSchema = z.strictObject({
   branchId: z.uuid(),
   status: z.enum(['pending', 'approved', 'rejected', 'cancelled']),
 });
+/** S36-02 (invariants 2, 7): a call the recipient may see changed; its id and current status only,
+ * never the customer, the branch or who answered. The recipient reloads the call through the API. */
+export const realtimeCallChangedSchema = z.strictObject({
+  callId: z.uuid(),
+  status: z.enum(CALL_STATUSES),
+});
 
 /** S3-15b (US-PUSH-03; brainstorm §3.2; invariants 2, 7): the only client → server event. A hint
  * "this socket has this conversation open" that can only lower the caller's own pushes, never grant
@@ -172,5 +180,6 @@ export interface RealtimeServerEvents {
   'appointments.pending_changed': z.infer<typeof realtimeAppointmentsPendingChangedSchema>;
   'shift.changed': z.infer<typeof realtimeShiftChangedSchema>;
   'time_off.changed': z.infer<typeof realtimeTimeOffChangedSchema>;
+  'call.changed': z.infer<typeof realtimeCallChangedSchema>;
   'realtime.resync': z.infer<typeof realtimeResyncSchema>;
 }

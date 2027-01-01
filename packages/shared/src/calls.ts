@@ -1,6 +1,8 @@
 // In-app voice calls between a customer and a branch (S36-01; docs/plan/in-app-calling-spec.md,
-// erd.md §21; Q-108, Q-110, Q-112). Shared enums and the two read shapes; no phone number anywhere.
+// erd.md §21; Q-108, Q-110, Q-112). Shared enums, the two read shapes and the API contract (S36-02);
+// no phone number anywhere.
 import { z } from 'zod';
+import type { ErrorCode } from './errors.ts';
 
 /** How long a call rings before it counts as missed. */
 export const CALL_RING_SECONDS = 30;
@@ -48,3 +50,51 @@ export const staffCallSchema = z.strictObject({
   customerCode: z.string().nullable(),
 });
 export type StaffCall = z.infer<typeof staffCallSchema>;
+
+/** Business error codes of the call endpoints. */
+export const CALL_ERROR_CODES = {
+  /** 503: calls are not configured, or the TURN provider gave no usable credentials. */
+  CALL_UNAVAILABLE: 'CALL_UNAVAILABLE',
+  /** 409: the call no longer rings (answered by someone else, cancelled, missed). */
+  CALL_NOT_RINGING: 'CALL_NOT_RINGING',
+  /** 409: the customer or the staff member is already on a call. */
+  CALL_BUSY: 'CALL_BUSY',
+  /** 409: staff cannot call this customer in the app. */
+  CALL_CUSTOMER_UNREACHABLE: 'CALL_CUSTOMER_UNREACHABLE',
+  /** 429: too many calls in a short time. */
+  CALL_RATE_LIMITED: 'CALL_RATE_LIMITED',
+} as const satisfies Record<string, ErrorCode>;
+export type CallErrorCode = (typeof CALL_ERROR_CODES)[keyof typeof CALL_ERROR_CODES];
+
+/** What a browser needs to enter the call's room. Short-lived secrets: never log or store them. */
+export const callJoinSchema = z.strictObject({
+  token: z.string().min(1),
+  iceServers: z.array(
+    z.strictObject({
+      urls: z.array(z.string()).min(1),
+      username: z.string().optional(),
+      credential: z.string().optional(),
+    }),
+  ),
+});
+export type CallJoin = z.infer<typeof callJoinSchema>;
+
+export const staffCallSessionSchema = z.strictObject({
+  call: staffCallSchema,
+  join: callJoinSchema,
+});
+export type StaffCallSession = z.infer<typeof staffCallSessionSchema>;
+
+export const customerCallSessionSchema = z.strictObject({
+  call: customerCallSchema,
+  join: callJoinSchema,
+});
+export type CustomerCallSession = z.infer<typeof customerCallSessionSchema>;
+
+export const staffCallListSchema = z.strictObject({ calls: z.array(staffCallSchema) });
+export const customerCurrentCallSchema = z.strictObject({ call: customerCallSchema.nullable() });
+
+/** Staff call the customer of a conversation. */
+export const placeCallBodySchema = z.strictObject({ conversationId: z.uuid() });
+/** The customer calls the branch they picked (Q-112). */
+export const startCallBodySchema = z.strictObject({ branchId: z.uuid() });

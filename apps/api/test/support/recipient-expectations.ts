@@ -43,6 +43,7 @@ export interface RecipientRule {
 // S6-11c: campaign.changed is not a chat event; realtime/campaign-fanout.test.ts covers it.
 // S5-10b: shift.changed and time_off.changed are not chat events either (permissions.md §7.4.5-6,
 // US-SHF-09); realtime/shift-fanout.test.ts covers their recipients.
+// S36-02: call.changed is not a chat event; realtime/call-fanout.test.ts covers its recipients.
 type RuledRealtime = Exclude<
   RealtimeEventName,
   | 'channel.health_changed'
@@ -52,6 +53,7 @@ type RuledRealtime = Exclude<
   | 'appointments.pending_changed'
   | 'shift.changed'
   | 'time_off.changed'
+  | 'call.changed'
   | 'realtime.resync'
 >;
 
