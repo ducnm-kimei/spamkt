@@ -4,6 +4,7 @@ import { headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import { AppStatus } from '../components/app-status';
 import { BrandScope } from '../components/brand-scope';
+import { CallHotline } from '../components/call-hotline';
 import { InstallPromptListener } from '../components/install-banner';
 import { getBrandInfo } from '../lib/brand-info.server';
 import { t } from '../lib/i18n';
@@ -52,6 +53,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             <div className="khach-column">
               <AppStatus />
               {children}
+              <CallHotline />
             </div>
           </BrandScope>
         </PortalQueryProvider>

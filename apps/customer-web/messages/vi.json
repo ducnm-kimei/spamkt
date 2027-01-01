@@ -532,5 +532,42 @@
     "emptyProducts": "Spa chưa công bố sản phẩm nào.",
     "unit": "Đơn vị: {unit}",
     "price": "Giá tham khảo {price}"
+  },
+  "call": {
+    "button": "Gọi spa",
+    "title": "Cuộc gọi với spa",
+    "chooseBranch": "Bạn muốn gọi cơ sở nào?",
+    "start": "Gọi",
+    "cancel": "Hủy",
+    "noBranch": "Spa chưa công bố cơ sở nào để gọi.",
+    "connecting": "Đang kết nối…",
+    "dialing": "Đang gọi…",
+    "talking": "Đang nói chuyện",
+    "incoming": "Spa đang gọi bạn",
+    "accept": "Nghe",
+    "decline": "Từ chối",
+    "hangUp": "Tắt máy",
+    "rejoin": "Vào lại cuộc gọi",
+    "openCall": "Bạn đang có một cuộc gọi",
+    "enableAudio": "Bật loa",
+    "close": "Đóng",
+    "noAnswer": "Chưa có nhân viên nghe máy. Bạn thử gọi lại sau.",
+    "ended": "Cuộc gọi đã kết thúc.",
+    "lost": "Mất kết nối cuộc gọi.",
+    "busy": "Bạn đang có một cuộc gọi khác.",
+    "mic": {
+      "denied": "Bạn chưa cho phép dùng micro. Hãy bật quyền micro trong cài đặt trình duyệt.",
+      "missing": "Không tìm thấy micro trên thiết bị.",
+      "unsupported": "Trình duyệt này không hỗ trợ gọi trong app."
+    },
+    "error": {
+      "unavailable": "Spa tạm thời chưa nhận được cuộc gọi. Thử lại sau.",
+      "rateLimited": "Bạn gọi quá nhiều lần. Thử lại sau ít phút.",
+      "notRinging": "Cuộc gọi không còn đổ chuông.",
+      "branchGone": "Cơ sở này không còn nhận cuộc gọi.",
+      "network": "Không kết nối được mạng. Kiểm tra kết nối rồi thử lại.",
+      "connect": "Không kết nối được cuộc gọi. Thử lại sau.",
+      "generic": "Chưa gọi được. Hãy thử lại."
+    }
   }
 }
