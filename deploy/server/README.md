@@ -105,7 +105,7 @@ Kho trả 4xx là bình thường; nếu có `Access-Control-Allow-Origin` đún
 
 ## Gọi thoại trong app (LiveKit)
 
-Mặc định tắt: không nạp `compose.call.yaml` thì API gọi trả 503. Khi bật, tín hiệu đi qua Caddy (`/livekit/rtc`), âm thanh đi qua Cloudflare TURN nên không phải mở cổng nào. Âm thanh được mã hóa, không lưu, có thể đi ra ngoài Việt Nam (đặc tả `docs/plan/in-app-calling-spec.md` §7).
+Mặc định tắt: không nạp `compose.call.yaml` thì API gọi trả 503. Khi bật, tín hiệu đi qua Caddy (`/livekit/rtc`), âm thanh đi qua Cloudflare TURN nên không phải mở cổng nào. Cần có TURN **hoặc** public IP có chuyển tiếp cổng (bước 7); thiếu cả hai thì trên nhiều mạng (4G) cuộc gọi không có tiếng. Âm thanh được mã hóa, không lưu, có thể đi ra ngoài Việt Nam (đặc tả `docs/plan/in-app-calling-spec.md` §7).
 
 ### 0. Server từng chạy bản thử nháp
 
@@ -131,6 +131,8 @@ sudo chmod 0400 /etc/spamkt/call/livekit-api-secret /etc/spamkt/call/cf-turn-api
 sudo chown 1000 /etc/spamkt/call/livekit-api-secret /etc/spamkt/call/cf-turn-api-token
 ```
 
+Secret LiveKit phải là chuỗi hex do `openssl rand -hex 32` sinh ra, không tự đặt: trong container nó được đọc như YAML, các ký tự như `#`, `{`, `*` làm hỏng cấu hình.
+
 ### 3. Sửa `.env`
 
 Nối `compose.call.yaml` vào cuối `COMPOSE_FILE` đang có, không thay cả danh sách:
@@ -143,14 +145,21 @@ CF_TURN_KEY_ID=<Token ID>
 CF_TURN_API_TOKEN_HOST_FILE=/etc/spamkt/call/cf-turn-api-token
 ```
 
-Có `CF_TURN_KEY_ID` thì phải có `CF_TURN_API_TOKEN_HOST_FILE`, nếu không api từ chối khởi động. Chỉ khi server chạy `next dev` sau tên miền thật mới cần thêm `DEV_ORIGIN=*.<root-domain>`.
+`CF_TURN_KEY_ID` và `CF_TURN_API_TOKEN_HOST_FILE` phải có đủ cả hai hoặc bỏ cả hai: thiếu file token thì api từ chối khởi động, thiếu key ID thì Docker Compose báo lỗi ngay. Chỉ khi server chạy `next dev` sau tên miền thật mới cần thêm `DEV_ORIGIN=*.<root-domain>`.
 
 ### 4. Khởi động
 
+Sau `git pull` phải build lại image và cập nhật DB, không chỉ khởi động lại container:
+
 ```bash
-docker compose up -d --wait
+make up                                       # build lại image, chạy stack, chờ healthy
+make migrate                                  # áp migration mới vào DB
 docker compose up -d --force-recreate caddy   # nạp lại Caddyfile
 ```
+
+`make` gọi `docker compose` không kèm `-f`, nên vẫn theo `COMPOSE_FILE` trong `.env`.
+
+LiveKit hỏi public IP qua STUN lúc khởi động, nên server phải ra được Internet bằng UDP. Nếu bị chặn, LiveKit thoát với lỗi `could not resolve external IP` và khởi động lại liên tục.
 
 ### 5. Kiểm tra
 
@@ -163,6 +172,8 @@ curl -i https://<tenant>/livekit/rtc/validate
 | 401 | Đúng: LiveKit đang chạy và đòi token |
 | 502 | LiveKit chưa chạy; xem `docker compose ps livekit` và `docker compose logs livekit` |
 | API gọi trả 503 | api chưa nhận cấu hình; kiểm `COMPOSE_FILE` và `LIVEKIT_API_KEY` |
+
+**Gọi được nhưng không có tiếng sau khi nhà mạng đổi IP WAN:** LiveKit chỉ đọc public IP lúc khởi động. Healthcheck và `/livekit/rtc/validate` vẫn báo bình thường. Cách sửa: `docker compose restart livekit`.
 
 Sau đó chủ dự án gọi thử bằng hai điện thoại thật, một máy dùng 4G.
 

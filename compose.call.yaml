@@ -2,15 +2,18 @@
 # default: append it to COMPOSE_FILE in .env (COMPOSE_FILE=compose.yaml:compose.call.yaml) and set
 # LIVEKIT_API_KEY and LIVEKIT_API_SECRET_HOST_FILE. Without it the call API answers 503.
 # No port is published: signaling goes through Caddy (/livekit/rtc), audio goes out to Cloudflare
-# TURN (CF_TURN_KEY_ID and CF_TURN_API_TOKEN_HOST_FILE, set both or neither). Secrets reach the
-# containers only as the files below; their host paths are absolute and outside the repository.
+# TURN (CF_TURN_KEY_ID and CF_TURN_API_TOKEN_HOST_FILE, set both or neither). Calls need either TURN
+# or compose.call-public.yaml with both ports forwarded on the router; with neither, calls on many
+# networks (4G) connect without audio. Secrets reach the containers only as the files below; their
+# host paths are absolute and outside the repository.
 # Server guide: deploy/server/README.md, "Gọi thoại trong app (LiveKit)".
 services:
   api:
     environment:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY in .env}
       LIVEKIT_API_SECRET_FILE: /run/secrets/livekit_api_secret
-      CF_TURN_KEY_ID: ${CF_TURN_KEY_ID:-}
+      # A token file without the key id stops Compose: the api would start with TURN silently off.
+      CF_TURN_KEY_ID: ${CF_TURN_KEY_ID:-${CF_TURN_API_TOKEN_HOST_FILE:+${CF_TURN_KEY_ID:?set CF_TURN_KEY_ID when CF_TURN_API_TOKEN_HOST_FILE is set}}}
       CF_TURN_API_TOKEN_FILE: ${CF_TURN_API_TOKEN_HOST_FILE:+/run/secrets/cf_turn_api_token}
     secrets: [livekit_api_secret, cf_turn_api_token]
 

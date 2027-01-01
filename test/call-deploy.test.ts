@@ -57,6 +57,25 @@ describe('call Compose overlays', () => {
     for (const name of Object.keys(env)) expect(overlay).toContain(`${name}: `);
   });
 
+  it('refuses a TURN token file without its key id instead of starting with TURN off', () => {
+    expect(read('compose.call.yaml')).toContain(
+      'CF_TURN_KEY_ID: ${CF_TURN_KEY_ID:-${CF_TURN_API_TOKEN_HOST_FILE:+${CF_TURN_KEY_ID:?',
+    );
+  });
+
+  it('leaves a TURN key id without its token file to the api, which refuses it', () => {
+    const result = parseCallConfig(
+      {
+        LIVEKIT_API_KEY: 'k',
+        LIVEKIT_API_SECRET_FILE: '/run/secrets/livekit_api_secret',
+        CF_TURN_KEY_ID: 'turn-key',
+        CF_TURN_API_TOKEN_FILE: '',
+      },
+      () => 's'.repeat(32),
+    );
+    expect(result).toMatchObject({ ok: false, missing: ['CF_TURN_API_TOKEN_FILE'] });
+  });
+
   it('publishes the media ports only in the public IP fallback', () => {
     const fallback = read('compose.call-public.yaml');
     expect(fallback).toContain("'7881:7881'");
