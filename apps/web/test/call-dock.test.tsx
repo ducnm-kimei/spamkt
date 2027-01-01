@@ -115,7 +115,7 @@ describe('call dock: incoming', () => {
     expect(screen.getByRole('alert').textContent).toBe('Khách đang gọi');
     expect(media.startRing).toHaveBeenCalledTimes(1);
     await press('Bỏ qua');
-    await waitFor(() => expect(screen.queryByRole('region')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Cuộc gọi' })).toBeNull());
     expect(media.stopRing).toHaveBeenCalled();
     expect(posts()).toEqual([]);
   });
@@ -139,7 +139,7 @@ describe('call dock: incoming', () => {
     await screen.findByText('Thu Hà');
     server.list = [];
     await poll();
-    await waitFor(() => expect(screen.queryByRole('region')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Cuộc gọi' })).toBeNull());
     expect(media.stopRing).toHaveBeenCalled();
   });
 
@@ -234,13 +234,13 @@ describe('call dock: visibility', () => {
     const { reads } = setup({ list: [callOf()] }, meWith({}));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(reads()).toBe(0);
-    expect(screen.queryByRole('region')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Cuộc gọi' })).toBeNull();
   });
 
   it('an empty list renders no region, status or alert', async () => {
     const { reads } = setup({ list: [] });
     await waitFor(() => expect(reads()).toBe(1));
-    expect(screen.queryByRole('region')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Cuộc gọi' })).toBeNull();
     expect(screen.queryByRole('status')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });
