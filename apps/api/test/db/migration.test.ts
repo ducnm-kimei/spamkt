@@ -1320,13 +1320,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'tenant_id',
         ]),
         // S36-01a, migration 0152: in-app calls; created_at is server-stamped.
-        ...insert('calls', [
-          'id',
-          'tenant_id',
-          'branch_id',
-          'customer_id',
-          'direction',
-        ]),
+        ...insert('calls', ['id', 'tenant_id', 'branch_id', 'customer_id', 'direction']),
         ...['status', 'staff_user_id'].map((c) => ({
           col: `calls.${c}`,
           privileges: 'INSERT,UPDATE',
