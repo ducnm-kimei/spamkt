@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   CALL_DIRECTIONS,
+  CALL_ERROR_CODES,
   CALL_OPEN_STATUSES,
   CALL_RING_SECONDS,
   CALL_STATUSES,
+  callJoinSchema,
   customerCallSchema,
+  customerCallSessionSchema,
+  customerCurrentCallSchema,
+  placeCallBodySchema,
+  staffCallListSchema,
   staffCallSchema,
+  staffCallSessionSchema,
+  startCallBodySchema,
 } from './index.ts';
 
 const ID = '0199f000-0000-7000-8000-0000000000a1';
@@ -67,5 +75,71 @@ describe('in-app calls (S36-01)', () => {
   it('lets the staff shape hide the customer (outside customer.view)', () => {
     const hidden = { ...staffCall, customerId: null, customerName: null, customerCode: null };
     expect(staffCallSchema.parse(hidden)).toEqual(hidden);
+  });
+});
+
+describe('call API contract (S36-02)', () => {
+  const join = {
+    token: 'jwt',
+    iceServers: [
+      { urls: ['stun:stun.example.test:3478'] },
+      { urls: ['turn:turn.example.test:3478'], username: 'u', credential: 'c' },
+    ],
+  };
+
+  it('has error codes equal to their names', () => {
+    expect(Object.keys(CALL_ERROR_CODES)).toEqual([
+      'CALL_UNAVAILABLE',
+      'CALL_NOT_RINGING',
+      'CALL_BUSY',
+      'CALL_CUSTOMER_UNREACHABLE',
+      'CALL_RATE_LIMITED',
+    ]);
+    for (const [name, code] of Object.entries(CALL_ERROR_CODES)) expect(code).toBe(name);
+  });
+
+  it.each([
+    ['place', placeCallBodySchema, 'conversationId'],
+    ['start', startCallBodySchema, 'branchId'],
+  ] as const)('%s body: one UUID, nothing else', (_n, schema, key) => {
+    expect(schema.parse({ [key]: ID })).toEqual({ [key]: ID });
+    for (const bad of [{}, { [key]: 'x' }, { [key]: null }, { [key]: ID, customerId: ID }]) {
+      expect(schema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('join: a token and ICE servers with at least one URL, no other field', () => {
+    expect(callJoinSchema.parse(join)).toEqual(join);
+    expect(callJoinSchema.parse({ ...join, iceServers: [] }).iceServers).toEqual([]);
+    for (const bad of [
+      { ...join, token: '' },
+      { ...join, room: 'x' },
+      { ...join, iceServers: [{ urls: [] }] },
+      { ...join, iceServers: [{ urls: ['stun:a:1'], region: 'x' }] },
+    ]) {
+      expect(callJoinSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('customer session refuses staffUserId, staff session refuses phone', () => {
+    expect(customerCallSessionSchema.parse({ call: customerCall, join })).toEqual({
+      call: customerCall,
+      join,
+    });
+    expect(staffCallSessionSchema.parse({ call: staffCall, join })).toEqual({
+      call: staffCall,
+      join,
+    });
+    const named = { call: { ...customerCall, staffUserId: ID }, join };
+    expect(customerCallSessionSchema.safeParse(named).success).toBe(false);
+    const withPhone = { call: { ...staffCall, phone: '0912345678' }, join };
+    expect(staffCallSessionSchema.safeParse(withPhone).success).toBe(false);
+  });
+
+  it('staff list and the customer current call, which may be null', () => {
+    expect(staffCallListSchema.parse({ calls: [staffCall] })).toEqual({ calls: [staffCall] });
+    expect(customerCurrentCallSchema.parse({ call: null })).toEqual({ call: null });
+    expect(customerCurrentCallSchema.parse({ call: customerCall }).call).toEqual(customerCall);
+    expect(customerCurrentCallSchema.safeParse({ call: staffCall }).success).toBe(false);
   });
 });

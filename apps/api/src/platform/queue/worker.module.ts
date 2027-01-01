@@ -77,6 +77,7 @@ import {
   CAMPAIGN_DISPATCH_HANDLERS,
   createCampaignDispatchHandlers,
 } from '../../modules/campaign/campaign-dispatch.job.js';
+import { CALL_TIMEOUT_HANDLERS } from '../../modules/call/call-timeout.job.js';
 import { CAMPAIGN_TICK_HANDLERS } from '../../modules/campaign/campaign-tick.job.js';
 import { OPT_OUT_DETECT_HANDLERS } from '../../modules/customer/opt-out-detect.job.js';
 import { createFilePurgeHandlers } from '../../modules/customer/file-purge.job.js';
@@ -180,6 +181,7 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
       ...createCampaignNotifyHandlers(),
       ...APPOINTMENT_REMINDER_HANDLERS,
       ...OPT_OUT_DETECT_HANDLERS,
+      ...CALL_TIMEOUT_HANDLERS,
     },
     concurrency: 4,
   },

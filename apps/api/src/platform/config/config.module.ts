@@ -64,6 +64,9 @@
 // PLATFORM_JWT_SECRET_FILE, PLATFORM_TOTP_KEY_* (S1-15f, Super Admin): parsed by platform-auth.ts
 // for APP_ROLE=api only, each key distinct from every tenant key; the inline PLATFORM_JWT_SECRET and
 // PLATFORM_TOTP_KEY are refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
+// LIVEKIT_API_KEY, LIVEKIT_API_SECRET_FILE, CF_TURN_KEY_ID, CF_TURN_API_TOKEN_FILE (S36-02): optional
+// in-app calls, parsed by calls.ts; the inline LIVEKIT_API_SECRET and CF_TURN_API_TOKEN are refused
+// everywhere and scrubbed like CRYPTO_MASTER_KEY.
 import { loadChannelConfig, type ApiChannelConfig } from './channel.js';
 import { loadPushDeliveryConfig, type ApiPushDeliveryConfig } from './push-delivery.js';
 import { X509Certificate } from 'node:crypto';
@@ -73,6 +76,7 @@ import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger'
 import { tenantIdSchema } from '@spamkt/shared';
 import { isCanonicalHostname } from '../../db/schema/index.js';
 import { type ApiAuthConfig, AUTH_JWT_SECRET_INLINE, parseAuthConfig } from './auth.js';
+import { type ApiCallConfig, CALL_INLINE_SECRETS, parseCallConfig } from './calls.js';
 import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './crypto.js';
 import {
   type ApiPlatformAuthConfig,
@@ -98,6 +102,7 @@ export type { ApiAuthConfig } from './auth.js';
 export type { ApiPlatformAuthConfig } from './platform-auth.js';
 export type { ApiCryptoConfig } from './crypto.js';
 export type { ApiPushConfig } from './push.js';
+export type { ApiCallConfig } from './calls.js';
 export type { ApiPushDeliveryConfig } from './push-delivery.js';
 export type { ApiStorageConfig } from './storage.js';
 
@@ -223,6 +228,8 @@ export interface ApiConfig {
   readonly tenancy: ApiTenancyConfig;
   /** Development-only VAPID settings; undefined when unset and always outside development. */
   readonly push?: ApiPushConfig;
+  /** In-app calls (S36-02); undefined when unset: the call endpoints answer 503. */
+  readonly calls?: ApiCallConfig;
   /** S3-15c: business push kill switch and storm limits (PUSH_*, push-delivery.ts); every role. */
   readonly pushDelivery: ApiPushDeliveryConfig;
   /** Addresses of trusted reverse proxies (Express 'trust proxy'); absent: none is trusted. */
@@ -367,6 +374,7 @@ const SCRUBBED_VARIABLES = [
   STORAGE_SECRET_INLINE,
   AUTH_JWT_SECRET_INLINE,
   ...PLATFORM_INLINE_SECRETS,
+  ...CALL_INLINE_SECRETS,
 ] as const;
 
 export interface LoadApiConfigOptions {
@@ -431,6 +439,11 @@ function parseApiConfig(env: Env): ApiConfig {
   if (!pushConfig.ok) {
     missing.push(...pushConfig.missing);
     invalid.push(...pushConfig.invalid);
+  }
+  const callConfig = parseCallConfig(effective);
+  if (!callConfig.ok) {
+    missing.push(...callConfig.missing);
+    invalid.push(...callConfig.invalid);
   }
   const logLevel = LOG_LEVELS.find((level) => level === effective.LOG_LEVEL?.toLowerCase());
   if (logLevel === undefined) invalid.push('LOG_LEVEL');
@@ -529,6 +542,7 @@ function parseApiConfig(env: Env): ApiConfig {
     storageMissing ||
     !keyConfig.ok ||
     !pushConfig.ok ||
+    !callConfig.ok ||
     !authConfig.ok ||
     !platformAuthConfig.ok ||
     logLevel === undefined ||
@@ -551,6 +565,7 @@ function parseApiConfig(env: Env): ApiConfig {
     });
   }
   const push = pushConfig.value;
+  const calls = callConfig.value;
   const auth = authConfig.value;
   const platformAuth = platformAuthConfig.value;
   const storage = storageConfig.value;
@@ -569,6 +584,7 @@ function parseApiConfig(env: Env): ApiConfig {
     tenancy,
     ...hosts,
     ...(push === undefined ? {} : { push }),
+    ...(calls === undefined ? {} : { calls }),
     ...(auth === undefined ? {} : { auth }),
     ...(platformAuth === undefined ? {} : { platformAuth }),
     ...(storage === undefined ? {} : { storage }),

@@ -120,6 +120,8 @@ export const JOB_CATALOGUE = {
   // S3-16b (US-INB-14; brainstorm §3.3; invariants 1, 7): conversation id only. Its worker comes
   // in S3-16c; until then the job waits in the `reminder` queue.
   'sla.check': { queue: 'reminder', data: { 1: jobData({ conversationId: uuid }) } },
+  // S36-02: a call still ringing after CALL_RING_SECONDS becomes missed. Call id only.
+  'call.ring_timeout': { queue: 'reminder', data: { 1: jobData({ callId: uuid }) } },
   'booking.proposal_expiry': {
     queue: 'reminder',
     data: { 1: z.strictObject({ appointmentId: uuid, proposedStartsAt: z.iso.datetime() }) },

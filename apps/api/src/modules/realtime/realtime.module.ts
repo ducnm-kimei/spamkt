@@ -20,6 +20,7 @@ import { AUDIT_PAYLOAD_VERSION, auditEventType } from '../audit/audit-writer.js'
 import { PermissionsService } from '../rbac/permissions.service.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { createAppointmentFanout } from './appointment-fanout.js';
+import { createCallFanout } from './call-fanout.js';
 import { createCampaignFanout } from './campaign-fanout.js';
 import { createChannelFanout } from './channel-fanout.js';
 import { createChatFanout } from './chat-fanout.js';
@@ -68,6 +69,7 @@ export class RealtimeLifecycle implements OnApplicationBootstrap, OnModuleDestro
       ...createChatFanout(deps).subscriptions,
       ...createChannelFanout(deps).subscriptions,
       ...createAppointmentFanout(deps).subscriptions,
+      ...createCallFanout(deps).subscriptions,
       ...createShiftFanout(deps).subscriptions,
       ...this.#campaign.subscriptions,
     ];

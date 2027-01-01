@@ -812,6 +812,32 @@ Xem đơn/thu/nợ trong hồ sơ theo `customer.view`; báo cáo doanh thu/côn
 
 **4. Số dư cấp ([V1–V4, V12](decisions/2026-12-23-balance-voucher-walkin.md), S32-01).** Migration 0130 thêm hai kind `grant`, `grant_close` vào sổ thu; hai route điều chỉnh số dư có lý do và hủy khoản điều chỉnh có từ S33-04 (mục 2). `GET …/billing` trả `voucherName` cho khoản cấp từ voucher (S32-06: tên chụp ở dòng đơn lúc bán, che SĐT; khoản cấp nguồn khác là `null`). Khoản cấp hết hạn do job đóng, audit actor `system` (writer ở S32-07). Quyền `customer.refund` thuộc V12, đã có từ S32-07 (0135).
 
+### 7.15 Gọi thoại trong app (S36)
+
+Nguồn: [đặc tả](in-app-calling-spec.md), Q-108, Q-110, Q-112; bảng `calls` ở `erd.md` §21. Route có từ S36-02. Mỗi cuộc gọi thuộc đúng một cơ sở; `call.answer` chỉ có phạm vi `branch` hoặc `all`.
+
+**1. Route và quyền.** Thiếu quyền chức năng → 403 `PERMISSION_DENIED`; cuộc của cơ sở khác, tenant khác hay khách khác → 404 `NOT_FOUND` cùng thân lỗi; `:id` không phải UUID → 400. Quyền của nhân viên được đọc lại từ DB ở mỗi yêu cầu.
+
+| Route | Quyền | Phạm vi / ghi chú |
+| --- | --- | --- |
+| `GET /api/calls` | `call.answer` | cuộc khách gọi đang đổ chuông ở cơ sở được phủ, và cuộc đang mở của chính người gọi API |
+| `POST /api/calls` (body: `conversationId`) | `call.answer` + `chat.send` | hội thoại 1-1 trong phạm vi `chat.send`; hội thoại nhóm hoặc không có cơ sở nào được phủ → 404; khách chưa có tài khoản app hoặc app khách đang tắt → 409 `CALL_CUSTOMER_UNREACHABLE`; khách đang có cuộc mở → 409 `CALL_BUSY`; cuộc vừa tạo đã đóng trước khi lấy xong thông tin kết nối → 409 `CALL_NOT_RINGING`, không cấp token |
+| `POST /api/calls/:id/accept` | `call.answer` | cuộc khách gọi đang đổ chuông, người đầu tiên thắng, người sau 409 `CALL_NOT_RINGING`; gọi lại trên cuộc đang nghe của chính mình thì nhận token mới; cuộc đã đóng không bao giờ cấp token |
+| `POST /api/calls/:id/end` | `call.answer` | chỉ người đã nghe hoặc đã gọi cuộc đó, người khác → 404; gọi lại không đổi gì |
+| `GET /api/portal/me/calls/current`, `GET /api/portal/me/calls/:id` | phiên khách | chỉ cuộc của chính khách, kể cả cuộc nằm ở hồ sơ đã gộp vào khách |
+| `POST /api/portal/me/calls` (body: `branchId`) | phiên khách | cơ sở đang hoạt động của tenant, không thì 404; mọi cuộc khách còn để mở (kể cả ở hồ sơ đã gộp vào khách) bị đóng trước; quá 5 cuộc trong 5 phút → 429 `CALL_RATE_LIMITED`; cuộc vừa tạo đã đóng trước khi lấy xong thông tin kết nối → 409 `CALL_NOT_RINGING`, không cấp token |
+| `POST /api/portal/me/calls/:id/accept`, `POST /api/portal/me/calls/:id/end` | phiên khách | nghe cuộc spa gọi tới hoặc lấy token mới cho cuộc đang nghe (409 `CALL_NOT_RINGING` khi không còn đổ chuông); hủy, từ chối hoặc tắt máy, gọi lại không đổi gì |
+
+Route của khách chỉ nhận cookie phiên khách: không có phiên → 401 `PORTAL_SESSION_INVALID`, app khách đang tắt → 404 `PORTAL_UNAVAILABLE`. Tenant lấy từ Host, khách lấy từ phiên, không bao giờ từ body. Chưa cấu hình gọi thoại, hoặc không lấy được thông tin TURN → 503 `CALL_UNAVAILABLE`, kiểm sau 404; chưa cấu hình thì không tạo cuộc.
+
+**2. Cơ sở của cuộc spa gọi đi.** Chọn trong danh sách cơ sở đang hoạt động của tài khoản Zalo của hội thoại, chỉ những cơ sở mà `call.answer` của người gọi phủ; ưu tiên cơ sở tạo hội thoại. Cuộc khách gọi đến thuộc cơ sở khách đã chọn (Q-112).
+
+**3. Nhân viên thấy gì của khách.** Tên khách (ưu tiên tên gợi nhớ) luôn che SĐT. `customerId` và mã khách chỉ có khi khách nằm trong phạm vi `customer.view` của người xem, ngoài ra là `null`; mã cũng là `null` khi khách có tên gợi nhớ. Không có trường SĐT. Khách không thấy nhân viên nào đang nghe; token phòng chỉ ghi bên tham gia (`staff` hoặc `customer`), không có id người dùng hay id khách.
+
+**4. Realtime.** `call.changed` chỉ mang `callId` và `status` (trạng thái hiện tại của dòng lúc gửi), chỉ tới người có `call.answer` phủ cơ sở của cuộc gọi, kiểm lại quyền lúc gửi. Khách không có socket, app khách hỏi lại qua REST.
+
+**5. Audit.** Cuộc gọi không ghi `audit_logs`: bảng `calls` đã lưu người nghe hoặc người gọi, trạng thái và các mốc giờ; không ghi âm.
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:

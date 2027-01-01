@@ -166,6 +166,7 @@ describe('sla.check runner (S3-16c)', () => {
       'campaign.notify',
       'reminder.appointment',
       'customer.opt_out_detect',
+      'call.ring_timeout',
     ]);
     expect(found[0]!.concurrency).toBe(4);
   });

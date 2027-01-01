@@ -294,6 +294,9 @@ describe('OpenAPI generation', () => {
       '/branches/{id}/archive', // S1-12d
       '/brand/icon/{name}', // S23-02c
       '/brand/info',
+      '/calls', // S36-02c
+      '/calls/{id}/accept',
+      '/calls/{id}/end',
       '/campaigns', // S6
       '/campaigns/eligibility-preview', // S7-06g
       '/campaigns/images', // US-CMP-26
@@ -502,6 +505,11 @@ describe('OpenAPI generation', () => {
       '/portal/me/appointments/{id}',
       '/portal/me/appointments/{id}/accept-proposal',
       '/portal/me/balance-history', // S33-06e
+      '/portal/me/calls', // S36-02c
+      '/portal/me/calls/current',
+      '/portal/me/calls/{id}',
+      '/portal/me/calls/{id}/accept',
+      '/portal/me/calls/{id}/end',
       '/portal/me/consents', // S13-04a
       '/portal/me/holds',
       '/portal/me/orders',
@@ -1652,6 +1660,11 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/portal/me/appointments/{id}', 'get'],
       ['/portal/me/appointments/{id}/accept-proposal', 'post'],
       ['/portal/me/balance-history', 'get'],
+      ['/portal/me/calls', 'post'],
+      ['/portal/me/calls/current', 'get'],
+      ['/portal/me/calls/{id}', 'get'],
+      ['/portal/me/calls/{id}/accept', 'post'],
+      ['/portal/me/calls/{id}/end', 'post'],
       ['/portal/me/consents', 'get'],
       ['/portal/me/consents', 'post'],
       ['/portal/me/holds', 'post'],

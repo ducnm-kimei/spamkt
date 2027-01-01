@@ -10,6 +10,7 @@ import {
   REALTIME_TRANSPORTS,
   realtimeAppointmentChangedSchema,
   realtimeAppointmentsPendingChangedSchema,
+  realtimeCallChangedSchema,
   realtimeCampaignChangedSchema,
   realtimeChannelHealthChangedSchema,
   realtimeChannelStatusChangedSchema,
@@ -73,6 +74,7 @@ export const REALTIME_PARSERS: Parsers = {
   'appointments.pending_changed': realtimeAppointmentsPendingChangedSchema,
   'shift.changed': realtimeShiftChangedSchema,
   'time_off.changed': realtimeTimeOffChangedSchema,
+  'call.changed': realtimeCallChangedSchema,
   'realtime.resync': realtimeResyncSchema,
 };
 

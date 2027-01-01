@@ -3004,7 +3004,9 @@ Không sửa đơn, không ghi dòng `payment`/`reversal`, nên công nợ, ti�
 
 ## 21. Gọi thoại trong app (S36, [đặc tả](in-app-calling-spec.md), 02/01/2027)
 
-Migration 0152 (S36-01a): bảng `calls` và quyền `call.answer`; chưa có API (S36-02). Quyền cột ở mục 2.8, quyết định 113.
+Migration 0152 (S36-01a): bảng `calls` và quyền `call.answer`. API của nhân viên (`/calls`) và của khách (`/portal/me/calls`) có từ S36-02, route và phạm vi ở `permissions.md` §7.15. Quyền cột ở mục 2.8, quyết định 113.
+
+Mỗi lần tạo cuộc hoặc đổi trạng thái ghi sự kiện outbox `call.changed` (`callId`, `status`) trong cùng transaction. Tạo cuộc còn xếp job `call.ring_timeout` (`callId`): sau 30 giây, cuộc vẫn `ringing` thì chuyển `missed`; cuộc đã nghe hoặc đã đóng thì job không đổi gì.
 
 ```mermaid
 erDiagram

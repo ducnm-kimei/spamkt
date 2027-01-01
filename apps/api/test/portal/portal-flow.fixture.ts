@@ -15,6 +15,7 @@ import {
   digestSecretToken,
 } from '../../src/modules/portal/auth/customer-proof-crypto.js';
 import { issueCode } from '../../src/modules/portal/auth/customer-proof.repository.js';
+import type { ApiCallConfig } from '../../src/platform/config/config.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
 import { withTenant } from '../../src/platform/db/index.js';
@@ -58,7 +59,10 @@ const actorOf = (host: PortalHost) =>
       : activeWorld.actors.ownerC;
 const senderOf = (host: PortalHost) => (host === 'a' ? activeWorld.acctOk : activeWorld.acctB);
 
-export async function startPortalApp(world: World, opts: { logs?: string[] } = {}) {
+export async function startPortalApp(
+  world: World,
+  opts: { logs?: string[]; calls?: ApiCallConfig } = {},
+) {
   activeWorld = world;
   const hosts = { [HOST.a]: world.ta, [HOST.b]: world.tb, [HOST.c]: world.tc } as Record<
     string,
@@ -72,7 +76,12 @@ export async function startPortalApp(world: World, opts: { logs?: string[] } = {
             opts.logs!.push(String(line));
           },
         });
-  const server = await createApp({ ...config, trustProxy: ['loopback'] }, logger, [], {
+  const appConfig = {
+    ...config,
+    trustProxy: ['loopback'],
+    ...(opts.calls === undefined ? {} : { calls: opts.calls }),
+  };
+  const server = await createApp(appConfig, logger, [], {
     tenantResolver: {
       resolve: async (req) => hosts[(req.headers.host ?? '').split(':')[0]!] ?? world.ta,
     },

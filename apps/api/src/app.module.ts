@@ -17,6 +17,7 @@ import { TenantProfileModule } from './modules/tenant/tenant.module.js';
 import { BrandPublicModule } from './modules/brand/brand-public.module.js';
 import { BranchModule } from './modules/branch/branch.module.js';
 import { ChannelModule } from './modules/channel/channel.module.js';
+import { CallModule } from './modules/call/call.module.js';
 import { ChatModule } from './modules/chat/chat.module.js';
 import { BookingModule } from './modules/booking/booking.module.js';
 import { PortalModule } from './modules/portal/portal.module.js';
@@ -116,6 +117,7 @@ export async function createApp(
     BrandPublicModule,
     BranchModule,
     ChannelModule,
+    CallModule, // S36-02c: in-app calls, staff and customer routes.
     ChatModule,
     CustomerModule,
     BookingModule, // S4-05c: service catalogue and per-branch services (booking.settings).

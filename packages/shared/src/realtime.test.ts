@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import { APPOINTMENT_STATUSES } from './appointment-status.ts';
 import { AUTH_ERROR_CODES } from './auth.ts';
+import { CALL_STATUSES } from './calls.ts';
 import { CHANNEL_AVAILABILITIES } from './channel-health.ts';
 import { API_ERROR_CODES } from './errors.ts';
 import { INBOX_CONTENT_KINDS, INBOX_CONVERSATION_STATUSES, INBOX_SEND_STATUSES } from './inbox.ts';
@@ -20,6 +21,7 @@ import {
   REALTIME_TRANSPORTS,
   realtimeAppointmentChangedSchema,
   realtimeAppointmentsPendingChangedSchema,
+  realtimeCallChangedSchema,
   realtimeCampaignChangedSchema,
   realtimeChannelHealthChangedSchema,
   realtimeChannelStatusChangedSchema,
@@ -109,6 +111,8 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
     realtimeTimeOffChangedSchema,
     { requestId: id, branchId: id, status: 'pending' },
   ],
+  // S36-02: the call and its status, never the customer, the staff member or the branch.
+  ['call.changed', realtimeCallChangedSchema, { callId: id, status: 'ringing' }],
 ];
 
 describe('realtime contract', () => {
@@ -133,6 +137,7 @@ describe('realtime contract', () => {
       appointmentsPendingChanged: 'appointments.pending_changed',
       shiftChanged: 'shift.changed',
       timeOffChanged: 'time_off.changed',
+      callChanged: 'call.changed',
       resync: 'realtime.resync',
     });
     expect(REALTIME_HANDSHAKE_CODES).toEqual([
@@ -207,6 +212,16 @@ describe('realtime contract', () => {
     for (const key of ['customerId', 'name', 'startsAt', 'serviceId', 'note', 'statusAt']) {
       const bad = { appointmentId: id, status: 'pending', [key]: id };
       expect(realtimeAppointmentChangedSchema.safeParse(bad).success, key).toBe(false);
+    }
+  });
+
+  it('call.changed refuses a status outside CALL_STATUSES', () => {
+    for (const status of ['busy', '', null]) {
+      const bad = { callId: id, status };
+      expect(realtimeCallChangedSchema.safeParse(bad).success, String(status)).toBe(false);
+    }
+    for (const status of CALL_STATUSES) {
+      expect(realtimeCallChangedSchema.parse({ callId: id, status }).status).toBe(status);
     }
   });
 
