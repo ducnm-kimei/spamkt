@@ -16,7 +16,7 @@ Khách gọi nhân viên ngay trên nền web này (PWA), qua internet. **Không
 
 - Quyền `call.answer` cấp được trong cài đặt quyền; phạm vi `branch` hoặc `all` (Chủ sở hữu `all`, Quản lý `branch`).
 - Không ghi âm.
-- Hàng đợi riêng theo cơ sở. Khách chọn cơ sở khi gọi nếu spa có nhiều cơ sở (Q-112, mặc định chưa xác nhận).
+- Hàng đợi riêng theo cơ sở. Khách chọn cơ sở khi gọi nếu spa có nhiều cơ sở (Q-112).
 - Thông báo khi đóng app: tính sau khi nghe gọi đã chạy.
 - "Rảnh" = đã bật "đang trực" và không ở trong cuộc khác. Không ưu tiên khách, khách không chọn nhân viên.
 
