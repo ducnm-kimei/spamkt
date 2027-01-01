@@ -59,7 +59,7 @@ export async function isCustomerAccountDisabled(
       SELECT 1 FROM channel_contacts cc
       WHERE cc.tenant_id = current_setting('app.tenant_id')::uuid
         AND cc.channel_account_id = ${accountId}::uuid AND cc.kind = 'user' AND cc.gone_at IS NULL
-        AND cc.account_status = ${ZALO_ACCOUNT_DISABLED_STATUS} AND cc.external_id = ${uid}) AS disabled`);
+        AND cc.is_friend AND cc.account_status = ${ZALO_ACCOUNT_DISABLED_STATUS} AND cc.external_id = ${uid}) AS disabled`);
   return rows[0]?.disabled === true;
 }
 

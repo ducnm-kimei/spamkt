@@ -2,7 +2,7 @@
 type Refusal = 'blocked' | 'invalid_recipient';
 
 /**
- * Codes by which Zalo surely refused a message. Empty on purpose: add a code only with evidence from
+ * Codes by which Zalo surely refused a message. Add a code only with evidence from
  * a TEST Zalo account that nothing reached the recipient. A GIF with a caption posts the text first,
  * so `failed` there would not prove that the text never left.
  */

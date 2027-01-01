@@ -16,7 +16,7 @@ Mã nguồn Zalo Web đặt tên `126` là `CHATTABLE_RESULT_DEACTIVATE_USER`. Z
 
 **Quyết định:**
 
-- Đồng bộ danh bạ lưu `accountStatus` (`channel_contacts.account_status`). Giá trị `3` thì campaign bỏ qua với lý do `zalo_account_disabled`.
+- Đồng bộ danh bạ lưu `accountStatus` (`channel_contacts.account_status`). Liên hệ còn là bạn có giá trị `3` thì campaign bỏ qua với lý do `zalo_account_disabled`.
 - Mã `126` là `invalid_recipient` (không gửi lại) và không tính vào tỉ lệ tự tạm dừng.
 
 **Giới hạn và chỗ lệch quy tắc:**
