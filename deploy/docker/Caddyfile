@@ -3,6 +3,7 @@
 #   /healthz, /readyz -> api, path unchanged (public liveness/readiness)
 #   /api, /api/*      -> api, with the /api prefix stripped (/api/healthz reaches the API as /healthz)
 #   /api/socket.io/*  -> api as /socket.io/* (WebSocket upgrade passed through, Host kept; production must keep this path)
+#   /livekit/rtc, /livekit/rtc/* -> livekit as /rtc*, only with compose.call.yaml (502 without it)
 #   /khach, /khach/* -> customer-web, prefix kept; never on admin host
 #   else     -> web
 # reverse_proxy keeps the original Host header, so the API and web can resolve the tenant from
@@ -11,6 +12,15 @@
 # /platform/*) on that host only, and no tenant route there.
 {
 	auto_https off
+	# A room token travels in the query of /livekit/rtc and proxy errors log the URI.
+	log {
+		format filter {
+			wrap json
+			request>uri query {
+				replace access_token REDACTED
+			}
+		}
+	}
 }
 
 http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost {
@@ -22,6 +32,12 @@ http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost {
 	handle @api {
 		uri strip_prefix /api
 		reverse_proxy api:3000
+	}
+	# In-app calls (compose.call.yaml): signaling only, never LiveKit's admin API; 502 when off.
+	@livekit path /livekit/rtc /livekit/rtc/*
+	handle @livekit {
+		uri strip_prefix /livekit
+		reverse_proxy livekit:7880
 	}
 	@platformKhach {
 		host admin.spa.localhost

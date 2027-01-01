@@ -102,3 +102,90 @@ Kho trả 4xx là bình thường; nếu có `Access-Control-Allow-Origin` đún
 - Object có thể đã được ghi dù CORS chặn trình duyệt đọc phản hồi, nên có thể còn rác trong `tenants/<tenant_id>/branding/uploads/`. Chưa có việc dọn rác (ngoài phạm vi phase này).
 - Không dán URL đã ký, `fields` hay key vào ticket hoặc log.
 - Chưa có thông tin server thật; tài liệu này không khẳng định nguyên nhân gốc của lỗi nào.
+
+## Gọi thoại trong app (LiveKit)
+
+Mặc định tắt: không nạp `compose.call.yaml` thì API gọi trả 503. Khi bật, tín hiệu đi qua Caddy (`/livekit/rtc`), âm thanh đi qua Cloudflare TURN nên không phải mở cổng nào. Cần có TURN **hoặc** public IP có chuyển tiếp cổng (bước 7); thiếu cả hai thì trên nhiều mạng (4G) cuộc gọi không có tiếng. Âm thanh được mã hóa, không lưu, có thể đi ra ngoài Việt Nam (đặc tả `docs/plan/in-app-calling-spec.md` §7).
+
+### 0. Server từng chạy bản thử nháp
+
+Làm **trước** `git pull`:
+
+1. `docker compose rm -sf livekit call-test`.
+2. Chạy `git status` và `git diff` để tìm phần của bản nháp: `compose.call.yaml`, `docs/research/call-spike/`, route `/livekit` và `/call-test` trong `deploy/docker/Caddyfile*`. Xóa đúng các phần đó, giữ lại chỉnh sửa riêng khác của server.
+3. Xóa `LIVEKIT_API_SECRET`, `CF_TURN_API_TOKEN`, `CALL_TEST_CODE` khỏi `.env`. Secret nay chỉ nhận qua file.
+
+### 1. Tạo khóa TURN
+
+Dashboard Cloudflare → **Realtime** → **TURN Server** → tạo TURN key. Ghi lại Token ID (`CF_TURN_KEY_ID`) và API Token (chỉ hiện một lần).
+
+### 2. Tạo hai file secret
+
+Đặt ngoài thư mục repository, mỗi file một dòng, mode `0400`, chủ là uid 1000 (api chạy bằng user `node`). Không gõ token vào dòng lệnh, vì nó sẽ nằm trong lịch sử shell; dán bằng trình soạn thảo.
+
+```bash
+sudo install -d -m 0700 -o "$(id -u)" /etc/spamkt/call
+(umask 077; openssl rand -hex 32 > /etc/spamkt/call/livekit-api-secret)
+(umask 077; nano /etc/spamkt/call/cf-turn-api-token)   # dán API Token, lưu lại
+sudo chmod 0400 /etc/spamkt/call/livekit-api-secret /etc/spamkt/call/cf-turn-api-token
+sudo chown 1000 /etc/spamkt/call/livekit-api-secret /etc/spamkt/call/cf-turn-api-token
+```
+
+Secret LiveKit phải là chuỗi hex do `openssl rand -hex 32` sinh ra, không tự đặt: trong container nó được đọc như YAML, các ký tự như `#`, `{`, `*` làm hỏng cấu hình.
+
+### 3. Sửa `.env`
+
+Nối `compose.call.yaml` vào cuối `COMPOSE_FILE` đang có, không thay cả danh sách:
+
+```bash
+COMPOSE_FILE=compose.yaml:compose.tunnel.yaml:compose.call.yaml
+LIVEKIT_API_KEY=spa
+LIVEKIT_API_SECRET_HOST_FILE=/etc/spamkt/call/livekit-api-secret
+CF_TURN_KEY_ID=<Token ID>
+CF_TURN_API_TOKEN_HOST_FILE=/etc/spamkt/call/cf-turn-api-token
+```
+
+`CF_TURN_KEY_ID` và `CF_TURN_API_TOKEN_HOST_FILE` phải có đủ cả hai hoặc bỏ cả hai: thiếu file token thì api từ chối khởi động, thiếu key ID thì Docker Compose báo lỗi ngay. Chỉ khi server chạy `next dev` sau tên miền thật mới cần thêm `DEV_ORIGIN=*.<root-domain>`.
+
+### 4. Khởi động
+
+Sau `git pull` phải build lại image và cập nhật DB, không chỉ khởi động lại container:
+
+```bash
+make up                                       # build lại image, chạy stack, chờ healthy
+make migrate                                  # áp migration mới vào DB
+docker compose up -d --force-recreate caddy   # nạp lại Caddyfile
+```
+
+`make` gọi `docker compose` không kèm `-f`, nên vẫn theo `COMPOSE_FILE` trong `.env`.
+
+LiveKit hỏi public IP qua STUN lúc khởi động, nên server phải ra được Internet bằng UDP. Nếu bị chặn, LiveKit thoát với lỗi `could not resolve external IP` và khởi động lại liên tục.
+
+### 5. Kiểm tra
+
+```bash
+curl -i https://<tenant>/livekit/rtc/validate
+```
+
+| Kết quả | Nghĩa |
+| --- | --- |
+| 401 | Đúng: LiveKit đang chạy và đòi token |
+| 502 | LiveKit chưa chạy; xem `docker compose ps livekit` và `docker compose logs livekit` |
+| API gọi trả 503 | api chưa nhận cấu hình; kiểm `COMPOSE_FILE` và `LIVEKIT_API_KEY` |
+
+**Gọi được nhưng không có tiếng sau khi nhà mạng đổi IP WAN:** LiveKit chỉ đọc public IP lúc khởi động. Healthcheck và `/livekit/rtc/validate` vẫn báo bình thường. Cách sửa: `docker compose restart livekit`.
+
+Sau đó chủ dự án gọi thử bằng hai điện thoại thật, một máy dùng 4G.
+
+### 6. Tắt
+
+Bỏ `compose.call.yaml` (và `compose.call-public.yaml` nếu có) khỏi `COMPOSE_FILE`, rồi chạy `docker compose up -d --remove-orphans`.
+
+### 7. Dự phòng: public IP
+
+Dùng khi không muốn phụ thuộc Cloudflare TURN. Chỉ được khi đường truyền có public IP thật, không bị CGNAT (IP WAN trên router trùng với IP mà trang kiểm tra IP hiển thị).
+
+1. Trên router, chuyển tiếp `7881/tcp` và `7882/udp` tới server.
+2. Nối thêm `compose.call-public.yaml` vào sau `compose.call.yaml` trong `COMPOSE_FILE`, rồi làm lại bước 4.
+
+Cổng do Docker publish **đi vòng qua ufw**: luật chặn của ufw không có tác dụng với hai cổng này. Có thể giữ TURN song song để làm đường dự phòng.

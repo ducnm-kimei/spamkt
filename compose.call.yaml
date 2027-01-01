@@ -1,0 +1,61 @@
+# Opt-in in-app voice calls: self-hosted LiveKit (docs/plan/in-app-calling-spec.md). Not loaded by
+# default: append it to COMPOSE_FILE in .env (COMPOSE_FILE=compose.yaml:compose.call.yaml) and set
+# LIVEKIT_API_KEY and LIVEKIT_API_SECRET_HOST_FILE. Without it the call API answers 503.
+# No port is published: signaling goes through Caddy (/livekit/rtc), audio goes out to Cloudflare
+# TURN (CF_TURN_KEY_ID and CF_TURN_API_TOKEN_HOST_FILE, set both or neither). Calls need either TURN
+# or compose.call-public.yaml with both ports forwarded on the router; with neither, calls on many
+# networks (4G) connect without audio. Secrets reach the containers only as the files below; their
+# host paths are absolute and outside the repository.
+# Server guide: deploy/server/README.md, "Gọi thoại trong app (LiveKit)".
+services:
+  api:
+    environment:
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY in .env}
+      LIVEKIT_API_SECRET_FILE: /run/secrets/livekit_api_secret
+      # A token file without the key id stops Compose: the api would start with TURN silently off.
+      CF_TURN_KEY_ID: ${CF_TURN_KEY_ID:-${CF_TURN_API_TOKEN_HOST_FILE:+${CF_TURN_KEY_ID:?set CF_TURN_KEY_ID when CF_TURN_API_TOKEN_HOST_FILE is set}}}
+      CF_TURN_API_TOKEN_FILE: ${CF_TURN_API_TOKEN_HOST_FILE:+/run/secrets/cf_turn_api_token}
+    secrets: [livekit_api_secret, cf_turn_api_token]
+
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+    restart: unless-stopped
+    # The key pair is built inside the container: never in argv or `docker inspect`.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        secret="$$(cat /run/secrets/livekit_api_secret)"
+        LIVEKIT_KEYS="$$LIVEKIT_API_KEY: $$secret" exec /livekit-server
+    environment:
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY in .env}
+      LIVEKIT_CONFIG: |
+        port: 7880
+        rtc:
+          tcp_port: 7881
+          udp_port: 7882
+          use_external_ip: true
+          # Behind NAT with nothing forwarded the self-check of the public IP can not succeed.
+          skip_external_ip_validation: true
+    secrets: [livekit_api_secret]
+    healthcheck:
+      test: [CMD, wget, -qO-, 'http://127.0.0.1:7880/']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # A developer's or server's own tunnel hostname for `next dev`; empty = off.
+  web:
+    environment:
+      DEV_ORIGIN: ${DEV_ORIGIN:-}
+  customer-web:
+    environment:
+      DEV_ORIGIN: ${DEV_ORIGIN:-}
+
+secrets:
+  livekit_api_secret:
+    file: ${LIVEKIT_API_SECRET_HOST_FILE:?set LIVEKIT_API_SECRET_HOST_FILE in .env (absolute path outside the repo)}
+  # Without TURN: an empty committed placeholder, never read.
+  cf_turn_api_token:
+    file: ${CF_TURN_API_TOKEN_HOST_FILE:-./deploy/dev/zalo-key.placeholder}

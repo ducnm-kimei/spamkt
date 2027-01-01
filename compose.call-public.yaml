@@ -1,0 +1,6 @@
+# Fallback for calls without a TURN relay: append after compose.call.yaml in COMPOSE_FILE. Only with a
+# real public IP (not CGNAT) and both ports forwarded on the router. Ports published by Docker bypass
+# ufw. Guide: deploy/server/README.md, "Gọi thoại trong app (LiveKit)".
+services:
+  livekit:
+    ports: ['7881:7881', '7882:7882/udp']

@@ -73,3 +73,5 @@ Server triển khai là máy đặt sau router, ra internet qua Cloudflare Tunne
 Còn cần kiểm: server chạy `NODE_ENV` nào (Web Push hiện chỉ bật ở development).
 
 **Kết quả thử (02/01/2027):** chủ dự án thử qua `call-dev.spa-co.shop` (máy dev, Cloudflare TURN) và báo nghe, nói ổn. Chưa ghi nhận: dòng đường truyền/độ trễ, thử bằng 4G, iPhone khi khóa máy hoặc chuyển app (mục 6).
+
+**Cách bật trên server và dự phòng public IP:** [`deploy/server/README.md`, mục "Gọi thoại trong app (LiveKit)"](../../deploy/server/README.md#gọi-thoại-trong-app-livekit).
