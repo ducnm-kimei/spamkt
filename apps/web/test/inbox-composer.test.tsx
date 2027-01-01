@@ -542,7 +542,7 @@ describe('Composer: errors and [Gửi lại]', () => {
     const button = buttons[0] as HTMLElement;
     const bubble = button.closest('[data-slot="message"]') as HTMLElement;
     expect(within(bubble).getByText('Tin lỗi tạm')).toBeTruthy();
-    expect(log.getByText('Khách đã chặn tin từ Zalo này.')).toBeTruthy();
+    expect(log.getByText('Khách đã chặn hoặc không nhận tin từ Zalo này.')).toBeTruthy();
 
     await userEvent.click(button);
     await waitFor(() => expect(retries(calls)).toHaveLength(1));

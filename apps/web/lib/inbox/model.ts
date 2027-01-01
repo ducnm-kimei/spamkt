@@ -302,8 +302,12 @@ export function threadItemsOf(
   const oldest = messages.at(-1)?.sentAt;
   const kept =
     hasOlderMessages && oldest !== undefined ? notes.filter((n) => n.createdAt >= oldest) : notes;
+  // An undelivered campaign message is not shown (the API page leaves it out too).
+  const shown = messages.filter(
+    (m) => !(m.origin === 'campaign' && (m.sendStatus === 'failed' || m.sendStatus === 'unknown')),
+  );
   const items: ThreadItem[] = [
-    ...messages.map((message) => ({ kind: 'message' as const, message })),
+    ...shown.map((message) => ({ kind: 'message' as const, message })),
     ...kept.map((note) => ({ kind: 'note' as const, note })),
   ];
   // Without notes the messages are already in the API's order: keep it (same input, same output).

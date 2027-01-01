@@ -172,7 +172,7 @@ it('fewer than 10 results never pause, even 5 failed of 9', async () => {
   expect(await campaignOf(id)).toMatchObject({ status: 'running' });
 });
 
-it('failures of a deactivated recipient (Zalo 126) are not counted', async () => {
+it.each([122, 126])('failures with Zalo code %i are not counted', async (code) => {
   const id = await running();
   await results(id, [...many(10, 'sent'), ...many(9, 'failed:invalid_recipient')]);
   // Without the 126 message the same failures would pause.
@@ -187,8 +187,8 @@ it('failures of a deactivated recipient (Zalo 126) are not counted', async () =>
          origin, msg_type, content_kind, text, external_message_id, send_status, send_error,
          send_sdk_code, received_at)
        SELECT $2, tenant_id, now(), id, channel_account_id, 'outbound', 'campaign', 'webchat', 'text', 'x',
-         $3, 'failed', 'invalid_recipient', 126, now() FROM conversations WHERE id = $1`,
-      [r.conversation_id, message, uuidv7()],
+         $3, 'failed', 'invalid_recipient', $4::int, now() FROM conversations WHERE id = $1`,
+      [r.conversation_id, message, uuidv7(), code],
     );
     await w.exec(
       `UPDATE campaign_recipients SET message_id = m.id, message_sent_at = m.sent_at

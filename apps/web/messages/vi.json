@@ -3644,7 +3644,7 @@
         "unknown": "Không rõ kết quả"
       },
       "failure": {
-        "blocked": "Khách đã chặn tin từ Zalo này.",
+        "blocked": "Khách đã chặn hoặc không nhận tin từ Zalo này.",
         "invalid_recipient": "Không gửi được tới người nhận này.",
         "channel_removed": "Zalo của cơ sở đã gỡ, không gửi được.",
         "generic": "Không gửi được tin này."

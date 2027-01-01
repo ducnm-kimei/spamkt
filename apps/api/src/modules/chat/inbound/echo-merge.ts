@@ -20,6 +20,7 @@ import {
 import {
   applyConversation,
   clearPreviewIfLast,
+  restorePreviewIfLast,
   lockConversationState,
   repointLastMessage,
 } from './thread.repository.js';
@@ -138,6 +139,13 @@ export async function applySentResult(
     preview: updated.recalledAt === null ? previewOf(updated.text) : null,
   });
   await applyConversation(tx, canonical.conversationId, next);
+  // A campaign message that read `unknown` had its preview cleared (send-result.ts).
+  if (
+    canonical.origin === 'campaign' &&
+    updated.sendStatus === 'sent' &&
+    updated.recalledAt === null
+  )
+    await restorePreviewIfLast(tx, canonical.conversationId, canonical.id, previewOf(updated.text));
 }
 export async function handleOwnEcho(
   tx: Tx,

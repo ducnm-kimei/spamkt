@@ -277,6 +277,19 @@ export async function clearPreviewIfLast(tx: Tx, conversationId: string, message
     WHERE id = ${conversationId} AND last_message_id = ${messageId} AND last_message_preview IS NOT NULL`);
   if (changed.rowCount) await conversationEvent(tx, conversationId);
 }
+/** Puts back a preview that was cleared, when its message turns out to be sent after all. */
+export async function restorePreviewIfLast(
+  tx: Tx,
+  conversationId: string,
+  messageId: string,
+  preview: string | null,
+) {
+  if (preview === null) return;
+  const changed =
+    await tx.execute(sql`UPDATE conversations SET last_message_preview = ${preview}, updated_at = now()
+    WHERE id = ${conversationId} AND last_message_id = ${messageId} AND last_message_preview IS NULL`);
+  if (changed.rowCount) await conversationEvent(tx, conversationId);
+}
 export async function lockConversationState(tx: Tx, conversationId: string) {
   const result = await tx.execute<ConversationRow>(sql`
     SELECT id, status, status_at::text AS "statusAt", last_message_at::text AS "lastMessageAt",

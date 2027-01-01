@@ -173,7 +173,7 @@ describe('applySendDecision (spa_app, RLS)', () => {
   });
 
   /** A staff message in `status` with its idempotency key; its SendTarget and external id. */
-  async function message(status = 'queued') {
+  async function message(status = 'queued', origin: 'staff' | 'campaign' = 'staff') {
     const id = uuidv7();
     const externalMessageId = uuidv7();
     const sentAt = new Date().toISOString();
@@ -182,8 +182,8 @@ describe('applySendDecision (spa_app, RLS)', () => {
           channel_account_id, direction, origin, msg_type, content_kind, text, external_message_id,
           send_status, sent_by_user_id, received_at)
         VALUES (${id}, current_setting('app.tenant_id')::uuid, ${sentAt}, ${conversationId},
-          ${account.id}, 'outbound', 'staff', 'webchat', 'text', ${`text-${uuidv7()}`},
-          ${externalMessageId}, ${status}, ${userId}, ${sentAt})`);
+          ${account.id}, 'outbound', ${origin}, 'webchat', 'text', ${`text-${uuidv7()}`},
+          ${externalMessageId}, ${status}, ${origin === 'staff' ? userId : null}, ${sentAt})`);
       await tx.execute(sql`INSERT INTO message_keys (id, tenant_id, channel_account_id, kind,
           conversation_id, key, message_id, message_sent_at)
         VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${account.id},
@@ -284,6 +284,35 @@ describe('applySendDecision (spa_app, RLS)', () => {
     await withTenant(tenantId, (tx) => setSendStatus(tx, { id: target.id, sentAt }, 'sent'));
     expect(await row(target.id)).toEqual({ status: 'sent', error: null });
     expect(await sdkCodeOf(target.id)).toBeNull();
+  });
+
+  it('an undelivered campaign message loses its preview; a late echo puts it back', async () => {
+    const { target, externalMessageId, sentAt } = await message('queued', 'campaign');
+    await withTenant(tenantId, async (tx) => {
+      await tx.execute(sql`UPDATE conversations SET last_message_id = ${target.id},
+        last_message_preview = 'promo', last_message_at = ${sentAt} WHERE id = ${conversationId}`);
+    });
+    const preview = () =>
+      withTenant(tenantId, async (tx) => {
+        const { rows } = await tx.execute<{ preview: string | null }>(sql`SELECT
+          last_message_preview AS preview FROM conversations WHERE id = ${conversationId}`);
+        return rows[0]!.preview;
+      });
+    await apply(target, { action: 'unknown' });
+    expect(await preview()).toBeNull();
+    await apply(target, {
+      action: 'sent',
+      result: {
+        status: 'sent',
+        tenantId,
+        channelAccountId: account.id,
+        externalMessageId,
+        externalEventId: `z-${uuidv7()}`,
+        cliMsgId: null,
+        sentAt,
+      },
+    });
+    expect(await preview()).toMatch(/^text-/);
   });
 
   it("another tenant's context neither reads nor writes the SDK code", async () => {

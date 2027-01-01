@@ -71,6 +71,10 @@ export function buildMessagePageQuery(
       and(
         eq(messages.conversationId, conversationId),
         isNull(messages.mergedIntoId),
+        // A campaign message Zalo refused or never confirmed would read as sent; the campaign's
+        // recipient list keeps it. An echo turns it `sent` and it shows again.
+        sql`NOT (${messages.origin} = 'campaign'
+          AND coalesce(${messages.sendStatus} IN ('failed', 'unknown'), false))`,
         after === undefined
           ? undefined
           : sql`(${messages.sentAt}, ${messages.id})

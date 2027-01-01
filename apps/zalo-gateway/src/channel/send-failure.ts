@@ -10,6 +10,10 @@ export const VERIFIED_REFUSALS: ReadonlyMap<number, Refusal> = new Map([
   // CHATTABLE_RESULT_DEACTIVATE_USER in Zalo Web. Evidence from production, not a test account:
   // docs/plan/decisions/2027-01-01-zalo-deactivated-recipient.md.
   [126, 'invalid_recipient'],
+  // CHATTABLE_RESULT_BLOCK and CHATTABLE_RESULT_NOT_ALLOW_STRANGER. Same kind of evidence:
+  // docs/plan/decisions/2027-01-01-zalo-refusals-in-chat.md.
+  [119, 'blocked'],
+  [122, 'blocked'],
 ]);
 
 /** `unknown` (never retried) unless the code is a verified refusal. */

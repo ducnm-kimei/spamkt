@@ -250,6 +250,27 @@ describe('listMessages', () => {
     expect(seen).not.toContain(m.merged);
   });
 
+  it('leaves out a campaign message that failed or is unconfirmed, keeps the rest', async () => {
+    const rows = await withTenant(A, async (tx) => {
+      const { id } = await conversation(tx, A, q1, ca1, 'open', at(0), at(5));
+      for (const [i, origin, status] of [
+        [1, 'campaign', 'sent'],
+        [2, 'campaign', 'failed'],
+        [3, 'campaign', 'unknown'],
+        [4, 'staff', 'failed'],
+      ] as const) {
+        await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+            channel_account_id, direction, origin, msg_type, content_kind, text,
+            external_message_id, send_status, received_at, sent_by_user_id)
+          VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${at(i)}::timestamptz,
+            ${id}, ${ca1}, 'outbound', ${origin}, 'webchat', 'text', ${`${origin}-${status}`},
+            ${uuidv7()}, ${status}, now(), ${origin === 'staff' ? user.sale : null})`);
+      }
+      return (await listMessages(tx, owner(), id, { limit: 50 })).rows;
+    });
+    expect(rows.map((r) => r.text)).toEqual(['staff-failed', 'campaign-sent']);
+  });
+
   it('recalled: no text; staff sender name from users; no provider id in the row', async () => {
     const { rows } = await withTenant(A, (tx) => listMessages(tx, owner(), conv.cv, { limit: 50 }));
     const byId = new Map(rows.map((r) => [r.id, r]));

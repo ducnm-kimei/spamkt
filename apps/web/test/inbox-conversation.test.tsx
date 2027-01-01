@@ -369,7 +369,7 @@ describe('Conversation: every message kind and state', () => {
     expect(log.getByText('Đang gửi')).toBeTruthy();
     expect(log.getByText('Đã gửi')).toBeTruthy();
     expect(log.getAllByText('Lỗi')).toHaveLength(2);
-    expect(log.getByText('Khách đã chặn tin từ Zalo này.')).toBeTruthy();
+    expect(log.getByText('Khách đã chặn hoặc không nhận tin từ Zalo này.')).toBeTruthy();
     expect(log.getByText('Không rõ kết quả')).toBeTruthy();
     expect(log.getAllByText('Lan').length).toBeGreaterThanOrEqual(1);
     expect(container.textContent).not.toMatch(/blocked|temporary|too_big/);
