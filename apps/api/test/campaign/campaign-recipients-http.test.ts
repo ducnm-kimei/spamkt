@@ -8,6 +8,9 @@ import { codeOf, json } from '../support/session-http.js';
 import { type Key, transitionWorld } from './campaign-transitions.fixture.js';
 import { HIDDEN_NAME_PARTS, LIST_NAME_CASES, SET_LIST_NAME } from './list-name.fixture.js';
 
+// messages is partitioned by month (previous month .. +3): fixture instants follow the clock.
+const DAY0 = new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10);
+
 type Item = Record<string, unknown> & { id: string; status: string; shortId: string };
 type Page = { items: Item[]; nextCursor: string | null };
 let w: Awaited<ReturnType<typeof transitionWorld>>;
@@ -141,7 +144,7 @@ describe('GET /campaigns/:id/replies', () => {
   let campaign: string;
   const messageIds: string[] = [];
   const conversations: string[] = [];
-  const AT = ['2026-11-02T03:00:00.000001Z', '2026-11-02T04:00:00.000002Z'];
+  const AT = [`${DAY0}T03:00:00.000001Z`, `${DAY0}T04:00:00.000002Z`];
 
   beforeAll(async () => {
     campaign = (await w.create('ma')).id;
@@ -644,7 +647,7 @@ describe('unknown send results (S35-02c)', () => {
       ['unknown', 'sent', 'unknown', 'sent', 'unknown'] as const
     ).entries()) {
       const [customer, conversation, message, id] = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
-      const at = `2026-11-03T0${i}:00:00.000Z`;
+      const at = `${DAY0}T0${i}:00:00.000Z`;
       ids[result].push(id);
       if (result === 'unknown') messages.push(message);
       await w.exec(

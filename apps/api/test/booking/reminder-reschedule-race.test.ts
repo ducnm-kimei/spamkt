@@ -5,10 +5,13 @@ import { fixture, json, sql, uuid, withTenant } from './appointments-write.fixtu
 
 let f: Awaited<ReturnType<typeof fixture>>;
 let serviceId: string;
-const oldStart = '2027-01-15T03:00:00.000Z'; // 10:00 Vietnam
-const newStart = '2027-01-15T04:00:00.000Z'; // 11:00 Vietnam
-const early = Date.parse('2027-01-13T03:00:00Z');
-const newDue = Date.parse('2027-01-14T04:00:00Z'); // 24h before newStart, inside the 07:00-21:00 window
+// The PATCH below refuses a past start, so the appointment day follows the clock.
+const DAY = 86_400_000;
+const D = new Date(Date.now() + 10 * DAY).toISOString().slice(0, 10);
+const oldStart = `${D}T03:00:00.000Z`; // 10:00 Vietnam
+const newStart = `${D}T04:00:00.000Z`; // 11:00 Vietnam
+const early = Date.parse(oldStart) - 2 * DAY;
+const newDue = Date.parse(newStart) - DAY; // 24h before newStart, inside the 07:00-21:00 window
 
 beforeAll(async () => {
   f = await fixture();
@@ -122,7 +125,7 @@ it('leaves one queued reminder per kind for the final start after two scans race
 it('creates no live 2h reminder when the move lands within 30 minutes of the scan', async () => {
   const id = await confirmed();
   await scan(id, oldStart, early);
-  const now = Date.parse('2027-01-15T03:10:00Z');
+  const now = Date.parse(`${D}T03:10:00Z`);
   const soon = new Date(now + 20 * 60_000).toISOString();
   await withTenant(f.tenant, (tx) =>
     tx.execute(sql`UPDATE appointments SET starts_at=${soon}::timestamptz,
