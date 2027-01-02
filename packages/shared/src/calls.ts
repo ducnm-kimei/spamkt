@@ -6,6 +6,12 @@ import type { ErrorCode } from './errors.ts';
 
 /** How long a call rings before it counts as missed. */
 export const CALL_RING_SECONDS = 30;
+/** How long a customer waits in the queue before the call becomes a callback. */
+export const CALL_WAIT_SECONDS = 300;
+/** Customers waiting per branch; the next one becomes a callback at once. */
+export const CALL_QUEUE_MAX = 10;
+/** On-duty ends by itself this long after it was last switched on. */
+export const CALL_DUTY_HOURS = 12;
 
 /** `inbound`: the customer calls the branch; `outbound`: staff call the customer. */
 export const CALL_DIRECTIONS = ['inbound', 'outbound'] as const;

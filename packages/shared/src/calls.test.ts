@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   CALL_DIRECTIONS,
+  CALL_DUTY_HOURS,
   CALL_ERROR_CODES,
   CALL_OPEN_STATUSES,
+  CALL_QUEUE_MAX,
   CALL_RING_SECONDS,
   CALL_STATUSES,
+  CALL_WAIT_SECONDS,
   callJoinSchema,
   customerCallSchema,
   customerCallSessionSchema,
@@ -38,6 +41,12 @@ describe('in-app calls (S36-01)', () => {
   it('rings for 30 seconds, in two directions', () => {
     expect(CALL_RING_SECONDS).toBe(30);
     expect(CALL_DIRECTIONS).toEqual(['inbound', 'outbound']);
+  });
+
+  it('queues up to 10 customers for 5 minutes; duty lasts 12 hours (S36-05)', () => {
+    expect(CALL_WAIT_SECONDS).toBe(300);
+    expect(CALL_QUEUE_MAX).toBe(10);
+    expect(CALL_DUTY_HOURS).toBe(12);
   });
 
   it('has the open statuses as a proper subset of the statuses', () => {
