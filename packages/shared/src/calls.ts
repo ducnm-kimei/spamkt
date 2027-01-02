@@ -106,8 +106,24 @@ export const startedCallSchema = z.strictObject({
 });
 export type StartedCall = z.infer<typeof startedCallSchema>;
 
-export const staffCallListSchema = z.strictObject({ calls: z.array(staffCallSchema) });
+export const staffCallListSchema = z.strictObject({
+  /** False when calls are not configured on this server: the UI shows nothing. */
+  enabled: z.boolean(),
+  calls: z.array(staffCallSchema),
+  /** The caller is on duty until then; null when off duty. */
+  onDutyUntil: z.iso.datetime().nullable(),
+  /** Customers waiting at the branches the caller covers. */
+  waiting: z.number().int().nonnegative(),
+  /** Pending callbacks at those branches, oldest first, at most 50. */
+  callbacks: z.array(staffCallSchema),
+});
+export type StaffCallList = z.infer<typeof staffCallListSchema>;
 export const customerCurrentCallSchema = z.strictObject({ call: customerCallSchema.nullable() });
+
+/** Staff switch their own duty; whose it is comes from the session, never from the body. */
+export const callDutyBodySchema = z.strictObject({ onDuty: z.boolean() });
+export const callDutySchema = z.strictObject({ onDutyUntil: z.iso.datetime().nullable() });
+export type CallDuty = z.infer<typeof callDutySchema>;
 
 /** Staff call the customer of a conversation. */
 export const placeCallBodySchema = z.strictObject({ conversationId: z.uuid() });

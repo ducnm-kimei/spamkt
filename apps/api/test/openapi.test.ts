@@ -295,7 +295,10 @@ describe('OpenAPI generation', () => {
       '/brand/icon/{name}', // S23-02c
       '/brand/info',
       '/calls', // S36-02c
+      '/calls/duty', // S36-05c
       '/calls/{id}/accept',
+      '/calls/{id}/callback',
+      '/calls/{id}/callback/done',
       '/calls/{id}/end',
       '/campaigns', // S6
       '/campaigns/eligibility-preview', // S7-06g

@@ -20,6 +20,14 @@ Khách gọi nhân viên ngay trên nền web này (PWA), qua internet. **Không
 - Thông báo khi đóng app: tính sau khi nghe gọi đã chạy.
 - "Rảnh" = đã bật "đang trực" và không ở trong cuộc khác. Không ưu tiên khách, khách không chọn nhân viên.
 
+Mặc định, chưa xác nhận bởi chủ dự án (S36-05):
+
+- Nhân viên tự bật và tắt trực; trực tự hết sau 12 giờ kể từ lần bật gần nhất, và áp dụng cho mọi cơ sở mà `call.answer` của người đó phủ.
+- Không ai trực thì khách vẫn vào hàng chờ.
+- Chỉ hẹn gọi lại khi khách đã chờ đủ 5 phút hoặc hàng đã đầy. Cuộc đổ chuông 30 giây không ai nghe là cuộc nhỡ (`missed`), không thành cuộc hẹn.
+- Gọi lại chỉ cần `call.answer`, không cần `chat.send`.
+- Giới hạn 10 chỉ đếm khách đang chờ, không đếm cuộc đang đổ chuông hay đang nói.
+
 ## 3. Hiện trạng mã ảnh hưởng tới thiết kế
 
 - Khách không kết nối được Socket.IO; cookie `spa_portal` chỉ có path `/api/portal`.

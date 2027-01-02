@@ -207,6 +207,7 @@ describe('a customer with a merged profile', () => {
 
 describe('staff answer', () => {
   it('lists a call to the staff of its branch only', async () => {
+    await onDuty(w, ['mgrB']);
     const { id } = await inbound();
     expect(await listed('owner', id)).toHaveLength(1);
     expect(await listed('mgrA', id)).toHaveLength(1);
@@ -550,6 +551,7 @@ describe('what staff see of the customer', () => {
     const { customer, id } = await inbound();
     await rename(customer.customerId, null, 'Lan', 'KH-CALL-2');
     await f.setPermissions('sale', [{ permission: 'call.answer', scope: 'all' }]);
+    await onDuty(w, ['sale']);
     expect((await listed('sale', id))[0]).toMatchObject({
       customerId: null,
       customerName: 'Lan',
@@ -561,6 +563,7 @@ describe('what staff see of the customer', () => {
     const { customer, id } = await inbound();
     const conversationId = await thread(customer.customerId);
     const role = await f.setPermissions('mgrB', [{ permission: 'call.answer', scope: 'all' }]);
+    await onDuty(w, ['mgrB']);
     expect(await refusal(service.place(actor('mgrB'), { conversationId }))).toEqual([
       403,
       'PERMISSION_DENIED',

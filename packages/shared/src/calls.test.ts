@@ -8,6 +8,8 @@ import {
   CALL_RING_SECONDS,
   CALL_STATUSES,
   CALL_WAIT_SECONDS,
+  callDutyBodySchema,
+  callDutySchema,
   callJoinSchema,
   customerCallSchema,
   customerCallSessionSchema,
@@ -168,8 +170,42 @@ describe('call API contract (S36-02)', () => {
     );
   });
 
-  it('staff list and the customer current call, which may be null', () => {
-    expect(staffCallListSchema.parse({ calls: [staffCall] })).toEqual({ calls: [staffCall] });
+  it('staff list: every field is required and the count is never negative (S36-05)', () => {
+    const list = {
+      enabled: true,
+      calls: [staffCall],
+      onDutyUntil: '2027-01-02T12:00:00.000Z',
+      waiting: 2,
+      callbacks: [{ ...staffCall, status: 'callback' }],
+    };
+    expect(staffCallListSchema.parse(list)).toEqual(list);
+    expect(staffCallListSchema.parse({ ...list, onDutyUntil: null }).onDutyUntil).toBeNull();
+    for (const key of Object.keys(list)) {
+      const missing = Object.fromEntries(Object.entries(list).filter(([name]) => name !== key));
+      expect(staffCallListSchema.safeParse(missing).success, key).toBe(false);
+    }
+    for (const bad of [
+      { ...list, waiting: -1 },
+      { ...list, waiting: 1.5 },
+      { ...list, onDutyUntil: 'soon' },
+      { ...list, userId: ID },
+    ]) {
+      expect(staffCallListSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('duty: a boolean and nothing else, answered with its end or null (S36-05)', () => {
+    for (const onDuty of [true, false]) {
+      expect(callDutyBodySchema.parse({ onDuty })).toEqual({ onDuty });
+    }
+    for (const bad of [{}, { onDuty: 'x' }, { onDuty: null }, { onDuty: true, userId: ID }]) {
+      expect(callDutyBodySchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(callDutySchema.parse({ onDutyUntil: null })).toEqual({ onDutyUntil: null });
+    expect(callDutySchema.safeParse({}).success).toBe(false);
+  });
+
+  it('the customer current call may be null', () => {
     expect(customerCurrentCallSchema.parse({ call: null })).toEqual({ call: null });
     expect(customerCurrentCallSchema.parse({ call: customerCall }).call).toEqual(customerCall);
     expect(customerCurrentCallSchema.safeParse({ call: staffCall }).success).toBe(false);

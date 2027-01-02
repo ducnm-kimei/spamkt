@@ -820,12 +820,15 @@ Nguồn: [đặc tả](in-app-calling-spec.md), Q-108, Q-110, Q-112; bảng `cal
 
 | Route | Quyền | Phạm vi / ghi chú |
 | --- | --- | --- |
-| `GET /api/calls` | `call.answer` | cuộc khách gọi đang đổ chuông ở cơ sở được phủ, và cuộc đang mở của chính người gọi API |
-| `POST /api/calls` (body: `conversationId`) | `call.answer` + `chat.send` | hội thoại 1-1 trong phạm vi `chat.send`; hội thoại nhóm hoặc không có cơ sở nào được phủ → 404; khách chưa có tài khoản app hoặc app khách đang tắt → 409 `CALL_CUSTOMER_UNREACHABLE`; khách đang có cuộc mở → 409 `CALL_BUSY`; cuộc vừa tạo đã đóng trước khi lấy xong thông tin kết nối → 409 `CALL_NOT_RINGING`, không cấp token |
-| `POST /api/calls/:id/accept` | `call.answer` | cuộc khách gọi đang đổ chuông, người đầu tiên thắng, người sau 409 `CALL_NOT_RINGING`; gọi lại trên cuộc đang nghe của chính mình thì nhận token mới; cuộc đã đóng không bao giờ cấp token |
+| `GET /api/calls` | `call.answer` | `calls`: cuộc khách gọi đang đổ chuông ở cơ sở được phủ, chỉ khi người gọi API đang trực và không bận, và cuộc đang mở của chính họ; `onDutyUntil`: giờ hết trực của chính họ (`null` khi không trực); `waiting`: số khách đang chờ ở cơ sở được phủ; `callbacks`: cuộc hẹn gọi lại còn chờ ở cơ sở được phủ, cũ nhất trước, tối đa 50; `enabled`: server đã cấu hình gọi thoại chưa. Route chỉ đọc |
+| `PUT /api/calls/duty` (body: `onDuty`) | `call.answer` | bật hoặc tắt trực của **chính người gọi API**, không nhận id người khác (400); trả `onDutyUntil`, bật lại thì tính lại 12 giờ; hàng đợi chuyển ngay; bật cần đã cấu hình gọi thoại (503), tắt thì luôn được |
+| `POST /api/calls` (body: `conversationId`) | `call.answer` + `chat.send` | hội thoại 1-1 trong phạm vi `chat.send`; hội thoại nhóm hoặc không có cơ sở nào được phủ → 404; khách chưa có tài khoản app hoặc app khách đang tắt → 409 `CALL_CUSTOMER_UNREACHABLE`; người gọi đang ở cuộc khác → 409 `CALL_STAFF_BUSY`; khách đang có cuộc mở → 409 `CALL_BUSY`; cuộc vừa tạo đã đóng trước khi lấy xong thông tin kết nối → 409 `CALL_NOT_RINGING`, không cấp token |
+| `POST /api/calls/:id/accept` | `call.answer` | cuộc khách gọi đang đổ chuông, người đầu tiên thắng, người sau 409 `CALL_NOT_RINGING`; người đang ở cuộc khác → 409 `CALL_STAFF_BUSY`; gọi lại trên cuộc đang nghe của chính mình thì nhận token mới; cuộc đã đóng không bao giờ cấp token |
+| `POST /api/calls/:id/callback` | `call.answer` (không cần `chat.send`) | gọi lại khách của một cuộc hẹn còn chờ, tại cơ sở của cuộc hẹn; cuộc hẹn đã xử lý hoặc ngoài phạm vi → 404; 409 như `POST /api/calls`; cuộc hẹn vẫn còn chờ tới khi khách nghe máy |
+| `POST /api/calls/:id/callback/done` | `call.answer` | đánh dấu đã xử lý cuộc hẹn gọi lại, lưu người xử lý; không phải cuộc hẹn gọi lại → 404; gọi lại không đổi gì |
 | `POST /api/calls/:id/end` | `call.answer` | chỉ người đã nghe hoặc đã gọi cuộc đó, người khác → 404; gọi lại không đổi gì |
 | `GET /api/portal/me/calls/current`, `GET /api/portal/me/calls/:id` | phiên khách | chỉ cuộc của chính khách, kể cả cuộc nằm ở hồ sơ đã gộp vào khách |
-| `POST /api/portal/me/calls` (body: `branchId`) | phiên khách | cơ sở đang hoạt động của tenant, không thì 404; mọi cuộc khách còn để mở (kể cả ở hồ sơ đã gộp vào khách) bị đóng trước; quá 5 cuộc trong 5 phút → 429 `CALL_RATE_LIMITED`; cuộc vừa tạo đã đóng trước khi lấy xong thông tin kết nối → 409 `CALL_NOT_RINGING`, không cấp token |
+| `POST /api/portal/me/calls` (body: `branchId`) | phiên khách | cơ sở đang hoạt động của tenant, không thì 404; mọi cuộc khách còn để mở (kể cả ở hồ sơ đã gộp vào khách) bị đóng trước; quá 5 cuộc trong 5 phút → 429 `CALL_RATE_LIMITED`; cuộc trả về có thể đang chờ (`waiting`), hoặc là `callback` không kèm token khi cơ sở đã có 10 khách chờ; cuộc vừa tạo đã đóng trước khi lấy xong thông tin kết nối → 409 `CALL_NOT_RINGING`, không cấp token |
 | `POST /api/portal/me/calls/:id/accept`, `POST /api/portal/me/calls/:id/end` | phiên khách | nghe cuộc spa gọi tới hoặc lấy token mới cho cuộc đang nghe (409 `CALL_NOT_RINGING` khi không còn đổ chuông); hủy, từ chối hoặc tắt máy, gọi lại không đổi gì |
 
 Route của khách chỉ nhận cookie phiên khách: không có phiên → 401 `PORTAL_SESSION_INVALID`, app khách đang tắt → 404 `PORTAL_UNAVAILABLE`. Tenant lấy từ Host, khách lấy từ phiên, không bao giờ từ body. Chưa cấu hình gọi thoại, hoặc không lấy được thông tin TURN → 503 `CALL_UNAVAILABLE`, kiểm sau 404; chưa cấu hình thì không tạo cuộc.
@@ -834,7 +837,7 @@ Route của khách chỉ nhận cookie phiên khách: không có phiên → 401 
 
 **3. Nhân viên thấy gì của khách.** Tên khách (ưu tiên tên gợi nhớ) luôn che SĐT. `customerId` và mã khách chỉ có khi khách nằm trong phạm vi `customer.view` của người xem, ngoài ra là `null`; mã cũng là `null` khi khách có tên gợi nhớ. Không có trường SĐT. Khách không thấy nhân viên nào đang nghe; token phòng chỉ ghi bên tham gia (`staff` hoặc `customer`), không có id người dùng hay id khách.
 
-**4. Realtime.** `call.changed` chỉ mang `callId` và `status` (trạng thái hiện tại của dòng lúc gửi), chỉ tới người có `call.answer` phủ cơ sở của cuộc gọi, kiểm lại quyền lúc gửi. Khách không có socket, app khách hỏi lại qua REST.
+**4. Realtime.** `call.changed` chỉ mang `callId` và `status` (trạng thái hiện tại của dòng lúc gửi), chỉ tới người có `call.answer` phủ cơ sở của cuộc gọi, kiểm lại quyền lúc gửi. Người không trực hoặc đang bận cũng nhận sự kiện này: nó chỉ báo đọc lại `GET /api/calls`, danh sách đó mới quyết định ai được đổ chuông. Khách không có socket, app khách hỏi lại qua REST.
 
 **5. Audit.** Cuộc gọi không ghi `audit_logs`: bảng `calls` đã lưu người nghe hoặc người gọi, trạng thái và các mốc giờ; không ghi âm.
 

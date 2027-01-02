@@ -3009,7 +3009,16 @@ Không sửa đơn, không ghi dòng `payment`/`reversal`, nên công nợ, ti�
 
 Migration 0152 (S36-01a): bảng `calls` và quyền `call.answer`. API của nhân viên (`/calls`) và của khách (`/portal/me/calls`) có từ S36-02, route và phạm vi ở `permissions.md` §7.15. Migration 0153 (S36-05a): cột `calls.ringing_at`, index `calls_callback_idx` và bảng `call_duty`. Quyền cột ở mục 2.8, quyết định 113, 114.
 
-Mỗi lần tạo cuộc hoặc đổi trạng thái ghi sự kiện outbox `call.changed` (`callId`, `status`) trong cùng transaction. Tạo cuộc còn xếp job `call.ring_timeout` (`callId`): sau 30 giây, cuộc vẫn `ringing` thì chuyển `missed`; cuộc đã nghe hoặc đã đóng thì job không đổi gì.
+Mỗi lần tạo cuộc hoặc đổi trạng thái ghi sự kiện outbox `call.changed` (`callId`, `status`) trong cùng transaction.
+
+**Hàng đợi theo cơ sở (S36-05).** Mọi lần ghi `calls` theo cùng thứ tự trong một transaction:
+
+1. Khóa tư vấn `<tenant>:calls`, trước mọi lệnh ghi: hàng đợi sửa cả cuộc của khách khác.
+2. Hết giờ: cuộc `ringing` quá 30 giây thành `missed`; cuộc `waiting` quá 5 phút thành `callback` và thay cuộc hẹn cũ hơn của khách đó ở cùng cơ sở.
+3. Thay đổi của chính yêu cầu đó (gọi, nghe, tắt máy, bật hoặc tắt trực, xử lý cuộc hẹn).
+4. Chuyển hàng: cơ sở có người đang trực, không bận và được `call.answer` phủ thì cuộc chờ lâu nhất đổ chuông, mỗi cơ sở một cuộc một lúc; không còn ai như vậy thì cuộc đang đổ chuông quay lại `waiting`, giữ nguyên chỗ (`created_at`).
+
+Mỗi cuộc mới, trừ cuộc là `callback` ngay từ đầu, có một job `call.ring_timeout` (`callId`): làm bước 1, 2, 4 rồi ngủ tiếp, mỗi lần tối đa 30 giây, tới khi cuộc không còn chờ hay đổ chuông. Mất job thì lượt hỏi trạng thái của khách làm cùng việc đó. `GET /calls` của nhân viên chỉ đọc.
 
 ```mermaid
 erDiagram

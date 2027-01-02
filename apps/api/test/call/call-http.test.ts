@@ -1,8 +1,10 @@
-// S36-02c: call routes over real HTTP + database (permissions.md §7.15; CLAUDE.md invariants 1, 2, 7):
+// S36-02c, S36-05c: call routes over real HTTP + database (permissions.md §7.15; CLAUDE.md invariants 1, 2, 7):
 // the session and permission gates, the branch scope, the two directions end to end and what the
 // answers and tokens carry. Races, expiry and TURN are in call.service.test.ts. Nothing leaves the
 // machine: no TURN pair is configured and fetch throws.
 import {
+  CALL_QUEUE_MAX,
+  callDutySchema,
   customerCallSchema,
   customerCallSessionSchema,
   customerCurrentCallSchema,
@@ -23,7 +25,7 @@ import {
 } from '../portal/portal-booking.fixture.js';
 import type { PortalActor } from '../portal/portal.fixture.js';
 import type { Reply } from '../support/http.js';
-import { clearCalls, onDuty } from './call.fixture.js';
+import { ageCall, clearCalls, onDuty } from './call.fixture.js';
 
 let w: BookingWorld;
 let unconfigured: BookingWorld | undefined;
@@ -60,7 +62,10 @@ const portalRoutes = (id = ID): Route[] => [
 const staffRoutes = (id = ID): Route[] => [
   ['GET', '/calls'],
   ['POST', '/calls', { conversationId: ID }],
+  ['PUT', '/calls/duty', { onDuty: true }],
   ['POST', `/calls/${id}/accept`],
+  ['POST', `/calls/${id}/callback`],
+  ['POST', `/calls/${id}/callback/done`],
   ['POST', `/calls/${id}/end`],
 ];
 
@@ -159,11 +164,22 @@ describe('gates', () => {
       expect(outcome(await customer(u, 'POST', `/nope/${action}`))).toBe('400 BAD_REQUEST');
     }
     expect(outcome(await customer(u, 'GET', '/nope'))).toBe('400 BAD_REQUEST');
+    for (const action of ['callback', 'callback/done']) {
+      expect(outcome(await staff('mgrA', 'POST', `/calls/nope/${action}`))).toBe('400 BAD_REQUEST');
+    }
+  });
+
+  it('a malformed duty body is 400', async () => {
+    for (const body of [{}, { onDuty: 'x' }, { onDuty: true, userId: w.f.actors.mgrB.userId }]) {
+      const reply = await staff('mgrA', 'PUT', '/calls/duty', body);
+      expect(outcome(reply), JSON.stringify(body)).toBe('400 BAD_REQUEST');
+    }
   });
 });
 
 describe('scope', () => {
   it('a call of branch A is 404 for the manager of branch B and for another tenant', async () => {
+    await onDuty(w, ['mgrB']);
     const { id } = await ringing();
     for (const key of ['mgrB', 'ownerB'] as const) {
       const list = staffCallListSchema.parse(json(await staff(key, 'GET', '/calls')));
@@ -177,6 +193,23 @@ describe('scope', () => {
       }
     }
     expect(await statusOf(id)).toBe('ringing');
+  });
+
+  it('a callback of branch A is 404 for them too', async () => {
+    await clearCalls(w); // nobody is on duty: the customer waits
+    const { u, id } = await ringing();
+    await ageCall(w.f.ta, id, 301);
+    expect(json(await customer(u, 'GET', `/${id}`))).toMatchObject({ status: 'callback' });
+    for (const key of ['mgrB', 'ownerB'] as const) {
+      const list = staffCallListSchema.parse(json(await staff(key, 'GET', '/calls')));
+      expect(list.callbacks, key).toEqual([]);
+      for (const action of ['callback', 'callback/done']) {
+        const reply = await staff(key, 'POST', `/calls/${id}/${action}`);
+        expect(outcome(reply), `${key} ${action}`).toBe('404 NOT_FOUND');
+      }
+    }
+    const own = staffCallListSchema.parse(json(await staff('mgrA', 'GET', '/calls')));
+    expect(own.callbacks.map((call) => call.id)).toEqual([id]);
   });
 
   it("another customer's call is 404", async () => {
@@ -300,6 +333,65 @@ describe('staff call the customer', () => {
     expect(accepted.status, accepted.text).toBe(200);
     expect(customerCallSessionSchema.parse(json(accepted)).call.status).toBe('active');
     expect(await statusOf(call.id)).toBe('active');
+  });
+});
+
+describe('the queue of a branch', () => {
+  it('duty, a full queue, a callback that is called back and then settled', async () => {
+    await clearCalls(w);
+    const on = await staff('mgrA', 'PUT', '/calls/duty', { onDuty: true });
+    expect(on.status, on.text).toBe(200);
+    expect(on.headers['cache-control']).toBe('no-store');
+    const { onDutyUntil } = callDutySchema.parse(json(on));
+    expect(onDutyUntil).not.toBeNull();
+    const listed = async () => {
+      const reply = await staff('mgrA', 'GET', '/calls');
+      expect(reply.status, reply.text).toBe(200);
+      return staffCallListSchema.parse(json(reply));
+    };
+
+    // The only person on duty is on a call, so nobody is free.
+    const first = await ringing();
+    expect((await staff('mgrA', 'POST', `/calls/${first.id}/accept`)).status).toBe(200);
+    for (let i = 0; i < CALL_QUEUE_MAX; i++) await ringing();
+    const eleventh = await w.newUser();
+    const started = startedCallSchema.parse(json(await start(eleventh)));
+    expect(started).toMatchObject({ call: { status: 'callback' }, join: null });
+    const owed = started.call.id;
+    const full = await listed();
+    expect(full).toMatchObject({ enabled: true, onDutyUntil, waiting: CALL_QUEUE_MAX });
+    expect(full.calls.map((call) => call.id)).toEqual([first.id]);
+    expect(full.callbacks.map((call) => call.id)).toEqual([owed]);
+
+    expect(outcome(await staff('mgrA', 'POST', `/calls/${owed}/callback`))).toBe(
+      '409 CALL_STAFF_BUSY',
+    );
+    expect((await staff('mgrA', 'POST', `/calls/${first.id}/end`)).status).toBe(204);
+    const called = await staff('mgrA', 'POST', `/calls/${owed}/callback`);
+    expect(called.status, called.text).toBe(201);
+    expect(called.headers['cache-control']).toBe('no-store');
+    const { call } = staffCallSessionSchema.parse(json(called));
+    expect(call).toMatchObject({
+      branchId: w.f.branchA,
+      direction: 'outbound',
+      status: 'ringing',
+    });
+    expect(json(await customer(eleventh, 'GET', '/current'))).toMatchObject({
+      call: { id: call.id, status: 'ringing' },
+    });
+
+    // Declined: the branch still owes the call, until staff settle it.
+    expect((await customer(eleventh, 'POST', `/${call.id}/end`)).status).toBe(204);
+    expect((await listed()).callbacks.map((item) => item.id)).toEqual([owed]);
+    for (let i = 0; i < 2; i++) {
+      const done = await staff('mgrA', 'POST', `/calls/${owed}/callback/done`);
+      expect(done.status, done.text).toBe(204);
+      expect(done.headers['cache-control']).toBe('no-store');
+    }
+    expect((await listed()).callbacks).toEqual([]);
+
+    const off = await staff('mgrA', 'PUT', '/calls/duty', { onDuty: false });
+    expect(json(off)).toEqual({ onDutyUntil: null });
   });
 });
 

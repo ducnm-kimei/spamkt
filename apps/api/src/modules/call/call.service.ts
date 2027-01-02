@@ -10,6 +10,8 @@ import {
   AUTH_ERROR_CODES,
   CALL_ERROR_CODES,
   CALL_QUEUE_MAX,
+  type CallDuty,
+  callDutyBodySchema,
   type CallErrorCode,
   type CustomerCall,
   type CustomerCallSession,
@@ -17,6 +19,7 @@ import {
   placeCallBodySchema,
   scopeOf,
   type StaffCall,
+  type StaffCallList,
   type StaffCallSession,
   type StartedCall,
   startCallBodySchema,
@@ -51,10 +54,28 @@ export interface StaffActor {
 export class CallService {
   constructor(@Inject(CallMedia) private readonly media: CallMedia) {}
 
-  async list(actor: StaffActor): Promise<{ calls: StaffCall[] }> {
-    return {
-      calls: await this.staff(actor, (tx, p, userId) => repo.listStaffCalls(tx, p, userId)),
-    };
+  /** What the staff app polls. It only reads: the job and the customers' polls move the queue. */
+  async list(actor: StaffActor): Promise<StaffCallList> {
+    return this.staff(actor, async (tx, effective, userId) => ({
+      enabled: this.media.enabled,
+      calls: await repo.listStaffCalls(tx, effective, userId),
+      onDutyUntil: await repo.dutyUntil(tx, userId),
+      waiting: await repo.waitingInScope(tx, effective, userId),
+      callbacks: await repo.pendingCallbacks(tx, effective, userId),
+    }));
+  }
+
+  /** The caller's own duty. The queue moves with it: a waiting call may ring them at once, or the
+   * one ringing for them alone waits again. Switching off works even without configuration. */
+  async setDuty(actor: StaffActor, rawBody: unknown): Promise<CallDuty> {
+    const body = callDutyBodySchema.safeParse(rawBody);
+    if (!body.success) throw badRequest();
+    const { onDuty } = body.data;
+    return this.staff(actor, async (tx, _effective, userId) => {
+      if (onDuty) this.media.requireConfigured();
+      await this.change(tx, () => repo.setDuty(tx, actor.tenantId, userId, onDuty));
+      return { onDutyUntil: await repo.dutyUntil(tx, userId) };
+    });
   }
 
   /** The staff member calls the customer of a 1-1 thread they may write in. */
@@ -65,7 +86,7 @@ export class CallService {
       const send = scopeOf(effective, 'chat.send');
       if (send === undefined) throw new AppException(403, PERMISSION_DENIED);
       const access = { userId, send: verifiedScope(send), queueReach: queueReachOf(effective) };
-      const { customerId, branchId } = found(
+      const target = found(
         await repo.outboundTarget(
           tx,
           access,
@@ -74,34 +95,31 @@ export class CallService {
         ),
       );
       this.media.requireConfigured();
-      return this.change(tx, async () => {
-        if (await repo.isBusy(tx, userId)) throw conflict(CALL_ERROR_CODES.CALL_STAFF_BUSY);
-        if (
-          !(await repo.hasCustomerAccount(tx, customerId)) ||
-          (await portalState(tx)) !== 'available'
-        ) {
-          throw conflict(CALL_ERROR_CODES.CALL_CUSTOMER_UNREACHABLE);
-        }
-        await repo.expireCustomerCalls(tx, customerId);
-        if ((await repo.customerOpenCall(tx, customerId)) !== undefined) {
-          throw conflict(CALL_ERROR_CODES.CALL_BUSY);
-        }
-        const id = await repo.insertCall(tx, {
-          tenantId: actor.tenantId,
-          customerId,
-          branchId,
-          direction: 'outbound',
-          status: 'ringing',
-          staffUserId: userId,
-        });
-        return found(await repo.findStaffCall(tx, effective, userId, id));
-      });
+      return this.change(tx, () => this.ring(tx, actor.tenantId, effective, userId, target));
     });
-    return this.joinNew(actor.tenantId, call.id, 'staff', () =>
-      this.staff(actor, async (tx, effective, userId) =>
-        found(await repo.findStaffCall(tx, effective, userId, call.id)),
-      ),
+    return this.joinPlaced(actor, call.id);
+  }
+
+  /** Calls back the customer of a pending callback, at its own branch. It stays pending until they
+   * answer; the target is read under the lock, so a callback settled meanwhile rings nobody. */
+  async callBack(actor: StaffActor, id: string): Promise<StaffCallSession> {
+    const call = await this.staff(actor, (tx, effective, userId) =>
+      this.change(tx, async () => {
+        const target = found(await repo.callbackTarget(tx, effective, userId, id));
+        this.media.requireConfigured();
+        return this.ring(tx, actor.tenantId, effective, userId, target);
+      }),
     );
+    return this.joinPlaced(actor, call.id);
+  }
+
+  /** Settles a callback without a call in the app (idempotent). */
+  async settle(actor: StaffActor, id: string): Promise<void> {
+    await this.staff(actor, async (tx, effective, userId) => {
+      const call = found(await repo.findStaffCall(tx, effective, userId, id));
+      if (call.status !== 'callback') throw scopedNotFound();
+      await this.change(tx, () => repo.settleCallback(tx, call.id, userId));
+    });
   }
 
   /** Answer an inbound call (the first staff member wins), or rejoin the one they are on. Not being
@@ -247,6 +265,37 @@ export class CallService {
     return result;
   }
 
+  /** A new outbound call that rings the customer, inside change(); 409 when either side is on a call
+   * or the customer cannot be reached in the app. */
+  private async ring(
+    tx: Tx,
+    tenantId: string,
+    effective: EffectivePermissions,
+    userId: string,
+    { customerId, branchId }: { customerId: string; branchId: string },
+  ): Promise<StaffCall> {
+    if (await repo.isBusy(tx, userId)) throw conflict(CALL_ERROR_CODES.CALL_STAFF_BUSY);
+    if (
+      !(await repo.hasCustomerAccount(tx, customerId)) ||
+      (await portalState(tx)) !== 'available'
+    ) {
+      throw conflict(CALL_ERROR_CODES.CALL_CUSTOMER_UNREACHABLE);
+    }
+    await repo.expireCustomerCalls(tx, customerId);
+    if ((await repo.customerOpenCall(tx, customerId)) !== undefined) {
+      throw conflict(CALL_ERROR_CODES.CALL_BUSY);
+    }
+    const id = await repo.insertCall(tx, {
+      tenantId,
+      customerId,
+      branchId,
+      direction: 'outbound',
+      status: 'ringing',
+      staffUserId: userId,
+    });
+    return found(await repo.findStaffCall(tx, effective, userId, id));
+  }
+
   /** What `read` finds; a call that waits or rings is brought up to now first. */
   private async settled(
     tx: Tx,
@@ -283,6 +332,15 @@ export class CallService {
       await requirePortalAvailable(tx);
       return fn(tx);
     });
+  }
+
+  /** joinNew for the call the staff member just placed. */
+  private joinPlaced(actor: StaffActor, callId: string): Promise<StaffCallSession> {
+    return this.joinNew(actor.tenantId, callId, 'staff', () =>
+      this.staff(actor, async (tx, effective, userId) =>
+        found(await repo.findStaffCall(tx, effective, userId, callId)),
+      ),
+    );
   }
 
   /**

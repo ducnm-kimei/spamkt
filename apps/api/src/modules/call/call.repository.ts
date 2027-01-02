@@ -5,6 +5,7 @@
 // S36-05b, the queue of a branch: expireCalls and promoteCalls bring the stored state up to now. Both
 // the timeout job and the requests run them, always after lockCalls.
 import {
+  CALL_DUTY_HOURS,
   CALL_RING_SECONDS,
   CALL_WAIT_SECONDS,
   type CallDirection,
@@ -97,13 +98,17 @@ async function selectStaffCalls(
   return rows.map(toStaffCall);
 }
 
-/** What rings for the user now, and the call they placed or answered. */
+/** What rings for the user now (only while they are on duty and free), and the call they placed or
+ * answered. */
 export const listStaffCalls = (tx: Tx, effective: EffectivePermissions, userId: string) =>
   selectStaffCalls(
     tx,
     effective,
     userId,
-    sql`(calls.status = 'ringing' AND calls.direction = 'inbound' AND ${FRESH})
+    sql`(calls.status = 'ringing' AND calls.direction = 'inbound' AND ${FRESH}
+        AND EXISTS (SELECT 1 FROM call_duty
+          WHERE call_duty.user_id = ${userId}::uuid AND call_duty.on_until > now())
+        AND NOT ${busy(sql`${userId}::uuid`)})
       OR (calls.staff_user_id = ${userId}::uuid
         AND (calls.status = 'active' OR (calls.status = 'ringing' AND ${FRESH})))`,
   );
@@ -117,6 +122,71 @@ export async function findStaffCall(
 ): Promise<StaffCall | undefined> {
   if (!isUuid(id)) return undefined;
   return (await selectStaffCalls(tx, effective, userId, sql`calls.id = ${id}::uuid`))[0];
+}
+
+/** A callback nobody has settled yet. */
+const PENDING_CALLBACK = sql`calls.status = 'callback' AND calls.ended_at IS NULL`;
+
+/** The callbacks the user's branches still owe, oldest first, at most 50. */
+export const pendingCallbacks = (tx: Tx, effective: EffectivePermissions, userId: string) =>
+  selectStaffCalls(tx, effective, userId, PENDING_CALLBACK);
+
+/** Whom a pending callback rings (the kept profile after a merge), and at which branch; undefined
+ * when it is missing, settled, out of scope or foreign. */
+export async function callbackTarget(
+  tx: Tx,
+  effective: EffectivePermissions,
+  userId: string,
+  id: string,
+): Promise<{ customerId: string; branchId: string } | undefined> {
+  if (!isUuid(id)) return undefined;
+  const { rows } = await tx.execute<{ customerId: string; branchId: string }>(sql`SELECT
+      COALESCE(customers.merged_into_id, customers.id)::text AS "customerId",
+      calls.branch_id::text AS "branchId"
+    FROM calls JOIN customers ON customers.id = calls.customer_id
+    WHERE calls.id = ${id}::uuid AND ${PENDING_CALLBACK} AND ${callScopeWhere(effective, userId)}`);
+  return rows[0];
+}
+
+/** Customers waiting at the user's branches; one past its wait no longer counts, even before the job
+ * turned it into a callback. */
+export async function waitingInScope(
+  tx: Tx,
+  effective: EffectivePermissions,
+  userId: string,
+): Promise<number> {
+  const { rows } = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM calls
+    WHERE calls.direction = 'inbound' AND calls.status = 'waiting'
+      AND calls.created_at > now() - make_interval(secs => ${CALL_WAIT_SECONDS})
+      AND ${callScopeWhere(effective, userId)}`);
+  return rows[0]?.n ?? 0;
+}
+
+/** When the user's duty ends by itself; null when they are off duty. */
+export async function dutyUntil(tx: Tx, userId: string): Promise<string | null> {
+  const { rows } = await tx.execute<{ until: string }>(sql`SELECT
+      ${utc(sql`call_duty.on_until`)} AS "until"
+    FROM call_duty WHERE call_duty.user_id = ${userId}::uuid AND call_duty.on_until > now()`);
+  return rows[0]?.until ?? null;
+}
+
+/** Switches the user's own duty; on again restarts its hours. The caller then moves the queues. */
+export async function setDuty(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+  onDuty: boolean,
+): Promise<void> {
+  await tx.execute(
+    onDuty
+      ? sql`INSERT INTO call_duty (tenant_id, user_id, on_until)
+          VALUES (${tenantId}::uuid, ${userId}::uuid,
+            now() + make_interval(hours => ${CALL_DUTY_HOURS}))
+          ON CONFLICT (tenant_id, user_id)
+            DO UPDATE SET on_until = EXCLUDED.on_until, updated_at = now()`
+      : sql`UPDATE call_duty SET on_until = now(), updated_at = now()
+          WHERE call_duty.user_id = ${userId}::uuid AND call_duty.on_until > now()`,
+  );
 }
 
 async function selectCustomerCalls(
@@ -211,10 +281,20 @@ async function closeCallbacks(
     input.olderThanId === undefined ? sql`` : sql` AND calls.id < ${input.olderThanId}::uuid`;
   const { rows } = await tx.execute<{ id: string }>(sql`UPDATE calls
     SET ended_at = now(), updated_at = now(), staff_user_id = ${input.staffUserId}::uuid
-    WHERE calls.status = 'callback' AND calls.ended_at IS NULL
+    WHERE ${PENDING_CALLBACK}
       AND calls.branch_id = ${input.branchId}::uuid AND ${ofCustomer(keptId)}${older}
     RETURNING calls.id::text AS "id"`);
   for (const { id } of rows) await writeCallChanged(tx, id, 'callback');
+}
+
+/** The user settles one pending callback by hand; no-op when it is already settled. Only after
+ * lockCalls. */
+export async function settleCallback(tx: Tx, id: string, userId: string): Promise<void> {
+  const { rows } = await tx.execute<{ id: string }>(sql`UPDATE calls
+    SET ended_at = now(), updated_at = now(), staff_user_id = ${userId}::uuid
+    WHERE calls.id = ${id}::uuid AND ${PENDING_CALLBACK}
+    RETURNING calls.id::text AS "id"`);
+  if (rows[0] !== undefined) await writeCallChanged(tx, rows[0].id, 'callback');
 }
 
 /** Whether the staff member is on a call, or ringing a customer, other than `exceptId`. */
