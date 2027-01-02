@@ -791,7 +791,10 @@ describe('route access metadata', () => {
           'GET /channel-accounts/status': 'permission:chat.view',
           'GET /calls': 'permission:call.answer', // S36-02c
           'POST /calls': 'permission:call.answer',
+          'PUT /calls/duty': 'permission:call.answer', // S36-05c
           'POST /calls/:id/accept': 'permission:call.answer',
+          'POST /calls/:id/callback': 'permission:call.answer',
+          'POST /calls/:id/callback/done': 'permission:call.answer',
           'POST /calls/:id/end': 'permission:call.answer',
           'GET /conversations': 'permission:chat.view', // S2-13b
           'GET /conversations/counts': 'permission:chat.view',

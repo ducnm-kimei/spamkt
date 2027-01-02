@@ -164,6 +164,7 @@ erDiagram
   branches ||--o{ calls : "cuộc gọi của cơ sở"
   customers ||--o{ calls : "khách gọi / được gọi"
   users |o--o{ calls : "nhân viên nghe hoặc gọi"
+  users ||--o| call_duty : "đang trực nhận cuộc gọi"
 ```
 
 ## 2. Phạm vi bảng và role DB
@@ -366,13 +367,14 @@ RLS + FORCE, policy `tenant_isolation`; `spa_app` có SELECT toàn bảng và IN
 | `customer_payments` | tenant, append-only | SELECT; INSERT mọi cột trừ `created_at`; không UPDATE | không | `append_only`, `no_truncate` |
 | `customer_order_returns` | tenant, append-only | SELECT; INSERT mọi cột trừ `created_at`; không UPDATE | không | S33-02a, migration 0138; `append_only`, `no_truncate`, `return_guard` |
 
-### 2.8 Bảng S36: Gọi thoại trong app (S36-01a, migration 0152)
+### 2.8 Bảng S36: Gọi thoại trong app (S36-01a, migration 0152; S36-05a, migration 0153)
 
 RLS + FORCE, policy `tenant_isolation`; không DELETE, không TRUNCATE. `spa_platform`, `spa_gateway`, `spa_relay` không có quyền. Không ngoại lệ RLS, role hay hàm mới. Chi tiết ở mục 21.
 
 | Bảng | Loại | `spa_app` (quyền cột) | Role khác | Ghi chú |
 | --- | --- | --- | --- | --- |
-| `calls` | tenant, theo cơ sở | SELECT; INSERT chỉ `id`, `tenant_id`, `branch_id`, `customer_id`, `direction`, `status`, `staff_user_id`; UPDATE chỉ `status`, `staff_user_id`, `answered_at`, `ended_at`, `updated_at` | không | cơ sở, khách, chiều gọi và `created_at` không đổi; `no_truncate` |
+| `calls` | tenant, theo cơ sở | SELECT; INSERT chỉ `id`, `tenant_id`, `branch_id`, `customer_id`, `direction`, `status`, `staff_user_id`, `ringing_at`; UPDATE chỉ `status`, `staff_user_id`, `ringing_at`, `answered_at`, `ended_at`, `updated_at` | không | cơ sở, khách, chiều gọi và `created_at` không đổi; `no_truncate` |
+| `call_duty` | tenant, theo nhân viên | SELECT; INSERT chỉ `tenant_id`, `user_id`, `on_until`; UPDATE chỉ `on_until`, `updated_at` | không | S36-05a, migration 0153; nhân viên và `created_at` không đổi; `no_truncate` |
 
 ## 3. Tổ chức
 
@@ -717,6 +719,7 @@ Quyết định S15 (thiết kế S15-01, 11/12/2026; ADR 0003 M1–M23; mục 2
 111. **Gửi lại khi Tiếp tục campaign (migration 0150; bất biến 1, 4, 6; [quyết định](decisions/2026-12-30-campaign-stranger-pace.md)).** `campaign_recipients.resend_count` (`smallint not null default 0`, CHECK `>= 0`) và `prior_message_id`, `prior_message_sent_at` (cùng có hoặc cùng null), `prior_queued_at`: tin đầu trong lúc chờ gửi lại. `resume` của broadcast, trong cùng transaction (`requeueUnreached`), đưa về `pending` người nhận có tin `unknown` (cấp sau khi tin đó đủ 5 phút, chờ echo muộn), hoặc `failed` với `not_connected`/`temporary`/`rate_limited`; tối đa **một** lần mỗi người. Bỏ qua: tin có `zalo_msg_id`/`cli_msg_id`, mã Zalo từ chối lặp lại (119–126, 128–130, 136; không gồm 127), `replied_at`, hội thoại đã có tin sau tin lỗi, khách đã đặt lịch qua link của tin đó. Tin cũ giữ nguyên; tin gửi lại có `external_message_id = uuidv5("<campaign>/<customer>/resend/<n>")`. Bộ cấp lấy `resend_count` giảm dần trước, rồi mới tới người chưa gửi; mọi quy tắc (opt-out, khung giờ, hạn mức) kiểm lại. Ngay trước khi gửi, tin đầu đã được Zalo xác nhận muộn hoặc hội thoại đã có tin mới thì không gửi nữa. Lần gửi lại không đi được (hủy, bị bỏ qua) thì trả người nhận về tin đầu và kết quả của nó. Tin đầu `unknown` vẫn tính vào trần 7 ngày (`prior_queued_at`). Đổi tệp khách của campaign thì người đã gửi ở tệp cũ không được gửi lại (`closeResends`).
 112. **Người nhận đã vô hiệu hóa Zalo (migration 0151; bất biến 6; [quyết định](decisions/2027-01-01-zalo-deactivated-recipient.md)).** `channel_contacts.account_status = 3` của đúng UID sẽ gửi thì campaign bỏ qua (`zalo_account_disabled`), chỉ khi liên hệ đó còn là bạn; kiểm ở vòng nạp của campaign gửi một lần và ngay trước khi gửi của mọi campaign. Mã gửi 126 là từ chối chắc chắn (`invalid_recipient`) và không tính vào tỉ lệ tự tạm dừng.
 113. **Cuộc gọi trong app theo cơ sở (S36-01, migration 0152; Q-108, Q-110, Q-112; bất biến 1, 2, 3).** Mỗi dòng `calls` thuộc đúng **một** cơ sở (khách chọn khi bấm gọi), không suy từ hồ sơ khách. Ai thấy và nghe cuộc nào do `call.answer` quyết định (`branch`/`all`; Chủ sở hữu `all`, Quản lý `branch`), lọc theo `calls.branch_id` bằng `callScopeWhere`. Một **hồ sơ** khách (`customer_id`) có tối đa **một** cuộc đang mở (`waiting`, `ringing`, `active`), do unique một phần giữ; sau khi gộp hồ sơ, một người có thể còn cuộc mở ở cả hai hồ sơ, nên S36-02 phải kiểm cuộc mở theo `customerLineage`. Nhận cuộc là `UPDATE … WHERE status = 'ringing'`: người thứ hai cập nhật 0 dòng. Gộp hồ sơ khách không chuyển cuộc gọi (`CUSTOMER_LINKS`: `lineage`). Không ghi âm (Q-109), không lưu SĐT.
+114. **Trực nhận cuộc gọi và hẹn gọi lại (S36-05, migration 0153; bất biến 1, 2).** Trạng thái trực là của **từng người** (`call_duty`, một dòng mỗi nhân viên), áp dụng cho mọi cơ sở mà `call.answer` của người đó phủ tới; bảng này không cấp quyền, ai được đổ chuông vẫn do `call.answer` quyết định. Đang trực khi `on_until > now()`; trực tự hết sau 12 giờ kể từ lần bật gần nhất (`CALL_DUTY_HOURS`; giá trị mặc định, chủ dự án chưa xác nhận). Cuộc hẹn gọi lại còn chờ = `status = 'callback' AND ended_at IS NULL`; xử lý xong thì đặt `ended_at`.
 
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_added`, `customer.assignee_removed` (đối tượng `customer`; trường `user_id`, `kind`, `mode` = `auto` \| `manual`, `conversation_id`; S3-06a), `quick_reply.changed` (đối tượng `quick_reply`; trường `action`, `branch_id`; S3-08b), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi), `internal_note.deleted` (đối tượng `internal_note`; trường `conversation_id`; S3-07a), `message.recalled_viewed` (đối tượng `message`; trường `conversation_id`; S3-09b). Đổi `inbox.slaMinutes`, `push.privacyMode`, `clinical.consentTextVersion` dùng mã đã có `tenant.settings_changed`.
 
@@ -3002,17 +3005,27 @@ Không có `customer_id`: khách suy từ đơn, nên gộp hồ sơ không ch�
 
 Không sửa đơn, không ghi dòng `payment`/`reversal`, nên công nợ, tiền thu và doanh thu không đổi.
 
-## 21. Gọi thoại trong app (S36, [đặc tả](in-app-calling-spec.md), 02/01/2027)
+## 21. Gọi thoại trong app (S36, [đặc tả](in-app-calling-spec.md), 02/01/2027; migration 0152, 0153)
 
-Migration 0152 (S36-01a): bảng `calls` và quyền `call.answer`. API của nhân viên (`/calls`) và của khách (`/portal/me/calls`) có từ S36-02, route và phạm vi ở `permissions.md` §7.15. Quyền cột ở mục 2.8, quyết định 113.
+Migration 0152 (S36-01a): bảng `calls` và quyền `call.answer`. API của nhân viên (`/calls`) và của khách (`/portal/me/calls`) có từ S36-02, route và phạm vi ở `permissions.md` §7.15. Migration 0153 (S36-05a): cột `calls.ringing_at`, index `calls_callback_idx` và bảng `call_duty`. Quyền cột ở mục 2.8, quyết định 113, 114.
 
-Mỗi lần tạo cuộc hoặc đổi trạng thái ghi sự kiện outbox `call.changed` (`callId`, `status`) trong cùng transaction. Tạo cuộc còn xếp job `call.ring_timeout` (`callId`): sau 30 giây, cuộc vẫn `ringing` thì chuyển `missed`; cuộc đã nghe hoặc đã đóng thì job không đổi gì.
+Mỗi lần tạo cuộc hoặc đổi trạng thái ghi sự kiện outbox `call.changed` (`callId`, `status`) trong cùng transaction.
+
+**Hàng đợi theo cơ sở (S36-05).** Mọi lần ghi `calls` theo cùng thứ tự trong một transaction:
+
+1. Khóa tư vấn `<tenant>:calls`, trước mọi lệnh ghi: hàng đợi sửa cả cuộc của khách khác.
+2. Hết giờ: cuộc `ringing` quá 30 giây thành `missed`; cuộc `waiting` quá 5 phút thành `callback` và thay cuộc hẹn cũ hơn của khách đó ở cùng cơ sở.
+3. Thay đổi của chính yêu cầu đó (gọi, nghe, tắt máy, bật hoặc tắt trực, xử lý cuộc hẹn).
+4. Chuyển hàng: cơ sở có người đang trực, không bận và được `call.answer` phủ thì cuộc chờ lâu nhất đổ chuông, mỗi cơ sở một cuộc một lúc; không còn ai như vậy thì cuộc đang đổ chuông quay lại `waiting`, giữ nguyên chỗ (`created_at`).
+
+Mỗi cuộc mới, trừ cuộc là `callback` ngay từ đầu, có một job `call.ring_timeout` (`callId`): làm bước 1, 2, 4 rồi ngủ tiếp, mỗi lần tối đa 30 giây, tới khi cuộc không còn chờ hay đổ chuông. Mất job thì lượt hỏi trạng thái của khách làm cùng việc đó. `GET /calls` của nhân viên chỉ đọc.
 
 ```mermaid
 erDiagram
   branches ||--o{ calls : "cuộc gọi của cơ sở"
   customers ||--o{ calls : "khách gọi / được gọi"
   users |o--o{ calls : "nhân viên nghe hoặc gọi"
+  users ||--o| call_duty : "đang trực nhận cuộc gọi"
 ```
 
 ### `calls` (S36-01)
@@ -3026,6 +3039,7 @@ erDiagram
 | `direction` | text not null | CHECK `IN ('inbound','outbound')`: khách gọi / nhân viên gọi; không đổi |
 | `status` | text not null | CHECK `IN ('waiting','ringing','active','ended','missed','rejected','cancelled','callback')`; đang mở = `waiting`, `ringing`, `active` |
 | `staff_user_id` | uuid null | FK `(tenant_id, staff_user_id)` → `users` `ON DELETE RESTRICT`; người nghe (gọi đến) hoặc người gọi (gọi đi) |
+| `ringing_at` | timestamptz null | migration 0153: lúc bắt đầu đổ chuông, mốc tính giờ chuông; null ở dòng cũ và khi cuộc còn chờ (`waiting`), nên code đọc `COALESCE(ringing_at, created_at)`; không có CHECK gắn với `status` |
 | `answered_at` | timestamptz null | lúc bắt máy |
 | `ended_at` | timestamptz null | lúc kết thúc |
 | `created_at`, `updated_at` | timestamptz not null default now() | `created_at` do DB đặt, `spa_app` không INSERT được |
@@ -3036,4 +3050,17 @@ CHECK giữa các cột:
 - `calls_answered_at`: `answered_at` có khi và chỉ khi `active` hoặc `ended`, và khi đó phải có `staff_user_id`.
 - `calls_outbound_staff`: cuộc gọi đi luôn có `staff_user_id`.
 
-Index: unique một phần `calls_customer_open_key` `(tenant_id, customer_id)` khi đang mở; `calls_branch_open_idx` `(tenant_id, branch_id, created_at)` khi đang mở; `calls_customer_idx` `(tenant_id, customer_id, created_at)`; `calls_staff_idx` `(tenant_id, staff_user_id, created_at)`. Trigger `no_truncate`.
+Index: unique một phần `calls_customer_open_key` `(tenant_id, customer_id)` khi đang mở; `calls_branch_open_idx` `(tenant_id, branch_id, created_at)` khi đang mở; `calls_callback_idx` `(tenant_id, branch_id, created_at)` khi `status = 'callback' AND ended_at IS NULL` (hẹn gọi lại còn chờ, migration 0153); `calls_customer_idx` `(tenant_id, customer_id, created_at)`; `calls_staff_idx` `(tenant_id, staff_user_id, created_at)`. Trigger `no_truncate`.
+
+### `call_duty` (S36-05a, migration 0153)
+
+Một dòng cho mỗi nhân viên từng bật trực; đang trực khi `on_until > now()`.
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `tenant_id` | uuid not null | RLS; PK `(tenant_id, user_id)` |
+| `user_id` | uuid not null | FK `call_duty_user_fk (tenant_id, user_id)` → `users`; không đổi |
+| `on_until` | timestamptz not null | lúc hết trực; bật lại thì dời mốc này |
+| `created_at`, `updated_at` | timestamptz not null default now() | `created_at` do DB đặt, `spa_app` không INSERT được |
+
+Không DELETE. Trigger `no_truncate`.

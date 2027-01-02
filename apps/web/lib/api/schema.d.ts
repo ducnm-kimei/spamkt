@@ -891,11 +891,28 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Calls ringing at the branches the caller covers, and the caller’s own open call. */
+    /** What the caller can act on now: calls ringing for them (only while on duty and free) and their own open call; also their duty, how many customers wait and the pending callbacks at the branches they cover. */
     get: operations['listCalls'];
     put?: never;
     /** Call the customer of a 1-1 conversation; also needs chat.send on it. */
     post: operations['placeCall'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/calls/duty': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Switch the caller’s own duty on (it ends by itself after 12 hours) or off. */
+    put: operations['setCallDuty'];
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -913,6 +930,40 @@ export interface paths {
     put?: never;
     /** Answer a ringing call (the first one wins), or get a new token for one’s own active call. A closed call never gives a token. */
     post: operations['acceptCall'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/calls/{id}/callback': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Call the customer of a pending callback, at its branch. It stays pending until they answer. */
+    post: operations['callBack'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/calls/{id}/callback/done': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Settle a callback without calling in the app (idempotent). */
+    post: operations['settleCallback'];
     delete?: never;
     options?: never;
     head?: never;
@@ -4469,7 +4520,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Call the branch the customer picked; a call they left open is closed first. */
+    /** Call the branch the customer picked; a call they left open is closed first. With a full queue the answer is a callback without a token. */
     post: operations['portalStartCall'];
     delete?: never;
     options?: never;
@@ -16613,6 +16664,34 @@ export interface operations {
         };
         content: {
           'application/json': {
+            callbacks: {
+              /** Format: date-time */
+              answeredAt: string | null;
+              /** Format: uuid */
+              branchId: string;
+              /** Format: date-time */
+              createdAt: string;
+              customerCode: string | null;
+              /** Format: uuid */
+              customerId: string | null;
+              customerName: string | null;
+              /** @enum {string} */
+              direction: 'inbound' | 'outbound';
+              /** Format: uuid */
+              id: string;
+              /** Format: uuid */
+              staffUserId: string | null;
+              /** @enum {string} */
+              status:
+                | 'waiting'
+                | 'ringing'
+                | 'active'
+                | 'ended'
+                | 'missed'
+                | 'rejected'
+                | 'cancelled'
+                | 'callback';
+            }[];
             calls: {
               /** Format: date-time */
               answeredAt: string | null;
@@ -16641,6 +16720,10 @@ export interface operations {
                 | 'cancelled'
                 | 'callback';
             }[];
+            enabled: boolean;
+            /** Format: date-time */
+            onDutyUntil: string | null;
+            waiting: number;
           };
         };
       };
@@ -16785,7 +16868,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description CALL_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_NOT_RINGING */
+      /** @description CALL_STAFF_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_BUSY, CALL_NOT_RINGING */
       409: {
         headers: {
           [name: string]: unknown;
@@ -16804,6 +16887,92 @@ export interface operations {
         };
       };
       /** @description CALL_UNAVAILABLE Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  setCallDuty: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          onDuty: boolean;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            onDutyUntil: string | null;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED Not a same-origin request (FORBIDDEN). The user lacks the functional permission call.answer at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CALL_UNAVAILABLE (only when switching on) Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
       503: {
         headers: {
           /** @description Seconds to wait before retrying the permission check. */
@@ -16910,7 +17079,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description CALL_NOT_RINGING */
+      /** @description CALL_NOT_RINGING, CALL_STAFF_BUSY */
       409: {
         headers: {
           [name: string]: unknown;
@@ -16929,6 +17098,209 @@ export interface operations {
         };
       };
       /** @description CALL_UNAVAILABLE Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  callBack: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            call: {
+              /** Format: date-time */
+              answeredAt: string | null;
+              /** Format: uuid */
+              branchId: string;
+              /** Format: date-time */
+              createdAt: string;
+              customerCode: string | null;
+              /** Format: uuid */
+              customerId: string | null;
+              customerName: string | null;
+              /** @enum {string} */
+              direction: 'inbound' | 'outbound';
+              /** Format: uuid */
+              id: string;
+              /** Format: uuid */
+              staffUserId: string | null;
+              /** @enum {string} */
+              status:
+                | 'waiting'
+                | 'ringing'
+                | 'active'
+                | 'ended'
+                | 'missed'
+                | 'rejected'
+                | 'cancelled'
+                | 'callback';
+            };
+            join: {
+              iceServers: {
+                credential?: string;
+                urls: string[];
+                username?: string;
+              }[];
+              token: string;
+            };
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED Not a same-origin request (FORBIDDEN). The user lacks the functional permission call.answer at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CALL_STAFF_BUSY, CALL_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_NOT_RINGING */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CALL_UNAVAILABLE Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  settleCallback: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Settled. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED Not a same-origin request (FORBIDDEN). The user lacks the functional permission call.answer at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
       503: {
         headers: {
           /** @description Seconds to wait before retrying the permission check. */
@@ -39099,7 +39471,7 @@ export interface operations {
                 username?: string;
               }[];
               token: string;
-            };
+            } | null;
           };
         };
       };

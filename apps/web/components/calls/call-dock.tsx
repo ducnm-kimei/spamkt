@@ -9,7 +9,7 @@ import {
   type StaffCall,
   type StaffCallSession,
 } from '@spamkt/shared';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Phone, PhoneOff, Volume2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -17,23 +17,26 @@ import { Button } from '@/components/ui/button';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, type Me } from '@/lib/auth/use-me';
-import { PLACE_CALL_EVENT } from '@/lib/calls/events';
+import { CALL_BACK_EVENT, PLACE_CALL_EVENT } from '@/lib/calls/events';
 import { startRing } from '@/lib/calls/ring';
 import { joinCallRoom, requestMicrophone, type CallRoom, type MicError } from '@/lib/calls/room';
-import { scopedQueryKey } from '@/lib/query-keys';
+import { callsKeyOf, useCalls, type CallList } from '@/lib/calls/use-calls';
 import { useRealtimeEvent, useRealtimeSync } from '@/lib/realtime/realtime-provider';
 
 /** A call not connected this long after it is set up (or ringing this long) is given up here too:
  * a hidden tab may never learn that the server closed it. */
 const DEADLINE_MS = (CALL_RING_SECONDS + 10) * 1_000;
+/** An own call answered longer ago than this no longer makes the user busy on the server
+ * (ACTIVE_MAX_MINUTES in apps/api call.repository.ts), so customers ring them again. */
+const OWN_ACTIVE_MAX_MS = 60 * 60_000;
 const ERRORS = [
   'CALL_UNAVAILABLE',
   'CALL_NOT_RINGING',
   'CALL_BUSY',
+  'CALL_STAFF_BUSY',
   'CALL_CUSTOMER_UNREACHABLE',
   'PERMISSION_DENIED',
 ] as const;
-type CallList = { calls: StaffCall[] };
 /** Keys of the `call` messages. */
 type CallNotice =
   | 'busy'
@@ -48,6 +51,9 @@ export function CallDock({ me, tenantId }: Readonly<{ me: Me; tenantId: string |
   // Keyed: another identity starts with nothing of the previous one.
   return <Dock key={`${tenantId}:${me.user.id}`} tenantId={tenantId} userId={me.user.id} />;
 }
+
+const isRingingInbound = (call: StaffCall) =>
+  call.direction === 'inbound' && call.status === 'ringing';
 
 /** The call this tab holds; `call` is null until the server answered. */
 interface Held {
@@ -75,14 +81,9 @@ function Dock({ tenantId, userId }: Readonly<{ tenantId: string; userId: string 
   const slot = useRef<Slot | null>(null);
   const generation = useRef(0);
 
-  const callsKey = useMemo(
-    () => scopedQueryKey({ tenantId, userId, branchId: null }, 'calls'),
-    [tenantId, userId],
-  );
+  const callsKey = useMemo(() => callsKeyOf(tenantId, userId), [tenantId, userId]);
 
-  const calls = useQuery({
-    queryKey: callsKey,
-    queryFn: () => unwrap(session.api().GET('/calls')),
+  const calls = useCalls(tenantId, userId, {
     // Realtime is the fast path; the poll covers a lost event and the ring timeout.
     refetchInterval: (query) => (query.state.data?.calls.length ? 3_000 : 20_000),
     // A held or open call must be followed in a hidden tab too: it holds the microphone or rings.
@@ -155,9 +156,13 @@ function Dock({ tenantId, userId }: Readonly<{ tenantId: string; userId: string 
         holding.callId = call.id;
         await client.cancelQueries({ queryKey: callsKey });
         if (stale()) return;
-        client.setQueryData<CallList>(callsKey, (old) => ({
-          calls: [...(old?.calls ?? []).filter((other) => other.id !== call.id), call],
-        }));
+        client.setQueryData<CallList>(callsKey, (old) =>
+          old
+            ? { ...old, calls: [...old.calls.filter((other) => other.id !== call.id), call] }
+            : old,
+        );
+        // Before the first list: the read just cancelled was the only one under way.
+        if (!client.getQueryData<CallList>(callsKey)) refresh();
         patch({ call });
         const room = await joinCallRoom(
           join,
@@ -208,8 +213,19 @@ function Dock({ tenantId, userId }: Readonly<{ tenantId: string; userId: string 
       const conversationId = (event as CustomEvent<string>).detail;
       void enter(() => unwrap(session.api().POST('/calls', { body: { conversationId } })), true);
     };
+    const callBack = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      void enter(
+        () => unwrap(session.api().POST('/calls/{id}/callback', { params: { path: { id } } })),
+        true,
+      );
+    };
     window.addEventListener(PLACE_CALL_EVENT, place);
-    return () => window.removeEventListener(PLACE_CALL_EVENT, place);
+    window.addEventListener(CALL_BACK_EVENT, callBack);
+    return () => {
+      window.removeEventListener(PLACE_CALL_EVENT, place);
+      window.removeEventListener(CALL_BACK_EVENT, callBack);
+    };
   }, [enter, session]);
 
   // The held call left the list: closed on the server (refused, timed out, ended elsewhere). Read
@@ -222,6 +238,17 @@ function Dock({ tenantId, userId }: Readonly<{ tenantId: string; userId: string 
     release();
     setNotice(call.direction === 'outbound' && !held.connected ? 'noAnswer' : 'ended');
   }, [calls.data, callsKey, client, held, release]);
+
+  // A call that stopped ringing may ring again under the same id (back in the queue while the user
+  // was busy): it is dismissed only for the ring the user dismissed.
+  useEffect(() => {
+    if (!calls.data) return;
+    const still = new Set(calls.data.calls.filter(isRingingInbound).map((call) => call.id));
+    setDismissed((ids) => {
+      const kept = ids.filter((id) => still.has(id));
+      return kept.length === ids.length ? ids : kept;
+    });
+  }, [calls.data]);
 
   const unconnected = held && !held.connected ? held.call?.id : undefined;
   useEffect(() => {
@@ -248,22 +275,26 @@ function Dock({ tenantId, userId }: Readonly<{ tenantId: string; userId: string 
   );
 
   const list = calls.data?.calls ?? [];
-  // My own open call that this tab does not hold (a reload).
-  const own = held
-    ? undefined
-    : list.find(
+  // My own open calls that this tab does not hold (a reload).
+  const ownCalls = held
+    ? []
+    : list.filter(
         (call) =>
           call.staffUserId === userId && (call.status === 'active' || call.status === 'ringing'),
       );
+  // One left open long ago does not keep a customer from ringing here. Aged by the time of the last
+  // read, which every poll moves on.
+  const recentOwn = ownCalls.find(
+    (call) =>
+      call.status !== 'active' ||
+      call.answeredAt === null ||
+      calls.dataUpdatedAt - Date.parse(call.answeredAt) < OWN_ACTIVE_MAX_MS,
+  );
   const ringing =
-    held || own
+    held || recentOwn
       ? undefined
-      : list.find(
-          (call) =>
-            call.direction === 'inbound' &&
-            call.status === 'ringing' &&
-            !dismissed.includes(call.id),
-        );
+      : list.find((call) => isRingingInbound(call) && !dismissed.includes(call.id));
+  const own = ringing ? undefined : (recentOwn ?? ownCalls[0]);
   const ringingId = ringing?.id;
   useEffect(() => {
     if (!ringingId) return;

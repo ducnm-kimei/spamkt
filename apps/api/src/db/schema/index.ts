@@ -7347,6 +7347,8 @@ export const calls = pgTable(
     direction: text('direction', { enum: CALL_DIRECTIONS }).notNull(),
     status: text('status', { enum: CALL_STATUSES }).notNull(),
     staffUserId: uuid('staff_user_id'),
+    // Migration 0153: null while waiting and on older rows; read COALESCE(ringing_at, created_at).
+    ringingAt: timestamp('ringing_at', { withTimezone: true }),
     answeredAt: timestamp('answered_at', { withTimezone: true }),
     endedAt: timestamp('ended_at', { withTimezone: true }),
     ...timestamps(),
@@ -7385,8 +7387,33 @@ export const calls = pgTable(
     index('calls_branch_open_idx')
       .on(t.tenantId, t.branchId, t.createdAt)
       .where(sql`${t.status} IN (${inList(CALL_OPEN_STATUSES)})`),
+    index('calls_callback_idx')
+      .on(t.tenantId, t.branchId, t.createdAt)
+      .where(sql`${t.status} = 'callback' AND ${t.endedAt} IS NULL`),
     index('calls_customer_idx').on(t.tenantId, t.customerId, t.createdAt),
     index('calls_staff_idx').on(t.tenantId, t.staffUserId, t.createdAt),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// Staff on duty for in-app calls (S36-05a, migration 0153, erd.md §21): one row per staff member, on
+// duty while on_until > now(). Which branches' calls ring them is decided by `call.answer`, not by this
+// table. spa_app may not insert created_at, and a Drizzle insert() names every column: insert with raw SQL.
+export const callDuty = pgTable(
+  'call_duty',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    onUntil: timestamp('on_until', { withTimezone: true }).notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'call_duty_pkey', columns: [t.tenantId, t.userId] }),
+    foreignKey({
+      name: 'call_duty_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
     tenantIsolation(),
   ],
 ).enableRLS();

@@ -1170,6 +1170,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           'calls.answered_at',
           'calls.ended_at',
           'calls.updated_at',
+          // S36-05a, migration 0153.
+          'call_duty.updated_at',
           'customer_exports.status',
           'customer_exports.file_key',
           'customer_exports.file_expires_at',
@@ -1321,10 +1323,13 @@ describe('migrations 0000-0003: tenant tables', () => {
         ]),
         // S36-01a, migration 0152: in-app calls; created_at is server-stamped.
         ...insert('calls', ['id', 'tenant_id', 'branch_id', 'customer_id', 'direction']),
-        ...['status', 'staff_user_id'].map((c) => ({
+        ...['status', 'staff_user_id', 'ringing_at'].map((c) => ({
           col: `calls.${c}`,
           privileges: 'INSERT,UPDATE',
         })),
+        // S36-05a, migration 0153: staff on duty; only the end of the duty changes.
+        ...insert('call_duty', ['tenant_id', 'user_id']),
+        { col: 'call_duty.on_until', privileges: 'INSERT,UPDATE' },
         // S19-01a, migration 0106: orders (state columns updatable), immutable items, payment ledger.
         ...insert('customer_orders', [
           'id',

@@ -322,6 +322,20 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'a random call: 404 after the permission gate. Other cases: test/call/call-http.test.ts',
   },
+  // S36-05c: switching off needs no call configuration.
+  'PUT /calls/duty': { kind: 'none', body: () => ({ onDuty: false }) },
+  'POST /calls/:id/callback': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'a random callback: 404 after the permission gate. Other cases: test/call/call-duty.test.ts',
+  },
+  'POST /calls/:id/callback/done': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'a random callback: 404 after the permission gate. Other cases: test/call/call-duty.test.ts',
+  },
   'POST /calls/:id/end': {
     kind: 'none',
     ok: 404,

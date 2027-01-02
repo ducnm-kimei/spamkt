@@ -1,14 +1,12 @@
 // S36-02b: call.ring_timeout as registered on the production worker: an unanswered call becomes
-// missed once, in its own tenant, and nothing else changes.
+// missed once, in its own tenant, and nothing else changes. The queue itself: call-queue.test.ts.
 import { CALL_RING_SECONDS } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { withTenant } from '../../src/platform/db/index.js';
-import type { JobRunner } from '../../src/platform/queue/index.js';
-import { WORKER_REGISTRATIONS } from '../../src/platform/queue/worker.module.js';
 import { bookingWorld, type BookingWorld } from '../portal/portal-booking.fixture.js';
-import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { ageCall, clearCalls, onDuty, runRingTimeout } from './call.fixture.js';
 
 let w: BookingWorld;
 beforeAll(async () => {
@@ -17,55 +15,26 @@ beforeAll(async () => {
 afterAll(async () => {
   await w?.close();
 });
+// With nobody on duty a ringing call would go back to waiting.
+beforeEach(async () => {
+  await clearCalls(w);
+  await onDuty(w, ['mgrA']);
+});
 
-class Delayed extends Error {
-  constructor(readonly ms: number) {
-    super('TEST_DELAYED');
-  }
-}
+const run = (callId: string, tenantId = w.f.ta) => runRingTimeout(tenantId, callId);
 
-/** Runs the job once; the delay it asked for, or null when it finished. */
-async function run(callId: string, tenantId = w.f.ta): Promise<number | null> {
-  const handlers = WORKER_REGISTRATIONS.find((r) => r.queue === 'reminder')?.handlers;
-  const runner = handlers?.['call.ring_timeout']?.[1] as JobRunner;
-  expect(runner).toBeDefined();
-  try {
-    await runner.run(
-      { callId },
-      {
-        tenantId,
-        jobId: uuidv7(),
-        inTenant: (fn) => withTenant(tenantId, fn),
-        delay: async (ms) => {
-          throw new Delayed(ms);
-        },
-        rateLimit: async () => {
-          throw new Error('UNEXPECTED_RATE_LIMIT');
-        },
-      },
-    );
-  } catch (error) {
-    if (error instanceof Delayed) return error.ms;
-    throw error;
-  }
-  return null;
-}
-
-async function ringing(ageSeconds = 0): Promise<string> {
+async function inserted(status: 'waiting' | 'ringing'): Promise<string> {
   const { customerId } = await w.newUser();
   const id = uuidv7();
   await withTenant(w.f.ta, (tx) =>
     tx.execute(sql`INSERT INTO calls (id, tenant_id, branch_id, customer_id, direction, status)
-      VALUES (${id}, ${w.f.ta}, ${w.f.branchA}, ${customerId}, 'inbound', 'ringing')`),
+      VALUES (${id}, ${w.f.ta}, ${w.f.branchA}, ${customerId}, 'inbound', ${status})`),
   );
-  if (ageSeconds > 0) {
-    await asOwnerTenant(w.f.ta, (client) =>
-      client.query(
-        'UPDATE calls SET created_at = now() - make_interval(secs => $2::int) WHERE id = $1',
-        [id, ageSeconds],
-      ),
-    );
-  }
+  return id;
+}
+async function ringing(ageSeconds = 0): Promise<string> {
+  const id = await inserted('ringing');
+  if (ageSeconds > 0) await ageCall(w.f.ta, id, ageSeconds);
   return id;
 }
 const state = async (id: string) => ({
@@ -86,6 +55,15 @@ it('waits for the rest of the ring time of a fresh call', async () => {
   expect(delay).toBeGreaterThan(0);
   expect(delay).toBeLessThanOrEqual(CALL_RING_SECONDS * 1000);
   expect(await state(id)).toEqual({ call: { status: 'ringing', ended: false }, events: [] });
+});
+
+it('looks at a waiting call again after one ring at most', async () => {
+  await ringing(); // it waits behind this one
+  const id = await inserted('waiting');
+  const delay = await run(id);
+  expect(delay).toBeGreaterThan(0);
+  expect(delay).toBeLessThanOrEqual(CALL_RING_SECONDS * 1000);
+  expect(await state(id)).toEqual({ call: { status: 'waiting', ended: false }, events: [] });
 });
 
 it('marks a call that rang out missed, with one event even when it runs twice', async () => {

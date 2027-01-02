@@ -120,7 +120,10 @@ beforeEach(() => {
       if (path === '/portal/me/calls/current') return reply(200, { call: server.current });
       if (path === '/portal/me/calls') {
         const response = server.start();
-        if (response.ok) server.current = aCall();
+        if (response.ok) {
+          const started = await response.clone().json();
+          server.current = started.join ? started.call : null;
+        }
         return response;
       }
       if (path.endsWith('/accept')) {
@@ -168,10 +171,10 @@ async function loaded() {
   );
   return found;
 }
-async function dial() {
+async function dial(text = t('call.dialing')) {
   const view = setup();
   await view.user.click(await loaded());
-  await screen.findByText(t('call.dialing'));
+  await screen.findByText(text);
   await waitFor(() => expect(media.on).not.toBeNull());
   return view;
 }
@@ -263,6 +266,71 @@ it.each([
   expect(await screen.findByText(t(key))).toBeTruthy();
   expect(screen.queryByText(/SECRET/)).toBeNull();
   expect(media.join).not.toHaveBeenCalled();
+});
+
+it('a full queue: says the spa calls back and joins no room', async () => {
+  server.start = () => reply(201, { call: aCall({ status: 'callback' }), join: null });
+  const { user } = setup();
+  await user.click(await loaded());
+  expect(await screen.findByText(t('call.callback'))).toBeTruthy();
+  expect(media.join).not.toHaveBeenCalled();
+  expect(posts('/end')).toEqual([]);
+  await user.click(await button(t('call.close')));
+  expect(await hotline()).toBeTruthy();
+});
+
+const waiting = () => aCall({ status: 'waiting' });
+async function queued() {
+  server.start = () => reply(201, { call: waiting(), join });
+  return dial(t('call.waiting'));
+}
+const stateLine = () => screen.getByRole('status').textContent;
+
+it('a queued call says so and joins the room at once', async () => {
+  await queued();
+  expect(stateLine()).toBe(t('call.waiting'));
+  expect(media.join).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('follows the queue: ringing, then waiting again, in the same room', async () => {
+  const { poll } = await queued();
+  server.current = aCall();
+  await poll();
+  await waitFor(() => expect(stateLine()).toBe(t('call.dialing')));
+  server.current = waiting();
+  await poll();
+  await waitFor(() => expect(stateLine()).toBe(t('call.waiting')));
+  expect(media.join).toHaveBeenCalledTimes(1);
+  expect(media.leave).not.toHaveBeenCalled();
+});
+
+it('the end of the wait says the spa calls back', async () => {
+  server.byId = () => reply(200, aCall({ status: 'callback' }));
+  const { poll } = await queued();
+  server.current = null;
+  await poll();
+  expect(await screen.findByText(t('call.callback'))).toBeTruthy();
+  expect(media.leave).toHaveBeenCalled();
+  expect(posts('/end')).toEqual([]);
+});
+
+it('hanging up while waiting ends the call once and leaves the room', async () => {
+  const { user } = await queued();
+  await user.click(await button(t('call.hangUp')));
+  await waitFor(() => expect(posts(`/${uid(9)}/end`)).toHaveLength(1));
+  expect(media.leave).toHaveBeenCalled();
+  expect(await hotline()).toBeTruthy();
+  expect(posts('/end')).toHaveLength(1);
+});
+
+it('a waiting call of my own after a reload can only be hung up', async () => {
+  server.current = waiting();
+  setup();
+  expect(await button(t('call.hangUp'))).toBeTruthy();
+  expect(stateLine()).toBe(t('call.waiting'));
+  expect(screen.queryByRole('button', { name: t('call.rejoin') })).toBeNull();
+  expect(media.startRing).not.toHaveBeenCalled();
 });
 
 it('a denied microphone places nothing', async () => {
@@ -385,6 +453,8 @@ it('signing out (queries removed, page changed) leaves the room', async () => {
 
 // CALL_RING_SECONDS plus the 10 s margin of the box.
 const DEADLINE_MS = 40_000;
+// CALL_WAIT_SECONDS on top of that.
+const WAIT_DEADLINE_MS = 340_000;
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const fakeTime = () => vi.useFakeTimers({ shouldAdvanceTime: true });
 const reads = () => requests.filter((r) => r.path === '/portal/me/calls/current').length;
@@ -423,6 +493,50 @@ it('a connected call has no deadline', async () => {
   await dial();
   act(() => media.on!.connected());
   await wait(DEADLINE_MS * 2);
+  expect(posts('/end')).toEqual([]);
+});
+
+it('a waiting call outlives the ringing deadline', async () => {
+  fakeTime();
+  await queued();
+  await wait(DEADLINE_MS * 2);
+  expect(stateLine()).toBe(t('call.waiting'));
+  expect(media.leave).not.toHaveBeenCalled();
+  expect(posts('/end')).toEqual([]);
+});
+
+it('a call that leaves the queue gets the whole ringing deadline', async () => {
+  fakeTime();
+  const { poll } = await queued();
+  await wait(DEADLINE_MS * 2);
+  server.current = aCall();
+  await poll();
+  await waitFor(() => expect(stateLine()).toBe(t('call.dialing')));
+  await wait(DEADLINE_MS - 5_000);
+  expect(posts('/end')).toEqual([]);
+  await wait(5_000);
+  expect(await screen.findByText(t('call.noAnswer'))).toBeTruthy();
+  await waitFor(() => expect(posts('/end')).toHaveLength(1));
+});
+
+it('a wait the server never closes is given up in the end', async () => {
+  fakeTime();
+  await queued();
+  await wait(WAIT_DEADLINE_MS - 5_000);
+  expect(posts('/end')).toEqual([]);
+  await wait(5_000);
+  expect(await screen.findByText(t('call.noAnswer'))).toBeTruthy();
+  expect(media.leave).toHaveBeenCalled();
+  await waitFor(() => expect(posts('/end')).toHaveLength(1));
+});
+
+it('connected while the last poll still says waiting: talks, with no deadline', async () => {
+  fakeTime();
+  await queued();
+  act(() => media.on!.connected());
+  expect(stateLine()).toBe(t('call.talking'));
+  await wait(WAIT_DEADLINE_MS + DEADLINE_MS);
+  expect(stateLine()).toBe(t('call.talking'));
   expect(posts('/end')).toEqual([]);
 });
 

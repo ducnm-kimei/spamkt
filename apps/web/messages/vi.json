@@ -6667,6 +6667,20 @@
     "ended": "Cuộc gọi đã kết thúc.",
     "lost": "Mất kết nối cuộc gọi.",
     "busy": "Bạn đang ở trong một cuộc gọi.",
+    "bar": {
+      "title": "Nhận cuộc gọi",
+      "dutyOn": "Đang trực",
+      "dutyOff": "Bật trực",
+      "dutyUntil": "Đến {time}",
+      "keepOpen": "Giữ ứng dụng mở để nghe chuông.",
+      "dutyFailed": "Chưa đổi được trạng thái trực. Thử lại.",
+      "waiting": "{count} khách đang chờ",
+      "turnOnHint": "Bật trực để nhận cuộc gọi.",
+      "callbacks": "Cần gọi lại ({count})",
+      "callBack": "Gọi lại",
+      "callbackDone": "Đã xử lý",
+      "callbackFailed": "Chưa cập nhật được. Thử lại."
+    },
     "mic": {
       "denied": "Bạn đã chặn micro. Hãy cho phép micro trong cài đặt trình duyệt rồi thử lại.",
       "missing": "Không dùng được micro. Kiểm tra micro rồi thử lại.",
@@ -6676,6 +6690,7 @@
       "CALL_UNAVAILABLE": "Chưa dùng được gọi thoại. Thử lại sau.",
       "CALL_NOT_RINGING": "Cuộc gọi không còn đổ chuông.",
       "CALL_BUSY": "Khách đang trong một cuộc gọi khác.",
+      "CALL_STAFF_BUSY": "Bạn đang ở trong một cuộc gọi khác.",
       "CALL_CUSTOMER_UNREACHABLE": "Khách này chưa nhận được cuộc gọi trong ứng dụng.",
       "NOT_FOUND": "Không gọi được khách ở hội thoại hoặc cơ sở này.",
       "PERMISSION_DENIED": "Bạn không có quyền thực hiện cuộc gọi này.",

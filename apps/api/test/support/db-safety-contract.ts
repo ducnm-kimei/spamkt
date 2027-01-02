@@ -827,8 +827,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
-    // S36-01a, migration 0152: no DELETE; only the call state columns are updatable; created_at is
-    // server-stamped.
+    // S36-01a, migration 0152 (ringing_at: 0153): no DELETE; only the call state columns are
+    // updatable; created_at is server-stamped.
     'public.calls': {
       table: ['SELECT'],
       columns: {
@@ -840,8 +840,18 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'direction',
           'status',
           'staff_user_id',
+          'ringing_at',
         ],
-        UPDATE: ['status', 'staff_user_id', 'answered_at', 'ended_at', 'updated_at'],
+        UPDATE: ['status', 'staff_user_id', 'ringing_at', 'answered_at', 'ended_at', 'updated_at'],
+      },
+    },
+    // S36-05a, migration 0153: no DELETE; only the end of the duty is updatable; created_at is
+    // server-stamped.
+    'public.call_duty': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: ['tenant_id', 'user_id', 'on_until'],
+        UPDATE: ['on_until', 'updated_at'],
       },
     },
     // S19-01a, migration 0106: no DELETE; only the order state columns are updatable, items are

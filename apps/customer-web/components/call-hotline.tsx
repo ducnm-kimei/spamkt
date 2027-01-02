@@ -5,9 +5,10 @@
 import {
   CALL_ERROR_CODES,
   CALL_RING_SECONDS,
+  CALL_WAIT_SECONDS,
   PORTAL_ERROR_CODES,
   type CustomerCall,
-  type CustomerCallSession,
+  type StartedCall,
 } from '@spamkt/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Phone, PhoneOff, Volume2 } from 'lucide-react';
@@ -44,12 +45,15 @@ export function CallHotline() {
 /** A call not connected this long after it is set up (or ringing this long) is given up here too:
  * a hidden tab may never learn that the server closed it. */
 const DEADLINE_MS = (CALL_RING_SECONDS + 10) * 1_000;
+/** A `waiting` call is closed by the server; this is only for a tab that never hears it. */
+const WAIT_DEADLINE_MS = (CALL_WAIT_SECONDS + CALL_RING_SECONDS + 10) * 1_000;
 
 /** Keys under `call` of the messages. */
 type Notice =
   | 'busy'
   | 'noBranch'
   | 'noAnswer'
+  | 'callback'
   | 'ended'
   | 'lost'
   | `mic.${MicError}`
@@ -147,7 +151,7 @@ function Hotline() {
   }, [end, release]);
 
   const enter = useCallback(
-    async (open: () => Promise<CustomerCallSession>, placing = false) => {
+    async (open: () => Promise<StartedCall>, placing = false) => {
       if (slot.current) {
         setNotice('busy');
         return;
@@ -176,6 +180,13 @@ function Hotline() {
         const { call, join } = await open();
         if (stale()) {
           void end(call.id);
+          return;
+        }
+        // The queue is full: the spa calls back, there is no room to join.
+        if (join === null) {
+          release();
+          setNotice('callback');
+          void client.invalidateQueries({ queryKey: CALL_KEY });
           return;
         }
         holding.callId = call.id;
@@ -248,8 +259,12 @@ function Hotline() {
     const mine = generation.current;
     void getCall(call.id)
       .then(
-        (closed): Notice =>
-          closed.status === 'missed' && closed.direction === 'inbound' ? 'noAnswer' : 'ended',
+        (closed): Notice => {
+          if (closed.status === 'callback') return 'callback';
+          return closed.status === 'missed' && closed.direction === 'inbound'
+            ? 'noAnswer'
+            : 'ended';
+        },
         (error: unknown): Notice => {
           signedOut(error);
           return 'ended';
@@ -260,17 +275,25 @@ function Hotline() {
       });
   }, [client, current.data, held, release, signedOut]);
 
+  // `held.call` says which call this tab holds; its live status comes from the polls.
+  const latest = current.data?.call;
+  const heldCall = held?.call && latest?.id === held.call.id ? latest : (held?.call ?? null);
+  const waiting = heldCall?.status === 'waiting';
   const unconnected = held && !held.connected ? held.call?.id : undefined;
+  // Entering or leaving the queue starts the time anew.
   useEffect(() => {
     if (!unconnected) return;
-    const timer = setTimeout(() => {
-      const placing = slot.current?.placing;
-      const answered = client.getQueryData<Current>(CALL_KEY)?.call?.status === 'active';
-      hangUp();
-      setNotice(placing ? (answered ? 'ended' : 'noAnswer') : 'error.connect');
-    }, DEADLINE_MS);
+    const timer = setTimeout(
+      () => {
+        const placing = slot.current?.placing;
+        const answered = client.getQueryData<Current>(CALL_KEY)?.call?.status === 'active';
+        hangUp();
+        setNotice(placing ? (answered ? 'ended' : 'noAnswer') : 'error.connect');
+      },
+      waiting ? WAIT_DEADLINE_MS : DEADLINE_MS,
+    );
     return () => clearTimeout(timer);
-  }, [client, hangUp, unconnected]);
+  }, [client, hangUp, unconnected, waiting]);
 
   useEffect(
     () => () => {
@@ -302,10 +325,10 @@ function Hotline() {
   const state = held
     ? held.connected
       ? t('call.talking')
-      : held.call?.direction === 'inbound'
-        ? t('call.dialing')
+      : heldCall?.direction === 'inbound'
+        ? t(waiting ? 'call.waiting' : 'call.dialing')
         : t('call.connecting')
-    : t('call.openCall');
+    : t(other?.status === 'waiting' ? 'call.waiting' : 'call.openCall');
 
   return (
     <>
@@ -313,7 +336,7 @@ function Hotline() {
         <div aria-label={t('call.title')} className="khach-call" role="region">
           {held || other ? (
             <>
-              {incoming ? <p role="alert">{t('call.incoming')}</p> : <p>{state}</p>}
+              {incoming ? <p role="alert">{t('call.incoming')}</p> : <p role="status">{state}</p>}
               {held?.audioBlocked ? (
                 <button
                   className="khach-action"

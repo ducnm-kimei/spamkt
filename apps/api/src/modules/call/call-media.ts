@@ -35,6 +35,11 @@ const turnAnswerSchema = z.object({
 export class CallMedia {
   constructor(@InjectApiConfig() private readonly config: ApiConfig) {}
 
+  /** Whether calls are configured on this server; never throws. */
+  get enabled(): boolean {
+    return this.config.calls !== undefined;
+  }
+
   /** 503 when calls are not configured: asked before a call row is created. */
   requireConfigured(): void {
     this.configured();

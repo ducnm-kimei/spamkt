@@ -194,6 +194,39 @@ describe('calls: state', () => {
     expect(await rowsOf(t.tenantId)).toEqual(before);
   });
 
+  it('spa_app sets and clears ringing_at (migration 0153)', async () => {
+    const t = await ringing();
+    const ringingAt = async () => (await rowsOf(t.tenantId))[0]?.ringing_at;
+    expect(await ringingAt()).toBeNull();
+    await asApp(t.tenantId, sql`UPDATE calls SET ringing_at = now() WHERE id = ${t.callId}`);
+    expect(await ringingAt()).not.toBeNull();
+    await asApp(t.tenantId, sql`UPDATE calls SET ringing_at = NULL WHERE id = ${t.callId}`);
+    expect(await ringingAt()).toBeNull();
+    await asApp(
+      t.tenantId,
+      sql`INSERT INTO calls (id, tenant_id, branch_id, customer_id, direction, status, ringing_at)
+        VALUES (${uuidv7()}, ${t.tenantId}, ${t.branchId}, ${t.otherCustomerId}, 'inbound',
+          'ringing', now())`,
+    );
+    expect(await rowsOf(t.tenantId)).toHaveLength(2);
+  });
+
+  it('accepts a callback both pending (ended_at null) and closed (ended_at set)', async () => {
+    const t = await ringing();
+    const callback = async (endedAt: SQL) => {
+      const result = await asApp(
+        t.tenantId,
+        sql`UPDATE calls SET status = 'callback', ended_at = ${endedAt} WHERE id = ${t.callId}`,
+      );
+      expect(result.rowCount).toBe(1);
+      return (await rowsOf(t.tenantId))[0];
+    };
+    expect(await callback(sql`NULL`)).toMatchObject({ status: 'callback', ended_at: null });
+    const closed = await callback(sql`now()`);
+    expect(closed?.status).toBe('callback');
+    expect(closed?.ended_at).not.toBeNull();
+  });
+
   it('is answered once: the second answer finds no ringing call; then it ends', async () => {
     const t = await ringing();
     const answer = () =>
