@@ -1,13 +1,9 @@
 // S36-02b: who may place, see, answer and end a call (permissions.md §2; CLAUDE.md invariants 1, 2, 7),
 // on real tenants and the database; LiveKit tokens are signed locally and Cloudflare is a stubbed fetch.
-import {
-  customerCallSessionSchema,
-  maskPhonesInText,
-  staffCallSessionSchema,
-} from '@spamkt/shared';
+import { maskPhonesInText, staffCallSessionSchema, startedCallSchema } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CallMedia } from '../../src/modules/call/call-media.js';
 import { CallService, type StaffActor } from '../../src/modules/call/call.service.js';
 import type { ApiConfig } from '../../src/platform/config/config.module.js';
@@ -16,6 +12,7 @@ import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { bookingWorld, type BookingWorld } from '../portal/portal-booking.fixture.js';
 import type { PortalActor } from '../portal/portal.fixture.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { ageCall, clearCalls, onDuty } from './call.fixture.js';
 
 const livekit = { apiKey: 'key1', apiSecret: () => 'livekit-test-secret-0123456789ab' };
 const serviceWith = (calls?: object) =>
@@ -32,6 +29,11 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   await w?.close();
+});
+// A call only rings while someone at its branch is free: every test starts with an empty queue.
+beforeEach(async () => {
+  await clearCalls(w);
+  await onDuty(w, ['owner', 'mgrA']);
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -100,13 +102,7 @@ const stored = async (id: string) =>
       sql`SELECT status, staff_user_id::text AS staff FROM calls WHERE id = ${id}::uuid`,
     )
   )[0];
-const age = (id: string, seconds: number) =>
-  asOwnerTenant(f.ta, (client) =>
-    client.query(
-      'UPDATE calls SET created_at = now() - make_interval(secs => $2::int) WHERE id = $1',
-      [id, seconds],
-    ),
-  );
+const age = (id: string, seconds: number) => ageCall(f.ta, id, seconds);
 const listed = async (key: PortalActor, id: string) =>
   (await service.list(actor(key))).calls.filter((call) => call.id === id);
 
@@ -127,10 +123,10 @@ async function thread(
 }
 
 describe('the customer calls a branch', () => {
-  it('creates one ringing call at that branch, one event and one timeout job', async () => {
+  it('creates one call that waits, then rings at that branch, and one timeout job', async () => {
     const customer = await w.newUser();
     const session = await service.start(customer, { branchId: f.branchA.toUpperCase() });
-    expect(customerCallSessionSchema.safeParse(session).success).toBe(true);
+    expect(startedCallSchema.safeParse(session).success).toBe(true);
     expect(Object.keys(session.call)).not.toContain('staffUserId');
     const { id } = session.call;
     expect(await callsOf(customer.customerId)).toEqual([
@@ -138,8 +134,11 @@ describe('the customer calls a branch', () => {
     ]);
     expect(
       await w.rows(sql`SELECT payload FROM outbox_events
-        WHERE event_type = 'call.changed' AND payload->>'callId' = ${id}`),
-    ).toEqual([{ payload: { callId: id, status: 'ringing' } }]);
+        WHERE event_type = 'call.changed' AND payload->>'callId' = ${id} ORDER BY id`),
+    ).toEqual([
+      { payload: { callId: id, status: 'waiting' } },
+      { payload: { callId: id, status: 'ringing' } },
+    ]);
     const jobs = await w.rows<{ payload: unknown }>(sql`SELECT payload FROM outbox_events
       WHERE event_type = 'queue.job' AND payload->'data'->>'callId' = ${id}`);
     expect(jobs).toHaveLength(1);
@@ -387,6 +386,24 @@ describe('staff call a customer', () => {
   });
 });
 
+describe('a staff member who is already on a call', () => {
+  it('cannot place another one, while it rings and once it is answered', async () => {
+    const customer = await w.newUser();
+    const other = await w.newUser();
+    const conversationId = await thread(other.customerId);
+    const { call } = await service.place(actor('mgrA'), {
+      conversationId: await thread(customer.customerId),
+    });
+    const busy = [409, 'CALL_STAFF_BUSY'];
+    expect(await refusal(service.place(actor('mgrA'), { conversationId }))).toEqual(busy);
+    await service.customerAccept(customer, call.id);
+    expect(await refusal(service.place(actor('mgrA'), { conversationId }))).toEqual(busy);
+    expect(await callsOf(other.customerId)).toEqual([]);
+    await service.end(actor('mgrA'), call.id);
+    expect((await service.place(actor('mgrA'), { conversationId })).call.status).toBe('ringing');
+  });
+});
+
 describe('media credentials', () => {
   it('answers 503 and writes nothing when calls are not configured, after the 404', async () => {
     const customer = await w.newUser();
@@ -459,7 +476,7 @@ describe('a call that changes while the TURN credentials are on their way', () =
     const { call, join } = await started;
     expect(call).toMatchObject({ id: row!.id, status: 'active' });
     expect(call.answeredAt).not.toBeNull();
-    expect(join.token).not.toBe('');
+    expect(join!.token).not.toBe('');
   });
 
   it('lets both requests of a double click by the same staff member join', async () => {

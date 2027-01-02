@@ -8,6 +8,7 @@ import {
   customerCurrentCallSchema,
   staffCallListSchema,
   staffCallSessionSchema,
+  startedCallSchema,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { decodeJwt } from 'jose';
@@ -22,6 +23,7 @@ import {
 } from '../portal/portal-booking.fixture.js';
 import type { PortalActor } from '../portal/portal.fixture.js';
 import type { Reply } from '../support/http.js';
+import { clearCalls, onDuty } from './call.fixture.js';
 
 let w: BookingWorld;
 let unconfigured: BookingWorld | undefined;
@@ -31,8 +33,11 @@ const noFetch = vi.fn<typeof fetch>(async () => {
 beforeAll(async () => {
   w = await bookingWorld({ calls: { apiKey: 'test-key', apiSecret: () => 'x'.repeat(32) } });
 }, 120_000);
-beforeEach(() => {
+beforeEach(async () => {
   vi.stubGlobal('fetch', noFetch);
+  // A call only rings while someone at its branch is on duty and free.
+  await clearCalls(w);
+  await onDuty(w, ['owner', 'mgrA']);
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -81,7 +86,7 @@ async function ringing() {
   const u = await w.newUser();
   const reply = await start(u);
   expect(reply.status, reply.text).toBe(201);
-  return { u, id: customerCallSessionSchema.parse(json(reply)).call.id };
+  return { u, id: startedCallSchema.parse(json(reply)).call.id };
 }
 /** A 1-1 thread of the customer on the Zalo account of branch A. */
 async function thread(customerId: string): Promise<string> {
@@ -197,7 +202,7 @@ describe('the customer calls a branch', () => {
     expect(started.status, started.text).toBe(201);
     expect(started.headers['cache-control']).toBe('no-store');
     expect(started.headers['referrer-policy']).toBe('no-referrer');
-    const { call } = customerCallSessionSchema.parse(json(started));
+    const { call } = startedCallSchema.parse(json(started));
     expect(call).toMatchObject({
       branchId: w.f.branchA,
       direction: 'inbound',
@@ -302,12 +307,14 @@ describe('what leaves the server', () => {
   it('tokens and customer answers carry no user id, name or phone', async () => {
     const u = await w.newUser();
     const started = json(await start(u));
-    const fromCustomer = customerCallSessionSchema.parse(started);
+    const fromCustomer = startedCallSchema.parse(started);
     const { id } = fromCustomer.call;
     const fromStaff = staffCallSessionSchema.parse(
       json(await staff('mgrA', 'POST', `/calls/${id}/accept`)),
     );
-    const tokens = [fromCustomer.join.token, fromStaff.join.token].map((token) => decodeJwt(token));
+    const tokens = [fromCustomer.join!.token, fromStaff.join.token].map((token) =>
+      decodeJwt(token),
+    );
     expect(tokens.map((claims) => claims.sub)).toEqual(['customer', 'staff']);
     for (const claims of tokens) expect(claims.video).toMatchObject({ room: `${w.f.ta}:${id}` });
 
@@ -336,6 +343,7 @@ describe('a grant that was just revoked', () => {
   it('applies to the next request', async () => {
     const { id } = await ringing();
     const role = await w.f.setPermissions('sale', [{ permission: 'call.answer', scope: 'all' }]);
+    await onDuty(w, ['sale']);
     const before = staffCallListSchema.parse(json(await staff('sale', 'GET', '/calls')));
     expect(before.calls.map((call) => call.id)).toContain(id);
     await role.revoke();

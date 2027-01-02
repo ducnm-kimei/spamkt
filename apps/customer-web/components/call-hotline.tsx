@@ -7,7 +7,7 @@ import {
   CALL_RING_SECONDS,
   PORTAL_ERROR_CODES,
   type CustomerCall,
-  type CustomerCallSession,
+  type StartedCall,
 } from '@spamkt/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Phone, PhoneOff, Volume2 } from 'lucide-react';
@@ -50,6 +50,7 @@ type Notice =
   | 'busy'
   | 'noBranch'
   | 'noAnswer'
+  | 'callback'
   | 'ended'
   | 'lost'
   | `mic.${MicError}`
@@ -147,7 +148,7 @@ function Hotline() {
   }, [end, release]);
 
   const enter = useCallback(
-    async (open: () => Promise<CustomerCallSession>, placing = false) => {
+    async (open: () => Promise<StartedCall>, placing = false) => {
       if (slot.current) {
         setNotice('busy');
         return;
@@ -176,6 +177,13 @@ function Hotline() {
         const { call, join } = await open();
         if (stale()) {
           void end(call.id);
+          return;
+        }
+        // The queue is full: the spa calls back, there is no room to join.
+        if (join === null) {
+          release();
+          setNotice('callback');
+          void client.invalidateQueries({ queryKey: CALL_KEY });
           return;
         }
         holding.callId = call.id;

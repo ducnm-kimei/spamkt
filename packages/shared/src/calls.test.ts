@@ -17,6 +17,7 @@ import {
   staffCallSchema,
   staffCallSessionSchema,
   startCallBodySchema,
+  startedCallSchema,
 } from './index.ts';
 
 const ID = '0199f000-0000-7000-8000-0000000000a1';
@@ -101,6 +102,7 @@ describe('call API contract (S36-02)', () => {
       'CALL_UNAVAILABLE',
       'CALL_NOT_RINGING',
       'CALL_BUSY',
+      'CALL_STAFF_BUSY',
       'CALL_CUSTOMER_UNREACHABLE',
       'CALL_RATE_LIMITED',
     ]);
@@ -143,6 +145,27 @@ describe('call API contract (S36-02)', () => {
     expect(customerCallSessionSchema.safeParse(named).success).toBe(false);
     const withPhone = { call: { ...staffCall, phone: '0912345678' }, join };
     expect(staffCallSessionSchema.safeParse(withPhone).success).toBe(false);
+  });
+
+  it('a started call has no join only when it became a callback (S36-05)', () => {
+    const callback = { ...customerCall, status: 'callback' };
+    for (const started of [
+      { call: customerCall, join },
+      { call: { ...customerCall, status: 'waiting' }, join },
+      { call: callback, join: null },
+    ]) {
+      expect(startedCallSchema.parse(started)).toEqual(started);
+    }
+    for (const bad of [
+      { call: callback },
+      { call: { ...callback, staffUserId: ID }, join: null },
+      { call: callback, join: null, position: 1 },
+    ]) {
+      expect(startedCallSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(customerCallSessionSchema.safeParse({ call: customerCall, join: null }).success).toBe(
+      false,
+    );
   });
 
   it('staff list and the customer current call, which may be null', () => {

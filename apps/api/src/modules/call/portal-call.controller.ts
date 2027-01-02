@@ -16,6 +16,7 @@ import {
   customerCallSessionSchema,
   customerCurrentCallSchema,
   startCallBodySchema,
+  startedCallSchema,
 } from '@spamkt/shared';
 import type { Request } from 'express';
 import { z } from 'zod';
@@ -75,10 +76,11 @@ export class PortalCallController {
   @Header('Referrer-Policy', 'no-referrer')
   @ApiOperation({
     operationId: 'portalStartCall',
-    summary: 'Call the branch the customer picked; a call they left open is closed first.',
+    summary:
+      'Call the branch the customer picked; a call they left open is closed first. With a full queue the answer is a callback without a token.',
   })
   @ApiBody({ schema: schema(startCallBodySchema) })
-  @ApiCreatedResponse({ schema: schema(customerCallSessionSchema) })
+  @ApiCreatedResponse({ schema: schema(startedCallSchema) })
   @ApiProblemResponse(400, 'BAD_REQUEST')
   @ApiProblemResponse(401, 'PORTAL_SESSION_INVALID')
   @ApiProblemResponse(404, 'NOT_FOUND, PORTAL_UNAVAILABLE')

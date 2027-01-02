@@ -55,7 +55,10 @@ export class CallController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'PERMISSION_DENIED')
   @ApiProblemResponse(404, 'NOT_FOUND')
-  @ApiProblemResponse(409, 'CALL_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_NOT_RINGING')
+  @ApiProblemResponse(
+    409,
+    'CALL_STAFF_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_BUSY, CALL_NOT_RINGING',
+  )
   @ApiProblemResponse(503, 'CALL_UNAVAILABLE')
   place(@Req() req: Request, @Body() body: unknown) {
     return guarded(this.calls.place(actorOf(req), body));
@@ -75,7 +78,7 @@ export class CallController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'PERMISSION_DENIED')
   @ApiProblemResponse(404, 'NOT_FOUND')
-  @ApiProblemResponse(409, 'CALL_NOT_RINGING')
+  @ApiProblemResponse(409, 'CALL_NOT_RINGING, CALL_STAFF_BUSY')
   @ApiProblemResponse(503, 'CALL_UNAVAILABLE')
   accept(@Req() req: Request, @Param('id') id: string) {
     return guarded(this.calls.accept(actorOf(req), uuidParam(id)));

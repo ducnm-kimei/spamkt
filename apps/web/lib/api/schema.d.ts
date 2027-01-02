@@ -4469,7 +4469,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Call the branch the customer picked; a call they left open is closed first. */
+    /** Call the branch the customer picked; a call they left open is closed first. With a full queue the answer is a callback without a token. */
     post: operations['portalStartCall'];
     delete?: never;
     options?: never;
@@ -16785,7 +16785,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description CALL_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_NOT_RINGING */
+      /** @description CALL_STAFF_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_BUSY, CALL_NOT_RINGING */
       409: {
         headers: {
           [name: string]: unknown;
@@ -16910,7 +16910,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description CALL_NOT_RINGING */
+      /** @description CALL_NOT_RINGING, CALL_STAFF_BUSY */
       409: {
         headers: {
           [name: string]: unknown;
@@ -39099,7 +39099,7 @@ export interface operations {
                 username?: string;
               }[];
               token: string;
-            };
+            } | null;
           };
         };
       };

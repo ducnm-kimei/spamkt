@@ -120,7 +120,7 @@ beforeEach(() => {
       if (path === '/portal/me/calls/current') return reply(200, { call: server.current });
       if (path === '/portal/me/calls') {
         const response = server.start();
-        if (response.ok) server.current = aCall();
+        if (response.ok && (await response.clone().json()).join) server.current = aCall();
         return response;
       }
       if (path.endsWith('/accept')) {
@@ -263,6 +263,17 @@ it.each([
   expect(await screen.findByText(t(key))).toBeTruthy();
   expect(screen.queryByText(/SECRET/)).toBeNull();
   expect(media.join).not.toHaveBeenCalled();
+});
+
+it('a full queue: says the spa calls back and joins no room', async () => {
+  server.start = () => reply(201, { call: aCall({ status: 'callback' }), join: null });
+  const { user } = setup();
+  await user.click(await loaded());
+  expect(await screen.findByText(t('call.callback'))).toBeTruthy();
+  expect(media.join).not.toHaveBeenCalled();
+  expect(posts('/end')).toEqual([]);
+  await user.click(await button(t('call.close')));
+  expect(await hotline()).toBeTruthy();
 });
 
 it('a denied microphone places nothing', async () => {

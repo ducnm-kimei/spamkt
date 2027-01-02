@@ -23402,7 +23402,7 @@
                 }
               }
             },
-            "description": "CALL_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_NOT_RINGING"
+            "description": "CALL_STAFF_BUSY, CALL_CUSTOMER_UNREACHABLE, CALL_BUSY, CALL_NOT_RINGING"
           },
           "415": {
             "content": {
@@ -23639,7 +23639,7 @@
                 }
               }
             },
-            "description": "CALL_NOT_RINGING"
+            "description": "CALL_NOT_RINGING, CALL_STAFF_BUSY"
           },
           "415": {
             "content": {
@@ -61538,6 +61538,7 @@
                     },
                     "join": {
                       "additionalProperties": false,
+                      "nullable": true,
                       "properties": {
                         "iceServers": {
                           "items": {
@@ -61668,7 +61669,7 @@
             }
           }
         },
-        "summary": "Call the branch the customer picked; a call they left open is closed first.",
+        "summary": "Call the branch the customer picked; a call they left open is closed first. With a full queue the answer is a callback without a token.",
         "tags": ["portal-calls"],
         "x-route-access": "public"
       }

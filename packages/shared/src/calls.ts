@@ -63,8 +63,10 @@ export const CALL_ERROR_CODES = {
   CALL_UNAVAILABLE: 'CALL_UNAVAILABLE',
   /** 409: the call no longer rings (answered by someone else, cancelled, missed). */
   CALL_NOT_RINGING: 'CALL_NOT_RINGING',
-  /** 409: the customer is already on a call. A busy staff member is not checked yet (S36-05). */
+  /** 409: the customer is already on a call. */
   CALL_BUSY: 'CALL_BUSY',
+  /** 409: the staff member is already on a call. */
+  CALL_STAFF_BUSY: 'CALL_STAFF_BUSY',
   /** 409: staff cannot call this customer in the app. */
   CALL_CUSTOMER_UNREACHABLE: 'CALL_CUSTOMER_UNREACHABLE',
   /** 429: too many calls in a short time. */
@@ -96,6 +98,13 @@ export const customerCallSessionSchema = z.strictObject({
   join: callJoinSchema,
 });
 export type CustomerCallSession = z.infer<typeof customerCallSessionSchema>;
+
+/** A call the customer just started; `join` is null only when it became a `callback` at once. */
+export const startedCallSchema = z.strictObject({
+  call: customerCallSchema,
+  join: callJoinSchema.nullable(),
+});
+export type StartedCall = z.infer<typeof startedCallSchema>;
 
 export const staffCallListSchema = z.strictObject({ calls: z.array(staffCallSchema) });
 export const customerCurrentCallSchema = z.strictObject({ call: customerCallSchema.nullable() });
