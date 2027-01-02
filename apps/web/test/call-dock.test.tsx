@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CallDock } from '../components/calls/call-dock';
 import type { Me } from '../lib/auth/use-me';
-import { requestCall } from '../lib/calls/events';
+import { requestCall, requestCallBack } from '../lib/calls/events';
 import { scopedQueryKey } from '../lib/query-keys';
 import { json, mockApi, problem, renderScreen, uid } from './helpers/api-harness';
 
@@ -84,14 +84,37 @@ afterEach(() => {
 
 interface Server {
   list: ReturnType<typeof callOf>[];
+  waiting?: number;
+  callbacks?: ReturnType<typeof callOf>[];
+  callBack?: () => Response;
+  /** Holds back the answer to the first read of the list. */
+  firstList?: Promise<Response>;
   accept?: () => Response;
   place?: () => Response;
 }
 function setup(server: Server, viewer: Me = me) {
   const calls = mockApi((c) => {
-    if (c.method === 'GET' && c.path === '/calls') return json({ calls: server.list });
+    if (c.method === 'GET' && c.path === '/calls') {
+      if (server.firstList) {
+        const held = server.firstList;
+        delete server.firstList;
+        return held;
+      }
+      return json({
+        enabled: true,
+        calls: server.list,
+        onDutyUntil: null,
+        waiting: server.waiting ?? 0,
+        callbacks: server.callbacks ?? [],
+      });
+    }
     if (c.method === 'POST' && c.path === '/calls') {
       if (server.place) return server.place();
+      server.list = [outbound];
+      return json({ call: outbound, join }, 201);
+    }
+    if (c.path.endsWith('/callback')) {
+      if (server.callBack) return server.callBack();
       server.list = [outbound];
       return json({ call: outbound, join }, 201);
     }
@@ -229,6 +252,37 @@ describe('call dock: outgoing', () => {
   });
 });
 
+describe('call dock: callback', () => {
+  const CALL_BACK = `/calls/${uid(91)}/callback`;
+
+  it('asks for the microphone, posts the callback and joins', async () => {
+    const { posts, reads } = setup({ list: [] });
+    await waitFor(() => expect(reads()).toBe(1));
+    act(() => requestCallBack(uid(91)));
+    await waitFor(() => expect(media.joinCallRoom).toHaveBeenCalled());
+    expect(media.requestMicrophone).toHaveBeenCalledTimes(1);
+    expect(posts()).toEqual([CALL_BACK]);
+    expect(await screen.findByText('Đang gọi…')).toBeTruthy();
+  });
+
+  it('a denied microphone makes no POST', async () => {
+    media.requestMicrophone.mockResolvedValue('denied');
+    const { posts, reads } = setup({ list: [] });
+    await waitFor(() => expect(reads()).toBe(1));
+    act(() => requestCallBack(uid(91)));
+    expect(await screen.findByText(/Bạn đã chặn micro/)).toBeTruthy();
+    expect(posts()).toEqual([]);
+  });
+
+  it('refused with CALL_STAFF_BUSY says so and does not join', async () => {
+    const { reads } = setup({ list: [], callBack: () => problem(409, 'CALL_STAFF_BUSY') });
+    await waitFor(() => expect(reads()).toBe(1));
+    act(() => requestCallBack(uid(91)));
+    expect(await screen.findByText('Bạn đang ở trong một cuộc gọi khác.')).toBeTruthy();
+    expect(media.joinCallRoom).not.toHaveBeenCalled();
+  });
+});
+
 describe('call dock: visibility', () => {
   it('own active call after a reload offers rejoin', async () => {
     const { posts } = setup({ list: [callOf({ status: 'active', staffUserId: ME_ID })] });
@@ -341,5 +395,35 @@ describe('call dock: cache', () => {
     await screen.findByText('Thu Hà');
     expect(client.getQueryData(CALLS_KEY)).toBeTruthy();
     expect(client.getQueryData(['calls'])).toBeUndefined();
+  });
+
+  it('placing a call keeps the waiting count and the callbacks', async () => {
+    const callbacks = [callOf({ id: uid(91), status: 'callback' })];
+    const { client, reads } = setup({ list: [], waiting: 2, callbacks });
+    await waitFor(() => expect(client.getQueryData(CALLS_KEY)).toBeTruthy());
+    act(() => requestCall(uid(60)));
+    await waitFor(() => expect(media.joinCallRoom).toHaveBeenCalled());
+    // Not read again yet: this is what the dock itself wrote.
+    expect(reads()).toBe(1);
+    expect(client.getQueryData(CALLS_KEY)).toEqual({
+      enabled: true,
+      calls: [outbound],
+      onDutyUntil: null,
+      waiting: 2,
+      callbacks,
+    });
+  });
+
+  it('a call placed before the first list arrived is held, and the list is read again', async () => {
+    const server: Server = { list: [], firstList: new Promise(() => undefined) };
+    const { client, reads } = setup(server);
+    await waitFor(() => expect(reads()).toBe(1));
+    act(() => requestCall(uid(60)));
+    await waitFor(() => expect(media.joinCallRoom).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(client.getQueryData(CALLS_KEY)).toMatchObject({ enabled: true, calls: [outbound] }),
+    );
+    expect(screen.getByText('Đang gọi…')).toBeTruthy();
+    expect(room.leave).not.toHaveBeenCalled();
   });
 });

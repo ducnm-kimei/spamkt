@@ -9,7 +9,7 @@ import {
   type StaffCall,
   type StaffCallSession,
 } from '@spamkt/shared';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Phone, PhoneOff, Volume2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -17,10 +17,10 @@ import { Button } from '@/components/ui/button';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, type Me } from '@/lib/auth/use-me';
-import { PLACE_CALL_EVENT } from '@/lib/calls/events';
+import { CALL_BACK_EVENT, PLACE_CALL_EVENT } from '@/lib/calls/events';
 import { startRing } from '@/lib/calls/ring';
 import { joinCallRoom, requestMicrophone, type CallRoom, type MicError } from '@/lib/calls/room';
-import { scopedQueryKey } from '@/lib/query-keys';
+import { callsKeyOf, useCalls, type CallList } from '@/lib/calls/use-calls';
 import { useRealtimeEvent, useRealtimeSync } from '@/lib/realtime/realtime-provider';
 
 /** A call not connected this long after it is set up (or ringing this long) is given up here too:
@@ -30,10 +30,10 @@ const ERRORS = [
   'CALL_UNAVAILABLE',
   'CALL_NOT_RINGING',
   'CALL_BUSY',
+  'CALL_STAFF_BUSY',
   'CALL_CUSTOMER_UNREACHABLE',
   'PERMISSION_DENIED',
 ] as const;
-type CallList = { calls: StaffCall[] };
 /** Keys of the `call` messages. */
 type CallNotice =
   | 'busy'
@@ -75,14 +75,9 @@ function Dock({ tenantId, userId }: Readonly<{ tenantId: string; userId: string 
   const slot = useRef<Slot | null>(null);
   const generation = useRef(0);
 
-  const callsKey = useMemo(
-    () => scopedQueryKey({ tenantId, userId, branchId: null }, 'calls'),
-    [tenantId, userId],
-  );
+  const callsKey = useMemo(() => callsKeyOf(tenantId, userId), [tenantId, userId]);
 
-  const calls = useQuery({
-    queryKey: callsKey,
-    queryFn: () => unwrap(session.api().GET('/calls')),
+  const calls = useCalls(tenantId, userId, {
     // Realtime is the fast path; the poll covers a lost event and the ring timeout.
     refetchInterval: (query) => (query.state.data?.calls.length ? 3_000 : 20_000),
     // A held or open call must be followed in a hidden tab too: it holds the microphone or rings.
@@ -155,9 +150,13 @@ function Dock({ tenantId, userId }: Readonly<{ tenantId: string; userId: string 
         holding.callId = call.id;
         await client.cancelQueries({ queryKey: callsKey });
         if (stale()) return;
-        client.setQueryData<CallList>(callsKey, (old) => ({
-          calls: [...(old?.calls ?? []).filter((other) => other.id !== call.id), call],
-        }));
+        client.setQueryData<CallList>(callsKey, (old) =>
+          old
+            ? { ...old, calls: [...old.calls.filter((other) => other.id !== call.id), call] }
+            : old,
+        );
+        // Before the first list: the read just cancelled was the only one under way.
+        if (!client.getQueryData<CallList>(callsKey)) refresh();
         patch({ call });
         const room = await joinCallRoom(
           join,
@@ -208,8 +207,19 @@ function Dock({ tenantId, userId }: Readonly<{ tenantId: string; userId: string 
       const conversationId = (event as CustomEvent<string>).detail;
       void enter(() => unwrap(session.api().POST('/calls', { body: { conversationId } })), true);
     };
+    const callBack = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      void enter(
+        () => unwrap(session.api().POST('/calls/{id}/callback', { params: { path: { id } } })),
+        true,
+      );
+    };
     window.addEventListener(PLACE_CALL_EVENT, place);
-    return () => window.removeEventListener(PLACE_CALL_EVENT, place);
+    window.addEventListener(CALL_BACK_EVENT, callBack);
+    return () => {
+      window.removeEventListener(PLACE_CALL_EVENT, place);
+      window.removeEventListener(CALL_BACK_EVENT, callBack);
+    };
   }, [enter, session]);
 
   // The held call left the list: closed on the server (refused, timed out, ended elsewhere). Read

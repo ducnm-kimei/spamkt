@@ -5,6 +5,7 @@
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
+import { CallBar } from '@/components/calls/call-bar';
 import { CallDock } from '@/components/calls/call-dock';
 import { ChannelAlertBar } from '@/components/channel/channel-alert-bar';
 import { PushOnboarding } from '@/components/push/push-onboarding';
@@ -189,6 +190,7 @@ function Frame({
           />
           {/* The owner's Zalo alert on every page (US-CH-07); nothing for anyone else. */}
           <ChannelAlertBar me={me} />
+          <CallBar me={me} tenantId={tenant.data?.id} />
           <div
             id="main"
             tabIndex={-1}
