@@ -173,6 +173,28 @@ describe('call dock: incoming', () => {
     expect(media.stopRing).toHaveBeenCalled();
   });
 
+  // The server puts a call back in the queue and rings it again under the same id (promoteCalls).
+  it.each([
+    ['gone from the list', []],
+    ['waiting', [callOf({ status: 'waiting' })]],
+  ])('a dismissed call that was %s rings again', async (_how, between) => {
+    const server: Server = { list: [callOf()] };
+    const { client, poll } = setup(server);
+    await press('Bỏ qua');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Nghe' })).toBeNull());
+    await poll();
+    expect(screen.queryByRole('button', { name: 'Nghe' })).toBeNull();
+    expect(media.startRing).toHaveBeenCalledTimes(1);
+    server.list = between;
+    await poll();
+    await waitFor(() => expect(client.getQueryData(CALLS_KEY)).toMatchObject({ calls: between }));
+    server.list = [callOf()];
+    await poll();
+    expect(await screen.findByRole('button', { name: 'Nghe' })).toBeTruthy();
+    expect(button('Bỏ qua')).toBeTruthy();
+    expect(media.startRing).toHaveBeenCalledTimes(2);
+  });
+
   it('accept refused with CALL_NOT_RINGING says so and does not join', async () => {
     setup({ list: [callOf()], accept: () => problem(409, 'CALL_NOT_RINGING') });
     await press('Nghe');
@@ -289,6 +311,52 @@ describe('call dock: visibility', () => {
     await press('Vào lại cuộc gọi');
     await waitFor(() => expect(media.joinCallRoom).toHaveBeenCalled());
     expect(posts()).toEqual([ACCEPT]);
+  });
+
+  const ownSince = (minutes: number) =>
+    callOf({
+      id: uid(92),
+      status: 'active',
+      staffUserId: ME_ID,
+      customerName: 'Lan Anh',
+      answeredAt: new Date(Date.now() - minutes * 60_000).toISOString(),
+    });
+
+  it('an own call left open for over an hour does not hide a ringing one', async () => {
+    const { posts } = setup({ list: [ownSince(61), callOf()] });
+    expect(await screen.findByText('Thu Hà')).toBeTruthy();
+    expect(media.startRing).toHaveBeenCalledTimes(1);
+    await press('Nghe');
+    await waitFor(() => expect(posts()).toEqual([ACCEPT]));
+  });
+
+  it('a recent own call hides a ringing one, also behind a stale own call', async () => {
+    setup({ list: [ownSince(61), { ...ownSince(5), customerName: 'Mai' }, callOf()] });
+    expect(await screen.findByText('Mai')).toBeTruthy();
+    expect(button('Vào lại cuộc gọi')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Nghe' })).toBeNull();
+    expect(media.startRing).not.toHaveBeenCalled();
+  });
+
+  it('a stale own call alone still offers rejoin', async () => {
+    setup({ list: [ownSince(61)] });
+    expect(await screen.findByText('Lan Anh')).toBeTruthy();
+    expect(button('Vào lại cuộc gọi')).toBeTruthy();
+  });
+
+  it('a stale call this tab holds still hides a ringing one', async () => {
+    const stale = { ...ownSince(61), id: uid(90) };
+    const server: Server = { list: [stale], accept: () => json({ call: stale, join }) };
+    const { client, poll } = setup(server);
+    await press('Vào lại cuộc gọi');
+    await waitFor(() => expect(media.joinCallRoom).toHaveBeenCalled());
+    server.list = [stale, callOf({ id: uid(93) })];
+    await poll();
+    await waitFor(() =>
+      expect(client.getQueryData(CALLS_KEY)).toMatchObject({ calls: server.list }),
+    );
+    expect(screen.queryByRole('button', { name: 'Nghe' })).toBeNull();
+    expect(media.startRing).not.toHaveBeenCalled();
   });
 
   it('without call.answer: no read, nothing rendered', async () => {
