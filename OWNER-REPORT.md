@@ -420,3 +420,18 @@ Cần chủ dự án xác nhận (đang chọn phương án an toàn hơn):
 2. Gửi tin đầu tiên cho người lạ (chưa kết bạn) từ hội thoại mở sẵn: có tới không, Zalo trả lỗi gì nếu người nhận chặn tin người lạ, app hiện ra sao.
 3. Khách lạ trả lời: tin vào đúng hội thoại đã mở (uid của `findUser` trùng uid của tin đến).
 4. Trên máy Linux hiện tại, `.env` để `PUSH_VAPID_PRIVATE_KEY_HOST_FILE` theo đường dẫn macOS (`/Users/…`) nên `make up` lỗi; khóa riêng ở `~/.config/spamkt/vapid-dev/private.key` cũng không khớp `PUSH_VAPID_PUBLIC_KEY`. Cần sửa trong `.env` trước cổng sprint (S34-04 đã chạy `make e2e-zalo` xanh bằng cặp khóa thử tạm, không sửa `.env`).
+
+## S36: gọi thoại trong app (PR #2909, #2912, #2915, #2918, #2921)
+Chưa kiểm được trong cổng tự động, cần chủ dự án làm:
+1. Bật LiveKit trên server theo `deploy/server/README.md`, mục "Gọi thoại trong app (LiveKit)". Server từng chạy bản nháp thì làm bước 0 trước khi `git pull`. Khóa TURN để trong file secret ngoài repo.
+2. Thử trên thiết bị thật: khách gọi, quản lý nghe trên máy tính; nhân viên gọi từ Inbox, khách nghe trên điện thoại; tải lại trang giữa cuộc rồi "Vào lại"; vào lại từ tab thứ hai; tắt máy khi còn "Đang kết nối"; đường tiếng qua TURN (4G, iPhone khóa máy).
+
+Đã chọn, chủ dự án chưa xác nhận:
+- Server chưa bật gọi thì nút gọi vẫn hiện và báo "chưa dùng được" (muốn ẩn cần API trả thêm một cờ).
+- Trạng thái trực bật tắt tay, tự tắt sau 12 giờ kể từ lần bật cuối, áp cho mọi cơ sở mà quyền `call.answer` bao gồm.
+- Không ai trực thì khách vẫn chờ tối đa 5 phút.
+- Hẹn gọi lại tạo tự động (chờ quá 5 phút hoặc hàng đầy), khách không chọn giờ.
+- Đổ chuông 30 giây không ai nghe giữ là cuộc nhỡ (`missed`).
+- Gọi lại chỉ cần `call.answer`; giới hạn 10 chỉ đếm cuộc đang chờ; gọi đi không cần đang trực.
+
+Lưu ý khi triển khai: ngay sau khi triển khai chưa ai "đang trực", mọi cuộc gọi vào hàng chờ. Chưa có Web Push cho cuộc gọi (Q-111).
