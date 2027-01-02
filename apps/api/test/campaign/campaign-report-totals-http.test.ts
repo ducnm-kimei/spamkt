@@ -8,9 +8,13 @@ import { codeOf } from '../support/session-http.js';
 import { type Key, transitionWorld } from './campaign-transitions.fixture.js';
 
 let w: Awaited<ReturnType<typeof transitionWorld>>;
-const SENT = '2026-11-29T17:00:00Z';
-const CREATED = '2026-11-29T17:30:00Z'; // November 30 in Vietnam.
-const RANGE = 'from=2026-11-24&to=2026-11-30';
+const DAY = 86_400_000;
+const V = new Date(Date.now() - 3 * DAY).toISOString().slice(0, 10);
+const onDay = (offset: number) =>
+  new Date(Date.parse(`${V}T00:00:00Z`) + offset * DAY).toISOString().slice(0, 10);
+const SENT = `${onDay(-1)}T17:00:00Z`; // 00:00 of V in Vietnam.
+const CREATED = `${onDay(-1)}T17:30:00Z`; // V in Vietnam.
+const RANGE = `from=${onDay(-6)}&to=${V}`;
 const EMPTY = {
   sent: 0,
   unknown: 0,
@@ -87,7 +91,7 @@ async function seed(
         `INSERT INTO booking_links(id,tenant_id,customer_id,branch_id,conversation_id,
         purpose,token_digest,expires_at,created_by,campaign_id,created_at)
         VALUES ($1,$2,$3,$4,$5,'booking',sha256(convert_to(random()::text,'UTF8')),
-          '2026-12-05T10:00:00Z',$6,$7,$8::timestamptz - interval '1 second')`,
+          '${onDay(5)}T10:00:00Z',$6,$7,$8::timestamptz - interval '1 second')`,
         [link, tenant, customer, branch, conversation, actor, campaignId, SENT],
       );
       await c.query(
@@ -154,8 +158,8 @@ describe('GET /api/reports/campaigns (S7-11b)', () => {
     '%s counts only visible campaigns, excluding the foreign tenant',
     async (key, campaigns, sent, replied, bookings, bookingsCompleted) => {
       expect(await report(key)).toEqual({
-        from: '2026-11-24',
-        to: '2026-11-30',
+        from: onDay(-6),
+        to: V,
         timeZone: 'Asia/Ho_Chi_Minh',
         campaigns,
         sent,
@@ -183,11 +187,11 @@ describe('GET /api/reports/campaigns (S7-11b)', () => {
       });
   });
   it('uses Vietnam dates and defaults to seven days ending on database today', async () => {
-    expect(await report('owner', 'from=2026-11-30&to=2026-11-30')).toMatchObject({
+    expect(await report('owner', `from=${V}&to=${V}`)).toMatchObject({
       bookings: 3,
       sent: 4,
     });
-    expect(await report('owner', 'from=2026-11-29&to=2026-11-29')).toMatchObject({
+    expect(await report('owner', `from=${onDay(-1)}&to=${onDay(-1)}`)).toMatchObject({
       campaigns: 2,
       ...EMPTY,
     });
@@ -222,7 +226,7 @@ describe('GET /api/reports/campaigns (S7-11b)', () => {
       replied: 1,
       repliedRate: 1 / 3,
     });
-    expect(await report('owner', 'from=2026-11-29&to=2026-11-29')).toMatchObject(EMPTY);
+    expect(await report('owner', `from=${onDay(-1)}&to=${onDay(-1)}`)).toMatchObject(EMPTY);
     await setResult('sent');
     expect(await report('owner')).toMatchObject({ sent: 4, unknown: 0, replied: 2 });
   });

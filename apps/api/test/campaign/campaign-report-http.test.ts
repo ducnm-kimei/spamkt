@@ -45,9 +45,15 @@ let drip: string;
 let account: string;
 let service: string;
 
-const sendAt = '2026-11-28T10:00:00.000Z';
-const sendAt2 = '2026-11-30T10:00:00.000Z';
-const bookingSentAt = '2026-11-29T17:30:00.000Z';
+// messages is partitioned by month, so every instant hangs off a recent day V (3 days ago).
+const DAY = 86_400_000;
+const V = new Date(Date.now() - 3 * DAY).toISOString().slice(0, 10);
+const onDay = (offset: number) =>
+  new Date(Date.parse(`${V}T00:00:00Z`) + offset * DAY).toISOString().slice(0, 10);
+const stamp = (offset: number, time: string) => `${onDay(offset)}T${time}.000Z`;
+const sendAt = stamp(-2, '10:00:00');
+const sendAt2 = stamp(0, '10:00:00');
+const bookingSentAt = stamp(-1, '17:30:00');
 async function person(name = `Customer ${uuidv7()}`, withPhone = false): Promise<Person> {
   const customer = uuidv7();
   const conversation = uuidv7();
@@ -224,7 +230,7 @@ beforeAll(async () => {
   await recipient(campaignA, await person(), 'sent', { sendStatus: 'sent', replied: true });
   const latePerson = await person();
   const lateSent = await recipient(campaignA, latePerson, 'sent', {
-    sentAt: '2026-11-20T10:00:00.000Z',
+    sentAt: stamp(-10, '10:00:00'),
   });
   await recipient(campaignA, await person(), 'failed', { reason: 'not_connected' });
   await recipient(campaignA, await person(), 'failed', { reason: 'temporary' });
@@ -232,17 +238,17 @@ beforeAll(async () => {
   await recipient(campaignA, await person(), 'pending');
   await recipient(campaignA, await person(), 'queued');
   await booking(campaignA, p, bookingSentAt, bookingSentAt, 'completed');
-  await booking(campaignA, p, bookingSentAt, '2026-11-29T18:00:00.000Z', 'cancelled');
-  await booking(campaignA, latePerson, lateSent.sentAt!, '2026-11-27T10:00:00.000Z', 'cancelled');
-  await booking(campaignA, latePerson, lateSent.sentAt!, '2026-11-27T10:00:01.000Z', 'cancelled');
+  await booking(campaignA, p, bookingSentAt, stamp(-1, '18:00:00'), 'cancelled');
+  await booking(campaignA, latePerson, lateSent.sentAt!, stamp(-3, '10:00:00'), 'cancelled');
+  await booking(campaignA, latePerson, lateSent.sentAt!, stamp(-3, '10:00:01'), 'cancelled');
   const pB = await person();
   const sentB = await recipient(campaignB, pB, 'sent', { sentAt: sendAt });
-  await booking(campaignB, pB, sentB.sentAt!, '2026-11-29T17:30:00.000Z', 'completed');
+  await booking(campaignB, pB, sentB.sentAt!, stamp(-1, '17:30:00'), 'completed');
   await w.exec(
     `INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
        performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by, created_at)
      VALUES ($1,$2,$3,$4,$5,$6,now()+interval '1 day',now()+interval '1 day 1 hour',
-       now()+interval '1 day 1 hour','cancelled','staff',$6,'2026-11-29T17:30:00Z')`,
+       now()+interval '1 day 1 hour','cancelled','staff',$6,'${stamp(-1, '17:30:00')}')`,
     [uuidv7(), w.tenant, p.customer, w.A, service, w.actors.owner.userId],
   );
 
@@ -261,8 +267,8 @@ beforeAll(async () => {
   await enrollment(drip, await person(), 'active', 1);
   await enrollment(drip, await person(), 'excluded', 1, 'baseline');
   await enrollment(drip, await person(), 'stopped', 1, 'campaign_ended');
-  await booking(drip, stepped, sentOne.sentAt!, '2026-11-29T12:00:00.000Z', 'completed');
-  await booking(drip, stepped, sentTwo.sentAt!, '2026-12-01T12:00:00.000Z', 'cancelled');
+  await booking(drip, stepped, sentOne.sentAt!, stamp(-1, '12:00:00'), 'completed');
+  await booking(drip, stepped, sentTwo.sentAt!, stamp(1, '12:00:00'), 'cancelled');
 
   const foreign = await w.create('foreign');
   foreignCampaign = foreign.id;
@@ -319,7 +325,7 @@ beforeAll(async () => {
       `INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
       channel_account_id, customer_id, conversation_id, status, reason_code, decided_at,
       message_id, message_sent_at, queued_at, created_at)
-      VALUES ($1,$2,$3,$4,$5,$6,'sent',NULL,now(),$7,'2026-11-29T17:30:00Z',now(),now())`,
+      VALUES ($1,$2,$3,$4,$5,$6,'sent',NULL,now(),$7,'${stamp(-1, '17:30:00')}',now(),now())`,
       [
         foreignRecipient,
         w.otherTenant,
@@ -334,7 +340,7 @@ beforeAll(async () => {
       `INSERT INTO booking_links (id, tenant_id, customer_id, branch_id,
       conversation_id, purpose, token_digest, expires_at, created_by, campaign_id, created_at)
       VALUES ($1,$2,$3,$4,$5,'booking',sha256(convert_to(random()::text,'UTF8')),
-      '2026-12-05T10:00:00Z',$6,$7,'2026-11-29T17:29:59Z')`,
+      '${stamp(5, '10:00:00')}',$6,$7,'${stamp(-1, '17:29:59')}')`,
       [
         foreignLink,
         w.otherTenant,
@@ -350,7 +356,7 @@ beforeAll(async () => {
       service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source,
       booking_link_id, consent_text_version, consented_at, created_at)
       VALUES ($1,$2,$3,$4,$5,$6,now()+interval '1 day',now()+interval '1 day 1 hour',
-      now()+interval '1 day 1 hour','completed','booking_link',$7,'v1',now(),'2026-11-29T18:00:00Z')`,
+      now()+interval '1 day 1 hour','completed','booking_link',$7,'v1',now(),'${stamp(-1, '18:00:00')}')`,
       [
         uuidv7(),
         w.otherTenant,
@@ -527,12 +533,10 @@ describe('GET /api/campaigns/:id/report (S7-11a)', () => {
   });
 
   it('uses Vietnam calendar-day bounds and requires a complete valid range', async () => {
-    expect((await report('ma', campaignA, 'from=2026-11-30&to=2026-11-30')).totals.bookings).toBe(
-      2,
-    );
-    expect((await report('ma', campaignA, 'from=2026-11-29&to=2026-11-29')).totals.bookings).toBe(
-      0,
-    );
+    expect((await report('ma', campaignA, `from=${V}&to=${V}`)).totals.bookings).toBe(2);
+    expect(
+      (await report('ma', campaignA, `from=${onDay(-1)}&to=${onDay(-1)}`)).totals.bookings,
+    ).toBe(0);
     for (const query of [
       'from=2026-11-30',
       'to=2026-11-30',
